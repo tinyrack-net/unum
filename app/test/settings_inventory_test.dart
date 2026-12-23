@@ -70,6 +70,8 @@ class _Api implements CoreApi {
   @override
   Future<AccountInfo> me() async => AccountInfo.fromJson({
     'id': 'me',
+    'has_password': true,
+    'has_oidc': false,
     'email': 'me@example.test',
     'display_name': 'Me',
     'role': 'user',
@@ -482,7 +484,14 @@ void main() {
   });
 
   testWidgets('phone account action pitch stays compact without shrinking touch targets', (tester) async {
-    final session = _Session();
+    final session = _Session()
+      ..status = ServerStatus.fromJson({
+        'name': 'Unum',
+        'version': 'test',
+        'configured': true,
+        'auth': {'mode': 'password'},
+        'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
+      });
     addTearDown(session.dispose);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
@@ -497,11 +506,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final rows = find.byType(TRNavigationRow);
-    final first = tester.getRect(rows.at(1));
-    final second = tester.getRect(rows.at(2));
+    Rect row(Finder label) =>
+        tester.getRect(find.ancestor(of: label, matching: find.byType(TRNavigationRow)));
+    final first = row(find.text('Change password'));
+    final second = row(find.text('Sign out'));
     expect(first.height, 48);
-    final device = tester.getRect(rows.at(3));
+    final device = row(find.textContaining('Browser ·'));
     final name = tester.getRect(find.textContaining('Browser ·'));
     final activity = tester.getRect(find.textContaining('Active ').first);
     // Short rows stay at their minimum; wrapping preserves a small inset.
@@ -509,7 +519,7 @@ void main() {
     expect(device.height, closeTo((contentHeight + 2 * TRSpacing.small).clamp(56, double.infinity), 1));
     expect(name.top - device.top, closeTo(device.bottom - activity.bottom, 1));
     // Older activity labels must wrap rather than collapse the tap target.
-    expect(tester.getSize(rows.at(4)).height, greaterThanOrEqualTo(56));
+    expect(row(find.text('Phone')).height, greaterThanOrEqualTo(56));
     expect(second.height, closeTo(first.height, 1));
     expect(second.top - first.bottom, 1);
     expect(first.left, second.left);

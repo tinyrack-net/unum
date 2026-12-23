@@ -1,5 +1,6 @@
 //! Unum server. Shell operations go through paired envd; scripts run in fresh QuickJS contexts.
 
+mod legacy_oidc;
 mod suspension;
 mod tenants;
 use tenants::{Accounts, UserScope};
@@ -46,6 +47,9 @@ use crate::store::Store;
 pub struct Args {
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
+    /// Offline, single-use legacy primary account binding. Read the original OIDC subject from stdin.
+    #[arg(long, conflicts_with = "desktop")]
+    restore_legacy_oidc_admin: bool,
     /// Desktop child: report readiness on stdout and exit on parent EOF.
     #[arg(long)]
     desktop: bool,
@@ -141,6 +145,17 @@ async fn serve() -> Result<()> {
     } else {
         None
     };
+    let database_url = args
+        .database_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| unum_proto::sqlite::url(&args.data_dir.join("core.db")));
+    let db = db::Db::connect(&database_url).await?;
+    let store = Store::new(db.clone());
+    let auth = api::oidc::Auth::load()?;
+    if args.restore_legacy_oidc_admin {
+        return legacy_oidc::run(&store, &auth).await;
+    }
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let hub = Environments::open(
         args.data_dir.join("environments"),
@@ -151,16 +166,8 @@ async fn serve() -> Result<()> {
     let (vault, browser_vault) =
         Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
             .await?;
-    let database_url = args
-        .database_url
-        .clone()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| unum_proto::sqlite::url(&args.data_dir.join("core.db")));
-    let db = db::Db::connect(&database_url).await?;
-    let store = Store::new(db.clone());
     // Migrate delegation before the notes API can replace the old feature settings.
     store.agent_profiles().await?;
-    let auth = api::oidc::Auth::load()?;
     let accounts = Accounts::load(&store, &auth).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {
         Some(code) if !code.is_empty() => code.to_uppercase(),

@@ -25,6 +25,18 @@ pub(crate) fn routes() -> Router {
         }))
 }
 
+// Project presence only. Neither hash, issuer nor subject belongs in a directory response.
+macro_rules! directory {
+    ($filter:literal) => {
+        concat!(
+            "SELECT id,email,display_name,role,status,
+        CAST(CASE WHEN password_hash IS NOT NULL THEN 1 ELSE 0 END AS BIGINT) AS has_password,
+        CAST(CASE WHEN EXISTS (SELECT 1 FROM oidc_identities i WHERE i.owner_id=accounts.id)
+            THEN 1 ELSE 0 END AS BIGINT) AS has_oidc FROM accounts ",
+            $filter
+        )
+    };
+}
 fn account(row: AnyRow) -> anyhow::Result<Account> {
     Ok(Account {
         id: Uuid::parse_str(&row.try_get::<String, _>("id")?)?,
@@ -32,11 +44,13 @@ fn account(row: AnyRow) -> anyhow::Result<Account> {
         display_name: row.try_get("display_name")?,
         role: row.try_get("role")?,
         status: row.try_get("status")?,
+        has_password: row.try_get::<i64, _>("has_password")? != 0,
+        has_oidc: row.try_get::<i64, _>("has_oidc")? != 0,
     })
 }
 
 pub(crate) async fn list(db: &Db) -> anyhow::Result<Vec<Account>> {
-    sqlx::query("SELECT id,email,display_name,role,status FROM accounts ORDER BY is_primary DESC, email")
+    sqlx::query(directory!("ORDER BY is_primary DESC, email"))
         .fetch_all(&db.pool)
         .await?
         .into_iter()
@@ -45,7 +59,7 @@ pub(crate) async fn list(db: &Db) -> anyhow::Result<Vec<Account>> {
 }
 
 pub(crate) async fn by_email(db: &Db, email: &str) -> anyhow::Result<Option<Account>> {
-    sqlx::query("SELECT id,email,display_name,role,status FROM accounts WHERE email=$1")
+    sqlx::query(directory!("WHERE email=$1"))
         .bind(email.trim().to_ascii_lowercase())
         .fetch_optional(&db.pool)
         .await?
@@ -92,11 +106,7 @@ pub(crate) async fn bootstrap(db: &Db, email: &str) -> anyhow::Result<Account> {
             .await?;
         audit(&mut tx, crate::PRIMARY, crate::PRIMARY, "bootstrap").await?;
     }
-    let primary = account(
-        sqlx::query("SELECT id,email,display_name,role,status FROM accounts WHERE is_primary=1")
-            .fetch_one(&mut *tx)
-            .await?,
-    )?;
+    let primary = account(sqlx::query(directory!("WHERE is_primary=1")).fetch_one(&mut *tx).await?)?;
     tx.commit().await?;
     Ok(primary)
 }
@@ -131,7 +141,7 @@ fn forbidden() -> ApiError {
 }
 
 async fn lookup(db: &Db, id: Uuid) -> Result<Account, ApiError> {
-    let row = sqlx::query("SELECT id,email,display_name,role,status FROM accounts WHERE id=$1")
+    let row = sqlx::query(directory!("WHERE id=$1"))
         .bind(id.to_string())
         .fetch_optional(&db.pool)
         .await
@@ -201,7 +211,10 @@ async fn create(
     let registry = &app.accounts;
     let _guard = registry.write.lock().await;
     authorize(&app, s, true).await?;
+    app.auth.require_password()?;
     let mut a = Account {
+        has_password: true,
+        has_oidc: false,
         id: Uuid::new_v4(),
         email: req.email,
         display_name: req.display_name,
@@ -338,7 +351,7 @@ async fn issue(
     authorize(&app, s, true).await?;
     app.auth.require_password()?;
     let a = lookup(&app.accounts.db, id).await?;
-    if a.status != "active" || app.owner == id {
+    if !a.has_password || a.status != "active" || app.owner == id {
         return Err(forbidden());
     }
     let child = app.for_owner(id);
@@ -361,7 +374,7 @@ async fn reset(
     let a = by_email(db, &req.email)
         .await
         .map_err(unavailable)?
-        .filter(|a| a.status == "active")
+        .filter(|a| a.status == "active" && a.has_password)
         .ok_or_else(rejected)?;
     let child = app.for_owner(a.id);
     let ids = child
@@ -386,8 +399,12 @@ mod tests {
         let admin = bootstrap(&db, "").await?;
         assert_eq!(admin.email, "admin@localhost.invalid");
         assert_eq!(admin.role, "admin");
-        let mut other =
-            Account { id: Uuid::new_v4(), email: "  ADMIN@LOCALHOST.invalid ".into(), ..admin.clone() };
+        let mut other = Account {
+            has_password: true,
+            id: Uuid::new_v4(),
+            email: "  ADMIN@LOCALHOST.invalid ".into(),
+            ..admin.clone()
+        };
         assert!(matches!(validate(&db, &mut other).await, Err(ApiError(StatusCode::CONFLICT, _))));
         other.email = " Other@Example.org ".into();
         assert!(validate(&db, &mut other).await.is_ok());

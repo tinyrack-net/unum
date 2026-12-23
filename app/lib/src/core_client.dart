@@ -284,9 +284,12 @@ class AccountInfo {
     : id = json['id'] as String,
       email = json['email'] as String,
       displayName = json['display_name'] as String,
+      hasPassword = json['has_password'] == true,
+      hasOidc = json['has_oidc'] == true,
       role = AccountRole.values.byName(json['role'] as String),
       status = AccountStatus.values.byName(json['status'] as String);
   final String id, email, displayName;
+  final bool hasPassword, hasOidc;
   final AccountRole role;
   final AccountStatus status;
 }

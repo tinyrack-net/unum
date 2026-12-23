@@ -43,7 +43,10 @@ void main() {
       'test',
     );
     expect(await api.login(email: email, password: 'test-only', deviceName: 'demo'), 'test');
-    expect((await api.me()).role, AccountRole.user);
+    final legacy = await api.me();
+    expect(legacy.role, AccountRole.user);
+    expect(legacy.hasPassword, isFalse);
+    expect(legacy.hasOidc, isFalse);
     await api.updateProfile(email: email, displayName: 'Alex');
     expect((await api.users()).single.status, AccountStatus.active);
     await api.createUser(email: email, displayName: 'Alex', role: AccountRole.user, password: 'test-only');
@@ -92,6 +95,56 @@ void main() {
     expect(t.widget<EditableText>(fields.first).controller.text, 'alex@example.test');
     expect(t.widget<EditableText>(fields.at(1)).controller.text, isEmpty);
   });
+  for (final (mode, target, reset) in [
+    ('mixed', 'Sam Park', false),
+    ('mixed', 'Jules Lee', true),
+    ('oidc', 'Jules Lee', false),
+    (null, 'Jules Lee', false),
+  ]) {
+    testWidgets('account actions and search respect $mode policy for $target', (t) async {
+      final session = DemoSession('settings.account', '/settings/account', AppStage.ready);
+      addTearDown(session.dispose);
+      session.status = mode == null
+          ? null
+          : ServerStatus.fromJson({
+              ...session.backend.status,
+              'auth': {'mode': mode},
+            });
+      final me = await session.api.me();
+      final users = await session.api.users();
+      final l = lookupAppLocalizations(const Locale('en'));
+      bool matches(AccountInfo? account, String query) => SettingsCategoryList(
+        session: session,
+        account: account,
+        query: query,
+      ).matches(SettingsCategory.account, l);
+      expect(matches(null, l.settingsChangePassword), isFalse);
+      expect(matches(me, l.settingsChangePassword), mode == 'mixed');
+      expect(matches(me, l.accountCreate), mode == 'mixed');
+      expect(matches(users.last, l.settingsChangePassword), isFalse);
+      expect(matches(users.last, l.accountCreate), isFalse);
+      expect(matches(users.last, 'OIDC'), isTrue);
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(body: AccountSettings(session: session)),
+        ),
+      );
+      expect(find.text('Change password'), findsNothing);
+      await t.pumpAndSettle();
+      expect(find.text('Password + OIDC'), findsOneWidget);
+      expect(find.text('Change password'), mode == 'mixed' ? findsOneWidget : findsNothing);
+      expect(find.text('Create user'), mode == 'mixed' ? findsOneWidget : findsNothing);
+      final row = find.ancestor(of: find.text(target), matching: find.byType(TRNavigationRow));
+      final menu = find.descendant(of: row, matching: find.byType(TRMenu));
+      await t.ensureVisible(menu);
+      await t.tap(menu);
+      await t.pumpAndSettle();
+      expect(find.text('Issue reset code'), reset ? findsOneWidget : findsNothing);
+      expect(find.text('Edit user'), findsOneWidget);
+    });
+  }
   testWidgets('admin can edit profile and create a user; user does not see management', (t) async {
     for (final admin in [true, false]) {
       final session = DemoSession('settings.account', '/settings/account', AppStage.ready);
@@ -111,7 +164,11 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.text('User management'), admin ? findsOneWidget : findsNothing);
-      if (!admin) continue;
+      if (!admin) {
+        expect(find.text('OIDC'), findsOneWidget);
+        expect(find.text('Change password'), findsNothing);
+        continue;
+      }
       await t.tap(find.text('Edit profile'));
       await t.pumpAndSettle();
       final fields = find.byType(EditableText);
@@ -142,6 +199,9 @@ void main() {
       await t.tap(find.widgetWithText(TRButton, 'Create user'));
       await t.pumpAndSettle();
       expect(find.text('New user'), findsOneWidget);
+      final created = (await session.api.users()).last;
+      expect(created.hasPassword, isTrue);
+      expect(created.hasOidc, isFalse);
     }
   });
 }

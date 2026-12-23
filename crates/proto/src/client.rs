@@ -1069,6 +1069,8 @@ pub struct SetupCheck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: Uuid,
+    pub has_password: bool,
+    pub has_oidc: bool,
     pub email: String,
     pub display_name: String,
     pub role: String,

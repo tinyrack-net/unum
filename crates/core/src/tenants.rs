@@ -63,7 +63,7 @@ impl Accounts {
                 .await?;
         if store.is_configured().await? && !auth.password() {
             anyhow::ensure!(sqlx::query("SELECT 1 FROM accounts a JOIN oidc_identities i ON a.id=i.owner_id WHERE a.role='admin' AND a.status='active' AND i.issuer=$1")
-                .bind(issuer).fetch_optional(&db.pool).await?.is_some(),"No administrator linked to this issuer. Keep password access enabled; do not reset existing data.");
+                .bind(issuer).fetch_optional(&db.pool).await?.is_some(),"No active administrator linked to this issuer. Verify the issuer. For an unbound legacy administrator only, stop the server and use --restore-legacy-oidc-admin. Do not reset data.");
         }
         store.apply_auth_policy(auth.password(), primary.as_deref()).await?;
         // Turning off signup leaves existing bindings usable. Changing issuer

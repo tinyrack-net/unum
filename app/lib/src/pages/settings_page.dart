@@ -202,6 +202,12 @@ class _SettingsIndex extends StatelessWidget {
   }
 }
 
+bool _canUsePassword(AppSession session, AccountInfo? account) =>
+    session.status?.oidcOnly == false && account?.hasPassword == true;
+
+String _methods(AppLocalizations l, AccountInfo account) =>
+    [if (account.hasPassword) l.authPassword, if (account.hasOidc) 'OIDC'].join(' + ');
+
 class SettingsSearchPage extends StatefulWidget {
   const SettingsSearchPage({required this.session, super.key});
   final AppSession session;
@@ -210,6 +216,7 @@ class SettingsSearchPage extends StatefulWidget {
 }
 
 class _SettingsSearchPageState extends State<SettingsSearchPage> {
+  late final _account = widget.session.api.me();
   final input = TextEditingController();
   @override
   void dispose() {
@@ -228,7 +235,17 @@ class _SettingsSearchPageState extends State<SettingsSearchPage> {
       placeholder: context.l10n.settingsSearch,
       changed: (_) => setState(() {}),
     ),
-    children: [SettingsCategoryList(session: widget.session, compact: true, query: input.text)],
+    children: [
+      FutureBuilder<AccountInfo>(
+        future: _account,
+        builder: (_, snapshot) => SettingsCategoryList(
+          session: widget.session,
+          compact: true,
+          query: input.text,
+          account: snapshot.data,
+        ),
+      ),
+    ],
   );
 }
 
@@ -239,9 +256,11 @@ class SettingsCategoryList extends StatelessWidget {
     this.selected,
     this.compact = false,
     this.query,
+    this.account,
     super.key,
   });
   final String? query;
+  final AccountInfo? account;
   bool matches(SettingsCategory c, AppLocalizations l) {
     if (c == SettingsCategory.capsules) return false;
     if (c == SettingsCategory.developer && !session.developer) return false;
@@ -252,7 +271,13 @@ class SettingsCategoryList extends StatelessWidget {
         l.accountProfile,
         l.authEmail,
         l.settingsDevices,
-        if (session.status?.oidcOnly != true) l.settingsChangePassword,
+        l.accountMethods,
+        if (account?.hasOidc == true) 'OIDC',
+        if (_canUsePassword(session, account)) l.settingsChangePassword,
+        if (account?.role == AccountRole.admin) ...[
+          l.accountUsers,
+          if (session.status?.oidcOnly == false) l.accountCreate,
+        ],
         l.settingsSignOut,
       ],
       SettingsCategory.thisDevice => [
@@ -787,6 +812,8 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
     AccountInfo? verified;
     setState(() {
       _accountError = null;
+      _me = null;
+      _users = null;
     });
     await _guard(
       widget.session,
@@ -870,6 +897,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           if (user.displayName.isNotEmpty) user.email,
           roleLabel(l, user.role),
           statusLabel(l, user.status),
+          if (user.hasPassword || user.hasOidc) _methods(l, user),
         ].join(' · '),
       ),
       trailing: TRMenu.icon(
@@ -885,7 +913,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ),
           if (!self) ...[
             TRMenuItem(onPressed: () => _adminAction(user, reset: false), child: Text(l.accountRevoke)),
-            if (widget.session.status?.oidcOnly != true && user.status == AccountStatus.active)
+            if (_canUsePassword(widget.session, user) && user.status == AccountStatus.active)
               TRMenuItem(onPressed: () => _adminAction(user, reset: true), child: Text(l.accountIssue)),
           ],
         ],
@@ -933,7 +961,13 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
                 label: LoadingLine(.35),
                 description: LoadingLine(.6),
               ),
-            if (widget.session.status?.oidcOnly != true)
+            if (_me case final me? when me.hasPassword || me.hasOidc)
+              TRNavigationRow.staticContent(
+                leading: const Icon(LucideIcons.shieldCheck),
+                label: Text(l.accountMethods),
+                description: Text(_methods(l, me)),
+              ),
+            if (_canUsePassword(widget.session, _me))
               TRNavigationRow(
                 leading: const Icon(LucideIcons.keyRound),
                 label: Text(l.settingsChangePassword),
@@ -948,16 +982,18 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ],
         ),
 
-        if (_me?.role == AccountRole.admin)
+        if (_me?.role == AccountRole.admin &&
+            (_users?.isNotEmpty == true || _accountError == null || widget.session.status?.oidcOnly == false))
           TRNavigationSection(
             label: Semantics(header: true, child: Text(l.accountUsers)),
             child: TRSettingsGroup(
               children: [
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.userRoundPlus),
-                  label: Text(l.accountCreate),
-                  onPressed: () => _editAccount(),
-                ),
+                if (widget.session.status?.oidcOnly == false)
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.userRoundPlus),
+                    label: Text(l.accountCreate),
+                    onPressed: () => _editAccount(),
+                  ),
                 if (_users case final users?)
                   for (final user in users) _userRow(l, user)
                 else if (_accountError == null)

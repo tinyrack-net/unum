@@ -644,6 +644,7 @@
   "authCurrentPasswordWrong": "Incorrect password.",
   "authEmail": "Email",
   "authInvalidEmail": "Enter a valid email address.",
+  "accountMethods": "Sign-in methods",
   "accountProfile": "Edit profile",
   "accountUsers": "User management",
   "accountCreate": "Create user",

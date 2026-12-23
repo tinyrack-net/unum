@@ -580,6 +580,7 @@
   "authCurrentPasswordWrong": "パスワードが正しくありません。",
   "authEmail": "メールアドレス",
   "authInvalidEmail": "有効なメールアドレスを入力してください。",
+  "accountMethods": "ログイン方法",
   "accountProfile": "プロフィールを編集",
   "accountUsers": "ユーザー管理",
   "accountCreate": "ユーザーを作成",

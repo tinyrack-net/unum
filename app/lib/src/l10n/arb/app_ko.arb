@@ -580,6 +580,7 @@
   "authCurrentPasswordWrong": "비밀번호가 올바르지 않습니다.",
   "authEmail": "이메일",
   "authInvalidEmail": "올바른 이메일 주소를 입력하세요.",
+  "accountMethods": "로그인 방식",
   "accountProfile": "프로필 수정",
   "accountUsers": "사용자 관리",
   "accountCreate": "사용자 만들기",
