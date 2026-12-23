@@ -353,8 +353,6 @@ void main() {
     expect(find.text('Cancel'), findsNothing);
     expect(find.text('Reset'), findsNothing);
     await tester.enterText(field, 'original');
-    await tester.ensureVisible(find.byType(TRSwitch).first);
-    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Use custom instructions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Use custom instructions'));
@@ -375,7 +373,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    TRSwitch edit() => tester.widget<TRSwitch>(find.byType(TRSwitch).at(1));
+    TRSwitch edit() => tester.widget<TRSwitch>(
+      find.descendant(
+        of: find.widgetWithText(TRNavigationRow, 'Let Unum edit instructions'),
+        matching: find.byType(TRSwitch),
+      ),
+    );
     expect(find.byType(TRSwitch), findsNWidgets(5));
     expect(edit().checked, isFalse);
     await tester.ensureVisible(find.text('Let Unum edit instructions'));

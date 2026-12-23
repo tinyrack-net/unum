@@ -138,6 +138,10 @@ def select(files):
                 tasks.update(["flutter:mcp_first_use", "flutter:mcp_editor", "capture:mcp.create.command"])
             if p.name == "connect_page.dart":
                 tasks.add("flutter:first_connection")
+            if p.name == "instructions_page.dart":
+                tasks.update(["capture:agents.edit", "flutter:editor_surface", "flutter:agent_profiles"])
+            if p.name == "skills_page.dart":
+                tasks.update(["flutter:asset_documents", "ui-flows"])
             if p.name == "provider_dialog.dart":
                 tasks.update(["capture:model.create", "capture:model.edit", "flutter:provider_submission", "ui-flows-phone"])
             if p.name == "schedule_editor.dart":
