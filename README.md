@@ -824,11 +824,21 @@ previews retain a type icon. No thumbnail is required for export.
 
 ## Messages during a reply
 
-Send while Unum is working to queue a follow-up. Each follow-up starts its own
-turn, in order. Use Ctrl/Cmd+Enter while the queue is active to steer the current
-run instead. Steering takes effect at a model boundary, after the whole tool
+Sending while Unum is working steers the current reply by default. Choose
+**Send after reply** in **Settings → Chat** to queue follow-ups instead.
+Ctrl/Cmd+Enter uses the opposite mode for just that message. A paused queue
+stays paused. By default each follow-up starts its own turn, in order.
+Steering takes effect at a model boundary, after the whole tool
 batch (including any outstanding user response), not by cancelling a request
 or undoing an action. If the run has already ended the message stays in the queue.
+
+By default, all steering messages waiting at the same model boundary are delivered
+in order in one model request. **Settings → Chat** lets you choose **All at once** or
+**One at a time** independently for steering and follow-ups. These server-wide
+batching choices apply at the next delivery, including to messages already queued.
+The default send mode only affects new messages.
+Batched messages keep separate transcript entries and attachments. Editing a
+message holds it and later messages of the same queue until the edit is released.
 
 The queue above the composer is shared across devices. Select the numbered
 list button to see messages, pause delivery or resume it.

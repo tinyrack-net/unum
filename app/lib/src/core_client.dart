@@ -532,6 +532,34 @@ class AgentProfile {
   };
 }
 
+enum QueueMode {
+  all('all'),
+  oneAtATime('one-at-a-time');
+
+  const QueueMode(this.wire);
+  final String wire;
+  static QueueMode parse(String value) => values.singleWhere((mode) => mode.wire == value);
+}
+
+enum SendMode {
+  steer('steer'),
+  followUp('follow-up');
+
+  const SendMode(this.wire);
+  final String wire;
+}
+
+enum ChatSetting { defaultSendMode, steeringMode, followUpMode }
+
+class ChatSettings {
+  ChatSettings.fromJson(Map json)
+    : defaultSendMode = SendMode.values.singleWhere((mode) => mode.wire == json['defaultSendMode']),
+      steeringMode = QueueMode.parse(json['steeringMode']),
+      followUpMode = QueueMode.parse(json['followUpMode']);
+  final SendMode defaultSendMode;
+  final QueueMode steeringMode, followUpMode;
+}
+
 class AgentProfiles {
   const AgentProfiles({required this.revision, required this.defaultId, required this.agents});
   AgentProfiles.fromJson(Map j)
@@ -893,6 +921,19 @@ class CoreApi {
       _json(_http.delete(config.http('/api/sessions/$id'), headers: _headers));
 
   // Conversations --------------------------------------------------------------
+
+  Future<ChatSettings> chatSettings() async =>
+      ChatSettings.fromJson(await _json(_metadata(config.http('/api/settings/chat'))) as Map);
+
+  Future<ChatSettings> updateChatSetting(ChatSetting field, String value) async => ChatSettings.fromJson(
+    await _json(
+      _http.patch(
+        config.http('/api/settings/chat'),
+        headers: _headers,
+        body: jsonEncode({field.name: value}),
+      ),
+    ) as Map,
+  );
 
   Future<AgentProfiles> agents() async =>
       AgentProfiles.fromJson(await _json(_metadata(config.http('/api/agents'))) as Map);

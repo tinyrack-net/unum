@@ -34,6 +34,7 @@ API = {
     '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                         llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
     '/api/conversations/page': dict(items=[dict(id='example', title='Example chat', created_at=0, updated_at=0)]),
+    '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
     '/api/schedules/unread': 0, '/api/settings/features': {},
     '/api/settings/providers': dict(providers=[], presets=[]),
 }

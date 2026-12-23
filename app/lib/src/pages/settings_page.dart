@@ -24,6 +24,7 @@ import '../widgets.dart';
 import 'environments_page.dart';
 import 'home_shell.dart';
 import 'instructions_page.dart';
+import 'chat_settings_page.dart';
 import 'developer_page.dart';
 import 'about_page.dart';
 import 'mcp_page.dart';
@@ -58,6 +59,7 @@ enum _SettingsGroup {
 enum SettingsCategory {
   model(_SettingsGroup.unum, LucideIcons.sparkles),
   agents(_SettingsGroup.unum, LucideIcons.bot),
+  chat(_SettingsGroup.unum, LucideIcons.messageSquare),
   skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
   notes(_SettingsGroup.features, LucideIcons.notebook),
   scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
@@ -82,6 +84,7 @@ enum SettingsCategory {
   final IconData icon;
   String label(AppLocalizations l) => switch (this) {
     SettingsCategory.agents => l.profileAgents,
+    SettingsCategory.chat => l.settingsChat,
     SettingsCategory.developer => l.developerOptions,
     SettingsCategory.model => l.settingsModel,
     SettingsCategory.skills => l.settingsSkills,
@@ -104,6 +107,7 @@ enum SettingsCategory {
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.model => l.settingsModelDescription,
     SettingsCategory.agents => l.settingsInstructionsDescription,
+    SettingsCategory.chat => l.settingsChatDescription,
     SettingsCategory.skills => l.settingsSkillsDescription,
     SettingsCategory.notes => l.settingsNotesDescription,
     SettingsCategory.scheduledTasks => l.settingsScheduledTasksDescription,
@@ -276,6 +280,17 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
       SettingsCategory.capsules => <String>[],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
+      SettingsCategory.chat => [
+        l.chatSteer,
+        l.chatQueueTitle,
+        l.chatDefaultSend,
+        l.chatQueueHint,
+        l.chatAllTogether,
+        l.chatOneAtATime,
+        'steering',
+        'follow-up',
+        'queue',
+      ],
       SettingsCategory.agents => [
         l.profileDefault,
         l.profileDelegate,
@@ -414,6 +429,7 @@ class SettingsCategoryPage extends StatelessWidget {
     final leading = compact ? SettingsUp(label: context.l10n.settingsBackToSettings) : null;
     return switch (category) {
       SettingsCategory.agents => InstructionsPage(session: session, leading: leading),
+      SettingsCategory.chat => ChatSettingsPage(session: session, leading: leading),
       SettingsCategory.developer => DeveloperPage(session: session, leading: leading),
       SettingsCategory.model => ModelSettings(session: session, leading: leading),
       SettingsCategory.environments => EnvironmentsPage(

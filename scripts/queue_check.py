@@ -151,7 +151,19 @@ async def steering(token, file):
         print('ok:   both promoted messages and the attachment replay exactly once')
 
 
-async def tool_boundary(token):
+async def queue_modes(client, token):
+    url = '/api/settings/chat'
+    defaults = dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time')
+    alternate = dict(defaultSendMode='follow-up', steeringMode='one-at-a-time', followUpMode='all')
+    assert (await client.get(url)).raise_for_status().json() == defaults
+    for invalid in [{}, {'defaultSendMode': 'all'}, {'steeringMode': 'each'}, {'followUp': 'all'}]:
+        assert (await client.patch(url, json=invalid)).status_code in (400, 422)
+    await tool_boundary(client, token, defaults)
+    await tool_boundary(client, token, alternate)
+    assert (await client.patch(url, json=defaults)).raise_for_status().json() == defaults
+
+
+async def tool_boundary(client, token, modes):
     async with Socket(token) as chat:
         await chat.open()
         await chat.snapshot([])
@@ -161,20 +173,40 @@ async def tool_boundary(token):
             assert event['type'] not in ('turn_done', 'error')
             if event['type'] == 'request':
                 break
-        item = entry('@say updated', steer=True)
-        state = await chat.add(item)
-        assert state['pending'] == [item]
+        steer = [entry('@say ' + text, steer=True) for text in 'ABC']
+        follow = [entry('@say ' + text) for text in 'XY']
+        pending = []
+        for item in [steer[0], follow[0], steer[1], follow[1], steer[2]]:
+            pending.append(item)
+            assert (await chat.add(item))['pending'] == pending
+        # Change modes while all messages are already queued, from another connection.
+        for key, value in modes.items():
+            (await client.patch('/api/settings/chat', json={key: value})).raise_for_status()
+        assert (await client.get('/api/settings/chat')).json() == modes
         await chat.send('respond', request=event['id'], response={'type': 'choose', 'option': 0})
-        events = []
-        while True:
-            e = await chat.recv()
-            events.append(e)
-            if e['type'] == 'turn_done':
-                break
-        order = [e['type'] for e in events]
-        assert order.index('tool_result') < order.index('queue_applied') < order.index('assistant_delta'), order
-        assert answer(events) == 'updated', events
-        print('ok:   steering waits for a user choice and its committed tool result')
+        expected = ['C' if modes['steeringMode'] == 'all' else 'ABC']
+        expected += ['Y'] if modes['followUpMode'] == 'all' else ['X', 'Y']
+        applied = []
+        for index, text in enumerate(expected):
+            events = []
+            while True:
+                e = await chat.recv()
+                events.append(e)
+                assert e['type'] not in ('error', 'queue_error', 'request'), e
+                if e['type'] == 'queue_applied':
+                    item = (steer + follow)[len(applied)]
+                    assert e['id'] == item['id'] and e['steer'] is (index == 0), e
+                    user(e['item'], item)
+                    applied.append(e['id'])
+                if e['type'] == 'turn_done':
+                    break
+            order = [e['type'] for e in events]
+            if index == 0:
+                assert order.index('tool_result') < order.index('queue_applied'), order
+            assert order.index('queue_applied') < order.index('assistant_delta'), order
+            assert answer(events) == text, events
+        assert len(applied) == 5
+        print('ok:   tool boundary, independent live queue modes, FIFO and separate events:', modes)
 
 
 async def controls(token):
@@ -470,9 +502,9 @@ async def main():
         file = upload.raise_for_status().json()
         async with asyncio.timeout(30):
             await reuse(client, token)
+            await queue_modes(client, token)
     async with asyncio.timeout(40):
         await steering(token, file)
-        await tool_boundary(token)
         await controls(token)
         await goals(token)
         await worker_goal_isolation(token)

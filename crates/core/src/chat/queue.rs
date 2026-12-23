@@ -4,7 +4,7 @@
 use super::*;
 use anyhow::ensure;
 use sha2::{Digest, Sha256};
-use unum_proto::client::{PendingMessage, QueueAction};
+use unum_proto::client::{PendingMessage, QueueAction, QueueMode};
 
 #[derive(Clone, Default)]
 pub(super) struct Queue {
@@ -50,56 +50,87 @@ impl Queue {
 
 pub(super) struct Promotion {
     queue: Queue,
-    attachment_refs: Vec<Uuid>,
-    pub(super) item: TranscriptItem,
-    pub(super) message: Message,
-    id: Uuid,
+    entries: Vec<Promoted>,
     steer: bool,
 }
+
+struct Promoted {
+    id: Uuid,
+    attachment_refs: Vec<Uuid>,
+    item: TranscriptItem,
+    message: Message,
+}
+
 impl Promotion {
-    fn new(mut queue: Queue, index: usize, route: Option<TurnModel>, steer: bool) -> Result<Self> {
-        let PendingMessage { id, text, attachments, attachment_refs, .. } = queue.pending.remove(index);
-        queue.sessions.remove(&id);
-        let message = user_message(&text, &attachments)?;
-        Ok(Self {
-            queue,
-            attachment_refs,
-            item: TranscriptItem::User { text, attachments, route },
-            message,
-            id,
-            steer,
-        })
+    pub(super) fn stage(&self, delta: &mut entries::Delta, extra: &mut Vec<TranscriptItem>) -> Result<()> {
+        for entry in &self.entries {
+            delta.stage_user(&entry.item, &entry.message)?;
+            extra.push(entry.item.clone());
+        }
+        Ok(())
     }
-    pub(super) async fn write(&mut self, conn: &mut sqlx::AnyConnection, chat: Uuid) -> Result<()> {
+    pub(super) async fn write(&mut self, conn: &mut sqlx::AnyConnection, chat: Uuid) -> Result<bool> {
+        let mut uploads = false;
         self.queue.write(conn, chat).await?;
-        if let TranscriptItem::User { attachments, .. } = &self.item {
+        for entry in &self.entries {
+            let TranscriptItem::User { attachments, .. } = &entry.item else { unreachable!() };
             for file in attachments {
-                if self.attachment_refs.contains(&file.id) {
+                if entry.attachment_refs.contains(&file.id) {
                     // A reference can expire or be deleted while waiting in the queue.
                     crate::attachments::Attachments::visible(conn, chat, file.id).await?;
                     continue;
                 }
+                uploads = true;
                 sqlx::query("UPDATE attachments SET conversation_id=$1,queued_for=NULL,created_at=$2 WHERE id=$3 AND queued_for=$1 AND removal='' RETURNING id")
                     .bind(chat.to_string()).bind(now() as i64).bind(file.id.to_string()).fetch_one(&mut *conn).await?;
             }
         }
-        Ok(())
+        Ok(uploads)
     }
     pub(super) fn publish(self, c: &Conversation, st: &mut State) {
-        if matches!(&self.item, TranscriptItem::User{attachments,..} if attachments.len() > self.attachment_refs.len())
-        {
-            c.db.changed("files");
-        }
-        st.stored.history.push(self.message);
         st.stored.usage = None;
         st.stream = Default::default();
         st.revision += 1;
         c.publish_queue(st, self.queue);
-        c.emit_locked(st, CoreToClient::QueueApplied { id: self.id, item: self.item, steer: self.steer });
+        for Promoted { id, item, message, .. } in self.entries {
+            st.stored.history.push(message);
+            c.emit_locked(st, CoreToClient::QueueApplied { id, item, steer: self.steer });
+        }
     }
 }
 
 impl Conversation {
+    // Called under `save`. Steering skips ordinary follow-ups. At idle, even
+    // leftover steers are follow-ups. Never pass a held item in the selected FIFO.
+    async fn promotion(&self, route: Option<TurnModel>, steer: bool) -> Result<Option<Promotion>> {
+        let mut count = self.with(|st| {
+            let held = st.queue_edit.map(|(id, _)| id);
+            st.queue.pending.iter().filter(|m| !steer || m.steer).take_while(|m| Some(m.id) != held).count()
+        });
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut queue = self.editable_queue()?;
+        if count > 1 {
+            let settings = self.db.chat_settings().await?;
+            let mode = if steer { settings.steering_mode } else { settings.follow_up_mode };
+            if matches!(mode, QueueMode::OneAtATime) {
+                count = 1;
+            }
+        }
+        let mut entries = Vec::with_capacity(count);
+        for pending in queue.pending.extract_if(.., |m| !steer || m.steer).take(count) {
+            let PendingMessage { id, text, attachments, attachment_refs, .. } = pending;
+            queue.sessions.remove(&id);
+            entries.push(Promoted {
+                id,
+                attachment_refs,
+                message: user_message(&text, &attachments)?,
+                item: TranscriptItem::User { text, attachments, route: route.clone() },
+            });
+        }
+        Ok(Some(Promotion { queue, entries, steer }))
+    }
     fn publish_queue(&self, st: &mut State, queue: Queue) {
         st.queue = queue;
         self.emit_locked(st, st.queue.event());
@@ -301,19 +332,12 @@ impl Conversation {
             return Ok(false);
         }
         let guard = self.save.lock().await;
-        let Some((queue, i)) = self.with(|st| {
-            if st.deleted || st.activity.is_none() || st.queue.paused || *self.stop.borrow() {
-                return None;
-            }
-            let i = st.queue.pending.iter().position(|m| m.steer)?;
-            if st.queue_edit.is_some_and(|(id, _)| id == st.queue.pending[i].id) {
-                return None;
-            }
-            Some((st.queue.clone(), i))
-        }) else {
+        if self.with(|st| st.deleted || st.activity.is_none() || st.queue.paused || *self.stop.borrow()) {
+            return Ok(false);
+        }
+        let Some(promotion) = self.promotion(self.route(), true).await? else {
             return Ok(false);
         };
-        let promotion = Promotion::new(queue, i, self.route(), true)?;
         self.save_locked(&guard, None, &[], None, Some(promotion)).await?;
         Ok(true)
     }
@@ -353,15 +377,15 @@ impl Conversation {
         }
         let attempt = async {
             let (deps, route) = resolve.await?;
-            let (head, session) = if report {
+            let (promotion, session) = if report {
                 // No synthetic user entry, receipt, attachment or device session.
                 (None, None)
             } else {
-                let queue = self.editable_queue()?;
-                let session = queue.sessions.get(&queue.pending[0].id).copied();
-                (Some(Promotion::new(queue, 0, Some(route), false)?), session)
+                let Some(batch) = self.promotion(Some(route), false).await? else { return Ok(None) };
+                let session = self.with(|st| st.queue.sessions.get(&batch.entries[0].id).copied());
+                (Some(batch), session)
             };
-            prepare_locked(self, &guard, None, false, None, head).await?;
+            prepare_locked(self, &guard, None, false, None, promotion).await?;
             Ok::<_, anyhow::Error>(Some((deps, session)))
         }
         .await;
@@ -398,6 +422,8 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unum_proto::client::ChatSettingsPatch;
+
     fn route() -> TurnModel {
         TurnModel {
             agent_id: None,
@@ -414,6 +440,134 @@ mod tests {
     async fn direct(c: &Conversation, ids: Vec<Uuid>, refs: Vec<Uuid>) -> Result<()> {
         let input = Direct { text: "again".into(), route: route(), ids, refs };
         prepare_input(c, None, false, input).await
+    }
+
+    async fn enqueue(c: &Conversation, text: &str, steer: bool) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        c.queue_add(id, text.into(), vec![], vec![], steer, id).await?;
+        Ok(id)
+    }
+
+    #[tokio::test]
+    async fn steering_batches_respect_fifo_holds_and_live_mode_changes() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        start(&c).await?;
+        let a = enqueue(&c, "A", true).await?;
+        let later = enqueue(&c, "later", false).await?;
+        let b = enqueue(&c, "B", true).await?;
+        let held = enqueue(&c, "C", true).await?;
+        let last = enqueue(&c, "D", true).await?;
+        let owner = Uuid::new_v4();
+        c.queue_change(owner, 5, QueueAction::BeginEdit, Some(held), None, None).await?;
+        let mut events = c.open().events;
+        assert!(c.apply_steering().await?);
+        assert!(!c.apply_steering().await?);
+        assert!(matches!(events.try_recv()?, CoreToClient::QueueChanged { revision: 6, pending, .. }
+            if pending.iter().map(|m| m.id).collect::<Vec<_>>() == [later, held, last]));
+        for expected in [a, b] {
+            assert!(
+                matches!(events.try_recv()?, CoreToClient::QueueApplied { id, steer: true, .. } if id == expected)
+            );
+        }
+        assert!(events.try_recv().is_err());
+        assert_eq!(c.editable_queue()?.sessions.len(), 3);
+        db.patch_chat_settings(ChatSettingsPatch {
+            steering_mode: Some(QueueMode::OneAtATime),
+            ..Default::default()
+        })
+        .await?;
+        c.queue_change(owner, 6, QueueAction::Edit, Some(held), Some("edited".into()), None).await?;
+        assert!(c.apply_steering().await?);
+        let q = Queue::load(&db, c.id).await?;
+        assert_eq!(q.pending.iter().map(|m| m.id).collect::<Vec<_>>(), [later, last]);
+        assert!(c.apply_steering().await?);
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        let history = restored.active_history().2;
+        assert_eq!(
+            history.iter().map(|m| m.content.as_deref().unwrap()).collect::<Vec<_>>(),
+            ["first", "A", "B", "edited", "D"]
+        );
+        assert_eq!(entries::users(&restored.open().items), 5);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn follow_up_all_uses_head_session_and_stops_at_edit() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let head = enqueue(&c, "first", false).await?;
+        let second = enqueue(&c, "leftover steer", true).await?;
+        let held = enqueue(&c, "held", false).await?;
+        let last = enqueue(&c, "last", false).await?;
+        db.patch_chat_settings(ChatSettingsPatch {
+            follow_up_mode: Some(QueueMode::All),
+            ..Default::default()
+        })
+        .await?;
+        let owner = Uuid::new_v4();
+        c.queue_change(owner, 4, QueueAction::BeginEdit, Some(held), None, None).await?;
+        let mut events = c.open().events;
+        let wake = || c.next_turn(async { Ok(((), route())) });
+        let (first, concurrent) = tokio::join!(biased; wake(), wake());
+        assert_eq!(first?, Some(((), Some(head))));
+        assert!(concurrent?.is_none());
+        assert!(matches!(events.try_recv()?, CoreToClient::QueueChanged { revision: 5, .. }));
+        for expected in [head, second] {
+            assert!(
+                matches!(events.try_recv()?, CoreToClient::QueueApplied { id, steer: false, item: TranscriptItem::User {route: Some(model), ..} } if id == expected && model.model == "mock")
+            );
+        }
+        assert!(matches!(events.try_recv()?, CoreToClient::Activity { .. }));
+        assert_eq!(c.editable_queue()?.sessions, HashMap::from([(held, held), (last, last)]));
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(wake().await?.is_none());
+        assert!(c.release_queue_edit(owner));
+        assert_eq!(wake().await?, Some(((), Some(held))));
+        assert!(c.editable_queue()?.sessions.is_empty());
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        assert_eq!(restored.active_history().2.len(), 4);
+        assert_eq!(entries::users(&restored.open().items), 4);
+        assert!(restored.editable_queue()?.pending.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn late_invalid_reference_rolls_back_entire_follow_up_batch() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        db.patch_chat_settings(ChatSettingsPatch {
+            follow_up_mode: Some(QueueMode::All),
+            ..Default::default()
+        })
+        .await?;
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let old = files.upload("old.txt", vec![1]).await?.id;
+        let fresh = files.upload("new.txt", vec![2]).await?.id;
+        direct(&c, vec![old], vec![]).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        c.queue_add(a, "upload".into(), vec![fresh], vec![], false, a).await?;
+        c.queue_add(b, "reuse".into(), vec![old], vec![old], false, b).await?;
+        files.remove(old).await?;
+        let mut events = c.open().events;
+        assert!(c.next_turn(async { Ok(((), route())) }).await.is_err());
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, CoreToClient::QueueApplied { .. }));
+        }
+        let q = Queue::load(&db, c.id).await?;
+        assert!(q.paused);
+        assert_eq!(q.pending.iter().map(|m| m.id).collect::<Vec<_>>(), [a, b]);
+        assert_eq!(c.editable_queue()?.sessions.len(), 2);
+        assert!(files.get(c.id, fresh).await.is_err());
+        assert!(!files.discard(fresh).await?);
+        assert_eq!(c.active_history().2.len(), 1);
+        let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        assert_eq!(entries::users(&restored.open().items), 1);
+        Ok(())
     }
 
     #[tokio::test]
@@ -526,6 +680,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn single_eligible_messages_do_not_require_readable_settings() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        start(&c).await?;
+        let later = enqueue(&c, "later", false).await?;
+        enqueue(&c, "now", true).await?;
+        let held = enqueue(&c, "held", true).await?;
+        c.queue_change(Uuid::nil(), 3, QueueAction::BeginEdit, Some(held), None, None).await?;
+        sqlx::query("INSERT INTO settings (key,value) VALUES ('chat_settings','invalid')")
+            .execute(&db.pool)
+            .await?;
+        assert!(db.chat_settings().await.is_err());
+        assert!(c.apply_steering().await?);
+        assert!(!c.apply_steering().await?);
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert_eq!(c.next_turn(async { Ok(((), route())) }).await?, Some(((), Some(later))));
+        assert_eq!(c.editable_queue()?.pending[0].id, held);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn atomic_steering_reservations_and_replay() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let files =
@@ -544,6 +719,7 @@ mod tests {
         c.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
         c.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
         assert!(c.queue_add(b, "changed".into(), vec![file.id], vec![], true, Uuid::nil()).await.is_err());
+        let tail = enqueue(&c, "tail", true).await?;
         sqlx::query("UPDATE attachments SET created_at=0").execute(&db.pool).await?;
         assert_eq!(files.expire().await?, 0);
         assert!(!files.discard(file.id).await?);
@@ -558,24 +734,25 @@ mod tests {
         assert!(c.apply_steering().await.is_err());
         assert_eq!(c.active_history().2.len(), 1);
         assert_eq!(c.open().items.len(), 1);
-        assert_eq!(Queue::load(&db, c.id).await?.pending.len(), 2);
+        assert_eq!(Queue::load(&db, c.id).await?.pending.len(), 3);
         assert!(files.list(c.id).await?.is_empty());
         assert!(events.try_recv().is_err());
         sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
         assert!(c.apply_steering().await?);
         assert!(!c.apply_steering().await?);
         assert!(
-            matches!(events.try_recv()?,CoreToClient::QueueChanged{revision:3,pending,..} if pending.len()==1 && pending[0].id==a)
+            matches!(events.try_recv()?,CoreToClient::QueueChanged{revision:4,pending,..} if pending.len()==1 && pending[0].id==a)
         );
         assert!(matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:true,..} if id==b));
+        assert!(matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:true,..} if id==tail));
         assert_eq!(files.list(c.id).await?.len(), 1);
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
         restored.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
         assert!(
-            matches!(restored.open().queue,CoreToClient::QueueChanged{revision:4,paused:true,pending} if pending.len()==1 && pending[0].id==a)
+            matches!(restored.open().queue,CoreToClient::QueueChanged{revision:5,paused:true,pending} if pending.len()==1 && pending[0].id==a)
         );
-        assert_eq!(restored.active_history().2.iter().filter(|m| m.role == "user").count(), 2);
-        assert_eq!(entries::users(&restored.open().items), 2);
+        assert_eq!(restored.active_history().2.iter().filter(|m| m.role == "user").count(), 3);
+        assert_eq!(entries::users(&restored.open().items), 3);
         Ok(())
     }
 
@@ -628,11 +805,7 @@ mod tests {
         c.queue_change(Uuid::nil(), 6, Resume, None, None, None).await?;
         assert!(c.ready());
         let mut events = c.open().events;
-        {
-            let guard = c.save.lock().await;
-            let head = Promotion::new(c.editable_queue()?, 0, Some(route()), false)?;
-            prepare_locked(&c, &guard, None, false, None, Some(head)).await?;
-        }
+        assert!(c.next_turn(async { Ok(((), route())) }).await?.is_some());
         assert!(matches!(events.try_recv()?, CoreToClient::QueueChanged { revision: 8, .. }));
         assert!(
             matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:false,item:TranscriptItem::User{text,..}} if id==b && text=="edited")

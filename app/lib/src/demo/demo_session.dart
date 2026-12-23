@@ -495,6 +495,11 @@ class DemoBackend implements LocalBackend {
           },
       ],
     },
+    '/api/settings/chat': <String, dynamic>{
+      'defaultSendMode': 'steer',
+      'steeringMode': 'all',
+      'followUpMode': 'one-at-a-time',
+    },
     '/api/settings/features': <String, dynamic>{'notes': 'read_write'},
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
@@ -927,9 +932,9 @@ class DemoBackend implements LocalBackend {
         const {'/api/settings/skills', '/api/settings/mcp', '/api/settings/policy'}.contains(path)) {
       return reply(resources[path] = body());
     }
-    if (method == 'PATCH' && path == '/api/settings/features') {
-      final features = resources[path] as _Json;
-      return reply(features..addAll(body()));
+    if (method == 'PATCH' && (path == '/api/settings/features' || path == '/api/settings/chat')) {
+      final settings = resources[path] as _Json;
+      return reply(settings..addAll(body()));
     }
     if (method == 'POST' && path.startsWith('/api/devices/') && path.endsWith('/update')) {
       return reply({'ok': true});

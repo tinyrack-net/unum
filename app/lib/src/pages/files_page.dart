@@ -604,17 +604,24 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         children: [
           TRSettingsForm(
             children: [
-              TRSelect<int>.controlled(
-                presentation: TRSelectPresentation.adaptive(context),
-                label: l.filesRetention,
-                helperText: l.filesRetentionHelp,
-                value: data?.days,
-                enabled: data != null && !busy,
-                items: [
-                  for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: durationLabel(d)),
-                ],
-                onValueChange: changeDays,
-              ),
+              if (data == null && busy)
+                TRSelect<int>.loading(
+                  label: l.filesRetention,
+                  helperText: l.filesRetentionHelp,
+                  loadingLabel: l.demoLoading,
+                )
+              else
+                TRSelect<int>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: l.filesRetention,
+                  helperText: l.filesRetentionHelp,
+                  value: data?.days,
+                  enabled: data != null && !busy,
+                  items: [
+                    for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: durationLabel(d)),
+                  ],
+                  onValueChange: changeDays,
+                ),
             ],
           ),
         ],

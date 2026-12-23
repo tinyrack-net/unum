@@ -21,10 +21,11 @@ use tower_http::{
 use tracing::{info, warn};
 use unum_proto::{
     client::{
-        ArchiveList, AuthResponse, ChangePasswordRequest, ChatOptions, ClientToCore, ConversationPage,
-        ConversationPageQuery, ConversationSummary, CoreToClient, LlmDefaults, LlmModelsRequest,
-        LoginRequest, ModelSelection, Project, PutArchiveRetention, PutLlmProvider, PutProject, ServerStatus,
-        SessionView, SetupCheck, SetupRequest, TranscriptItem, TurnModel,
+        ArchiveList, AuthResponse, ChangePasswordRequest, ChatOptions, ChatSettings, ChatSettingsPatch,
+        ClientToCore, ConversationPage, ConversationPageQuery, ConversationSummary, CoreToClient,
+        LlmDefaults, LlmModelsRequest, LoginRequest, ModelSelection, Project, PutArchiveRetention,
+        PutLlmProvider, PutProject, ServerStatus, SessionView, SetupCheck, SetupRequest, TranscriptItem,
+        TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -86,6 +87,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/conversations/{id}/branch", post(branch_conversation))
         .route("/conversations/{id}/regenerate", post(regenerate_conversation))
+        .route("/settings/chat", get(chat_settings).patch(patch_chat_settings))
         .route("/settings/features", get(note_api::settings).patch(note_api::configure))
         .route("/subagents/{id}/stop", post(stop_subagent))
         .route("/schedules", get(schedules::index).post(schedules::create).put(schedules::configure))
@@ -358,6 +360,21 @@ fn setup_provider(
         input.api_key = app.args.llm_api_key.clone();
     }
     providers::prepare(Uuid::new_v4(), input, None)
+}
+
+async fn chat_settings(State(app): State<AppState>, _: Authed) -> ApiResult<ChatSettings> {
+    Ok(Json(app.store.db.chat_settings().await?))
+}
+
+async fn patch_chat_settings(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(patch): Json<ChatSettingsPatch>,
+) -> ApiResult<ChatSettings> {
+    if patch.default_send_mode.is_none() && patch.steering_mode.is_none() && patch.follow_up_mode.is_none() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Missing queue mode"));
+    }
+    Ok(Json(app.store.db.patch_chat_settings(patch).await?))
 }
 
 async fn stop_subagent(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<bool> {

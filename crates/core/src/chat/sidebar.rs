@@ -33,6 +33,7 @@ impl Sidebar {
                     "vault",
                     "instructions",
                     "settings",
+                    "chat_settings",
                 ]
                 .into_iter()
                 .map(|k| (k.to_owned(), 0))
@@ -243,7 +244,7 @@ mod tests {
             json!({"instance_id":resources.instance_id,"projects":0,"conversations":0}),
         )?;
         assert!(legacy.collections.is_empty());
-        assert_eq!(resources.collections.len(), 13);
+        assert_eq!(resources.collections.len(), 14);
         assert!(resources.collections.values().all(|v| *v == 0));
         let (session, token) = store.create_session("client", None).await?;
         for _ in 0..2 {
@@ -260,7 +261,16 @@ mod tests {
         assert!(store.set_policy(policy).await.is_err());
         chats.set_archive_days(30, 0).await?;
         chats.set_archive_days(30, 0).await?;
-        for name in ["sessions", "sessions", "instructions", "policy", "settings"] {
+        for _ in 0..2 {
+            store
+                .db
+                .patch_chat_settings(unum_proto::client::ChatSettingsPatch {
+                    follow_up_mode: Some(unum_proto::client::QueueMode::All),
+                    ..Default::default()
+                })
+                .await?;
+        }
+        for name in ["sessions", "sessions", "instructions", "policy", "settings", "chat_settings"] {
             *resources.collections.get_mut(name).unwrap() += 1;
             assert!(matches!(rx.try_recv()?, ActivityEvent::ResourcesChanged{resources:r} if r==resources));
         }

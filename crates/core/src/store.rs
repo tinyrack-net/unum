@@ -12,7 +12,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use unum_proto::client::TurnModel;
+use unum_proto::client::{ChatSettings, ChatSettingsPatch, TurnModel};
 use uuid::Uuid;
 
 use crate::db::Db;
@@ -22,6 +22,7 @@ pub(crate) use agents::AgentRevisionConflict;
 
 const ADMIN_PASSWORD: &str = "admin_password_hash";
 const LLM: &str = "llm";
+const CHAT_SETTINGS: &str = "chat_settings";
 const POLICY: &str = "policy";
 const SKILL_ACCESS: &str = "skill_access";
 const MCP_ACCESS: &str = "mcp_access";
@@ -86,6 +87,59 @@ pub struct Store {
     policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
+impl Db {
+    async fn get_setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| serde_json::from_str(&r.get::<String, _>("value")).map_err(Into::into)).transpose()
+    }
+
+    async fn put_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let result = sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ($1, $2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value <> excluded.value",
+        )
+        .bind(key)
+        .bind(serde_json::to_string(value)?)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() > 0 {
+            self.changed(match key {
+                LLM => "providers",
+                CHAT_SETTINGS => CHAT_SETTINGS,
+                POLICY => "policy",
+                SKILL_ACCESS => "skills",
+                MCP_ACCESS => "mcp",
+                _ => "settings",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn chat_settings(&self) -> Result<ChatSettings> {
+        Ok(self.get_setting(CHAT_SETTINGS).await?.unwrap_or_default())
+    }
+
+    pub(crate) async fn patch_chat_settings(&self, patch: ChatSettingsPatch) -> Result<ChatSettings> {
+        // A device updating one selector must not overwrite a concurrent change to the other.
+        let _guard = self.chat_settings_lock.lock().await;
+        let mut settings = self.chat_settings().await?;
+        if let Some(mode) = patch.default_send_mode {
+            settings.default_send_mode = mode;
+        }
+        if let Some(mode) = patch.steering_mode {
+            settings.steering_mode = mode;
+        }
+        if let Some(mode) = patch.follow_up_mode {
+            settings.follow_up_mode = mode;
+        }
+        self.put_setting(CHAT_SETTINGS, &settings).await?;
+        Ok(settings)
+    }
+}
+
 impl Store {
     pub fn new(db: Db) -> Self {
         Self {
@@ -98,32 +152,11 @@ impl Store {
     }
 
     async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
-            .bind(key)
-            .fetch_optional(&self.db.pool)
-            .await?;
-        row.map(|r| serde_json::from_str(&r.get::<String, _>("value")).map_err(Into::into)).transpose()
+        self.db.get_setting(key).await
     }
 
     async fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        let result = sqlx::query(
-            "INSERT INTO settings (key, value) VALUES ($1, $2) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value <> excluded.value",
-        )
-        .bind(key)
-        .bind(serde_json::to_string(value)?)
-        .execute(&self.db.pool)
-        .await?;
-        if result.rows_affected() > 0 {
-            self.db.changed(match key {
-                LLM => "providers",
-                POLICY => "policy",
-                SKILL_ACCESS => "skills",
-                MCP_ACCESS => "mcp",
-                _ => "settings",
-            });
-        }
-        Ok(())
+        self.db.put_setting(key, value).await
     }
 
     pub async fn is_configured(&self) -> Result<bool> {
@@ -386,4 +419,42 @@ pub fn new_setup_code() -> String {
 pub fn instructions_revision(content: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(content.as_bytes()))[..16].to_owned()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn chat_modes_survive_concurrent_device_changes_and_restart() -> Result<()> {
+    use unum_proto::client::{
+        QueueMode::{All, OneAtATime},
+        SendMode,
+    };
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("chat.db").display());
+    let db = Db::connect(&url).await?;
+    assert_eq!(
+        db.chat_settings().await?,
+        ChatSettings { default_send_mode: SendMode::Steer, steering_mode: All, follow_up_mode: OneAtATime }
+    );
+    let peer = db.clone();
+    let (a, b) = tokio::try_join!(
+        db.patch_chat_settings(ChatSettingsPatch {
+            default_send_mode: Some(SendMode::FollowUp),
+            steering_mode: Some(OneAtATime),
+            ..Default::default()
+        }),
+        peer.patch_chat_settings(ChatSettingsPatch { follow_up_mode: Some(All), ..Default::default() }),
+    )?;
+    assert_eq!(a.steering_mode, OneAtATime);
+    assert_eq!(b.follow_up_mode, All);
+    db.pool.close().await;
+    let reopened = Db::connect(&url).await?;
+    assert_eq!(
+        reopened.chat_settings().await?,
+        ChatSettings {
+            default_send_mode: SendMode::FollowUp,
+            steering_mode: OneAtATime,
+            follow_up_mode: All
+        }
+    );
+    Ok(())
 }

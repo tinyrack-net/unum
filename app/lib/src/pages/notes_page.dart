@@ -472,13 +472,13 @@ class _NotesPageState extends State<NotesPage>
           if (initialized || busy) ...[
             TRSettingsForm(
               children: [
-                if (!initialized && busy)
-                  TRNavigationRow.staticContent(
-                    label: Text(context.l10n.notesAccess),
-                    description: Text(l.notesAccessHint),
-                    trailing: const LoadingSlot(Icon(LucideIcons.chevronDown)),
+                if (!initialized)
+                  TRSelect<String>.loading(
+                    label: l.notesAccess,
+                    helperText: l.notesAccessHint,
+                    loadingLabel: l.demoLoading,
                   )
-                else if (initialized)
+                else
                   TRSelect<String>.controlled(
                     label: context.l10n.notesAccess,
                     helperText: l.notesAccessHint,

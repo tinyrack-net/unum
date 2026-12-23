@@ -1199,9 +1199,8 @@ impl Conversation {
                 direct_message = Some(message);
             }
             Some(UserInput::Queued(mut p)) => {
-                delta.stage_user(&p.item, &p.message)?;
-                p.write(&mut tx, self.id).await?;
-                extra.push(p.item.clone());
+                p.stage(&mut delta, &mut extra)?;
+                uploads = p.write(&mut tx, self.id).await?;
                 promotion = Some(p);
             }
             None => {

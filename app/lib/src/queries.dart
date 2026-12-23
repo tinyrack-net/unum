@@ -29,6 +29,7 @@ abstract final class Queries {
   static final unreadSchedules = Query((a) => a.unreadSchedules());
   static final noteAccess = Query((a) => a.noteAccess());
   static final notes = Query((a) => a.searchNotes(null, '', 0));
+  static final chatSettings = Query((a) => a.chatSettings());
   static final agents = Query((a) => a.agents());
 }
 
@@ -49,6 +50,7 @@ class SessionQueries {
   final _entries = <Query<Object?>, _Entry>{};
   final _keys = <(String, Object?), Query<Object?>>{};
   static const _retention = Duration(minutes: 15);
+  final chatSettingsRevision = ValueNotifier(0);
   final agentRevision = ValueNotifier(0);
   final providerRevision = ValueNotifier(0);
   bool _closed = false;
@@ -201,6 +203,10 @@ class SessionQueries {
       case 'settings':
       case 'features':
         invalidate([Queries.noteAccess]);
+      case 'chat':
+      case 'chat_settings':
+        invalidate([Queries.chatSettings]);
+        chatSettingsRevision.value++;
       case 'notes':
         invalidate([Queries.notes]);
       case 'instructions':
@@ -213,6 +219,7 @@ class SessionQueries {
   void dispose() {
     if (_closed) return;
     _closed = true;
+    chatSettingsRevision.dispose();
     agentRevision.dispose();
     providerRevision.dispose();
     _entries.clear();

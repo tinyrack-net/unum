@@ -139,6 +139,7 @@ async def exercise(browser, size, width, height):
             id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
             allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),
         '/api/schedules/unread': 0,
+        '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
         '/api/conversations/page': dict(items=[]), '/api/settings/features': {},
         '/api/settings/providers': dict(default_id='a', presets=[], providers=[
             provider('a', 'My Gateway', CURRENT), provider('b', 'Work', 'shared/model')]),

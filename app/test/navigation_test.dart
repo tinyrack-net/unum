@@ -76,6 +76,11 @@ class _Session extends AppSession {
         '/api/settings/skills' => {'access': 'read'},
         '/api/settings/mcp' => {'access': 'use'},
         '/api/settings/policy' => {'rules': {}, 'revision': 0, 'mode': 'auto'},
+        '/api/settings/chat' => {
+          'defaultSendMode': 'steer',
+          'steeringMode': 'all',
+          'followUpMode': 'one-at-a-time',
+        },
         '/api/settings/features' => {'notes': 'read'},
         '/api/skills' => [skill],
         '/api/skills/s' => skill,
@@ -583,6 +588,7 @@ void main() {
             SettingsCategory.account => Detail,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
+            SettingsCategory.chat ||
             SettingsCategory.browser ||
             SettingsCategory.policy ||
             SettingsCategory.notes ||

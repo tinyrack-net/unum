@@ -516,7 +516,7 @@ impl Runner<'_> {
             let mut overflow = false;
             let mut emitted = false;
             // Pick up input received during preparation as well. Consume at most
-            // one steering message per generation, including final-answer extensions.
+            // one steering batch per generation, including final-answer extensions.
             if !steered
                 && worker.is_none()
                 && command.is_none()

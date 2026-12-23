@@ -105,6 +105,46 @@ pub enum QueueAction {
     Resume,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueMode {
+    All,
+    OneAtATime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SendMode {
+    Steer,
+    FollowUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatSettings {
+    pub default_send_mode: SendMode,
+    pub steering_mode: QueueMode,
+    pub follow_up_mode: QueueMode,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            default_send_mode: SendMode::Steer,
+            steering_mode: QueueMode::All,
+            follow_up_mode: QueueMode::OneAtATime,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatSettingsPatch {
+    pub default_send_mode: Option<SendMode>,
+    pub steering_mode: Option<QueueMode>,
+    pub follow_up_mode: Option<QueueMode>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingMessage {
     pub id: Uuid,

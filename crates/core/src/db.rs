@@ -26,6 +26,7 @@ pub struct Db {
     pub pool: AnyPool,
     /// Selects dialect-specific SQL, e.g. the transcript search index.
     pub sqlite: bool,
+    pub(crate) chat_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     // Shared by HTTP, agent and background writers. Never retain conversations via the database.
     sidebar: std::sync::Arc<std::sync::RwLock<std::sync::Weak<crate::chat::Sidebar>>>,
 }
@@ -86,7 +87,7 @@ impl Db {
         }
         migrate_pool(&pool, sqlite, target).await.context("database migration failed")?;
         info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
-        Ok(Self { pool, sqlite, sidebar: Default::default() })
+        Ok(Self { pool, sqlite, chat_settings_lock: Default::default(), sidebar: Default::default() })
     }
 }
 

@@ -398,6 +398,24 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     return id == null ? null : ModelSelection.agent(id);
   }
 
+  late final _chatSettingsRevision = widget.session.queries.chatSettingsRevision;
+  SendMode _sendMode = SendMode.steer;
+  bool get _steerByDefault => _running && !_queue.paused && _sendMode == SendMode.steer;
+
+  Future<void> _loadChatSettings() async {
+    final revision = _chatSettingsRevision.value;
+    try {
+      final data = await widget.session.queries.fetch(Queries.chatSettings);
+      if (!mounted || revision != _chatSettingsRevision.value) return;
+      if (_sendMode != data.defaultSendMode) setState(() => _sendMode = data.defaultSendMode);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.unauthorized) await widget.session.unauthorized();
+      // Older servers only support the original follow-up default.
+      if (mounted && e.status == 404) setState(() => _sendMode = SendMode.followUp);
+    }
+  }
+
   late final _agentRevision = widget.session.queries.agentRevision;
 
   void _onAgentsChanged() {
@@ -530,6 +548,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _scroll.addListener(_updateJump);
     _following.addListener(_updateJump);
     _cacheSession = widget.session.config;
+    _chatSettingsRevision.addListener(_loadChatSettings);
+    _loadChatSettings();
     _agentRevision.addListener(_onAgentsChanged);
     _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
@@ -586,6 +606,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
+    _chatSettingsRevision.removeListener(_loadChatSettings);
     _agentRevision.removeListener(_onAgentsChanged);
     _providerRevision.removeListener(_onProvidersChanged);
     _draft.removeListener(_draftChanged);
@@ -1558,7 +1579,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                   )
                                                 : null,
                                             sendLabel: queueing
-                                                ? context.l10n.chatEnqueue
+                                                ? _steerByDefault
+                                                      ? context.l10n.chatSteer
+                                                      : context.l10n.chatEnqueue
                                                 : context.l10n.requestSend,
                                             stopLabel: context.l10n.chatStop,
                                             loadingLabel: context.l10n.demoLoading,
@@ -1581,6 +1604,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                 : queueing
                                                 ? queue.paused
                                                       ? context.l10n.chatQueuePausedHint
+                                                      : _steerByDefault
+                                                      ? context.l10n.chatSteerHint
                                                       : context.l10n.chatQueueHint
                                                 : context.l10n.chatMessageUnum,
                                             onSend: (text) {
@@ -1592,7 +1617,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                   steer:
                                                       _running &&
                                                       !_queue.paused &&
-                                                      (keys.isControlPressed || keys.isMetaPressed),
+                                                      (_steerByDefault !=
+                                                          (keys.isControlPressed || keys.isMetaPressed)),
                                                 );
                                                 return;
                                               }

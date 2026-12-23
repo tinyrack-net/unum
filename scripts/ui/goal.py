@@ -30,6 +30,7 @@ API = {
         id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
         allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),
     '/api/conversations/page': dict(items=[CHAT]), '/api/schedules/unread': 0,
+    '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
     '/api/settings/features': {}, '/api/settings/providers': dict(default_id='demo', presets=[], providers=[
         dict(id='demo', name='Demo', preset='bifrost', base_url='', model='Demo', key_source='none', header_names=[])]),
 }

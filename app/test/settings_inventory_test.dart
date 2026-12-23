@@ -20,6 +20,7 @@ import 'package:unum_app/src/router.dart';
 const _destinations = {
   SettingsCategory.model: 'model',
   SettingsCategory.agents: 'agents',
+  SettingsCategory.chat: 'chat',
   SettingsCategory.skills: 'skills',
   SettingsCategory.notes: 'notes',
   SettingsCategory.scheduledTasks: 'scheduled-tasks',

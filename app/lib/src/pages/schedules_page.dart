@@ -265,6 +265,7 @@ class _SchedulesState extends State<_SchedulesView>
 
   @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
     final t = task;
     final data = index;
     if (editing && (selected == null || t != null)) {
@@ -338,10 +339,7 @@ class _SchedulesState extends State<_SchedulesView>
                     : (v) => _change(() => api.scheduleSettings(v, data.access)),
               ),
               if (data == null)
-                TRNavigationRow.staticContent(
-                  label: Text(context.l10n.schedulesAccess),
-                  description: const LoadingRegion(child: LoadingLine(.4)),
-                )
+                TRSelect<String>.loading(label: l.schedulesAccess, loadingLabel: l.demoLoading)
               else
                 _select(
                   context,

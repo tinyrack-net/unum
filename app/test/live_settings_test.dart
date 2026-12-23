@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/chat_markdown.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/chat_settings_page.dart';
 import 'package:unum_app/src/pages/developer_page.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
 import 'package:unum_app/src/pages/mcp_page.dart';
@@ -37,7 +38,7 @@ class _Session extends AppSession {
       'instance_id': 'test',
       'projects': 0,
       'conversations': 0,
-      'collections': {'instructions': version, 'envs': version},
+      'collections': {'instructions': version, 'envs': version, 'chat_settings': version},
     },
   });
 }
@@ -63,6 +64,16 @@ class _Api implements CoreApi {
 
   @override
   Future<String> mcpAccess() async => 'use';
+
+  Completer<ChatSettings>? pendingChat;
+  final modes = {'defaultSendMode': 'steer', 'steeringMode': 'all', 'followUpMode': 'one-at-a-time'};
+  @override
+  Future<ChatSettings> chatSettings() async => pendingChat?.future ?? ChatSettings.fromJson(modes);
+  @override
+  Future<ChatSettings> updateChatSetting(ChatSetting field, String value) async {
+    modes[field.name] = value;
+    return chatSettings();
+  }
 
   int previews = 0;
   Completer<AgentProfiles>? pending;
@@ -90,7 +101,7 @@ class _Api implements CoreApi {
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }
 
-Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page) async {
+Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page, {bool settle = true}) async {
   final session = _Session();
   addTearDown(session.dispose);
   await t.pumpWidget(
@@ -100,11 +111,69 @@ Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page) async {
       home: Scaffold(body: page(session)),
     ),
   );
-  await t.pumpAndSettle();
+  if (settle) await t.pumpAndSettle();
   return session;
 }
 
 void main() {
+  for (final width in [360.0, 1280.0]) {
+    testWidgets('chat settings keep labels, help and arrows aligned while loading at $width', (t) async {
+      await t.binding.setSurfaceSize(Size(width, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final pending = Completer<ChatSettings>();
+      final s = await _mount(t, (s) {
+        s.api.pendingChat = pending;
+        return ChatSettingsPage(session: s);
+      }, settle: false);
+      final l = t.element(find.byType(ChatSettingsPage)).l10n;
+      final fields = find.byType(TRSelect<String>);
+      final arrows = find.descendant(of: fields, matching: find.byIcon(LucideIcons.chevronDown));
+      expect(arrows, findsNWidgets(3));
+      expect(find.byType(TRSkeleton), findsNWidgets(3));
+      expect(find.bySemanticsLabel('${l.chatDefaultSend}, ${l.demoLoading}'), findsOneWidget);
+      expect(t.widgetList<TRSelect<String>>(fields).every((field) => !field.enabled), isTrue);
+      List<Rect> bounds() => [
+        for (var i = 0; i < 3; i++) ...[t.getRect(fields.at(i)), t.getRect(arrows.at(i))],
+        for (final help in [
+          l.chatDefaultSendDescription,
+          l.chatSteeringDescription,
+          l.chatFollowUpsDescription,
+        ])
+          t.getRect(find.text(help)),
+      ];
+      final loading = bounds();
+      pending.complete(ChatSettings.fromJson(s.api.modes));
+      await t.pumpAndSettle();
+      expect(find.byType(TRSkeleton), findsNothing);
+      expect(bounds(), loading);
+      expect(t.widgetList<TRSelect<String>>(fields).every((field) => field.enabled), isTrue);
+    });
+  }
+
+  testWidgets('chat modes save independently and refresh on changes from another device', (t) async {
+    final s = await _mount(t, (s) => ChatSettingsPage(session: s));
+    TRSelect<String> control(ChatSetting field) => t.widget(find.byKey(ValueKey(field)));
+    expect(control(ChatSetting.defaultSendMode).value, 'steer');
+    expect(control(ChatSetting.steeringMode).value, 'all');
+    expect(control(ChatSetting.followUpMode).value, 'one-at-a-time');
+    control(ChatSetting.defaultSendMode).onValueChange!('follow-up');
+    await t.pumpAndSettle();
+    control(ChatSetting.steeringMode).onValueChange!('one-at-a-time');
+    await t.pumpAndSettle();
+    expect(s.api.modes, {
+      'defaultSendMode': 'follow-up',
+      'steeringMode': 'one-at-a-time',
+      'followUpMode': 'one-at-a-time',
+    });
+    s.api.modes['followUpMode'] = 'all';
+    s.emit(1);
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(control(ChatSetting.followUpMode).value, 'all');
+    expect(control(ChatSetting.steeringMode).value, 'one-at-a-time');
+    expect(control(ChatSetting.defaultSendMode).value, 'follow-up');
+  });
+
   testWidgets('MCP shows remaining servers on the first refresh after the selected environment disappears', (
     t,
   ) async {

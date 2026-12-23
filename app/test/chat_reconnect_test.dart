@@ -96,8 +96,9 @@ class _Socket extends ChatConnection {
   void stop() => writes.add('stop');
 }
 
-Future<_Backend> _mount(WidgetTester tester, {bool adaptive = false}) async {
+Future<_Backend> _mount(WidgetTester tester, {bool adaptive = false, bool followUp = false}) async {
   final backend = _Backend();
+  if (followUp) (backend.resources['/api/settings/chat'] as Map)['defaultSendMode'] = 'follow-up';
   final session = DemoSession('chat.new', Routes.conversation('demo'), AppStage.ready)
     ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
   final router = buildRouter(session);
@@ -549,7 +550,7 @@ void main() {
     expect(find.byType(TRChatUserBubble), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
-  testWidgets('Enter queues, Ctrl/Cmd Enter steer and rejection restores the draft without ending the run', (
+  testWidgets('Enter steers, Ctrl/Cmd Enter queue and rejection restores the draft without ending the run', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -566,7 +567,7 @@ void main() {
         if (modifier != null) await tester.sendKeyDownEvent(modifier);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         if (modifier != null) await tester.sendKeyUpEvent(modifier);
-        expect(socket.adds.last.steer, modifier != null);
+        expect(socket.adds.last.steer, modifier == null);
         expect(composer.controller!.text, isEmpty);
         socket.frames.add(
           QueueAck(socket.adds.last.id, modifier == LogicalKeyboardKey.metaLeft ? 'Queue is full' : null),
@@ -647,8 +648,39 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('send button follows a live mode change, but never steers a paused queue', (tester) async {
+    final backend = await _mount(tester);
+    final socket = backend.sockets.single;
+    socket.snapshot(const [UserItem('initial')], running: true);
+    await settle(tester);
+    final session = tester.widget<ChatPage>(find.byType(ChatPage)).session;
+    Future<void> send(bool steer) async {
+      final editor = _composer(tester);
+      editor.controller!.text = 'new';
+      await tester.pump();
+      await tester.tap(action(steer ? 'Apply to current reply' : 'Add to queue'));
+      expect(socket.adds.last.steer, steer);
+      socket.frames.add(QueueAck(socket.adds.last.id));
+      await settle(tester);
+    }
+
+    expect(_composer(tester).placeholder, 'Steer reply');
+    await send(true);
+    (backend.resources['/api/settings/chat'] as Map)['defaultSendMode'] = 'follow-up';
+    session.queries.changed('chat_settings');
+    await settle(tester);
+    expect(_composer(tester).placeholder, 'Send after reply');
+    await send(false);
+    (backend.resources['/api/settings/chat'] as Map)['defaultSendMode'] = 'steer';
+    session.queries.changed('chat_settings');
+    socket.frames.add(const QueueChanged(3, true, []));
+    await settle(tester);
+    await send(false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('one send button queues a draft; applying a queued item is a named action', (tester) async {
-    final socket = (await _mount(tester)).sockets.single;
+    final socket = (await _mount(tester, followUp: true)).sockets.single;
     socket.snapshot(const [UserItem('initial')], running: true);
     await tester.pump();
     await tester.pump();

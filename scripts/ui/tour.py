@@ -461,6 +461,7 @@ async def main():
             from urllib.parse import urlsplit
             responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                          llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+                         '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
                          '/api/schedules/unread': 0, '/api/settings/features': {}, '/api/capsules':['math'],
                          '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
                              id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
@@ -548,7 +549,7 @@ async def main():
         for size, (w, h) in SIZES.items():
             await page.set_viewport_size({"width": w, "height": h})
             model = "mock-other" if PART == "setup" and CHAT else "mock-model"
-            await click(page, f"Agent and model · Unum: {model}", exact=True)
+            await click(page, f"This chat · Unum · {model}", exact=True)
             for scheme in ("dark", "light"):
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(450)

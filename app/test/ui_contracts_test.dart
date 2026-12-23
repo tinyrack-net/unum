@@ -14,6 +14,7 @@ import 'capture_scene.dart';
 const patterns = <SettingsCategory, Type>{
   SettingsCategory.model: Collection,
   SettingsCategory.agents: Collection,
+  SettingsCategory.chat: Preferences,
   SettingsCategory.skills: Collection,
   SettingsCategory.notes: Preferences,
   SettingsCategory.scheduledTasks: Preferences,

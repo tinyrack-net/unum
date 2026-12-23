@@ -20,6 +20,7 @@ async def main(base, output):
     responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                  llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
                  '/api/conversations/page': dict(items=[], next_cursor=None),
+                 '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
                  '/api/schedules/unread': 0, '/api/settings/features': {},
                  '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
                      id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,

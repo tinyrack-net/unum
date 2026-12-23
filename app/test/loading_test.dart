@@ -11,10 +11,12 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/loading.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
+import 'package:unum_app/src/pages/archive_page.dart';
 import 'package:unum_app/src/pages/files_page.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/project_dialog.dart';
+import 'package:unum_app/src/pages/schedules_page.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
@@ -60,6 +62,13 @@ class _Api implements CoreApi {
   @override
   Future<int> unreadSchedules() async => 0;
 
+  final archive = Completer<ArchiveList>();
+  final tasks = Completer<ScheduleIndex>();
+  @override
+  Future<ArchiveList> archiveList() => archive.future;
+  @override
+  Future<ScheduleIndex> schedules() => tasks.future;
+
   final files = <Completer<FileTimeline>>[];
   bool failSearch = false;
   final projectsPending = <Completer<List<Project>>>[];
@@ -69,8 +78,9 @@ class _Api implements CoreApi {
     return projectsPending.last.future;
   }
 
+  final notesAccess = Completer<String>();
   @override
-  Future<String> noteAccess() async => 'read';
+  Future<String> noteAccess() => notesAccess.future;
   @override
   Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async {
     searches.add(query);
@@ -132,6 +142,51 @@ Widget _app(Widget child, {bool reduceMotion = false}) => MaterialApp(
 );
 
 void main() {
+  for (final page in ['notes', 'schedules', 'files', 'archive']) {
+    testWidgets('$page keeps its settings select in place while loading', (tester) async {
+      final session = _Session();
+      final api = session.api;
+      final view = switch (page) {
+        'notes' => NotesPage(session: session),
+        'schedules' => SchedulesPage(session: session),
+        'files' => FilesSettings(session: session),
+        _ => ArchiveSettings(session: session),
+      };
+      await tester.pumpWidget(_app(view));
+      final form = find.byType(TRSettingsForm);
+      TRSelect<Object> select() =>
+          tester.widget<TRSettingsForm>(form).children.whereType<TRSelect<Object>>().single;
+      final pending = select();
+      final bounds = tester.getRect(form);
+      expect(pending.loadingLabel, tester.element(form).l10n.demoLoading);
+      expect(pending.enabled, isFalse);
+      expect(pending.value, isNull);
+      expect(pending.items, isEmpty);
+      switch (page) {
+        case 'notes':
+          api.notesAccess.complete('read');
+        case 'schedules':
+          api.tasks.complete(
+            ScheduleIndex.fromJson({
+              'settings': {'enabled': true, 'access': 'read'},
+              'tasks': [],
+            }),
+          );
+        case 'files':
+          api.files.single.complete(FileTimeline(90, 0, 0, []));
+        case 'archive':
+          api.archive.complete(ArchiveList.fromJson({'days': 90, 'conversations': []}));
+      }
+      await tester.pumpAndSettle();
+      final loaded = select();
+      expect(loaded.enabled, isTrue);
+      expect(loaded.value, page == 'notes' || page == 'schedules' ? 'read' : 90);
+      expect(loaded.label, pending.label);
+      expect(loaded.helperText, pending.helperText);
+      expect(tester.getRect(form), bounds);
+    });
+  }
+
   for (final size in [TRUiSize.lg, TRUiSize.xl]) {
     testWidgets('Loading menu and adjacent switch retain their positions at $size', (tester) async {
       Widget view(Widget action) => _app(

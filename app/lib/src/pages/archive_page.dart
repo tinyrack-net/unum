@@ -183,17 +183,24 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
         children: [
           TRSettingsForm(
             children: [
-              TRSelect<int>.controlled(
-                presentation: TRSelectPresentation.adaptive(context),
-                label: l.archiveRetention,
-                helperText: l.archiveRetentionHelp,
-                value: data?.days,
-                enabled: data != null && !locked,
-                items: [
-                  for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: period(d)),
-                ],
-                onValueChange: changeDays,
-              ),
+              if (data == null && busy)
+                TRSelect<int>.loading(
+                  label: l.archiveRetention,
+                  helperText: l.archiveRetentionHelp,
+                  loadingLabel: l.demoLoading,
+                )
+              else
+                TRSelect<int>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: l.archiveRetention,
+                  helperText: l.archiveRetentionHelp,
+                  value: data?.days,
+                  enabled: data != null && !locked,
+                  items: [
+                    for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: period(d)),
+                  ],
+                  onValueChange: changeDays,
+                ),
             ],
           ),
           viewerLink(context, l.manageArchive, SettingsCategory.archive),

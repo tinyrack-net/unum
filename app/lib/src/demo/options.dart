@@ -50,6 +50,7 @@ class RequestGate extends ChangeNotifier {
 
 const listPaths = {
   'env': '/api/envs',
+  'settings.chat': '/api/settings/chat',
   'settings.agents': '/api/agents',
   'settings.notes': '/api/notes/search',
   'settings.skills': '/api/skills',
@@ -62,12 +63,13 @@ const listPaths = {
   'settings.account': '/api/sessions',
 };
 
-String? listPath(String id) =>
-    listPaths[id.startsWith('env.') ? 'env' : id.replaceFirst(RegExp(r'\.(empty|browse)$'), '')];
+String? listPath(String id) => id == 'settings.notes'
+    ? '/api/settings/features'
+    : listPaths[id.startsWith('env.') ? 'env' : id.replaceFirst(RegExp(r'\.(empty|browse)$'), '')];
 
 Set<DemoFlag> availableFlags(String id) {
   if (id == 'chat.html') return {};
-  if (id == 'settings.agents') return {DemoFlag.loading, DemoFlag.error};
+  if (id == 'settings.agents' || id == 'settings.chat') return {DemoFlag.loading, DemoFlag.error};
   if (id.startsWith('chat.') && id != 'chat.new') {
     return {
       if (id != 'chat.long') DemoFlag.longChat,

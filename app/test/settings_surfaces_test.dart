@@ -30,6 +30,7 @@ class _Overlays extends RecursiveAstVisitor<void> {
 
   void _record(String name, [String? member]) {
     final kind = switch (name) {
+      'TRSelect' when member == 'loading' => null, // No popup or selectable value.
       'TRMenu' || 'TRSelect' || 'TRPopover' => name.substring(2),
       'TRPaneTitle' when member == 'menu' => 'Menu',
       'confirmSettingsDanger' => 'Danger',
@@ -186,6 +187,7 @@ void main() {
     const expected = {
       'instructions_page': 'Danger',
       'agent_permissions': 'Select',
+      'chat_settings_page': 'Select',
       'local_server_settings': 'Select',
       'archive_page': 'Danger Danger Menu Select',
       'asset_documents': 'Dialog Danger Drawer',
