@@ -224,7 +224,7 @@ extension on _ApprovalCard {
             ),
       secondaryActions: [
         TRButton(
-          appearance: AppAction.cancel,
+          appearance: AppAction.alternative,
           onPressed: () => responder.deny(id),
           child: Text(l.commonCancel),
         ),

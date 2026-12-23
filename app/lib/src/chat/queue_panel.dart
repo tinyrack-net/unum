@@ -280,7 +280,7 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
               onPressed: onChange == null
                   ? null
                   : () => onChange(QueueChange(queue.revision, QueueAction.pause)),
-              child: Text(context.l10n.commonPause),
+              child: Text(context.l10n.chatPauseQueue),
             )
           else
             TRButton(

@@ -106,7 +106,8 @@ async def main():
 
         await send(page, 'Run it @call env_exec {"env": "sandbox-1", "cmd": "printf test > /workspace/approval"} @say {{last}}')
         allow = sem(page).get_by_role("button", name="Allow", exact=True)
-        check(await wait(page, lambda: allow.count()), "approval card shows Allow")
+        run_once = sem(page).get_by_role("button", name="Run once", exact=True)
+        check(await wait(page, lambda: run_once.count()), "shell approval card shows Run once")
         approval_text = await sem(page).aria_snapshot()
         check("Run command?" in approval_text and "sandbox-1" in approval_text, "approval names command and environment")
         await shots(page, "01-approval")
@@ -120,7 +121,8 @@ async def main():
 
         await send(page, r'Count @call runtime_run {"calls":["env_list"],"code":"return (await tools.call(\"env_list\")).length"} @say Counted')
         check(await wait(page, lambda: allow.count(), 5), 'runtime approval appears')
-        check('Tools: env_list' in await sem(page).aria_snapshot(), 'runtime approval lists declared tools')
+        runtime = await sem(page).aria_snapshot()
+        check('Tools' in runtime and 'env_list' in runtime.split('Tools', 1)[1], 'runtime approval lists declared tools')
         await shots(page, '01c-code')
         await allow.first.click()
         check(await wait(page, lambda: sem(page).get_by_text('Counted',exact=True).or_(sem(page).get_by_label('Counted',exact=True)).count(), 5), 'nested call completes in chat')

@@ -30,6 +30,7 @@ import '../demo/demo_files.dart';
 import '../demo/demo_session.dart';
 import '../loading.dart';
 import 'activity.dart';
+import 'action_facts.dart';
 import 'subagent_list.dart';
 import 'commands.dart';
 import 'attachments.dart';
@@ -1265,13 +1266,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         profiles.where((a) => a.id == _profiles?.defaultId).firstOrNull;
     final waiting = _loading && _items.isEmpty;
     final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
-    final secureEntry = _items.whereType<_RequestItem>().any(
-      (item) =>
-          item.state is RequestPending &&
-          (item.request is VerificationRequest ||
-              item.request is CredentialRequest ||
-              item.request is BrowserHelpRequest),
-    );
+    final pendingRequests = _items.whereType<_RequestItem>().where((item) => item.state is RequestPending);
+    final browserHelp = pendingRequests.any((item) => item.request is BrowserHelpRequest);
+    final secureEntry =
+        browserHelp ||
+        pendingRequests.any(
+          (item) => switch (item.request) {
+            VerificationRequest() || CredentialRequest() || McpConnectRequest(auth: 'token') => true,
+            _ => false,
+          },
+        );
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
@@ -1288,6 +1292,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
 
     final queueing = _queueing;
+    final l = context.l10n;
+    String composerHint() {
+      if (browserHelp) return l.chatOpenTheBrowserAbove;
+      if (secureEntry) return l.chatUseTheSecureFormAbove;
+      if (!queueing) return l.chatMessageUnum;
+      if (queue.paused) return l.chatQueuePausedHint;
+      if (_steerByDefault) return l.chatSteerHint;
+      if (pendingRequests.isNotEmpty) return l.chatQueueDuringRequest;
+      return l.chatQueueHint;
+    }
+
     final floating = !empty && !_needsModel;
     final ready =
         _sending == null && _adding == null && _synced && !missingProject && (!queueing || _open != null);
@@ -1580,21 +1595,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                             onStop: _synced && !_stopping ? _stop : null,
                                             // The draft stays editable while the socket reconnects.
                                             sendEnabled: canSend,
-                                            placeholder: secureEntry
-                                                ? (_items.whereType<_RequestItem>().any(
-                                                        (i) =>
-                                                            i.state is RequestPending &&
-                                                            i.request is BrowserHelpRequest,
-                                                      )
-                                                      ? context.l10n.chatOpenTheBrowserAbove
-                                                      : context.l10n.chatUseTheSecureFormAbove)
-                                                : queueing
-                                                ? queue.paused
-                                                      ? context.l10n.chatQueuePausedHint
-                                                      : _steerByDefault
-                                                      ? context.l10n.chatSteerHint
-                                                      : context.l10n.chatQueueHint
-                                                : context.l10n.chatMessageUnum,
+                                            placeholder: composerHint(),
                                             onSend: (text) {
                                               // The composer clears its field before calling onSend.
                                               if (queueing) {

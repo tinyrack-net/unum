@@ -1,3 +1,4 @@
+import 'package:unum_app/src/chat/action_facts.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -73,7 +74,8 @@ void main() {
       await mount(t, 'chat.approval');
       final request = find.byType(TRChatRequestCard);
       final box = t.getRect(find.descendant(of: request, matching: find.byType(DecoratedBox)).first);
-      final code = t.getRect(find.descendant(of: request, matching: find.byType(TRCodeBlock)).first);
+      expect(find.byType(TRCodeBlock), findsNothing);
+      final facts = t.getRect(find.descendant(of: request, matching: find.byType(ActionFacts)).first);
       final action = find.widgetWithText(TRButton, 'Allow once');
       final target = t.getRect(action);
       final face = t.getRect(
@@ -87,14 +89,20 @@ void main() {
             .first,
       );
       final menu = t.getRect(find.descendant(of: request, matching: find.byType(TRMenu)).last);
+      final options = t.getRect(
+        find.descendant(of: find.byType(TRMenu), matching: find.byType(TRButton)).last,
+      );
+      expect(target.right, options.left);
+      expect(options.width, width < 600 ? 48 : 40);
+      expect(menu, target.expandToInclude(options));
       expect(target.height, width < 600 ? 48 : 40);
       expect(face.height, width < 600 ? 40 : 32);
       expect(face.center, target.center);
       expect(face.center.dy, closeTo(menu.center.dy, .5));
       final deny = t.getRect(find.widgetWithText(TRButton, 'Deny'));
-      expect(deny.top - code.bottom, closeTo(TRSpacing.medium, .5));
+      expect(deny.top - facts.bottom, closeTo(TRSpacing.medium, .5));
       expect(box.bottom - TRControlMetrics.borderWidth - face.bottom, closeTo(TRSpacing.large, .5));
-      if (deny.top == target.top) expect(face.top - code.bottom, closeTo(TRSpacing.large, .5));
+      if (deny.top == target.top) expect(face.top - facts.bottom, closeTo(TRSpacing.large, .5));
       await t.pumpWidget(const SizedBox.shrink());
     });
   }

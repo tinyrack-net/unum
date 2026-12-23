@@ -812,7 +812,7 @@ class _ActivityState extends State<_Activity> {
     Widget call(_ToolItem step) => _ToolCall(
       item: step,
       duration: duration,
-
+      inGroup: steps.length > 1 || widget.liveTail,
       onChanged: (open) => setState(() {
         widget.onInspect(open);
         if (steps.length > 1) first.groupOpen = true;
@@ -866,7 +866,13 @@ class _ActivityState extends State<_Activity> {
 }
 
 class _ToolCall extends StatelessWidget {
-  const _ToolCall({required this.item, required this.onChanged, required this.duration});
+  const _ToolCall({
+    required this.item,
+    required this.onChanged,
+    required this.duration,
+    required this.inGroup,
+  });
+  final bool inGroup;
   final String duration;
 
   final ValueChanged<bool> onChanged;
@@ -877,7 +883,20 @@ class _ToolCall extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = describeAction(item.name, item.arguments, messages: context.l10n);
     final status = item.status;
-    final output = item.output?.trimRight();
+    // Show the basename only inside an expanded group or a completed
+    // file step. Never expose command text, page input or URLs in the rail.
+    final path = switch ((item.name, item.arguments)) {
+      ('env_read_file' || 'env_write_file' || 'read' || 'write', {'path': final String path}) => path,
+      _ => null,
+    };
+    final basename = path?.split(RegExp(r'[/\\]')).last;
+    final file =
+        basename != null &&
+            basename.isNotEmpty &&
+            basename.length <= 255 &&
+            !RegExp(r'[\x00-\x1f?#:\u202a-\u202e\u2066-\u2069]').hasMatch(path!)
+        ? basename
+        : null;
     final l = context.l10n;
     return TRChatToolDisclosure(
       compact: true,
@@ -885,7 +904,11 @@ class _ToolCall extends StatelessWidget {
       open: item.detailsOpen,
       onOpenChange: onChanged,
       icon: d.icon,
-      label: d.label,
+      label: (item.name == 'read' || item.name == 'env_read_file') && file?.toLowerCase() == 'readme.md'
+          ? l.factGuide
+          : d.label,
+      subject: inGroup ? file : null,
+      secondaryLabel: !inGroup && file != null ? '· $file' : null,
       status: status,
       statusLabel: switch (status) {
         TRChatToolStatus.running => duration.isEmpty ? context.l10n.chatRunning : duration,
@@ -894,21 +917,7 @@ class _ToolCall extends StatelessWidget {
         _ => context.l10n.chatDone,
       },
       details: SelectionArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: ChatLayout.withinTurnGap,
-          children: [
-            TRText(item.name),
-            CodeBlock(
-              text: const JsonEncoder.withIndent('  ').convert(detailArguments(item.name, item.arguments)),
-              language: 'json',
-              wrap: true,
-              copyLabel: '${l.commonCopy} · ${l.mcpArguments}',
-            ),
-            if (output != null && output.isNotEmpty)
-              CodeBlock(text: output, wrap: true, copyLabel: '${l.commonCopy} · ${l.scheduleResults}'),
-          ],
-        ),
+        child: ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),
       ),
     );
   }

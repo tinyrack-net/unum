@@ -98,9 +98,18 @@ void main() {
         await t.tapAt(rect(tool).center);
         await t.pumpAndSettle();
       }
-      final blocks = find.byType(TRCodeBlock);
-      expect(blocks, findsNWidgets(3));
-      expect(rect(blocks.at(1)).top - rect(blocks.first).bottom, ChatLayout.withinTurnGap);
+      expect(find.byType(TRCodeBlock), findsNothing);
+      expect(find.text('Technical details'), findsNWidgets(2));
+      expect(find.text('View output'), findsOneWidget);
+      await t.tap(find.text('View output'));
+      await t.pumpAndSettle();
+      for (final button in [find.text('Technical details').first, find.text('Technical details').last]) {
+        await t.ensureVisible(button);
+        await t.pumpAndSettle();
+        await t.tap(button);
+        await t.pumpAndSettle();
+      }
+      expect(find.byType(TRCodeBlock), findsNWidgets(3));
       expect(find.bySemanticsLabel('Copy · Arguments'), findsNWidgets(2));
       expect(find.bySemanticsLabel('Copy · Results'), findsOneWidget);
     });

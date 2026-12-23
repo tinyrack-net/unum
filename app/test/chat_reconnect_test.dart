@@ -220,6 +220,34 @@ void main() {
     expect(_composer(tester).running, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  for (final followUp in [false, true]) {
+    for (final auth in ['token', 'oauth']) {
+      testWidgets('chat input distinguishes MCP $auth and queued replies (followUp: $followUp)', (t) async {
+        final socket = (await _mount(t, followUp: followUp)).sockets.single;
+        socket.snapshot([
+          const UserItem('Connect'),
+          RequestItem(
+            'connect',
+            McpConnectRequest(server: 'docs', title: 'Docs', url: 'https://docs.test', auth: auth),
+            const RequestPending(),
+          ),
+        ], running: true);
+        await t.pump();
+        await t.pump();
+        expect(_composer(t).enabled, auth != 'token');
+        final l = t.element(find.byType(TRChatComposer)).l10n;
+        expect(
+          _composer(t).placeholder,
+          auth == 'token'
+              ? l.chatUseTheSecureFormAbove
+              : followUp
+              ? l.chatQueueDuringRequest
+              : l.chatSteerHint,
+        );
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
 
   for (final paged in [true, false]) {
     testWidgets('follow actual overflow, respect reading and resume at tail (pages: $paged)', (t) async {
@@ -1113,7 +1141,7 @@ void main() {
       expect(bar.right, input.right);
       expect(input.top - bar.bottom, TRSpacing.small);
       expect(find.bySemanticsLabel('Queued · $count'), findsOneWidget);
-      expect(action('Pause'), findsNothing);
+      expect(action('Pause queue'), findsNothing);
       expect(find.text('Send queued messages'), findsNothing);
       final trigger = tester.getRect(_queuePill);
       expect(trigger.right, bar.right);
