@@ -57,7 +57,7 @@ class _Session extends AppSession {
 }
 
 void main() {
-  testWidgets('gallery follows original chat across routes, changes, restore and close', (t) async {
+  testWidgets('desktop galleries restore and close independently across conversations', (t) async {
     SharedPreferences.setMockInitialValues({});
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1440, 960);
@@ -78,13 +78,30 @@ void main() {
     await t.tap(find.text('summary.md').first);
     await t.pumpAndSettle();
     expect(find.byType(TRSplitView), findsOneWidget);
-    expect(session.drafts.panel?['selected'], 'summary');
+    expect(session.drafts.panel('demo')?['selected'], 'summary');
     await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await t.pumpAndSettle();
-    expect(session.drafts.panel?['selected'], 'report');
-    GoRouter.of(t.element(find.byType(TRChatComposer))).go(Routes.chat);
+    expect(session.drafts.panel('demo')?['selected'], 'report');
+    Future<void> go(String path) async {
+      GoRouter.of(t.element(find.byType(TRChatComposer))).go(path);
+      await t.pumpAndSettle();
+    }
+
+    await go(Routes.chat);
+    expect(find.byType(TRSplitView), findsNothing);
+    expect(find.text('review-2026-12-19.md'), findsNothing);
+    session.backend.history['other'] = [
+      const AssistantAttachmentItem(
+        ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
+      ),
+    ];
+    await go(Routes.conversation('other'));
+    expect(find.byType(TRSplitView), findsNothing);
+    await t.tap(find.text('summary.md').first);
     await t.pumpAndSettle();
-    expect(find.text('review-2026-12-19.md'), findsOneWidget);
+    expect(session.drafts.panel('other')?['selected'], 'summary');
+    await go(Routes.conversation('demo'));
+    expect(find.text('3 / 4'), findsOneWidget);
     final history = session.backend.history['demo']!;
     history.insert(
       0,
@@ -95,17 +112,21 @@ void main() {
     await t.pump(const Duration(milliseconds: 200));
     await t.pumpAndSettle();
     expect(find.text('4 / 6'), findsOneWidget);
-    expect(session.drafts.panel?['selected'], 'report');
+    expect(session.drafts.panel('demo')?['selected'], 'report');
     await t.pumpWidget(const SizedBox.shrink());
     await mount();
     expect(find.byType(TRSplitView), findsOneWidget);
     expect(find.text('4 / 6'), findsOneWidget);
     await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await t.pumpAndSettle();
-    expect(session.drafts.panel?['selected'], 'summary');
+    expect(session.drafts.panel('demo')?['selected'], 'summary');
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
-    expect(session.drafts.panel, isNull);
+    expect(session.drafts.panel('demo'), isNull);
+    await go(Routes.conversation('other'));
+    expect(find.byType(TRSplitView), findsOneWidget);
+    await go(Routes.conversation('demo'));
+    expect(find.byType(TRSplitView), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

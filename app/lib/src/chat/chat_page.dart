@@ -1251,20 +1251,24 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _respond(request, (conn) => conn.submitCredential(request, fields));
 
   @override
-  Widget build(BuildContext context) => FileWorkspace(
-    key: ObjectKey(_store),
-    saved: widget.fromSearch ? null : _store.panel,
-    onSave: widget.fromSearch ? null : _store.savePanel,
-    restore: (data) => data.containsKey('runs')
-        ? _restoreInspector(widget.session, _approvalNeeded, data)
-        : restoreFilePanel(widget.session, data),
-    child: Builder(
-      builder: (context) {
-        openDemoFile(widget.session, context);
-        return _conversation(context);
-      },
-    ),
-  );
+  Widget build(BuildContext context) {
+    // Bind callbacks to the owner, not to the mutable socket selection.
+    final id = widget.fromSearch ? null : _open;
+    return FileWorkspace(
+      key: ValueKey((_store, _open, widget.projectId)),
+      saved: id == null ? null : _store.panel(id),
+      onSave: id == null ? null : (value) => _store.savePanel(id, value),
+      restore: (data) => data.containsKey('runs')
+          ? _restoreInspector(widget.session, _approvalNeeded, data)
+          : restoreFilePanel(widget.session, data),
+      child: Builder(
+        builder: (context) {
+          openDemoFile(widget.session, context);
+          return _conversation(context);
+        },
+      ),
+    );
+  }
 
   Widget _conversation(BuildContext context) {
     final current = _currentModel;
