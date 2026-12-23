@@ -10,7 +10,16 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../text_roles.dart';
 
-enum _Panel { queue, agents }
+enum _Panel { queue, agents, goal }
+
+extension on GoalStatus {
+  String label(BuildContext context) => switch (this) {
+    GoalStatus.active => context.l10n.goalActive,
+    GoalStatus.paused => context.l10n.statusPaused,
+    GoalStatus.blocked => context.l10n.goalBlocked,
+    GoalStatus.completed => context.l10n.goalCompleted,
+  };
+}
 
 /// The triggers stay next to the editor as the list floats over the transcript.
 class QueuePanel extends StatefulWidget {
@@ -20,6 +29,10 @@ class QueuePanel extends StatefulWidget {
     required this.onChange,
     this.revealExtent,
     this.agents,
+    this.goal,
+    this.goalRequest = 0,
+    this.onGoal,
+    this.canResumeGoal = false,
     this.activeCount = 0,
     this.awaitingApproval = false,
     super.key,
@@ -32,6 +45,10 @@ class QueuePanel extends StatefulWidget {
   final ValueChanged<QueueChange>? onChange;
   final QueueRevealExtent? revealExtent;
   final Widget? agents;
+  final Goal? goal;
+  final int goalRequest;
+  final ValueChanged<GoalAction>? onGoal;
+  final bool canResumeGoal;
   final int activeCount;
   final bool awaitingApproval;
 
@@ -44,6 +61,7 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.goalRequest > 0) _showGoal();
   }
 
   @override
@@ -64,10 +82,23 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
   QueueChanged? _dragSnapshot;
   bool get _hasQueue => widget.queue.pending.isNotEmpty || widget.queue.paused;
 
+  void _showGoal() {
+    _panel = _Panel.goal;
+    _expanded = true;
+  }
+
   @override
   void didUpdateWidget(QueuePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_panel == _Panel.queue ? !_hasQueue : widget.agents == null) _expanded = false;
+    if (widget.goalRequest != oldWidget.goalRequest && widget.goalRequest > 0) {
+      _showGoal();
+    } else if (switch (_panel) {
+      _Panel.queue => !_hasQueue,
+      _Panel.agents => widget.agents == null,
+      _Panel.goal => widget.goal == null && widget.goalRequest == 0,
+    }) {
+      _expanded = false;
+    }
   }
 
   @override
@@ -75,7 +106,8 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
     final l = context.l10n;
     final queue = widget.queue;
     final size = UnumSize.composer(context);
-    Widget pill(_Panel panel, String label, IconData icon, int count, {bool warning = false}) {
+    final status = widget.goal?.status;
+    Widget pill(_Panel panel, String label, IconData icon, String caption, {bool warning = false}) {
       final open = _expanded && _panel == panel;
       return TRButton(
         key: ValueKey('${panel.name}-pill'),
@@ -86,7 +118,7 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
           _panel = panel;
           _expanded = !open;
         }),
-        child: Semantics(label: label, expanded: open, excludeSemantics: true, child: Text('$count')),
+        child: Semantics(label: label, expanded: open, excludeSemantics: true, child: Text(caption)),
       );
     }
 
@@ -122,9 +154,14 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
                           children: [
                             Flexible(
                               // Only queued controls use compact composer density.
-                              child: _panel == _Panel.agents
-                                  ? SingleChildScrollView(primary: false, child: widget.agents)
-                                  : TRUiDensityScope(controlSize: size, child: _messages(context)),
+                              child: switch (_panel) {
+                                _Panel.agents => SingleChildScrollView(primary: false, child: widget.agents),
+                                _Panel.goal => SingleChildScrollView(primary: false, child: _goal(context)),
+                                _Panel.queue => TRUiDensityScope(
+                                  controlSize: size,
+                                  child: _messages(context),
+                                ),
+                              },
                             ),
                           ],
                         ),
@@ -145,7 +182,7 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
                     _Panel.queue,
                     '${queue.paused ? l.chatQueuePaused : l.chatQueue} · ${queue.pending.length}',
                     queue.paused ? LucideIcons.circlePause : LucideIcons.listOrdered,
-                    queue.pending.length,
+                    '${queue.pending.length}',
                     warning: queue.paused,
                   ),
                 if (widget.agents != null)
@@ -155,14 +192,72 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
                         ? '${l.agentsActive('${widget.activeCount}')} · ${l.statusWaiting}'
                         : l.agentsActive('${widget.activeCount}'),
                     widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
-                    widget.activeCount,
+                    '${widget.activeCount}',
                     warning: widget.awaitingApproval,
+                  ),
+                if (widget.goal != null || widget.goalRequest > 0)
+                  pill(
+                    _Panel.goal,
+                    status == null ? l.chatGoal : '${l.chatGoal} · ${status.label(context)}',
+                    switch (status) {
+                      GoalStatus.completed => LucideIcons.circleCheck,
+                      GoalStatus.paused => LucideIcons.circlePause,
+                      GoalStatus.blocked => LucideIcons.circleAlert,
+                      _ => LucideIcons.target,
+                    },
+                    l.chatGoal,
+                    warning: status == GoalStatus.paused || status == GoalStatus.blocked,
                   ),
               ],
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _goal(BuildContext context) {
+    final goal = widget.goal;
+    final l = context.l10n;
+    if (goal == null) return AppText.detail(l.goalEmpty);
+    final onGoal = widget.onGoal;
+    final resume = goal.status == GoalStatus.paused || goal.status == GoalStatus.blocked;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: QueuePanel.gap,
+      children: [
+        Semantics(liveRegion: true, child: AppText.label('${l.chatGoal} · ${goal.status.label(context)}')),
+        AppText.selectableDetail(goal.objective),
+        AppText.support(l.goalContinuations(goal.continuations)),
+        if (goal.reason case final reason? when reason.isNotEmpty) AppText.detail(l.serverError(reason)),
+        if (resume && !widget.canResumeGoal) AppText.support(l.goalBusy),
+        Wrap(
+          spacing: QueuePanel.gap,
+          runSpacing: QueuePanel.gap,
+          children: [
+            if (goal.status == GoalStatus.active)
+              TRButton(
+                appearance: AppAction.alternative,
+                leading: const Icon(LucideIcons.pause),
+                onPressed: onGoal == null ? null : () => onGoal(GoalAction.pause),
+                child: Text(l.commonPause),
+              ),
+            if (resume)
+              TRButton(
+                leading: const Icon(LucideIcons.play),
+                onPressed: onGoal == null || !widget.canResumeGoal ? null : () => onGoal(GoalAction.resume),
+                child: Text(l.commonResume),
+              ),
+            TRButton(
+              appearance: AppAction.inlineRemoval,
+              intent: AppAction.destructive,
+              onPressed: onGoal == null ? null : () => onGoal(GoalAction.clear),
+              child: Text(l.goalClear),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

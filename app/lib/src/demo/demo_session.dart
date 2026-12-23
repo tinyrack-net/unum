@@ -257,13 +257,22 @@ class DemoBackend implements LocalBackend {
                 RequestItem('review', request, const RequestPending())
               else if (scenario == 'chat.error')
                 const ErrorItem('429 · Too many requests')
-              else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
+              else if (scenario == 'chat.streaming' || scenario == 'chat.queue' || scenario == 'chat.goal')
                 const AssistantItem('Checking **release notes**…')
               else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
                 const AssistantItem(
                   '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
                 ),
             ],
+  };
+  late final goals = <String?, Goal>{
+    if (scenario == 'chat.goal')
+      'demo': const Goal(
+        objective: 'Review the release checklist.',
+        status: GoalStatus.active,
+        continuations: 2,
+        createdAt: 1750000000,
+      ),
   };
   late final queues = <String?, QueueChanged>{
     if (scenario == 'chat.queue')
@@ -282,6 +291,7 @@ class DemoBackend implements LocalBackend {
   };
   late bool running =
       const {
+        'chat.goal',
         'chat.queue',
         'chat.waiting',
         'chat.running',
@@ -1033,6 +1043,7 @@ class _DemoChat extends ChatConnection {
       Opened(
         id,
         List.of(store.history[id] ?? []),
+        goal: store.goals[id],
         itemStart: store.scenario == 'chat.history' && id == 'demo' ? 100 : 0,
         turnStart: store.scenario == 'chat.history' && id == 'demo' ? 50 : 0,
         running: id == 'demo'
@@ -1110,6 +1121,18 @@ class _DemoChat extends ChatConnection {
       _stream.add(CoreError(error));
       return;
     }
+    if (store.goals[id] case final goal? when goal.status == GoalStatus.active) {
+      _stream.add(
+        GoalChanged(
+          store.goals[id] = Goal(
+            objective: goal.objective,
+            status: GoalStatus.completed,
+            continuations: goal.continuations,
+            createdAt: goal.createdAt,
+          ),
+        ),
+      );
+    }
     final answer = '**Demo** · $text';
     items.add(AssistantItem(answer));
     _stream
@@ -1149,8 +1172,50 @@ class _DemoChat extends ChatConnection {
   }
 
   @override
-  void execute(ChatCommand command, String instructions, ModelSelection? selection) =>
+  void execute(ChatCommand command, String instructions, ModelSelection? selection) {
+    if (command != ChatCommand.goal) {
       _stream.add(CommandResult('Demo · ${command.name}'));
+      return;
+    }
+    final action = GoalAction.parse(instructions);
+    final old = store.goals[id];
+    if (action == GoalAction.clear || action == GoalAction.pause) {
+      if (action == GoalAction.clear) {
+        store.goals.remove(id);
+      } else if (old != null) {
+        store.goals[id] = Goal(
+          objective: old.objective,
+          status: GoalStatus.paused,
+          createdAt: old.createdAt,
+          continuations: old.continuations,
+          reason: 'Paused by user',
+        );
+      }
+      _stream.add(GoalChanged(store.goals[id]));
+      if (old?.status == GoalStatus.active) stop();
+      return;
+    }
+    if (action == GoalAction.resume && old == null) {
+      _stream.add(CommandResult('No goal to resume.'));
+      return;
+    }
+    if (action == null && old != null) {
+      _stream.add(CommandResult('Clear the existing goal first'));
+      return;
+    }
+    send(action == null ? instructions : '/goal resume');
+    _stream.add(
+      GoalChanged(
+        store.goals[id] = Goal(
+          objective: old?.objective ?? instructions,
+          status: GoalStatus.active,
+          continuations: 0,
+          createdAt: old?.createdAt ?? 1750000000,
+        ),
+      ),
+    );
+  }
+
   @override
   Future<void> close() => _stream.close();
 }

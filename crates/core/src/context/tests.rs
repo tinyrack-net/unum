@@ -390,3 +390,35 @@ async fn oversized_fixed_costs_do_not_force_a_retry_loop() -> Result<()> {
     assert_eq!(log.lock().unwrap().len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
+    use unum_proto::client::TurnModel;
+    let (llm, _) = scripted_model(|_| Ok("lossy handoff".into())).await?;
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let route = TurnModel {
+        agent_id: None,
+        provider: uuid::Uuid::nil(),
+        model: llm.model.clone(),
+        context_window: None,
+        effort: None,
+    };
+    let objective = "Preserve the exact acceptance marker: green-428";
+    let command = ChatCommand::Goal { objective: objective.into() };
+    crate::chat::prepare_turn(&conv, objective.into(), Some(&command), route, false, vec![]).await?;
+    let base = Manager::new(&llm, "system", &[])?;
+    let manager = Manager::for_chat(Some(&conv), &llm, "system", &[])?;
+    conv.commit_reply(&Message::assistant(" data".repeat(manager.budget))).await?;
+    let (_, _, cp) = manager.prepare(&conv, None, false).await?;
+    conv.checkpoint(cp.unwrap()).await?;
+    let (messages, usage, _) = manager.prepare(&conv, None, false).await?;
+    assert_eq!(messages[0].content.as_deref(), Some("system"));
+    assert_eq!(messages[1].role, "user");
+    assert!(messages[1].content.as_deref().unwrap().contains(objective));
+    assert_eq!(usage.fixed, base.fixed + manager.cost(&messages[1]));
+    assert_eq!(
+        messages.iter().filter(|m| m.content.as_deref().unwrap_or_default().contains(objective)).count(),
+        1
+    );
+    Ok(())
+}

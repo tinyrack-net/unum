@@ -163,7 +163,9 @@ impl Turn<'_> {
 
 fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: bool) -> bool {
     match name {
-        n if crate::subagents::is_tool(n) => !unattended && !delegated,
+        n if matches!(n, "goal_create" | "goal_update") || crate::subagents::is_tool(n) => {
+            !unattended && !delegated
+        }
         "file_send" | "instructions_write" | "instructions_read" => !delegated,
         "capsule_save" => !unattended && !delegated,
         "capsule_capture" => !unattended && !delegated && capture,
@@ -172,11 +174,13 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
 }
 
 #[test]
-fn subagent_tools_are_owner_only() {
-    for tool in crate::subagents::controls()
-        .into_iter()
-        .chain([crate::subagents::spec(), crate::subagents::spawn_spec()])
-    {
+fn foreground_tools_are_owner_only() {
+    for tool in crate::subagents::controls().into_iter().chain([
+        crate::subagents::spec(),
+        crate::subagents::spawn_spec(),
+        goal::create_tool(),
+        goal::tool(),
+    ]) {
         let name = &tool.function.name;
         assert!(available_in_context(name, false, false, false));
         assert!(!available_in_context(name, true, false, false));
@@ -234,6 +238,15 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
         unattended: turn.conv.unattended(),
     });
     if !delegated && !turn.conv.unattended() {
+        if turn.conv.active_goal().is_some() {
+            specs.push(goal::tool());
+        } else if turn.session.is_some()
+            && !turn.conv.has_goal()
+            && crate::policy::rule(&turn.policy, "goal_update") != Some(Decision::Deny)
+        {
+            // Automatic report-only follow-ups have no originating user session.
+            specs.push(goal::create_tool());
+        }
         let profiles = turn.store.agent_profiles().await?;
         specs.extend(crate::subagents::tools(&profiles, turn.conv.has_background_work()));
     }
@@ -344,8 +357,12 @@ pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
     let mut stop = turn.conv.stop_signal();
     tokio::select! {_=stopped(&mut stop)=>return Ok(true),_=turn.mcp.rediscover(true)=>{}}
-    let (system, Registry { catalog, specs, mcp, features, .. }) = prepare(turn).await?;
+    let (system, Registry { catalog, mut specs, mcp, features, .. }) = prepare(turn).await?;
     let resume = matches!(command, Some(unum_proto::client::ChatCommand::Resume));
+    if resume {
+        // Continuing a saved task is not a new request for persistent execution.
+        specs.retain(|s| s.function.name != "goal_create");
+    }
     let command = command.filter(|_| !resume);
     let runner = Runner {
         turn,
@@ -445,6 +462,9 @@ impl Runner<'_> {
         let mut step = 0_u32;
         let mut rejected_audio = false;
         let mut steered = false;
+        let mut goal = goal::Run::default();
+        let mut advertised = std::borrow::Cow::Borrowed(self.specs);
+        let mut goal_mode = worker.is_none() && command.is_none() && conv.active_goal().is_some();
         loop {
             // Freeze one consistent view for the request and its entire batch of calls.
             // Custom instructions stay as the turn began, even if the user or an
@@ -475,9 +495,13 @@ impl Runner<'_> {
                 &refreshed
             };
             let Runner { turn, mcp, .. } = *active;
-            // Advertise the initial schema set for this turn only. Resolve each
-            // call (including direct tools) against the CURRENT policy-filtered set.
-            let (system, specs) = (self.system, self.specs);
+            if goal_mode && !active.specs.iter().any(|s| s.function.name == "goal_update") {
+                conv.pause_goal("Goal tool unavailable").await?;
+                return Ok(Outcome::Cancelled);
+            }
+            // Only goal creation changes the advertised schema mid-turn. Resolve
+            // every call against the current policy-filtered registry.
+            let (system, specs) = (self.system, advertised.as_ref());
             let key = turn.llm.window_key(&turn.llm.model);
             if let Some(w) = worker {
                 w.step(step.saturating_add(1));
@@ -493,8 +517,12 @@ impl Runner<'_> {
             let mut emitted = false;
             // Pick up input received during preparation as well. Consume at most
             // one steering message per generation, including final-answer extensions.
-            if !steered && worker.is_none() && command.is_none() && !conv.apply_steering().await? {
-                conv.apply_reports().await?;
+            if !steered
+                && worker.is_none()
+                && command.is_none()
+                && (conv.apply_steering().await? || conv.apply_reports().await?)
+            {
+                goal.reset();
             }
             steered = false;
             let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
@@ -513,6 +541,9 @@ impl Runner<'_> {
                 }
                 if command.is_some() {
                     return Ok(Outcome::Completed(String::new()));
+                }
+                if goal.continuing {
+                    messages.push(crate::llm::Message::user(goal::REMINDER));
                 }
                 if resume && step == 1 {
                     messages.push(crate::llm::Message::user(
@@ -600,10 +631,15 @@ impl Runner<'_> {
                 // A steer submitted during streaming extends this run, not the next one.
                 if worker.is_none() && (conv.apply_steering().await? || conv.apply_reports().await?) {
                     steered = true;
+                    goal.reset();
+                    continue;
+                }
+                if goal_mode && goal.after_answer(conv).await? {
                     continue;
                 }
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));
             }
+            goal.reset();
             let mut tool_media = Vec::new();
             let mut calls = reply.tool_calls.iter();
             while let Some(call) = calls.next() {
@@ -642,6 +678,15 @@ impl Runner<'_> {
                         }
                         authorize(turn,mcp,name,&args,worker).await?;
                         authorized = true;
+                        if name == "goal_create" {
+                            anyhow::ensure!(!goal_mode && !resume && turn.session.is_some(), "Not a new foreground request");
+                            goal::create(conv, &args, &mut advertised).await?;
+                            goal_mode = true;
+                            return Ok("Goal active. Replies continue until goal_update reports completion or a blocker.".into());
+                        }
+                        if name == "goal_update" && goal_mode {
+                            return goal.report(&args, reply.tool_calls.len());
+                        }
                         if crate::subagents::is_control(name) {
                             if name == "subagent_list" && args == json!({"targets":true}) {
                                 return Ok(crate::subagents::directory(&turn.store.agent_profiles().await?));
@@ -759,6 +804,7 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
 }
 
 mod code_host;
+mod goal;
 pub(crate) mod questions;
 pub(crate) use code_host::CodeHost;
 

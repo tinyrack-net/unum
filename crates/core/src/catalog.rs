@@ -25,7 +25,9 @@ fn direct(name: &str) -> bool {
     crate::subagents::is_tool(name)
         || matches!(
             name,
-            "ask_user"
+            "goal_create"
+                | "goal_update"
+                | "ask_user"
                 | "request_credential"
                 | "device_list"
                 | "time_now"

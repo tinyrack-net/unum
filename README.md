@@ -839,8 +839,32 @@ long-press/right-click a message for actions including applying it to the curren
 Delivery is automatic. After a stop, a failed turn or a server restart, select
 **Send queued messages** to continue. Attachments stay reserved until delivery
 or removal.
-Queued text is literal, not a slash command. The queue holds up to 100 messages
+Queued text is literal. The composer handles `/goal` commands before queueing. The queue holds up to 100 messages
 and 1 MiB of text per conversation. Test with `scripts/test queue`.
+
+### Goals
+
+Send `/goal <objective>` to keep working toward one verifiable outcome in
+this conversation. When you explicitly ask Unum to keep working until an
+outcome is reached, it can also call `goal_create` in the current turn.
+This cannot replace an existing goal or change permissions. Only the main
+agent receives `goal_create` and `goal_update`. Synchronous and background
+subagents cannot discover or invoke either tool.
+The target button above the composer, beside the queue,
+opens the goal and its controls. `/goal` opens the same panel. Use
+`/goal pause`, `/goal resume` or `/goal clear` to manage it. Clear the previous
+goal before starting another. Ordinary queued messages remain follow-ups;
+steer to give input during the run. Pausing an active goal also holds pending
+messages. Send or remove them before resuming. Resume resets the displayed continuation count.
+
+The foreground model sees the original objective even after compaction.
+A plain progress reply continues the run. `goal_update` reports verified
+completion or a blocker; the model must then finish its answer without new
+tools or intervening input. This is a model assessment, not independent
+verification. No additional permissions are granted. Automatic reminders are
+not user messages. Continuation and model step counts are informational only;
+repeated plain answers do not pause a goal. Stopping, a failed turn or server
+restart pauses active work. Check side effects before resuming.
 
 ### Background subagents
 

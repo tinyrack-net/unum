@@ -36,6 +36,31 @@ animations and dynamic data can differ without a regression.
   Native build hooks can make a cold run slower than cached web rendering.
   Widget screenshots do not verify browser behavior.
 
+## Goal controls
+
+Run from the repository root. Use the normal app entry point, not the demo
+build. The check serves static files on loopback and intercepts API and
+WebSocket traffic in Chromium; it does not need a server or an LLM.
+
+```bash
+(source scripts/toolchain.sh && cd app && flutter build web --profile --no-web-resources-cdn --no-wasm-dry-run -o build/goal-after)
+uv run scripts/ui/goal.py out/goal-after
+```
+
+To capture the queue alone, pass `--before --web <baseline-web-build>` and
+use a separate output directory. The main check covers the queue and Goal
+buttons, layer contents, pause/resume/clear, slash commands and incoming
+status updates in both themes at desktop and phone sizes. It checks client
+wire messages, not server execution or persistence.
+
+A separate chat starts without a goal. The check sends ordinary text, verifies
+`user_message`, then simulates `goal_create` activity and queued follow-ups.
+On the same socket, `goal_changed` alone must reveal **Goal · Active** beside
+the queue. Clicking it must show the objective and enabled Pause and Clear
+controls while Stop is still visible. No `/goal`, reopen or `turn_done` is
+needed. Compare `agent-running`, `agent-pill` and `agent-active` PNGs for each
+viewport and theme. Use `--web <path>` to select a current profile build.
+
 ## Optional manual server (not a completion step)
 
 The Flutter web build is driven with Playwright through Flutter's semantics

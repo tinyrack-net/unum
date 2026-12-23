@@ -65,7 +65,7 @@ impl ConversationRepository {
     ) -> Result<Option<(Stored, entries::Progress, ConversationActivity, Option<Recovery>)>> {
         let mut tx = self.0.pool.begin().await?;
         let Some(row) = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports FROM conversations WHERE id=$1 AND archived_at IS NULL",
+            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports, goal FROM conversations WHERE id=$1 AND archived_at IS NULL",
         )
         .bind(id.to_string())
         .fetch_optional(&mut *tx)

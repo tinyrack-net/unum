@@ -254,9 +254,9 @@ class ChatDraft {
     );
   }
 
-  List<ChatAttachment> submit(String text) {
-    final refs = files.toJson();
-    final result = files.take();
+  List<ChatAttachment> submit(String text, {bool includeFiles = true}) {
+    final refs = includeFiles ? files.toJson() : const <Map<String, dynamic>>[];
+    final result = includeFiles ? files.take() : const <ChatAttachment>[];
     _pending = (text: text, files: result, refs: refs);
     _changed();
     flush();

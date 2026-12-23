@@ -54,6 +54,7 @@ class Scenario {
     Scenario('chat.long', '/c/demo', (l) => l.demoLong),
     Scenario('chat.streaming', '/c/demo', (l) => l.demoStream),
     Scenario('chat.waiting', '/c/demo', (l) => l.activityGettingStarted),
+    Scenario('chat.goal', '/c/demo', (l) => l.chatGoal),
     Scenario('chat.queue', '/c/demo', (l) => l.chatQueue),
     Scenario('chat.running', '/c/demo', (l) => l.chatRunning),
     Scenario('chat.error', '/c/demo', (l) => l.demoError),

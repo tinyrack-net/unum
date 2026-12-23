@@ -9,6 +9,8 @@
 mod background;
 mod controls;
 mod entries;
+mod goal;
+pub(crate) use goal::validate_objective;
 mod queue;
 mod repository;
 mod runtime;
@@ -33,8 +35,8 @@ use tracing::warn;
 use unum_proto::{
     client::{
         Activity, ArchiveList, ArchivedConversation, ContextUsage, ConversationActivity, ConversationPage,
-        ConversationState, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse,
-        RequestState, TranscriptItem, TurnModel, TurnOutcome,
+        ConversationState, ConversationSummary, CoreToClient, Goal, GoalStatus, Phase, RequestKind,
+        RequestResponse, RequestState, TranscriptItem, TurnModel, TurnOutcome,
     },
     subagents::Run,
     vault::PutSecret,
@@ -69,6 +71,8 @@ const EVENT_BUFFER: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stored {
+    #[serde(default)]
+    goal: Option<Goal>,
     #[serde(default)]
     reports: Vec<serde_json::Value>,
     #[serde(default)]
@@ -161,6 +165,10 @@ impl Stored {
 
     // A turn lives in a single server process. Never replay side effects on restart.
     fn interrupt(&mut self, progress: &mut entries::Progress, recovery: Recovery) {
+        if let Some(goal) = self.goal.as_mut().filter(|g| g.status == GoalStatus::Active) {
+            goal.status = GoalStatus::Paused;
+            goal.reason = Some(INTERRUPTED.into());
+        }
         let foreground = recovery == Recovery::Foreground;
         for (index, item) in self.items.iter_mut().enumerate().rev() {
             match item {
@@ -448,6 +456,7 @@ impl Conversations {
         let mut draft = Conversation::new(
             self.db.clone(),
             Stored {
+                goal: None,
                 reports: vec![],
                 summary,
                 history: vec![],
@@ -474,6 +483,7 @@ impl Conversations {
         let id = Uuid::new_v4();
         let now = now();
         let stored = Stored {
+            goal: None,
             reports: vec![],
             scheduled,
             summary: ConversationSummary {
@@ -508,6 +518,7 @@ impl Conversations {
             prefix_items.extend_from_slice(&st.stored.items);
             prefix_history.extend_from_slice(&st.stored.history);
             let mut original = Stored {
+                goal: None,
                 reports: vec![],
                 items: prefix_items,
                 history: prefix_history,
@@ -811,6 +822,7 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
         // Old rows sometimes mixed a measured input with estimated output.
         .filter(|u| !u.usage.measured);
     Ok(Stored {
+        goal: row.try_get::<Option<String>, _>("goal")?.map(|s| serde_json::from_str(&s)).transpose()?,
         reports: serde_json::from_str(&row.try_get::<String, _>("background_reports")?)?,
         scheduled: row.try_get::<i64, _>("scheduled")? != 0,
         summary: summary_from(row)?,
@@ -823,6 +835,7 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
 
 /// What a client receives when it opens a conversation.
 pub struct Opened {
+    pub goal: Option<Goal>,
     pub queue: CoreToClient,
     pub item_start: usize,
     pub turn_start: usize,
@@ -888,6 +901,7 @@ impl Conversation {
         let mut child = Self::new(
             self.db.clone(),
             Stored {
+                goal: None,
                 reports: vec![],
                 summary,
                 history: vec![Message::user(task)],
@@ -1035,6 +1049,7 @@ impl Conversation {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
         Opened {
+            goal: st.stored.goal.clone(),
             queue: st.queue.event(),
             item_start: st.persisted.item_base + start,
             turn_start: st.persisted.turn_base + entries::users(&st.stored.items[..start]),
@@ -1127,7 +1142,7 @@ impl Conversation {
             .map(|checkpoint| TranscriptItem::Compacted { checkpoint })
             .chain(files.iter().cloned().map(|file| TranscriptItem::AssistantAttachment { file }))
             .collect::<Vec<_>>();
-        let (summary, mut delta, scheduled, running, usage, status, reports) = {
+        let (summary, mut delta, scheduled, running, usage, status, reports, mut goal) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 anyhow::ensure!(files.is_empty(), "conversation deleted");
@@ -1161,6 +1176,7 @@ impl Conversation {
                     Some(d) => d.ack.remaining(inbox)?,
                     None => serde_json::to_string(inbox)?,
                 },
+                st.stored.goal.clone(),
             )
         };
         let _publication = self.sidebar.publication.read().await;
@@ -1171,7 +1187,8 @@ impl Conversation {
         let mut uploads = false;
         let mut promotion = None;
         match input {
-            Some(UserInput::Direct(Direct { text, route, ids, refs })) => {
+            Some(UserInput::Direct(Direct { text, route, ids, refs }, start)) => {
+                goal = start.or(goal);
                 let attachments =
                     crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, &refs, false).await?;
                 uploads = ids.len() > refs.len();
@@ -1197,11 +1214,11 @@ impl Conversation {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread, background_reports) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread, background_reports, goal) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
              history_count=excluded.history_count, item_count=excluded.item_count, scheduled = excluded.scheduled, running = excluded.running, \
-             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread, background_reports=excluded.background_reports",
+             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread, background_reports=excluded.background_reports, goal=excluded.goal",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -1216,6 +1233,7 @@ impl Conversation {
         .bind(serde_json::to_string(&status)?)
         .bind(i64::from(status.result_seq>status.read_seq))
         .bind(reports)
+        .bind(goal.as_ref().map(serde_json::to_string).transpose()?)
         .execute(&mut *tx)
         .await
         .context("save conversation")?;
@@ -1225,6 +1243,7 @@ impl Conversation {
             self.db.changed("files");
         }
         let (previous, changed) = self.with(|st| {
+            self.publish_goal(st, goal);
             st.persisted.committed(&delta);
             st.status = status;
             // Appends that raced the commit take precedence in the live stream.
@@ -1921,8 +1940,24 @@ impl Conversation {
             } else {
                 Ok(())
             };
+        // An active goal must never leak into the next queued or background turn.
+        // Normally the agent has already resolved or paused it at its last boundary.
         let previous = self.with(|st| {
             let previous = st.status;
+            if let Some(mut goal) = st.stored.goal.clone().filter(|g| g.status == GoalStatus::Active) {
+                goal.status = GoalStatus::Paused;
+                goal.reason = Some(
+                    match outcome {
+                        Some(TurnOutcome::Failed) => "Goal turn failed",
+                        Some(TurnOutcome::Stopped) => "Stopped by user",
+                        _ => "Goal turn ended without a final report",
+                    }
+                    .into(),
+                );
+                // Fail closed in memory even if the final save fails. On disk an
+                // uncommitted turn still has its running bit for restart recovery.
+                self.publish_goal(st, Some(goal));
+            }
             self.end_reasoning(st);
             st.activity = None;
             st.end(outcome);
@@ -2096,7 +2131,7 @@ struct Direct {
 }
 
 enum UserInput {
-    Direct(Direct),
+    Direct(Direct, Option<Goal>),
     Queued(Box<queue::Promotion>),
 }
 
@@ -2117,7 +2152,12 @@ async fn prepare_input(
     scheduled: bool,
     input: Direct,
 ) -> Result<()> {
-    let direct = command.is_none().then_some(input);
+    use unum_proto::client::ChatCommand;
+    let direct = match command {
+        None | Some(ChatCommand::Goal { .. } | ChatCommand::GoalResume) => Some(input),
+        Some(ChatCommand::GoalPause | ChatCommand::GoalClear) => bail!("Not a turn command"),
+        _ => None,
+    };
     let guard = conv.save.lock().await;
     prepare_locked(conv, &guard, command, scheduled, direct, None).await
 }
@@ -2130,7 +2170,8 @@ async fn prepare_locked(
     direct: Option<Direct>,
     promotion: Option<queue::Promotion>,
 ) -> Result<()> {
-    let (previous, delivery) = conv.with(|st| {
+    let mut direct = direct;
+    let (previous, delivery, goal) = conv.with(|st| {
         if st.deleted {
             bail!("Conversation deleted");
         }
@@ -2160,6 +2201,7 @@ async fn prepare_locked(
             promotion.is_some() || st.queue.pending.is_empty() || (inbox.is_some() && st.queue.paused),
             "Messages are already queued"
         );
+        let goal = goal::admit(st, command, direct.as_mut(), scheduled)?;
         let previous = (
             st.status,
             st.stored.summary.updated_at,
@@ -2181,9 +2223,10 @@ async fn prepare_locked(
         st.displayed = 0;
         st.stored.summary.updated_at = now();
         conv.stop.send_replace(false);
-        Ok((previous, inbox))
+        Ok((previous, inbox, goal))
     })?;
-    let input = direct.map(UserInput::Direct).or_else(|| promotion.map(Box::new).map(UserInput::Queued));
+    let input =
+        direct.map(|d| UserInput::Direct(d, goal)).or_else(|| promotion.map(Box::new).map(UserInput::Queued));
     if let Err(e) = conv.save_staged(guard, None, &[], None, input, delivery).await {
         conv.with(|st| {
             st.activity = None;
@@ -2209,6 +2252,7 @@ async fn prepare_locked(
             running: true,
             result_seq: opened.result_seq,
             activity: opened.activity,
+            goal: opened.goal,
         });
     } else {
         conv.with(|st| {
@@ -2232,7 +2276,9 @@ pub async fn execute_turn(
           _=crate::agent::stopped(&mut stop)=>Ok(true),
         }
     } else {
-        crate::agent::run(&turn, command.as_ref()).await
+        use unum_proto::client::ChatCommand;
+        let normal = matches!(command, Some(ChatCommand::Goal { .. } | ChatCommand::GoalResume));
+        crate::agent::run(&turn, if normal { None } else { command.as_ref() }).await
     };
     // Also covers a stop between retries, outside the streaming select.
     conv.commit_partial().await;

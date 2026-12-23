@@ -2602,7 +2602,59 @@ class ContextUsage extends CoreEvent {
   int get percent => (fraction * 100).round();
 }
 
-enum ChatCommand { compact, help, resume }
+enum GoalStatus { active, paused, blocked, completed }
+
+enum GoalAction {
+  pause,
+  resume,
+  clear;
+
+  static GoalAction? parse(String args) => values.where((a) => a.name == args.trim()).firstOrNull;
+}
+
+class Goal {
+  const Goal({
+    required this.objective,
+    required this.status,
+    required this.continuations,
+    required this.createdAt,
+    this.reason,
+  });
+  final String objective;
+  final GoalStatus status;
+  final int continuations, createdAt;
+  final String? reason;
+
+  static Goal? fromJson(Map<String, dynamic>? json) => json == null
+      ? null
+      : Goal(
+          objective: json['objective'],
+          status: GoalStatus.values.byName(json['status']),
+          continuations: json['continuations'],
+          createdAt: json['created_at'],
+          reason: json['reason'],
+        );
+}
+
+class GoalChanged extends CoreEvent {
+  const GoalChanged(this.goal);
+  final Goal? goal;
+}
+
+enum ChatCommand {
+  compact,
+  help,
+  resume,
+  goal;
+
+  Map<String, dynamic> toJson(String args) {
+    if (this == goal) {
+      final action = GoalAction.parse(args);
+      return action == null ? {'name': name, 'objective': args.trim()} : {'name': 'goal_${action.name}'};
+    }
+    return {'name': name, if (this == compact) 'instructions': args};
+  }
+}
 
 enum QueueAction { beginEdit, cancelEdit, remove, edit, move, steer, pause, resume }
 
@@ -2701,6 +2753,7 @@ sealed class CoreEvent {
       j['id'] as String?,
       [for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>)],
       running: j['running'] as bool,
+      goal: Goal.fromJson(j['goal']),
       itemStart: j['item_start'] as int? ?? 0,
       turnStart: j['turn_start'] as int? ?? 0,
       revision: j['revision'],
@@ -2709,6 +2762,7 @@ sealed class CoreEvent {
       resultSeq: j['result_seq'] as int?,
       activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
     ),
+    'goal_changed' => GoalChanged(Goal.fromJson(j['goal'])),
     'queue_changed' => QueueChanged(j['revision'], j['paused'], [
       for (final entry in j['pending'] as List) QueuedMessage.fromJson(entry),
     ]),
@@ -2799,6 +2853,7 @@ class Opened extends CoreEvent {
     required this.running,
     this.itemStart = 0,
     this.turnStart = 0,
+    this.goal,
     this.activity,
     this.resultSeq,
     this.usage,
@@ -2812,6 +2867,7 @@ class Opened extends CoreEvent {
   final String? id;
   final List<TranscriptItem> items;
   final int itemStart, turnStart;
+  final Goal? goal;
   final bool running;
 }
 
@@ -2982,12 +3038,13 @@ class ChatConnection {
 
   void execute(ChatCommand command, String instructions, ModelSelection? selection) {
     if (!_canSend()) return;
-    _observer?.runningChanged(_openId);
+    final action = command == ChatCommand.goal ? GoalAction.parse(instructions) : null;
+    if (action == null || action == GoalAction.resume) _observer?.runningChanged(_openId);
     _channel?.sink.add(
       jsonEncode({
         'type': 'execute_command',
         'selection': ?selection?.toJson(),
-        'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
+        'command': command.toJson(instructions),
       }),
     );
   }
