@@ -425,11 +425,12 @@ async def settings_part(page: Page):
     await click(page, "Sign out", exact=True)
     await page.wait_for_timeout(1500)
     await shot(page, "14-login")
-    await type_into(page, 0, "invalid-password")
+    await type_into(page, 0, "admin@localhost.invalid")
+    await type_into(page, 1, "invalid-password")
     submit = sem(page).get_by_role("button", name="Sign in", exact=True)
     before = await submit.bounding_box()
     await submit.click()
-    await sem(page).get_by_text("Incorrect password.", exact=True).wait_for(timeout=3500)
+    await sem(page).get_by_text("Incorrect email or password.", exact=True).wait_for(timeout=3500)
     assert await submit.bounding_box() == before, "login error moved the button"
     await page.screenshot(path=OUT / "14b-login-error.png")
 
