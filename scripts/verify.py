@@ -155,6 +155,9 @@ def select(files):
                 continue
             if "/chat/" in f:
                 tasks.add("flutter:chat")
+                if p.stem in {"conversation_transcript", "streaming_reply", "transcript_extent", "transcript_scroll", "chat_layout"}:
+                    tasks.update(["flutter:chat_reconnect", "flutter:transcript_scroll", "flutter:transcript_surface",
+                                  "capture:chat.waiting", "capture:chat.running"])
                 scene = {
                     "attachments": "attachments",
                     "streaming_reply": "streaming",

@@ -44,6 +44,12 @@ class Plan(unittest.TestCase):
             plan = select([f"app/lib/src/{file}.dart"])
             self.assertTrue({"flutter:" + suite, "flutter:all"}.intersection(plan), file)
 
+    def test_chat_activity_geometry(self):
+        for source in ("conversation_transcript", "streaming_reply", "transcript_extent", "transcript_scroll", "chat_layout"):
+            plan = select([f"app/lib/src/chat/{source}.dart"])
+            self.assertTrue({"flutter:chat_reconnect", "flutter:transcript_scroll", "flutter:transcript_surface",
+                             "capture:chat.waiting", "capture:chat.running"}.issubset(plan))
+
     def test_ui(self):
         self.assertIn("capture:chat.queue", select(["app/lib/src/chat/queue_panel.dart"]))
         tasks = select(["app/lib/src/chat/streaming_reply.dart"])
