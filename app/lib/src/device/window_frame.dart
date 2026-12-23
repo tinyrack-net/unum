@@ -183,11 +183,12 @@ class WindowPane extends StatelessWidget {
     required this.header,
     required this.body,
     this.keepTitle = false,
+    this.titleSurface = true,
     this.scrollController,
     super.key,
   });
   final Widget header, body;
-  final bool keepTitle;
+  final bool keepTitle, titleSurface;
   final ScrollController? scrollController;
 
   static bool integrated(BuildContext context) =>
@@ -208,6 +209,7 @@ class WindowPane extends StatelessWidget {
         header: header,
         body: body,
         keepTitle: keepTitle,
+        titleSurface: titleSurface,
         scrollController: scrollController,
       );
     }

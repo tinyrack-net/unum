@@ -1209,7 +1209,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         : const <ChatCommand>[];
     return WindowPane(
       key: ValueKey(empty),
-      keepTitle: _link != _Link.online,
+      keepTitle: true,
+      titleSurface: false,
       header: TRPaneHeader.standard(
         leadingAlignment: WindowPane.integrated(context)
             ? TRPaneHeaderLeadingAlignment.box
@@ -1722,9 +1723,40 @@ class _ChatViewport extends StatelessWidget {
   final Widget jump;
   final Widget? composer;
 
+  Widget _history(BuildContext context, double bottomInset) {
+    final child = transcript(bottomInset);
+    final header = TRFloatingPane.topInsetOf(context);
+    // A native window header sits outside the transcript, so it has no overlap.
+    if (!floating || header == 0) return child;
+    final surface = context.tinyrackTheme.surface;
+    final extent = ChatLayout.transcriptInsets(top: header, bottom: 0).top;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned.fill(
+          bottom: null,
+          child: IgnorePointer(
+            child: Container(
+              height: extent,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0, header / extent, 1],
+                  colors: [surface, surface.withValues(alpha: .9), surface.withValues(alpha: 0)],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Only transcript scrolling drives the floating title. Reattaching the
+    // Only transcript scrolling drives the floating controls. Reattaching the
     // composer after a viewer closes also emits editor metrics at offset zero.
     final input = composer == null
         ? null
@@ -1736,7 +1768,7 @@ class _ChatViewport extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: transcript(0)),
+          Expanded(child: _history(context, 0)),
           ?input,
         ],
       );
@@ -1751,7 +1783,7 @@ class _ChatViewport extends StatelessWidget {
             builder: (_, bounds) {
               // The lower bound is the unobscured height. Paint behind the dock
               // at full height, but reserve its exact overlap in the last page.
-              return SizedBox.expand(child: transcript(bounds.maxHeight - bounds.minHeight));
+              return SizedBox.expand(child: _history(context, bounds.maxHeight - bounds.minHeight));
             },
           ),
         ),
