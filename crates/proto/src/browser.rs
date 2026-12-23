@@ -61,6 +61,112 @@ pub struct ViewerFrame {
     pub height: u32,
 }
 
+/// Direct control over one WebSocket. The first binary message is the client's
+/// public key followed by a sealed [`StreamCommand`]; later ones are sealed
+/// commands. Coordinates are fractions of the page viewport.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StreamCommand {
+    pub seq: u64,
+    /// Site the user was looking at. Input for another site is dropped.
+    pub origin: String,
+    #[serde(flatten)]
+    pub input: StreamInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerPhase {
+    Move,
+    Down,
+    Up,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerButton {
+    None,
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamInput {
+    /// Always first; also sent when the panel changes size.
+    Resize {
+        width: u32,
+        height: u32,
+        scale: f64,
+        touch: bool,
+    },
+    /// One displayed frame. Bounds how many frames are in flight.
+    Ack,
+    Pointer {
+        phase: PointerPhase,
+        x: f64,
+        y: f64,
+        button: PointerButton,
+        clicks: u8,
+        modifiers: u8,
+    },
+    Touch {
+        phase: PointerPhase,
+        points: Vec<(f64, f64)>,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+        modifiers: u8,
+    },
+    /// A named key or a shortcut. Typed characters use `Text`.
+    Key {
+        key: String,
+        modifiers: u8,
+    },
+    /// Unfinished IME text, replaced by the next `Compose` or `Text`.
+    Compose {
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    Back,
+    Forward,
+    Reload,
+    Return,
+}
+
+/// Sealed server message: a big-endian u32 header length, this header as JSON,
+/// then the JPEG bytes of a frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Frame {
+        seq: u64,
+        width: u32,
+        height: u32,
+        sharp: bool,
+    },
+    Page {
+        seq: u64,
+        origin: String,
+        editable: bool,
+        multiline: bool,
+        private: bool,
+        cursor: String,
+        /// Top and bottom of the focused field, to keep it above a phone keyboard.
+        field: Option<(f64, f64)>,
+    },
+    /// The page still holds private input, so control was not returned.
+    ReturnRefused {
+        seq: u64,
+    },
+}
+
 /// Saved sign-in state of one site (sealed in the vault as a secret of kind
 /// `browser_state`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

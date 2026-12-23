@@ -12,10 +12,14 @@ use unum_proto::browser::{Handoff, ViewerAction, ViewerCommand, ViewerFrame, Vie
 use uuid::Uuid;
 
 pub(super) struct Lease {
-    key: SecretKey,
-    owner: Option<(Uuid, [u8; 32], u64, Instant)>,
-    started: Instant,
+    pub(super) key: SecretKey,
+    pub(super) owner: Option<(Uuid, [u8; 32], u64, Instant)>,
+    /// Bumped by each direct connection; an older one stops at its next input.
+    pub(super) stream: u64,
 }
+
+/// A handoff ends after this long without user input.
+pub const HANDOFF_IDLE: Duration = Duration::from_secs(600);
 
 impl Session {
     pub(super) async fn agent_lock(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
@@ -32,7 +36,7 @@ impl Session {
         self.verification.lock().unwrap().take();
         let key = SecretKey::generate(&mut OsRng);
         let public_key = *key.public_key().as_bytes();
-        *self.viewer.lock().await = Some(Lease { key, owner: None, started: Instant::now() });
+        *self.viewer.lock().await = Some(Lease { key, owner: None, stream: 0 });
         Ok(Handoff { origin, public_key })
     }
 
@@ -41,7 +45,7 @@ impl Session {
         ensure!(!*self.closed.borrow(), "browser closed");
         let mut state = self.viewer.lock().await;
         let lease = state.as_mut().context("no active handoff")?;
-        ensure!(lease.started.elapsed() < Duration::from_secs(600), "handoff expired");
+        ensure!(self.idle_for() < HANDOFF_IDLE, "handoff expired");
         ensure!(packet.ciphertext.len() <= 16384, "input too long");
         let bytes = STANDARD.decode(packet.ciphertext)?;
         ensure!(bytes.len() >= 40, "invalid input");

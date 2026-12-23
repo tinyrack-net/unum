@@ -1,0 +1,271 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pinenacl/x25519.dart' as nacl;
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/browser_input.dart';
+import 'package:unum_app/src/chat/browser_viewer.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+class _Sink implements WebSocketSink {
+  _Sink(this.onData);
+  final void Function(Uint8List) onData;
+  @override
+  void add(Object? data) => onData(data! as Uint8List);
+  @override
+  Future<void> close([int? code, String? reason]) async {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// Plays browser-hub: opens sealed input, seals events.
+class _Hub implements WebSocketChannel {
+  final key = nacl.PrivateKey.generate();
+  final incoming = StreamController<Object?>();
+  final commands = <Map<String, dynamic>>[];
+  nacl.Box? box;
+
+  @override
+  late final WebSocketSink sink = _Sink((data) {
+    var sealed = data;
+    if (box == null) {
+      box = nacl.Box(myPrivateKey: key, theirPublicKey: nacl.PublicKey(data.sublist(0, 32)));
+      sealed = data.sublist(32);
+    }
+    commands.add(
+      jsonDecode(utf8.decode(box!.decrypt(nacl.EncryptedMessage.fromList(sealed)))) as Map<String, dynamic>,
+    );
+  });
+  @override
+  Stream<Object?> get stream => incoming.stream;
+  @override
+  Future<void> get ready async {}
+  @override
+  int? closeCode;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+
+  void event(Map<String, Object?> header, [List<int> body = const []]) {
+    final head = utf8.encode(jsonEncode(header));
+    final plain = BytesBuilder()
+      ..add((ByteData(4)..setUint32(0, head.length)).buffer.asUint8List())
+      ..add(head)
+      ..add(body);
+    incoming.add(Uint8List.fromList(box!.encrypt(plain.toBytes())));
+  }
+
+  void frame() =>
+      event({'type': 'frame', 'seq': 1, 'width': 10, 'height': 10, 'sharp': false}, kTransparentImage);
+  void page({bool editable = false, String origin = 'https://example.test'}) => event({
+    'type': 'page',
+    'seq': 2,
+    'origin': origin,
+    'editable': editable,
+    'multiline': false,
+    'private': false,
+    'cursor': 'default',
+    'field': editable ? [.8, .9] : null,
+  });
+  List<Map<String, dynamic>> of(String type) => [
+    for (final c in commands)
+      if (c['type'] == type) c,
+  ];
+}
+
+final kTransparentImage = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
+class _Api implements CoreApi {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+Future<_Hub> _open(WidgetTester t, {Size size = const Size(1000, 800)}) async {
+  t.view
+    ..physicalSize = size
+    ..devicePixelRatio = 1;
+  addTearDown(t.view.reset);
+  final hub = _Hub();
+  await t.pumpWidget(
+    MaterialApp(
+      localizationsDelegates: appDelegates,
+      theme: TinyrackTheme.light(),
+      home: Scaffold(
+        body: BrowserViewer(
+          request: BrowserHelpRequest('c', 'https://example.test', hub.key.publicKey.toList()),
+          id: 'r',
+          api: _Api(),
+          connect: () => hub,
+        ),
+      ),
+    ),
+  );
+  await t.pump(const Duration(milliseconds: 10));
+  await t.pump();
+  hub
+    ..frame()
+    ..page();
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 20));
+  return hub;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final page = find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Live browser page');
+
+  testWidgets('the panel sizes the page and the mouse acts on it directly', (t) async {
+    final hub = await _open(t);
+    final box = t.getRect(page);
+    final resize = hub.commands.first;
+    expect(resize['type'], 'resize');
+    expect(
+      (resize['width'], resize['height'], resize['touch']),
+      (box.width.round(), box.height.round(), false),
+    );
+
+    final mouse = await t.startGesture(box.center, kind: PointerDeviceKind.mouse);
+    await mouse.up();
+    final clicks = hub.of('pointer').where((c) => c['phase'] != 'move').toList();
+    expect([for (final c in clicks) c['phase']], ['down', 'up']);
+    expect(clicks.first['x'], closeTo(.5, .01));
+    expect(clicks.first['button'], 'left');
+
+    final right = await t.startGesture(box.center, kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
+    await right.up();
+    expect(hub.of('pointer').where((c) => c['phase'] == 'down').last['button'], 'right');
+
+    await t.sendEventToBinding(
+      PointerScrollEvent(
+        position: box.center,
+        scrollDelta: const Offset(0, 40),
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    await t.sendEventToBinding(
+      PointerScrollEvent(
+        position: box.center,
+        scrollDelta: const Offset(0, 30),
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 20));
+    expect(hub.of('wheel').single['dy'], 70, reason: 'one message per display frame');
+    await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('a phone sends touches and keeps the page size when the keyboard opens', (t) async {
+    final hub = await _open(t, size: const Size(390, 844));
+    expect(hub.commands.first['touch'], true);
+    expect(t.testTextInput.isVisible, false);
+    final finger = await t.startGesture(t.getCenter(page));
+    await finger.moveBy(const Offset(0, -60));
+    await t.pump(const Duration(milliseconds: 20));
+    await finger.up();
+    expect([for (final c in hub.of('touch')) c['phase']], ['down', 'move', 'up']);
+
+    hub.page(editable: true);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    expect(t.testTextInput.isVisible, true);
+    final before = t.getSize(page);
+    final top = t.getTopLeft(page).dy;
+    t.view.viewInsets = const FakeViewPadding(bottom: 336);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(t.getSize(page), before);
+    expect(t.getTopLeft(page).dy, lessThan(top), reason: 'the focused field moves above the keyboard');
+    expect(hub.of('resize'), hasLength(1));
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Next field'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('keys go to the page, and input follows a site change', (t) async {
+    final hub = await _open(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect([for (final c in hub.of('key')) (c['key'], c['modifiers'])], [('Tab', 0), ('a', 2)]);
+    hub.page(origin: 'https://login.example.test');
+    await t.pump();
+    expect(find.text('login.example.test'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    expect(hub.of('key').last['origin'], 'https://login.example.test');
+    await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('a refused return keeps the page usable', (t) async {
+    final hub = await _open(t);
+    await t.tap(find.text('Return control'));
+    await t.pump();
+    expect(hub.of('return'), hasLength(1));
+    hub.event({'type': 'return_refused', 'seq': 3});
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('clear the password field'), findsOneWidget);
+    await t.tap(find.text('Return control'));
+    expect(hub.of('return'), hasLength(2));
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 10));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  group('keyboard and IME', () {
+    late List<String> sent;
+    late BrowserTextInput input;
+    const pad = '\u200b\u200b\u200b\u200b\u200b\u200b\u200b\u200b';
+    TextEditingValue value(String text, [TextRange composing = TextRange.empty]) => TextEditingValue(
+      text: '$pad$text',
+      selection: TextSelection.collapsed(offset: pad.length + text.length),
+      composing: composing,
+    );
+    TextRange last(int from, int to) => TextRange(start: pad.length + from, end: pad.length + to);
+    setUp(() {
+      sent = [];
+      input = BrowserTextInput((type, [fields = const {}]) {
+        sent.add('$type:${fields['text'] ?? fields['key']}');
+      }, onClosed: () {});
+    });
+
+    test('Hangul composes in place and commits once', () {
+      input
+        ..updateEditingValue(value('ㅎ', last(0, 1)))
+        ..updateEditingValue(value('하', last(0, 1)))
+        ..updateEditingValue(value('한', last(0, 1)))
+        ..updateEditingValue(value('한그', last(1, 2)))
+        ..updateEditingValue(value('한글', last(1, 2)))
+        ..updateEditingValue(value('한글'));
+      expect(sent, ['compose:ㅎ', 'compose:하', 'compose:한', 'text:한', 'compose:그', 'compose:글', 'text:글']);
+    });
+
+    test('cancelled composition clears it, corrections replace text', () {
+      input
+        ..updateEditingValue(value('ㅎ', last(0, 1)))
+        ..updateEditingValue(value(''));
+      expect(sent, ['compose:ㅎ', 'compose:']);
+      sent.clear();
+      input
+        ..updateEditingValue(value('teh'))
+        ..updateEditingValue(value('the'));
+      expect(sent, ['text:teh', 'key:Backspace', 'key:Backspace', 'text:he']);
+    });
+
+    test('backspace works before anything was typed', () {
+      input.updateEditingValue(TextEditingValue(text: pad.substring(1)));
+      expect(sent, ['key:Backspace']);
+    });
+
+    test('paste keeps line breaks', () {
+      input.paste('a\r\nb');
+      expect(sent, ['text:a', 'key:Enter', 'text:b']);
+    });
+  });
+}

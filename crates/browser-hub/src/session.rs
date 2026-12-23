@@ -121,7 +121,9 @@ struct Shared {
 mod document;
 mod embedded;
 mod pod_capture;
+mod stream;
 mod viewer;
+pub use viewer::HANDOFF_IDLE;
 
 /// Shared by AX and detached DOM. Never recycle a number inside a session,
 /// even if Chromium reuses backend ids after navigation.

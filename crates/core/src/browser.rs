@@ -29,7 +29,7 @@ use crate::{
     llm::{FunctionSpec, ToolSpec},
 };
 
-use browser_hub::{Services, Session};
+use browser_hub::{HANDOFF_IDLE, Services, Session};
 mod backend;
 use backend::Backend;
 pub(crate) use backend::Mode;
@@ -208,6 +208,16 @@ impl Browsers {
         self.existing(conv).await?.viewer(device, packet).await
     }
 
+    pub async fn stream(
+        &self,
+        conv: Uuid,
+        device: Uuid,
+        input: tokio::sync::mpsc::Receiver<Vec<u8>>,
+        out: tokio::sync::mpsc::Sender<Vec<u8>>,
+    ) -> Result<bool> {
+        self.existing(conv).await?.stream(device, input, out).await
+    }
+
     async fn help(&self, conv: &Conversation) -> Result<String> {
         let session = self.existing(conv.id).await.context("open a website first")?;
         let result = self.run_handoff(conv, &session).await;
@@ -237,8 +247,16 @@ impl Browsers {
             .map_err(|_| anyhow::anyhow!("could not hand over this page; open the website first"))?;
         let request =
             RequestKind::BrowserHelp { conversation: conv.id, origin: h.origin, public_key: h.public_key };
-        let answer =
-            tokio::time::timeout(Duration::from_secs(600), ask_while_open(session, conv, request)).await;
+        // Expires after inactivity, not while the user is still working.
+        let ask = ask_while_open(session, conv, request);
+        tokio::pin!(ask);
+        let answer = loop {
+            let left = HANDOFF_IDLE.saturating_sub(session.idle_for());
+            match tokio::time::timeout(left, &mut ask).await {
+                Err(_) if session.idle_for() < HANDOFF_IDLE => continue,
+                answer => break answer,
+            }
+        };
         // Dropping ask on timeout cancels just this request, not other pending requests.
         handoff_result(answer, *conv.stop_signal().borrow())?;
         // Never reinterpret losing the original session as success.

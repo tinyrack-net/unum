@@ -199,6 +199,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/oauth/callback", get(oauth_callback))
         .route("/ws", get(ws_handler))
         .route("/ws/subagents/{conversation}/{id}", get(subagent_ws))
+        .route("/ws/browser/{conversation}/{request}", get(browser_ws))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
         .merge(app.hub.routes())
         .nest("/api", api)
@@ -2426,6 +2427,82 @@ async fn viewer(
         conv.persist_logged().await;
     }
     Ok(Json(reply))
+}
+
+/// Relays sealed frames and input. The server process outside browser-hub
+/// never holds the key. Closing the socket keeps the page paused for the user.
+async fn browser_ws(
+    Extension(app): Extension<AppState>,
+    Authed(device): Authed,
+    Path((id, request)): Path<(Uuid, Uuid)>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let conv = app
+        .conversations
+        .current(id)
+        .filter(|c| c.browser_pending(request))
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "browser request ended"))?;
+    let guard = app.clone();
+    Ok(ws.max_message_size(32 * 1024).on_upgrade(move |socket| {
+        guarded(guard, device.id, async move {
+            let (mut sink, mut source) = socket.split();
+            let (input, commands) = mpsc::channel(64);
+            let (out, mut events) = mpsc::channel::<Vec<u8>>(4);
+            let receive = async move {
+                while let Some(Ok(message)) = source.next().await {
+                    match message {
+                        Message::Binary(data) => {
+                            if input.send(data.to_vec()).await.is_err() {
+                                break;
+                            }
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+            };
+            let send = async {
+                while let Some(data) = events.recv().await {
+                    if sink.send(Message::Binary(data.into())).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            // Dropping `input` ends the stream, which then releases the screencast.
+            let run = async {
+                let result = app.browsers.stream(id, device.id, commands, out).await;
+                if matches!(result, Ok(true)) && conv.browser_returned(request).is_ok() {
+                    conv.persist_logged().await;
+                }
+                result
+            };
+            let ((), (), result) = tokio::join!(receive_until(receive, &conv, request), send, run);
+            // Codes tell the app whether to reconnect. Reasons stay generic.
+            let code = match result {
+                Ok(true) => 4000,
+                _ if !conv.browser_pending(request) => 4001,
+                Err(e) if e.to_string().contains("another device") || e.to_string().contains("elsewhere") => {
+                    4002
+                }
+                _ => 4003,
+            };
+            let frame = axum::extract::ws::CloseFrame { code, reason: "".into() };
+            let _ = sink.send(Message::Close(Some(frame))).await;
+        })
+    }))
+}
+
+/// Stops taking input once the request is answered elsewhere.
+async fn receive_until(receive: impl Future<Output = ()>, conv: &Conversation, request: Uuid) {
+    tokio::pin!(receive);
+    loop {
+        tokio::select! {
+            _ = &mut receive => return,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                if !conv.browser_pending(request) { return; }
+            }
+        }
+    }
 }
 
 async fn list_conversations(

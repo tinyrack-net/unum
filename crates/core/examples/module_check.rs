@@ -2,16 +2,24 @@
 use anyhow::Result;
 use browser_hub::{Services, Session};
 use serde_json::{Value, from_value, json};
-use std::{collections::HashMap, io::BufRead, sync::Arc};
+use std::{collections::HashMap, io::BufRead, sync::Arc, time::Duration};
 
+use tokio::sync::mpsc;
 use uuid::Uuid;
 use vault::Vault;
+
+struct Stream {
+    input: Option<mpsc::Sender<Vec<u8>>>,
+    output: mpsc::Receiver<Vec<u8>>,
+    task: tokio::task::JoinHandle<Result<bool>>,
+}
 
 struct Fixture {
     vault: Vault,
     browser: vault::BrowserVault,
     services: Arc<Services>,
-    sessions: HashMap<Uuid, Session>,
+    sessions: HashMap<Uuid, Arc<Session>>,
+    streams: HashMap<Uuid, Stream>,
 }
 impl Fixture {
     async fn call(&mut self, method: &str, path: &str, data: Value) -> Result<Value> {
@@ -35,7 +43,7 @@ impl Fixture {
             ("POST", ["sessions"]) => {
                 let s = Session::open(self.services.clone()).await?;
                 let id = s.id;
-                self.sessions.insert(id, s);
+                self.sessions.insert(id, Arc::new(s));
                 Ok(json!({"id":id}))
             }
             ("DELETE", ["sessions", id]) => {
@@ -67,6 +75,43 @@ impl Fixture {
                     }
                     ["screenshot"] => json!(s.screenshot().await?),
                     ["handoff"] => json!(s.handoff().await?),
+                    // Send sealed messages, then collect replies until the page is quiet.
+                    ["stream", device] => {
+                        let key: Uuid = data["stream"].as_str().unwrap_or_default().parse()?;
+                        let stream = self.streams.entry(key).or_insert_with(|| {
+                            let (input, commands) = mpsc::channel(256);
+                            let (out, output) = mpsc::channel(4);
+                            let (s, device) = (s.clone(), device.parse().unwrap());
+                            let task = tokio::spawn(async move { s.stream(device, commands, out).await });
+                            Stream { input: Some(input), output, task }
+                        });
+                        for message in from_value::<Vec<Vec<u8>>>(data["send"].clone())? {
+                            if let Some(input) = &stream.input {
+                                let _ = input.send(message).await;
+                            }
+                        }
+                        if data["close"] == true {
+                            stream.input = None;
+                        }
+                        let wait = Duration::from_millis(data["wait"].as_u64().unwrap_or(400));
+                        let mut got = vec![];
+                        while let Ok(Some(message)) = tokio::time::timeout(wait, stream.output.recv()).await {
+                            got.push(message);
+                            if got.len() >= 40 {
+                                break;
+                            }
+                        }
+                        let end = if stream.task.is_finished() {
+                            let stream = self.streams.remove(&key).unwrap();
+                            match stream.task.await? {
+                                Ok(returned) => json!({"returned":returned}),
+                                Err(e) => json!({"error":e.to_string()}),
+                            }
+                        } else {
+                            Value::Null
+                        };
+                        json!({"messages":got,"end":end})
+                    }
                     ["viewer", device] => json!(s.viewer(device.parse()?, from_value(data)?).await?),
                     _ => anyhow::bail!("unknown session operation"),
                 })
@@ -79,7 +124,8 @@ impl Fixture {
 async fn main() -> Result<()> {
     let (vault, access) = Vault::open(std::env::args_os().nth(1).unwrap().into(), None, None).await?;
     let services = Arc::new(Services::new(std::env::var("TEST_CDP").unwrap_or_default(), access.clone()));
-    let mut fixture = Fixture { vault, browser: access, services, sessions: HashMap::new() };
+    let mut fixture =
+        Fixture { vault, browser: access, services, sessions: HashMap::new(), streams: HashMap::new() };
     for line in std::io::stdin().lock().lines() {
         let (method, path, data): (String, String, Value) = serde_json::from_str(&line?)?;
         let result = match fixture.call(&method, &path, data).await {

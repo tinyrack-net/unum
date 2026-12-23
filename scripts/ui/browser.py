@@ -48,7 +48,7 @@ async def labels(page: Page) -> list[str]:
     # Flutter Web can merge field help and errors into the editable node's
     # accessible name. Read labels, never the input value.
     return await page.evaluate(
-        "[...document.querySelectorAll('flt-semantics, flt-semantics-label, flt-semantics-host input[aria-label]')].flatMap(e => "
+        "[...document.querySelectorAll('flt-semantics, flt-semantics-label, flt-semantics-host input[aria-label], flt-semantics-host textarea[aria-label]')].flatMap(e => "
         "[e.getAttribute('aria-label'), e.innerText, e.textContent].filter(Boolean))"
     )
 
@@ -207,21 +207,93 @@ async def main():
         if not await wait(page, r"Live browser page", 8):
             await page.screenshot(path=OUT / "viewer-failed.png")
             raise AssertionError((await labels(page))[-15:])
+        for _ in range(40):
+            if not any("Connecting to the browser" in l for l in await labels(page)):
+                break
+            await page.wait_for_timeout(250)
+        await page.wait_for_timeout(700)
         await shots(page, "06-viewer")
-        # The remote field is centered, with no autofocus. Use a physical
-        # pointer on the image, not the viewer's local text box.
-        live = sem(page).get_by_label("Live browser page", exact=True)
-        await live.click(timeout=3000)
-        await page.wait_for_function("document.activeElement?.matches('textarea, input')", timeout=3000)
-        await page.keyboard.insert_text("hand-off-test")
-        await sem(page).get_by_role("button", name="Insert", exact=True).click()
-        # Confirm is off-center, 70% down the remote viewport.
-        bounds = await live.bounding_box()
-        assert bounds
-        await page.mouse.click(bounds['x'] + bounds['width'] * .5, bounds['y'] + bounds['height'] * .7)
+        await page.wait_for_timeout(800)
+
+        async def at(p, x, y):
+            box = await sem(p).get_by_label("Live browser page", exact=True).first.bounding_box()
+            assert box
+            return box["x"] + box["width"] * x, box["y"] + box["height"] * y
+
+        # Click the page's own field and type. No separate box, no Insert.
+        await page.mouse.click(*await at(page, .5, .5))
+        await page.wait_for_timeout(500)
+        await page.keyboard.type("hand-off-tesx")
+        await page.keyboard.press("Backspace")
+        await page.keyboard.type("t")
+        await page.wait_for_timeout(500)
+        await page.screenshot(path=OUT / "07-typed-desktop.png")
+        await sem(page).get_by_role("button", name="Return control", exact=True).click()
+        check(await wait(page, r"clear the password field", 5), "a filled password explains why control stays")
+        await page.screenshot(path=OUT / "07-refused-desktop.png")
+        await page.mouse.click(*await at(page, .5, .7))
+        await page.wait_for_timeout(500)
         await sem(page).get_by_role("button", name="Return control", exact=True).click()
         check(await wait(page, r"Step completed", 8), "user submits in the protected viewer then agent checks the page")
         check('hand-off-test' not in await page.content(), 'private input not in transcript')
+
+        # A real touch device: Android layout, finger scrolling and an IME.
+        phone = await b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True,
+                                    is_mobile=True, color_scheme="light", user_agent="Mozilla/5.0 (Linux; Android 15; "
+                                    "Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36")
+        m = await phone.new_page()
+        m.on("pageerror", lambda e: errors.append(str(e)))
+        await m.goto(BASE + "/")
+        await m.evaluate(
+            f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+            f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));"
+        )
+        await m.goto(BASE + "/")
+        await m.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+        # On phones Flutter only accepts a click at the exact center of the placeholder.
+        await m.evaluate("""() => { const e = document.querySelector('flt-semantics-placeholder');
+            const r = e.getBoundingClientRect();
+            e.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); }""")
+        await sem(m).get_by_role("textbox", name="Message Unum").wait_for(timeout=8000)
+        await sem(m).get_by_role("textbox", name="Message Unum").click()
+        await m.wait_for_timeout(300)
+        direct = json.dumps({"url": f"{SITE}/direct"})
+        await m.keyboard.type(f"Phone @call browser_open {direct} @call browser_request_help {{}} "
+                              "@say {{out:1}}")
+        await sem(m).get_by_role("button", name=re.compile("^Send")).first.click()
+        assert await wait(m, r"Open browser", 10), (await labels(m))[-12:]
+        await sem(m).get_by_role("button", name="Open browser", exact=True).click()
+        assert await wait(m, r"Live browser page", 8), (await labels(m))[-12:]
+        await m.wait_for_timeout(1800)
+        await m.screenshot(path=OUT / "08-phone.png")
+        cdp = await phone.new_cdp_session(m)
+        await m.touchscreen.tap(*await at(m, .5, .14))
+        check(await wait(m, r"Hide keyboard", 5), "tapping a page field opens the keyboard")
+        for part in ("ㅎ", "하", "한"):
+            await cdp.send("Input.imeSetComposition", {"text": part, "selectionStart": 1, "selectionEnd": 1})
+            await m.wait_for_timeout(60)
+        await cdp.send("Input.insertText", {"text": "한"})
+        for part in ("ㄱ", "그", "글"):
+            await cdp.send("Input.imeSetComposition", {"text": part, "selectionStart": 1, "selectionEnd": 1})
+            await m.wait_for_timeout(60)
+        await cdp.send("Input.insertText", {"text": "글"})
+        await m.wait_for_timeout(900)
+        await m.screenshot(path=OUT / "08-phone-hangul.png")
+        await sem(m).get_by_role("button", name="Hide keyboard", exact=True).click()
+        await m.wait_for_timeout(400)
+        x, y = await at(m, .5, .7)
+        await cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        for step in range(1, 16):
+            await cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y - 22 * step}]})
+            await m.wait_for_timeout(16)
+        await cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        await m.wait_for_timeout(1200)
+        await m.screenshot(path=OUT / "08-phone-scrolled.png")
+        await sem(m).get_by_role("button", name="Return control", exact=True).click()
+        check(await wait(m, r"outer", 8), "a finger scrolls the remote page")
+        check(await wait(m, r"q=••••", 3), "Hangul typed on the phone reaches the field and stays masked")
+        check("한글" not in await m.content(), "Hangul input not in transcript")
+        await phone.close()
 
         await page.goto(BASE + "/settings/vault")
         await page.wait_for_timeout(2500)

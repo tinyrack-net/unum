@@ -189,6 +189,132 @@ check(hub.post(base + '/viewer/' + str(uuid.uuid4()), json=packet(2, 'frame')).s
 check(hub.post(viewer, json=packet(3, 'return')).json()['returned'], 'explicit handback')
 check(hub.post(viewer, json=packet(4, 'frame')).status_code == 400 and
       'App signed in' in act(sid, action='snapshot')['text'], 'closed viewer rejected and agent can inspect the result')
+
+
+# Direct control: one sealed channel with independent frames and input.
+class Direct:
+    def __init__(self, lease, device):
+        self.key = PrivateKey.generate()
+        self.box = Box(self.key, PublicKey(bytes(lease['public_key'])))
+        self.path, self.id = base + '/stream/' + device, str(uuid.uuid4())
+        self.seq, self.origin, self.frames, self.page, self.events, self.end = 0, SITE, [], {}, [], None
+
+    def seal(self, kind, **fields):
+        self.seq += 1
+        return bytes(self.box.encrypt(json.dumps(dict(seq=self.seq, origin=self.origin, type=kind, **fields)).encode()))
+
+    def raw(self, *messages, wait=350, close=False):
+        r = hub.post(self.path, json=dict(stream=self.id, send=[list(m) for m in messages], wait=wait, close=close))
+        r = r.raise_for_status().json()
+        for m in r['messages']:
+            plain = self.box.decrypt(bytes(m))
+            n = int.from_bytes(plain[:4], 'big')
+            event = json.loads(plain[4:4 + n])
+            self.events.append(event)
+            if event['type'] == 'frame':
+                self.frames.append((event, plain[4 + n:]))
+            elif event['type'] == 'page':
+                self.page, self.origin = event, event['origin'] or self.origin
+        self.end = r['end']
+        return self
+
+    def open(self, width=400, height=700, scale=1, touch=False):
+        hello = bytes(self.key.public_key) + self.seal('resize', width=width, height=height, scale=scale, touch=touch)
+        return self.raw(hello, wait=900)
+
+    def send(self, *commands, **kw):
+        # Acknowledge generously; the server never exceeds its frame window.
+        acks = [self.seal('ack') for _ in range(2)]
+        return self.raw(*acks, *(self.seal(k, **f) for k, f in commands), **kw)
+
+
+def tap(x, y):
+    return [('touch', dict(phase='down', points=[[x, y]])), ('touch', dict(phase='up', points=[]))]
+
+
+def mouse(x, y, button='left', clicks=1):
+    return [('pointer', dict(phase=p, x=x, y=y, button=button, clicks=clicks, modifiers=0)) for p in ('down', 'up')]
+
+
+def text(value):
+    return 'text', dict(text=value)
+
+
+def key(value, modifiers=0):
+    return 'key', dict(key=value, modifiers=modifiers)
+
+
+act(sid, action='navigate', url=SITE + '/direct')
+lease = hub.post(base + '/handoff').raise_for_status().json()
+device = str(uuid.uuid4())
+d = Direct(lease, device).open()
+check(d.frames and d.frames[-1][1][:2] == b'\xff\xd8' and
+      (d.frames[-1][0]['width'], d.frames[-1][0]['height']) == (400, 700), 'frames match the panel size')
+check(d.page.get('origin') == SITE and not d.page['editable'], 'page state names the site')
+d.send(wait=600)
+quiet = len(d.frames)
+d.send(wait=600)
+check(len(d.frames) == quiet, 'a still page sends nothing')
+d.send(*mouse(.5, .14), wait=500)
+check(d.page['editable'] and not d.page['private'] and d.page['cursor'] == 'text' and
+      abs(d.page['field'][0] - .1) < .02, 'a clicked field reports focus, cursor and position')
+d.send(*[text(c) for c in 'needle'], ('compose', dict(text='ㅎ')), ('compose', dict(text='하')),
+       ('compose', dict(text='한')), text('한'), ('compose', dict(text='글')), text('글'), text('x'), key('Backspace'))
+d.send(*mouse(.5, .39), text('one'), key('Enter'), text('two'))
+check(d.page['multiline'], 'textarea is multiline')
+d.send(*mouse(.5, .26), *[text(c) for c in 'pr1vate-pw'])
+check(d.page['private'], 'password field is private')
+d.send(('return', {}))
+check(d.events[-1]['type'] == 'return_refused' or any(e['type'] == 'return_refused' for e in d.events),
+      'a filled password keeps control with the user')
+check(d.end is None, 'the refused return leaves the page open')
+d.send(key('a', 2), key('Backspace'), key('Escape'))
+d.send(*mouse(.5, .68), *mouse(.5, .68, clicks=2), *mouse(.5, .68, 'right'))
+d.send(('wheel', dict(x=.5, y=.88, dx=0, dy=200, modifiers=0)))
+d.send(('wheel', dict(x=.5, y=.68, dx=0, dy=60, modifiers=0)))
+wrong = d.origin
+d.origin = 'https://elsewhere.example'
+d.send(*mouse(.5, .14), text('LEAK'))
+d.origin = wrong
+stolen = Direct(lease, str(uuid.uuid4())).open()
+check('another device' in (stolen.end or {}).get('error', ''), 'another device cannot take the stream')
+again = Direct(lease, device).open(390, 700, 2, True)
+check(again.frames and again.end is None, 'the same device reconnects at once')
+again.send(wait=1500)
+sharp = [f for e, f in again.frames if e['sharp']]
+check(bool(sharp), 'a resting page is sharpened on dense screens')
+settled = len(again.frames)
+again.send(wait=2500)
+check(again.frames[-1][0]['sharp'] and all(e['sharp'] for e, _ in again.frames[settled:]),
+      'a resting page stays sharp instead of pulsing')
+d.send(*mouse(.5, .5))
+check('elsewhere' in (d.end or {}).get('error', ''), 'the older connection stops')
+again.send(*tap(.5, .6))
+check(hub.post(base + '/act', json={'action': 'snapshot'}).status_code == 400, 'agent stays locked out while streaming')
+again.send(('return', {}), wait=600)
+check(again.end == {'returned': True}, 'control returns over the stream')
+v = act(sid, action='snapshot')
+log = next((l for l in v['text'].split('\n') if l.startswith('log ')), v['text'])
+check('needle' not in str(v) and '한글' not in log and 'pr1vate' not in str(v),
+      'typed text stays masked for the agent, even sent one character at a time')
+check(all(w in log for w in ['click', 'dblclick', 'contextmenu', 'touchstart', 'inner', 'outer', 'esc', 'len=0']),
+      f'mouse, touch, nested scroll and keys reach the page ({log})')
+check('LEAK' not in log, 'input for another site is dropped')
+check(hub.post(base + '/screenshot').status_code == 400, 'no agent screenshot after private typing')
+
+act(sid, action='navigate', url=SITE + '/direct')
+lease = hub.post(base + '/handoff').raise_for_status().json()
+n = Direct(lease, device).open()
+n.send(*mouse(.5, .51), wait=700)
+n.send(('back', {}), wait=700)
+n.send(('forward', {}), wait=700)
+n.raw(close=True)
+check(n.end == {'returned': False}, 'leaving the viewer does not return control')
+check(hub.post(base + '/act', json={'action': 'snapshot'}).status_code == 400, 'the page stays paused')
+m = Direct(lease, device).open()
+m.send(('return', {}), wait=600)
+v = act(sid, action='snapshot')
+check(v['url'].endswith('/echo'), 'links, back and forward work')
 hub.post('/browser/reset').raise_for_status()
 check(hub.post(base + '/act', json={'action': 'snapshot'}).status_code != 200, 'reset closes active session')
 check(vault.get('/secrets').json() == listed, 'reset preserves credentials')

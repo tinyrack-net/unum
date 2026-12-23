@@ -150,6 +150,18 @@ class H(http.server.BaseHTTPRequestHandler):
               <form onsubmit="event.preventDefault();if(this.elements[0].value==='hand-off-test')document.body.innerText='Step completed'">
               <label style="position:fixed;top:40%;left:40%">Test input <input style="position:fixed;top:45%;left:40%;width:20%;height:10%" type=password autocomplete=off></label>
               <button style="position:fixed;left:40%;top:65%;width:20%;height:10%">Confirm</button></form></main>'''))
+        if path == "/direct":
+            return self.send(page("Direct", '''<meta name=viewport content="width=device-width">
+              <style>body{margin:0;font:16px sans-serif}h1{display:none}input,textarea,a,#pad{position:absolute;left:10%;width:80%;box-sizing:border-box}
+              #q{top:10%;height:8%}#p{top:22%;height:8%}#t{top:34%;height:10%}a{top:48%;height:6%}#pad{top:58%;height:20%;background:#cde}
+              #box{position:absolute;top:80%;left:10%;width:80%;height:15%;overflow:auto;background:#eee}</style>
+              <input id=q aria-label=Search><input id=p type=password aria-label=Pass><textarea id=t aria-label=Memo></textarea>
+              <a href="/echo">Next page</a><div id=pad>pad</div><div id=box><div style="height:3000px">inner</div></div>
+              <div style="height:4000px"></div><p id=log></p>
+              <script>const seen=new Set();const show=()=>log.textContent='log '+[...seen].join(' ')+' q='+q.value+' t='+t.value.replaceAll('\\n','/')+' len='+p.value.length;
+              for(const k of ['click','dblclick','contextmenu','touchstart','mousemove'])pad.addEventListener(k,e=>{seen.add(k);show()});
+              box.onscroll=()=>{seen.add('inner');show()};onscroll=()=>{seen.add('outer');show()};oninput=show;
+              onkeydown=e=>{if(e.key==='Escape'){seen.add('esc');show()}};show()</script>'''))
         if path == "/app":
             return self.send(page("App", "<p id=s>checking</p><script>document.getElementById('s').textContent="
                                   "localStorage.getItem('app_token')?'App signed in':'App signed out'</script>"))

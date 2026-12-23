@@ -933,20 +933,10 @@ class CoreApi {
     return body['token'] as String;
   }
 
-  Future<Map<String, dynamic>> viewer(
-    String conversation,
-    String request,
-    List<int> key,
-    String ciphertext,
-  ) async => await _json(
-    _http
-        .post(
-          config.http('/api/conversations/$conversation/viewer/$request'),
-          headers: _headers,
-          body: jsonEncode({'public_key': key, 'ciphertext': ciphertext}),
-        )
-        .timeout(const Duration(seconds: 15)),
-  ) as Map<String, dynamic>;
+  /// Sealed browser frames and input. Null for local demo sessions.
+  WebSocketChannel? browserSocket(String conversation, String request) => config.backend != null
+      ? null
+      : WebSocketChannel.connect(config.ws('/ws/browser/$conversation/$request'));
 
   Future<void> resetPassword({required String email, required String code, required String password}) =>
       _json(

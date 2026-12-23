@@ -1,0 +1,164 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:pinenacl/x25519.dart' as nacl;
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+enum BrowserLink { connecting, live, elsewhere, failed, ended }
+
+class BrowserFrame {
+  const BrowserFrame(this.jpeg, this.width, this.height);
+  final Uint8List jpeg;
+  final int width, height;
+}
+
+/// Where the page is and what has focus. Mirrors `StreamEvent::Page`.
+class BrowserPageState {
+  const BrowserPageState({
+    required this.origin,
+    this.editable = false,
+    this.multiline = false,
+    this.private = false,
+    this.cursor = 'default',
+    this.field,
+  });
+  final String origin, cursor;
+  final bool editable, multiline, private;
+
+  /// Top and bottom of the focused field as fractions of the page.
+  final (double, double)? field;
+}
+
+/// Sealed frames in, sealed input out, over one socket that reconnects with a
+/// fresh key. Input made while disconnected is dropped, never replayed late.
+class BrowserStream {
+  BrowserStream({
+    required this.serverKey,
+    required this.connect,
+    required this.onLink,
+    required this.onFrame,
+    required this.onPage,
+    required this.onRefused,
+    required this.origin,
+  });
+
+  final List<int> serverKey;
+  final WebSocketChannel? Function() connect;
+  final void Function(BrowserLink) onLink;
+  final void Function(BrowserFrame) onFrame;
+  final void Function(BrowserPageState) onPage;
+  final void Function() onRefused;
+
+  /// The site shown now. The server drops input meant for another one.
+  String origin;
+  WebSocketChannel? _socket;
+  nacl.Box? _box;
+  Timer? _retry;
+  Map<String, Object>? _size;
+  int _seq = 0, _failures = 0, _attempt = 0;
+  bool _closed = false, _live = false;
+
+  /// The first size opens the connection.
+  void resize(int width, int height, double scale, {required bool touch}) {
+    final first = _size == null;
+    _size = {'width': width, 'height': height, 'scale': scale, 'touch': touch};
+    if (first) {
+      unawaited(_open());
+    } else {
+      send('resize', _size!);
+    }
+  }
+
+  void send(String type, [Map<String, Object> fields = const {}]) {
+    if (_live) _socket?.sink.add(_seal(type, fields));
+  }
+
+  void retry() {
+    _failures = 0;
+    unawaited(_open());
+  }
+
+  void close() {
+    _closed = true;
+    _live = false;
+    _retry?.cancel();
+    unawaited(_socket?.sink.close());
+  }
+
+  Uint8List _seal(String type, Map<String, Object> fields) => Uint8List.fromList(
+    _box!.encrypt(utf8.encode(jsonEncode({'seq': ++_seq, 'origin': origin, 'type': type, ...fields}))),
+  );
+
+  Future<void> _open() async {
+    _retry?.cancel();
+    final attempt = ++_attempt;
+    _live = false;
+    unawaited(_socket?.sink.close());
+    onLink(BrowserLink.connecting);
+    final key = nacl.PrivateKey.generate();
+    _box = nacl.Box(myPrivateKey: key, theirPublicKey: nacl.PublicKey(Uint8List.fromList(serverKey)));
+    _seq = 0;
+    WebSocketChannel? socket;
+    try {
+      socket = _socket = connect();
+      if (socket == null) return;
+      await socket.ready.timeout(const Duration(seconds: 10));
+      if (_closed || attempt != _attempt) return;
+      socket.sink.add(Uint8List.fromList([...key.publicKey, ..._seal('resize', _size!)]));
+      _live = true;
+      await for (final data in socket.stream) {
+        if (_closed || attempt != _attempt) return;
+        _receive(data as List<int>);
+      }
+    } catch (_) {
+      // Transport errors can contain the authenticated URL. Never surface it.
+    }
+    if (_closed || attempt != _attempt) return;
+    _live = false;
+    unawaited(socket?.sink.close());
+    switch (socket?.closeCode) {
+      case 4000 || 4001:
+        onLink(BrowserLink.ended);
+      case 4002:
+        onLink(BrowserLink.elsewhere);
+      default:
+        if (++_failures > 6) {
+          onLink(BrowserLink.failed);
+        } else {
+          onLink(BrowserLink.connecting);
+          _retry = Timer(Duration(milliseconds: 300 * _failures), _open);
+        }
+    }
+  }
+
+  void _receive(List<int> data) {
+    final sealed = data is Uint8List ? data : Uint8List.fromList(data);
+    final plain = Uint8List.fromList(_box!.decrypt(nacl.EncryptedMessage.fromList(sealed)));
+    final head = ByteData.sublistView(plain).getUint32(0);
+    final event = jsonDecode(utf8.decode(Uint8List.sublistView(plain, 4, 4 + head))) as Map<String, dynamic>;
+    switch (event['type']) {
+      case 'frame':
+        _failures = 0;
+        onLink(BrowserLink.live);
+        onFrame(
+          BrowserFrame(Uint8List.sublistView(plain, 4 + head), event['width'] as int, event['height'] as int),
+        );
+      case 'page':
+        final field = event['field'] as List?;
+        origin = event['origin'] as String;
+        onPage(
+          BrowserPageState(
+            origin: origin,
+            editable: event['editable'] as bool,
+            multiline: event['multiline'] as bool,
+            private: event['private'] as bool,
+            cursor: event['cursor'] as String,
+            field: field == null ? null : ((field[0] as num).toDouble(), (field[1] as num).toDouble()),
+          ),
+        );
+      case 'return_refused':
+        onRefused();
+    }
+  }
+}
