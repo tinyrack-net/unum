@@ -487,6 +487,8 @@ class DemoBackend implements LocalBackend {
       'id': 'demo',
       'email': 'alex@example.test',
       'display_name': 'Alex Kim',
+      'has_password': true,
+      'has_oidc': true,
       'role': 'admin',
       'status': 'active',
     },
@@ -494,8 +496,19 @@ class DemoBackend implements LocalBackend {
       'id': 'demo-2',
       'email': 'jules@example.test',
       'display_name': 'Jules Lee',
+      'has_password': true,
+      'has_oidc': false,
       'role': 'user',
       'status': 'active',
+    },
+    {
+      'id': 'demo-3',
+      'email': 'sam@example.test',
+      'display_name': 'Sam Park',
+      'role': 'user',
+      'status': 'active',
+      'has_password': false,
+      'has_oidc': true,
     },
   ];
   late final resources = <String, Object>{
@@ -714,6 +727,8 @@ class DemoBackend implements LocalBackend {
       final input = body();
       final user = <String, dynamic>{
         'id': 'demo-${_accounts.length + 1}',
+        'has_password': true,
+        'has_oidc': false,
         'status': 'active',
         for (final key in ['email', 'display_name', 'role']) key: input[key],
       };

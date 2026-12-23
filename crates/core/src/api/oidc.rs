@@ -34,6 +34,9 @@ fn random() -> String {
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value))
 }
+pub(crate) fn identity_key(issuer: &str, subject: &str) -> String {
+    hash(&format!("{issuer}\0{subject}"))
+}
 fn denied() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "Sign-in denied or expired")
 }
@@ -243,7 +246,7 @@ async fn verify(p: &Provider, phase: Phase, code: Option<String>) -> Option<Veri
     if subject.is_empty() || subject.contains('\0') {
         return None;
     }
-    let key = hash(&format!("{}\0{}", claims.issuer().as_str(), subject));
+    let key = identity_key(claims.issuer().as_str(), subject);
     let profile = claims
         .email()
         .filter(|_| claims.email_verified() == Some(true))

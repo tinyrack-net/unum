@@ -117,7 +117,7 @@ def urlopen_redirect(url):
         return e.headers['Location']
 
 
-def run(mode, signup=False):
+def environment(mode, signup=False):
     global signup_enabled
     signup_enabled = signup
     env = dict(os.environ, CORE_LISTEN=origin.split('//')[1], CORE_PUBLIC_URL=origin, CORE_AUTH_MODE=mode,
@@ -126,6 +126,11 @@ def run(mode, signup=False):
     env.pop("CORE_OIDC_AUTO_SIGNUP", None)
     if signup:
         env["CORE_OIDC_AUTO_SIGNUP"] = "true"
+    return env
+
+
+def run(mode, signup=False):
+    env = environment(mode, signup)
     proc = subprocess.Popen(['target/debug/unum-server'], env=env, stdout=subprocess.DEVNULL)
     for _ in range(100):
         assert proc.poll() is None, 'core exited'
@@ -192,6 +197,30 @@ if __name__ == '__main__':
                     assert call('me', token=login(bound=True)['token'])['email'] == 'owner@example.test'
                 finally:
                     proc.terminate(); proc.wait()
+            # Only a stopped-server operator may restore an unbound legacy
+            # administrator. An account with a local password can have both methods.
+            with tempfile.TemporaryDirectory() as tmp:
+                proc = run('password')
+                try:
+                    old = call('setup', dict(setup, password='mock-password'))['token']
+                    original_id = call('me', token=old)['id']
+                finally:
+                    proc.terminate(); proc.wait()
+                def restore(subject):
+                    return subprocess.run(['target/debug/unum-server', '--restore-legacy-oidc-admin'],
+                        env=environment('mixed'), input=subject+'\n', text=True, capture_output=True,timeout=10).returncode
+                assert restore(owner_claims['sub']) == 0
+                assert restore('replacement') != 0
+                proc=run('mixed')
+                try:
+                    call('me',token=old,expected=401)
+                    overrides=owner_claims
+                    restored=call('me',token=login(bound=True)['token'])
+                    assert restored['id']==original_id and restored['has_password'] and restored['has_oidc']
+                    fresh=call('auth/login',dict(email=setup['email'],password='mock-password',device_name='test'))
+                    assert call('me',token=fresh['token'])==restored
+                finally:
+                    proc.terminate(); proc.wait()
             tmp = original
         proc = run('oidc', signup=True)
         try:
@@ -224,8 +253,15 @@ if __name__ == '__main__':
             proc = run('oidc')
             overrides = member_claims
             login()  # Off by default, even with verified claims.
-            call('admin/users', dict(email='local@example.test', role='user',
-                 display_name='Local', password=secrets.token_hex()), token=token)
+            local_request = dict(email='local@example.test', role='user', display_name='Local', password=secrets.token_hex())
+            call('admin/users', local_request, 403, token=token)
+            assert call('admin/users', token=token) == [profile]
+            proc.terminate(); proc.wait()
+            proc = run('mixed')
+            local_user = call('admin/users', local_request, token=token)
+            assert local_user['has_password'] and not local_user['has_oidc']
+            assert profile['has_oidc'] and not profile['has_password']
+            call('admin/users/'+local_user['id']+'/password-reset', {}, token=token)
             proc.terminate(); proc.wait()
             proc = run('oidc', signup=True)
             for overrides in [dict(sub='second'), dict(sub='second', email='member@example.test'),
@@ -240,6 +276,15 @@ if __name__ == '__main__':
             member = call('me', token=other)
             assert member['role'] == 'user' and member['email'] == 'member@example.test'
             assert member['display_name'] == 'Member'
+            assert member['has_oidc'] and not member['has_password']
+            call('admin/users/'+local_user['id']+'/password-reset', {}, 403, token=token)
+            proc.terminate(); proc.wait()
+            proc = run('mixed', signup=True)
+            call('admin/users/'+member['id']+'/password-reset', {}, 403, token=token)
+            call('auth/password', dict(current_password='',new_password=secrets.token_hex()),403,token=other)
+            assert call('me',token=other) == member
+            proc.terminate(); proc.wait()
+            proc = run('oidc', signup=True)
             assert not call('settings/providers', token=other)['providers']
             call('admin/users', token=other, expected=403)
             overrides = dict(member_claims, sub='different')

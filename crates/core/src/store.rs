@@ -180,7 +180,7 @@ impl Store {
             && self.password_hash().await?.is_none()
         {
             let path = std::env::var("CORE_INITIAL_PASSWORD_FILE")
-                .context("No local password: provide CORE_INITIAL_PASSWORD_FILE to enable password login")?;
+                .context("No local password. For a legacy OIDC administrator use --restore-legacy-oidc-admin with the original issuer; for password-only recovery provide CORE_INITIAL_PASSWORD_FILE.")?;
             let password = std::fs::read_to_string(path)?;
             self.change_password(password.trim_end_matches(['\r', '\n'])).await?;
         }
@@ -348,6 +348,7 @@ impl Store {
     }
 
     pub(crate) async fn issue_reset(&self, actor: Uuid) -> Result<String> {
+        anyhow::ensure!(self.password_hash().await?.is_some(), "no local password");
         let code = hex::encode(rand::thread_rng().r#gen::<[u8; 32]>());
         let mut tx = self.db.pool.begin().await?;
         sqlx::query(
@@ -368,7 +369,7 @@ impl Store {
     pub(crate) async fn redeem_reset(&self, code: &str, password: &str) -> Result<Option<Vec<Uuid>>> {
         let mut tx = self.db.pool.begin().await?;
         let consumed =
-            sqlx::query("DELETE FROM password_reset WHERE code_hash=$1 AND expires_at > $2 AND owner_id=$3")
+            sqlx::query("DELETE FROM password_reset WHERE code_hash=$1 AND expires_at > $2 AND owner_id=$3 AND EXISTS (SELECT 1 FROM accounts WHERE id=$3 AND password_hash IS NOT NULL AND status='active')")
                 .bind(sha256(code))
                 .bind(now() as i64)
                 .bind(self.db.owner.to_string())
@@ -614,6 +615,17 @@ async fn password_reset_is_single_use_and_revokes_sessions() -> Result<()> {
     let db = Db::connect(&format!("sqlite://{}", dir.path().join("reset.db").display())).await?;
     let store = Store::new(db);
     let (session, token) = store.create_session("test", None).await?;
+    assert!(store.issue_reset(crate::PRIMARY).await.is_err());
+    // Even a code issued by the previous implementation must not add a local password.
+    sqlx::query("INSERT INTO password_reset(owner_id,code_hash,expires_at) VALUES ($1,$2,$3)")
+        .bind(crate::PRIMARY.to_string())
+        .bind(sha256("legacy"))
+        .bind(now() as i64 + 60)
+        .execute(&store.db.pool)
+        .await?;
+    assert!(store.redeem_reset("legacy", "new password").await?.is_none());
+    assert!(store.password_hash().await?.is_none());
+    store.change_password("initial password").await?;
     let expired = store.issue_reset(crate::PRIMARY).await?;
     sqlx::query("UPDATE password_reset SET expires_at=0").execute(&store.db.pool).await?;
     assert!(store.redeem_reset(&expired, "new password").await?.is_none());

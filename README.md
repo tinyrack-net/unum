@@ -25,8 +25,12 @@ to the server host, its databases, or other users' environment directories.
   server. Account IDs are stable across email changes. Previously unscoped
   local device permissions require fresh local consent.
 * Settings → Account → Users is available only to administrators. They can
-  create, rename, change roles, disable or reactivate other accounts, sign out
+  create local accounts (password or mixed mode), rename, change roles,
+  disable or reactivate other accounts, sign out
   sessions, or issue a single-use password reset code (expires in 15 minutes).
+  Reset and password-change actions require an existing local password.
+  OIDC-only accounts cannot acquire a password through recovery. The directory
+  reports `has_password` and `has_oidc` independently of the current session.
   Share codes privately. Role/status changes revoke sessions. No account
   deletion, impersonation endpoint, shared projects or shared API providers.
 * Each account configures its own model/API connections, Vault, projects,
@@ -60,6 +64,26 @@ to the server host, its databases, or other users' environment directories.
   three databases and object store. Preserve legacy file paths as well as new
   owner-prefixed objects on restore. Upgrade with all three stores available;
   SQLx applies each store's migrations before the API starts.
+
+### Recover an unbound legacy OIDC administrator
+
+New servers use regular setup, never this command. When upgrading an old
+single-user server, keep the original issuer and client configuration.
+A unique identity from retained administrator sessions is migrated at startup.
+If no session remains, **do not reset setup or enable public signup**.
+
+1. Stop the server. Verify the original issuer, client and exact client-specific
+   `sub` against the IdP or the previous deployment's trusted records. Never
+   use an email, a display name or a subject supplied by a login applicant.
+   Without a saved session the operator is the only source of this proof.
+2. With the original OIDC and Core DB configuration, run
+   `unum-server --restore-legacy-oidc-admin` once, supplying that subject as a
+   single line on standard input. The command applies pending Core migrations
+   but starts no HTTP listener, scheduler, Vault or environment service.
+3. Start normally and verify OIDC login. The command only links the active,
+   unbound original administrator, never replaces an identity, and rejects
+   conflicts with saved sessions. It revokes the original account's sessions
+   and reset codes and records the recovery in the audit log.
 
 ## Server release workflow
 
