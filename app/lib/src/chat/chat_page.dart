@@ -143,7 +143,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   final _showJump = ValueNotifier(false);
 
   // Inspection and text selection can pause following even at the tail.
-  void _updateJump() => _showJump.value = !_following.value && !_scroll.atTail;
+  void _updateJump() {
+    _showJump.value = !_following.value && !_scroll.atTail;
+    if (_following.value) {
+      _frameBuffer.resumeFollowing();
+    } else if (_running &&
+        _scroll.hasClients &&
+        _scroll.position.userScrollDirection != ScrollDirection.idle) {
+      _frameBuffer.readingScroll();
+    }
+  }
 
   // Only a live question gets a viewport; history opens at its real end.
   // The absolute user turn survives object replacement and older-page inserts.
