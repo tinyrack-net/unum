@@ -1,15 +1,11 @@
-import '../action_roles.dart';
-
-import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/foundation.dart';
-import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-
-import '../shell_layout.dart';
-import '../control_sizes.dart';
-
 import 'package:window_manager/window_manager.dart' as wm;
+
+import '../l10n/localization.dart';
+import '../shell_layout.dart';
+import 'window_menu.dart';
 
 /// Native macOS chrome shares the first pane header; other desktops use a separate row.
 class DesktopFrame extends StatefulWidget {
@@ -24,6 +20,7 @@ class DesktopFrame extends StatefulWidget {
 class _DesktopFrameState extends State<DesktopFrame> {
   wm.Window? _window;
   wm.ListenerId? _listener;
+  bool _active = true;
   bool _maximized = false;
   bool _fullscreen = false;
 
@@ -53,7 +50,9 @@ class _DesktopFrameState extends State<DesktopFrame> {
     _window = window;
     _listener = window.addListener((event) {
       if (mounted &&
-          (event is wm.WindowMaximizedEvent ||
+          (event is wm.WindowFocusedEvent ||
+              event is wm.WindowBlurredEvent ||
+              event is wm.WindowMaximizedEvent ||
               event is wm.WindowRestoredEvent ||
               event is wm.WindowEnteredFullScreenEvent ||
               event is wm.WindowExitedFullScreenEvent)) {
@@ -65,6 +64,7 @@ class _DesktopFrameState extends State<DesktopFrame> {
 
   void _sync(wm.Window window) {
     setState(() {
+      _active = window.isFocused;
       _maximized = window.isMaximized;
       _fullscreen = window.isFullScreen;
     });
@@ -100,21 +100,27 @@ class _DesktopFrameState extends State<DesktopFrame> {
     }
     final window = _window;
     if (window == null) return widget.child;
-    return wm.DragToResizeArea(
-      window: window,
-      enableResizeEdges: _maximized || _fullscreen ? const [] : null,
-      child: Column(
-        children: [
-          if (!_fullscreen)
-            UnumTitleBar(
-              maximized: _maximized,
-              onMinimize: () => window.minimize(),
-              onToggle: () => window.isMaximized ? window.unmaximize() : window.maximize(),
-              // Request a normal close so TrayFeature can still veto it.
-              onClose: () => window.close(),
-            ),
-          Expanded(child: widget.child),
-        ],
+    // MaterialApp.builder sits above the navigator. The application menu needs
+    // its own full-window overlay so popups can extend over the route content.
+    return Overlay.wrap(
+      child: wm.DragToResizeArea(
+        window: window,
+        enableResizeEdges: _maximized || _fullscreen ? const [] : null,
+        child: Column(
+          children: [
+            if (!_fullscreen)
+              UnumTitleBar(
+                maximized: _maximized,
+                active: _active,
+                onMinimize: () => window.minimize(),
+                onToggle: () => window.isMaximized ? window.unmaximize() : window.maximize(),
+                // Request a normal close so TrayFeature can still veto it.
+                onClose: () => window.close(),
+              ),
+            if (!_fullscreen) const TRSeparator(variant: TRSeparatorVariant.muted),
+            Expanded(child: widget.child),
+          ],
+        ),
       ),
     );
   }
@@ -123,6 +129,7 @@ class _DesktopFrameState extends State<DesktopFrame> {
 class UnumTitleBar extends StatelessWidget {
   const UnumTitleBar({
     required this.maximized,
+    this.active = true,
     required this.onMinimize,
     required this.onToggle,
     required this.onClose,
@@ -130,39 +137,52 @@ class UnumTitleBar extends StatelessWidget {
   });
 
   final bool maximized;
+  final bool active;
   final VoidCallback onMinimize;
   final VoidCallback onToggle;
   final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    Widget button(String label, IconData icon, VoidCallback action) => TRIconButton(
-      label: label,
-      icon: Icon(icon),
-      appearance: AppAction.auxiliary,
-      uiSize: UnumSize.desktopChrome,
-      onPressed: action,
-    );
-    return TRWindowFrameTitleBar(
-      child: Row(
-        spacing: TRLayoutGap.toolbar,
-        children: [
-          Expanded(
-            child: wm.DragToMoveArea(
-              child: const Align(
-                alignment: Alignment.centerLeft,
-                child: TRWindowFrameTitle(child: Text('Unum', maxLines: 1, overflow: TextOverflow.ellipsis)),
+    final l = context.l10n;
+    // Menu clicks must not dismiss the editor before Edit resolves its target.
+    return TextFieldTapRegion(
+      child: ColoredBox(
+        color: context.tinyrackTheme.surfaceMuted,
+        child: TRSurface.overlay(
+          child: TRDesktopTitleBar(
+            logo: Image.asset('assets/icons/app.png', semanticLabel: 'Unum'),
+            menuLabel: l.windowMenu,
+            menus: windowMenus(
+              context,
+              maximized: maximized,
+              onMinimize: onMinimize,
+              onToggle: onToggle,
+              onClose: onClose,
+            ),
+            dragArea: wm.DragToMoveArea(child: const SizedBox.expand()),
+            minimize: TRWindowControl(
+              label: l.windowMinimize,
+              action: TRWindowControlAction.minimize,
+              active: active,
+              onPressed: onMinimize,
+            ),
+            maximize: wm.MaximizeButtonArea(
+              child: TRWindowControl(
+                label: maximized ? l.windowRestore : l.windowMaximize,
+                action: maximized ? TRWindowControlAction.restore : TRWindowControlAction.maximize,
+                active: active,
+                onPressed: onToggle,
               ),
             ),
+            close: TRWindowControl(
+              label: l.windowClose,
+              action: TRWindowControlAction.close,
+              active: active,
+              onPressed: onClose,
+            ),
           ),
-          button(context.l10n.windowMinimize, LucideIcons.minus, onMinimize),
-          wm.MaximizeButtonArea(
-            child: maximized
-                ? button(context.l10n.windowRestore, LucideIcons.copy, onToggle)
-                : button(context.l10n.windowMaximize, LucideIcons.square, onToggle),
-          ),
-          button(context.l10n.windowClose, LucideIcons.x, onClose),
-        ],
+        ),
       ),
     );
   }
