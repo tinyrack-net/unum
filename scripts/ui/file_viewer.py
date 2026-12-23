@@ -55,8 +55,13 @@ async def main():
             while True:
                 event = json.loads(await asyncio.wait_for(ws.recv(), 5))
                 assert event['type'] != 'error', event
+                if event['type'] == 'created':
+                    cid = event['conversation']['id']
                 if event['type'] == 'turn_done':
                     break
+        gallery_path = f'/api/conversations/{cid}/files'
+        assert httpx.get(BASE + gallery_path).status_code == 401
+        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()] == [file['id'], sound['id']]
         partial = client.get('/api/attachments/' + file['id'], headers={'Range': 'bytes=0-6'})
         assert partial.status_code == 206 and partial.content == b'Project'
     async with async_playwright() as pw:
@@ -138,6 +143,33 @@ async def main():
                 assert (await (await download.value).path()).read_bytes() == payload
                 await host.get_by_role('button', name='Close', exact=True).first.click()
                 await report.wait_for(timeout=4000)
+                if device == 'desktop':
+                    await visit('/c/' + cid)
+                    await report.click(timeout=5000)
+                    await tools.wait_for(timeout=4000)
+                    await host.get_by_role('button', name='New chat', exact=True).first.click()
+                    await page.wait_for_url(lambda u: '/c/' not in u, timeout=4000)
+                    await tools.wait_for(timeout=4000)
+                    await visit(page.url[len(BASE):])
+                    await tools.wait_for(timeout=5000)
+                    await report.wait_for(timeout=4000)
+                    await host.get_by_role('group', name='File tools 1 / 2').wait_for(timeout=5000)
+                    await page.screenshot(path=OUT / 'restored-gallery.png')
+                    # Add a file to the original conversation from a second client.
+                    async with httpx.AsyncClient(base_url=BASE, headers={'authorization': 'Bearer ' + token}) as other:
+                        note = (await other.post('/api/attachments?name=latest.txt', content=b'Latest')).raise_for_status().json()
+                    async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as peer:
+                        await peer.send(json.dumps({'type':'open', 'id':cid}))
+                        assert json.loads(await peer.recv())['type'] == 'opened'
+                        await peer.send(json.dumps({'type':'user_message', 'text':'@say Added', 'attachments':[note['id']]}))
+                        await host.get_by_role('group', name='File tools 1 / 3').wait_for(timeout=6000)
+                    await report.wait_for(timeout=4000)
+                    await page.screenshot(path=OUT / 'live-gallery.png')
+                    await host.get_by_role('button', name='Close', exact=True).first.click()
+                    await tools.wait_for(state='hidden', timeout=4000)
+                    await visit('/c/' + cid)
+                    await report.wait_for(timeout=4000)
+                    assert await tools.count() == 0
                 assert not errors, errors
                 print(device, 'OK')
             except Exception:

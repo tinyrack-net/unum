@@ -68,6 +68,16 @@ Future<void> command(WidgetTester t, String label) async {
 }
 
 void main() {
+  for (final width in [390.0, 1280.0, 3000.0]) {
+    for (final name in ['short.txt', 'short.dart', 'short.json']) {
+      testWidgets('$name fills the viewport at $width', (t) async {
+        await open(t, [FileSource.memory(name, utf8.encode('{}'))], width);
+        await t.pumpAndSettle();
+        expect(t.getRect(find.byType(TRCodeBlock)), body(t));
+        expect(t.widget<TRCodeBlock>(find.byType(TRCodeBlock)).framed, isFalse);
+      });
+    }
+  }
   // No rail scrolls or overflows: wide rails hold every command and compact
   // ones fold secondary commands into the overflow menu.
   for (final width in [320.0, 390.0, 1280.0]) {

@@ -8,6 +8,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../control_sizes.dart';
 import '../core_client.dart';
+import '../session.dart';
+import '../live_resources.dart';
 import '../l10n/localization.dart';
 import 'actions.dart';
 import 'gallery_motion.dart';
@@ -20,26 +22,105 @@ import 'viewer_info.dart';
 export 'source.dart';
 export 'actions.dart';
 
+typedef _GalleryOrigin = ({AppSession session, String conversation});
+
+class ConversationGallery extends InheritedWidget {
+  const ConversationGallery({
+    required this.session,
+    required this.conversation,
+    required this.attachments,
+    required super.child,
+    super.key,
+  });
+  final AppSession session;
+  final String? conversation;
+  final Iterable<ChatAttachment> Function() attachments;
+  @override
+  bool updateShouldNotify(ConversationGallery oldWidget) => false;
+
+  static void open(BuildContext context, FileSource file, List<FileSource> fallback) {
+    final scope = context.getInheritedWidgetOfExactType<ConversationGallery>();
+    if (scope == null) return viewFile(context, file, gallery: fallback);
+    final selected = file.attachmentInfo!.file.id;
+    final sources = <String, FileSource>{};
+    for (final item in scope.attachments()) {
+      if (item.removal == null) {
+        sources[item.id] = item.id == selected ? file : FileSource.attachment(scope.session.api, item);
+      }
+    }
+    final id = scope.conversation;
+    final list = sources.values.toList();
+    final index = list.indexOf(file);
+    if (index < 0 || id == null) return viewFile(context, file, gallery: list);
+    final origin = (session: scope.session, conversation: id);
+    showWorkspacePanel(context, _filePanel(list, index, origin), bookmark: _bookmark(list, index, origin));
+  }
+}
+
 void viewFile(BuildContext context, FileSource file, {List<FileSource>? gallery}) {
   final index = gallery?.indexWhere((item) => identical(item, file)) ?? -1;
   final files = index < 0 ? [file] : List<FileSource>.unmodifiable(gallery!);
+  final selected = index < 0 ? 0 : index;
+  showWorkspacePanel(context, _filePanel(files, selected), bookmark: _bookmark(files, selected));
+}
+
+WorkspacePanel _filePanel(List<FileSource> files, int index, [_GalleryOrigin? origin]) {
   final key = UniqueKey();
-  showWorkspacePanel(
-    context,
-    (close, toggle, expanded) => _Viewer(
-      key: key,
-      files: files,
-      initialIndex: index < 0 ? 0 : index,
-      close: close,
-      toggle: toggle,
-      expanded: expanded,
-    ),
+  return (close, toggle, expanded) => _Viewer(
+    key: key,
+    origin: origin,
+    files: files,
+    initialIndex: index,
+    close: close,
+    toggle: toggle,
+    expanded: expanded,
   );
+}
+
+Map<String, dynamic>? _bookmark(List<FileSource> files, int index, [_GalleryOrigin? origin]) {
+  final selected = files[index].attachmentInfo?.file;
+  if (selected == null) return null;
+  return {
+    'selected': selected.id,
+    'conversation': ?origin?.conversation,
+    'files': [
+      for (final source in origin == null ? files : [files[index]])
+        if (source.attachmentInfo?.file case final file?)
+          {
+            'id': file.id,
+            'name': file.name,
+            'mime': file.mime,
+            'size': file.size,
+            'width': ?file.width,
+            'height': ?file.height,
+            'removal': ?file.removal,
+          },
+    ],
+  };
+}
+
+WorkspacePanel restoreFilePanel(AppSession session, Map<String, dynamic> data) {
+  final files = [
+    for (final item in data['files'] as List)
+      FileSource.attachment(session.api, ChatAttachment.fromJson(item as Map<String, dynamic>)),
+  ];
+  final index = files.indexWhere((f) => f.attachmentInfo!.file.id == data['selected']);
+  if (index < 0) throw const FormatException();
+  final conversation = data['conversation'] as String?;
+  return _filePanel(
+    files,
+    index,
+    conversation == null ? null : (session: session, conversation: conversation),
+  );
+}
+
+void updateWorkspacePanel(BuildContext context, Map<String, dynamic>? bookmark) {
+  context.findAncestorStateOfType<_FileWorkspaceState>()?.remember(bookmark);
 }
 
 typedef WorkspacePanel = Widget Function(VoidCallback close, VoidCallback? toggle, bool expanded);
 
-void showWorkspacePanel(BuildContext context, WorkspacePanel buildPanel) {
+void showWorkspacePanel(BuildContext context, WorkspacePanel buildPanel, {Map<String, dynamic>? bookmark}) {
   // A compact viewer consumes the root Back action (including browser Back)
   // before the chat or shared-files page underneath it.
   if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact) {
@@ -51,7 +132,7 @@ void showWorkspacePanel(BuildContext context, WorkspacePanel buildPanel) {
   }
   final host = context.findAncestorStateOfType<_FileWorkspaceState>();
   if (host != null) {
-    host.open(buildPanel);
+    host.open(buildPanel, bookmark);
     return;
   }
   Navigator.of(context).push(
@@ -64,7 +145,10 @@ void showWorkspacePanel(BuildContext context, WorkspacePanel buildPanel) {
 
 /// Keeps the conversation mounted across resize, full-screen and back.
 class FileWorkspace extends StatefulWidget {
-  const FileWorkspace({required this.child, super.key});
+  const FileWorkspace({required this.child, this.saved, this.restore, this.onSave, super.key});
+  final Map<String, dynamic>? saved;
+  final WorkspacePanel Function(Map<String, dynamic>)? restore;
+  final ValueChanged<Map<String, dynamic>?>? onSave;
   final Widget child;
   @override
   State<FileWorkspace> createState() => _FileWorkspaceState();
@@ -76,21 +160,62 @@ class _FileWorkspaceState extends State<FileWorkspace> {
   WorkspacePanel? current;
   double ratio = .52;
   bool expanded = false;
-  void open(WorkspacePanel? file) => setState(() {
-    current = file;
-    expanded = false;
-  });
+  bool initialized = false;
+  Map<String, dynamic>? bookmark;
+  void remember(Map<String, dynamic>? value) {
+    bookmark = value;
+    if (initialized) {
+      widget.onSave?.call(value == null ? null : {...value, 'ratio': ratio, 'expanded': expanded});
+    }
+  }
+
+  void open(WorkspacePanel? file, [Map<String, dynamic>? value]) {
+    setState(() {
+      current = file;
+      expanded = false;
+    });
+    remember(value);
+  }
+
+  void restore() {
+    final data = widget.saved;
+    if (data == null || widget.restore == null) return;
+    try {
+      final fraction = (data['ratio'] as num).toDouble();
+      if (!(fraction > 0 && fraction < 1)) return;
+      current = widget.restore!(data);
+      ratio = fraction;
+      expanded = data['expanded'] == true;
+      bookmark = data;
+    } on Object {
+      // An incompatible bookmark should not block the conversation.
+    }
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final content = KeyedSubtree(key: chat, child: widget.child);
+      final wide = TRAdaptiveWidthClass.fromWidth(box.maxWidth).index >= TRAdaptiveWidthClass.expanded.index;
+      if (!initialized && wide && current == null) {
+        initialized = true;
+        restore();
+      }
       final file = current;
       if (file == null) return content;
-      final wide = TRAdaptiveWidthClass.fromWidth(box.maxWidth).index >= TRAdaptiveWidthClass.expanded.index;
       void close() => open(null);
       final viewer = KeyedSubtree(
         key: panel,
-        child: file(close, wide ? () => setState(() => expanded = !expanded) : null, expanded),
+        child: file(
+          close,
+          wide
+              ? () {
+                  setState(() => expanded = !expanded);
+                  remember(bookmark);
+                }
+              : null,
+          expanded,
+        ),
       );
       return PopScope(
         canPop: false,
@@ -109,7 +234,10 @@ class _FileWorkspaceState extends State<FileWorkspace> {
                     minFirstExtent: 360,
                     minSecondExtent: 360,
                     separatorLabel: context.l10n.viewerResize,
-                    onRatioChanged: (v) => setState(() => ratio = v),
+                    onRatioChanged: (v) {
+                      setState(() => ratio = v);
+                      remember(bookmark);
+                    },
                   )
                 : Stack(
                     fit: StackFit.expand,
@@ -130,6 +258,7 @@ class _FileWorkspaceState extends State<FileWorkspace> {
 class _Viewer extends StatefulWidget {
   const _Viewer({
     required this.files,
+    required this.origin,
     required this.initialIndex,
     required this.close,
     this.toggle,
@@ -137,6 +266,7 @@ class _Viewer extends StatefulWidget {
     super.key,
   });
   final List<FileSource> files;
+  final _GalleryOrigin? origin;
   final int initialIndex;
   final VoidCallback close;
   final VoidCallback? toggle;
@@ -145,14 +275,15 @@ class _Viewer extends StatefulWidget {
   State<_Viewer> createState() => _ViewerState();
 }
 
-class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
+class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, LiveResources {
+  late final files = widget.files.toList();
   late int index = widget.initialIndex;
-  FileSource get file => widget.files[index];
+  FileSource get file => files[index];
   late Future<Preview> future = loadPreview(file);
   bool busy = false, controlsVisible = true;
   bool filmstrip = false;
   Preview? current;
-  late final motion = GalleryMotion(this, widget.files, select);
+  late final motion = GalleryMotion(this, files, select);
   final focus = FocusNode();
 
   @override
@@ -160,6 +291,44 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
     super.initState();
     // A split viewer can open while the chat composer still owns focus.
     focus.requestFocus();
+    prepare();
+    if (widget.origin case final origin?) {
+      watchResources(origin.session, {'files'}, refresh);
+      refresh().catchError((Object _) {}); // Keep the transcript snapshot offline or on older servers.
+    }
+  }
+
+  int generation = 0;
+  Future<void> refresh() async {
+    final request = ++generation;
+    final origin = widget.origin!;
+    final api = origin.session.api;
+    final items = await api.conversationFiles(origin.conversation);
+    if (!mounted || request != generation) return;
+    final old = {for (final source in files) source.attachmentInfo!.file.id: source};
+    final next = <FileSource>[];
+    final seen = <String>{};
+    for (final item in items) {
+      if (item.removal == null && seen.add(item.id)) {
+        next.add(old[item.id] ?? FileSource.attachment(api, item));
+      }
+    }
+    if (listEquals(next, files)) return;
+    if (next.isEmpty) {
+      widget.close();
+      return;
+    }
+    final retained = next.indexOf(file);
+    setState(() {
+      motion.replace(next);
+      index = retained < 0 ? index.clamp(0, files.length - 1) : retained;
+      if (retained < 0) {
+        current = null;
+        future = loadPreview(file);
+        controlsVisible = true;
+      }
+    });
+    if (retained < 0) updateWorkspacePanel(context, _bookmark(files, index, origin));
     prepare();
   }
 
@@ -185,16 +354,17 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
       index = target;
       future = loadPreview(file);
     });
+    updateWorkspacePanel(context, _bookmark(files, target, widget.origin));
     prepare();
   }
 
   @override
   Widget build(BuildContext context) {
     motion.reduced = MediaQuery.disableAnimationsOf(context);
-    final gallery = widget.files.length > 1
+    final gallery = files.length > 1
         ? ViewerGallery(
             index,
-            widget.files.length,
+            files.length,
             (target) => motion.select(index, target, current),
             motion: motion,
             filmstripVisible: filmstrip,
@@ -225,7 +395,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
             if (gallery != null && filmstrip)
               TRViewerChrome(
                 visible: controlsVisible,
-                child: ViewerFilmstrip(files: widget.files, gallery: gallery),
+                child: ViewerFilmstrip(files: files, gallery: gallery),
               ),
           ],
         ),

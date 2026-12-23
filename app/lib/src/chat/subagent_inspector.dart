@@ -1,5 +1,42 @@
 part of 'chat_page.dart';
 
+typedef _RunChoice = ({String id, String title, SubagentRun? snapshot});
+
+Map<String, dynamic>? _agentBookmark(String? conversation, List<_RunChoice> runs, String selected) =>
+    conversation == null
+    ? null
+    : {
+        'conversation': conversation,
+        'selected': selected,
+        'runs': [
+          for (final r in runs) {'id': r.id, 'title': r.title},
+        ],
+      };
+
+WorkspacePanel _restoreInspector(
+  AppSession session,
+  ValueNotifier<bool> approval,
+  Map<String, dynamic> data,
+) {
+  final conversation = data['conversation'] as String;
+  final runs = <_RunChoice>[
+    for (final r in data['runs'] as List)
+      (id: r['id'] as String, title: r['title'] as String, snapshot: null),
+  ];
+  final selected = runs.firstWhere((r) => r.id == data['selected']);
+  return (close, toggle, expanded) => _Inspector(
+    key: ValueKey(selected.id),
+    session: session,
+    conversation: conversation,
+    approval: approval,
+    runs: runs,
+    initial: selected,
+    close: close,
+    toggle: toggle,
+    expanded: expanded,
+  );
+}
+
 class _AgentTasks extends StatelessWidget {
   const _AgentTasks({
     required this.session,
@@ -24,19 +61,21 @@ class _AgentTasks extends StatelessWidget {
       onSelect: (run) {
         if (conversation == null && live) return;
         FocusScope.of(host).unfocus();
+        final choices = <_RunChoice>[for (final r in runs) (id: r.id, title: r.title, snapshot: r)];
         showWorkspacePanel(
           host,
           (close, toggle, expanded) => _Inspector(
             key: ValueKey(run.id),
             session: session,
             conversation: conversation,
-            runs: runs,
-            initial: run,
+            runs: choices,
+            initial: choices.firstWhere((r) => r.id == run.id),
             approval: approval,
             close: close,
             toggle: toggle,
             expanded: expanded,
           ),
+          bookmark: _agentBookmark(conversation, choices, run.id),
         );
       },
       onStopAll: !live
@@ -72,8 +111,8 @@ class _Inspector extends StatefulWidget {
   final AppSession session;
   final ValueNotifier<bool>? approval;
   final String? conversation;
-  final List<SubagentRun> runs;
-  final SubagentRun initial;
+  final List<_RunChoice> runs;
+  final _RunChoice initial;
   final VoidCallback close;
   final VoidCallback? toggle;
   final bool expanded;
@@ -82,7 +121,9 @@ class _Inspector extends StatefulWidget {
 }
 
 class _InspectorState extends State<_Inspector> {
-  late SubagentRun run = widget.initial;
+  late _RunChoice selected;
+  SubagentRun? snapshot;
+  SubagentRun get run => snapshot!;
   final offsets = <String, double>{};
   final tools = <String, _ToolItem>{};
   StreamSubscription<SubagentRun>? subscription;
@@ -93,32 +134,33 @@ class _InspectorState extends State<_Inspector> {
   @override
   void initState() {
     super.initState();
-    select(run);
+    select(widget.initial);
   }
 
-  void select(SubagentRun next) {
+  void select(_RunChoice next) {
     if (subscription != null) {
       subscription!.cancel();
       if (scroll.hasClients && !follow.value) {
-        offsets[run.id] = scroll.offset;
+        offsets[selected.id] = scroll.offset;
       } else {
-        offsets.remove(run.id);
+        offsets.remove(selected.id);
       }
       scroll.dispose();
     }
-    run = next;
+    selected = next;
+    snapshot = next.snapshot;
     failed = false;
     stopError = null;
     final offset = offsets[next.id];
     follow.value = false;
-    scroll = TranscriptController(follow: () => follow.value, live: () => run.active);
+    scroll = TranscriptController(follow: () => follow.value, live: () => snapshot?.active ?? false);
     bool restored = false;
     final conversation = widget.conversation;
     final snapshots = conversation == null
-        ? Stream.value(next)
+        ? Stream.value(next.snapshot!)
         : widget.session.api.watchSubagent(conversation, next.id);
     subscription = snapshots.listen((value) {
-      setState(() => run = value);
+      setState(() => snapshot = value);
       if (!restored && offset != null) {
         restored = true;
         final current = scroll;
@@ -144,7 +186,7 @@ class _InspectorState extends State<_Inspector> {
     try {
       await widget.session.api.stopSubagent(id);
     } on ApiException catch (e) {
-      if (mounted && run.id == id) setState(() => stopError = e.message);
+      if (mounted && selected.id == id) setState(() => stopError = e.message);
     }
   }
 
@@ -161,16 +203,17 @@ class _InspectorState extends State<_Inspector> {
           onPressed: widget.close,
         ),
         title: widget.runs.length == 1
-            ? TRPaneTitle.text(run.title)
+            ? TRPaneTitle.text(selected.title)
             : TRPaneTitle.custom(
                 TRSelect<String>.controlled(
                   appearance: TRFieldAppearance.ghost,
-                  value: run.id,
+                  value: selected.id,
                   placeholder: l.subagentTitle,
                   items: [for (final r in widget.runs) TRSelectItem(value: r.id, label: r.title)],
                   onValueChange: (id) {
-                    if (id != null && id != run.id) {
+                    if (id != null && id != selected.id) {
                       setState(() => select(widget.runs.firstWhere((r) => r.id == id)));
+                      updateWorkspacePanel(context, _agentBookmark(widget.conversation, widget.runs, id));
                     }
                   },
                 ),
@@ -183,45 +226,53 @@ class _InspectorState extends State<_Inspector> {
               icon: widget.expanded ? LucideIcons.minimize : LucideIcons.maximize,
               onPressed: widget.toggle,
             ),
-          if (widget.conversation != null && run.active)
+          if (widget.conversation != null && snapshot?.active == true)
             TRPaneAction(iconOnly: true, label: l.agentsStop, icon: LucideIcons.square, onPressed: stop),
         ],
       ),
-      body: _ConversationTranscript(
-        key: ObjectKey(scroll),
-        session: widget.session,
-        scroll: scroll,
-        following: follow,
-        running: run.active,
-        online: true,
-        items: history().toList(),
-        leading: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRLayoutGap.inline,
-          children: [
-            if (widget.approval case final approval?)
-              ValueListenableBuilder<bool>(
-                valueListenable: approval,
-                builder: (_, needed, _) => needed
-                    ? TRButton(onPressed: widget.close, child: Text(l.statusWaiting))
-                    : const SizedBox.shrink(),
+      body: snapshot == null
+          ? Center(
+              child: failed
+                  ? TRButton(onPressed: () => setState(() => select(selected)), child: Text(l.routerRetry))
+                  : const TRSpinner(),
+            )
+          : _ConversationTranscript(
+              key: ObjectKey(scroll),
+              session: widget.session,
+              scroll: scroll,
+              following: follow,
+              running: run.active,
+              online: true,
+              items: history().toList(),
+              leading: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: TRLayoutGap.inline,
+                children: [
+                  if (widget.session.openSidebarChat == widget.conversation)
+                    if (widget.approval case final approval?)
+                      ValueListenableBuilder<bool>(
+                        valueListenable: approval,
+                        builder: (_, needed, _) => needed
+                            ? TRButton(onPressed: widget.close, child: Text(l.statusWaiting))
+                            : const SizedBox.shrink(),
+                      ),
+                  AppText.secondary(
+                    '${l.statusLabel(run.status)} · ${run.model} · ${l.agentsStepCount(run.steps)}',
+                  ),
+                  if (run.inputTokens + run.outputTokens > 0)
+                    AppText.caption(
+                      l.agentsTokenUsage(
+                        run.estimated ? l.agentsEstimatedTokens : l.agentsTokenLabel,
+                        '${run.inputTokens}',
+                        '${run.outputTokens}',
+                      ),
+                    ),
+                  if (failed)
+                    TRButton(onPressed: () => setState(() => select(selected)), child: Text(l.routerRetry)),
+                  if (stopError != null) TRText(l.serverError(stopError!)),
+                ],
               ),
-            AppText.secondary(
-              '${l.statusLabel(run.status)} · ${run.model} · ${l.agentsStepCount(run.steps)}',
             ),
-            if (run.inputTokens + run.outputTokens > 0)
-              AppText.caption(
-                l.agentsTokenUsage(
-                  run.estimated ? l.agentsEstimatedTokens : l.agentsTokenLabel,
-                  '${run.inputTokens}',
-                  '${run.outputTokens}',
-                ),
-              ),
-            if (failed) TRButton(onPressed: () => setState(() => select(run)), child: Text(l.routerRetry)),
-            if (stopError != null) TRText(l.serverError(stopError!)),
-          ],
-        ),
-      ),
     );
   }
 

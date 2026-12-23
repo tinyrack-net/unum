@@ -2323,6 +2323,7 @@ mod recovery_tests {
         assert_eq!(source.open().items.len(), 3);
         assert_eq!(files.list(source.id).await?.len(), 2);
         source.persist().await?;
+        assert_eq!(files.gallery(source.id).await?, vec![a.clone(), b.clone()]);
         let req = serde_json::from_value(json!({"turn":1,"regenerate":true}))?;
         let model = TurnModel {
             agent_id: None,
@@ -2402,6 +2403,7 @@ mod recovery_tests {
         assert!(files.list(copy.id).await?.is_empty());
         assert_eq!(files.read_text(child.id, first.id, 0).await?, "hello");
         child.show_attachments(std::slice::from_ref(&sent)).await?;
+        assert_eq!(files.gallery(child.id).await?, vec![first.clone(), sent.clone(), later.clone()]);
         let timeline = files.timeline().await?;
         assert_eq!(timeline.count, 3);
         assert_eq!(timeline.transfers.iter().filter(|t| t.conversation == child.id.to_string()).count(), 2);

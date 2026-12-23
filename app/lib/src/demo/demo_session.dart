@@ -783,6 +783,29 @@ class DemoBackend implements LocalBackend {
     }
     if (path.startsWith('/api/conversations/') && request.url.pathSegments.length == 4) {
       final id = request.url.pathSegments[2];
+      if (path.endsWith('/files')) {
+        final files = <String, ChatAttachment>{};
+        for (final item in history[id] ?? const <TranscriptItem>[]) {
+          if (item is UserItem) {
+            for (final file in item.attachments) {
+              files[file.id] = file;
+            }
+          }
+          if (item is AssistantAttachmentItem) files[item.file.id] = item.file;
+        }
+        return reply([
+          for (final file in files.values)
+            if (file.removal == null)
+              {
+                'id': file.id,
+                'name': file.name,
+                'mime': file.mime,
+                'size': file.size,
+                'width': ?file.width,
+                'height': ?file.height,
+              },
+        ]);
+      }
       if (path.endsWith('/summary')) {
         final item = summaries.where((s) => s['id'] == id).firstOrNull;
         return item == null ? reply({}, 404) : reply(item);
@@ -820,6 +843,7 @@ class DemoBackend implements LocalBackend {
         headers: {'content-type': 'text/html; charset=utf-8'},
       );
     }
+    if (method == 'GET' && path == '/api/attachments/summary') return http.Response('Summary', 200);
     if (method == 'GET' && path == '/api/attachments/report') {
       return http.Response('# Release review', 200, request: request);
     }

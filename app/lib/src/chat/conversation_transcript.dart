@@ -116,7 +116,18 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
-    builder: (context, _) => _transcript(context, widget.session.groupTools.value),
+    builder: (context, _) => ConversationGallery(
+      session: widget.session,
+      conversation: widget.conversation,
+      // Resolve only on tap, not on every streamed text delta.
+      attachments: () sync* {
+        for (final item in widget.items) {
+          if (item is _UserItem && item != widget.rejected) yield* item.files;
+          if (item is _AttachmentItem) yield item.file;
+        }
+      },
+      child: _transcript(context, widget.session.groupTools.value),
+    ),
   );
 
   bool _checkPending = false;

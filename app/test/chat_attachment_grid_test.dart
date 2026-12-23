@@ -55,7 +55,7 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
-  testWidgets('user files and adjacent assistant files form separate galleries across text', (t) async {
+  testWidgets('user files and adjacent assistant files form separate grids across text', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
     await t.binding.setSurfaceSize(const Size(900, 1300));

@@ -48,6 +48,19 @@ class GalleryMotion {
     }
   }
 
+  // An old index may now describe a different image, even mid-swipe.
+  void replace(List<FileSource> next) {
+    _tracking = false;
+    _clear();
+    position.value = 0;
+    for (final i in _warm.keys.toList()) {
+      _evict(i);
+    }
+    files
+      ..clear()
+      ..addAll(next);
+  }
+
   void _evict(int i) {
     final slot = _warm.remove(i)!;
     slot.value?.dispose();

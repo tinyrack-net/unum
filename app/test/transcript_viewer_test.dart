@@ -1,3 +1,6 @@
+import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -54,6 +57,58 @@ class _Session extends AppSession {
 }
 
 void main() {
+  testWidgets('gallery follows original chat across routes, changes, restore and close', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 960);
+    addTearDown(t.view.reset);
+    final session = Scenario.find('chat.attachments')!.create();
+    addTearDown(session.dispose);
+    Future<void> mount() async {
+      await t.pumpWidget(
+        LocaleScope(
+          notifier: LocaleController.preview(const Locale('en')),
+          child: UnumApp(session: session),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    await mount();
+    await t.tap(find.text('summary.md').first);
+    await t.pumpAndSettle();
+    expect(find.byType(TRSplitView), findsOneWidget);
+    expect(session.drafts.panel?['selected'], 'summary');
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await t.pumpAndSettle();
+    expect(session.drafts.panel?['selected'], 'report');
+    GoRouter.of(t.element(find.byType(TRChatComposer))).go(Routes.chat);
+    await t.pumpAndSettle();
+    expect(find.text('review-2026-12-19.md'), findsOneWidget);
+    final history = session.backend.history['demo']!;
+    history.insert(
+      0,
+      const AssistantAttachmentItem(ChatAttachment('earlier', 'first.txt', 'text/plain', 3, null, null)),
+    );
+    history.add(const AssistantAttachmentItem(ChatAttachment('new', 'new.txt', 'text/plain', 3, null, null)));
+    session.activity.resources.changes.value = {'files'};
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pumpAndSettle();
+    expect(find.text('4 / 6'), findsOneWidget);
+    expect(session.drafts.panel?['selected'], 'report');
+    await t.pumpWidget(const SizedBox.shrink());
+    await mount();
+    expect(find.byType(TRSplitView), findsOneWidget);
+    expect(find.text('4 / 6'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pumpAndSettle();
+    expect(session.drafts.panel?['selected'], 'summary');
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(session.drafts.panel, isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('long session title truncates on one line without its own surface', (t) async {
     SharedPreferences.setMockInitialValues({});
     t.view.devicePixelRatio = 1;

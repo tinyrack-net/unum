@@ -81,7 +81,7 @@ void main() {
     await t.pumpAndSettle();
     // The find bar floats over the text; the first line starts below it.
     final bar = t.getRect(find.byType(ViewerFindBar));
-    expect(t.getRect(find.byType(CustomScrollView)).top, body.top - TRSpacing.large);
+    expect(t.getRect(find.byType(CustomScrollView)).top, body.top);
     expect(t.getRect(find.text('a. A. ab', findRichText: true)).top, greaterThanOrEqualTo(bar.bottom));
     await t.enterText(input, 'a.');
     await t.pumpAndSettle();

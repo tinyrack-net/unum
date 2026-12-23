@@ -1421,6 +1421,12 @@ class CoreApi {
   Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
+  Future<List<ChatAttachment>> conversationFiles(String id) async {
+    final uri = config.http('/api/conversations/${Uri.encodeComponent(id)}/files');
+    final data = await _json(_metadata(uri)) as List;
+    return [for (final item in data) ChatAttachment.fromJson(item as Map<String, dynamic>)];
+  }
+
   Future<FileTimeline> fileTimeline() async =>
       FileTimeline.fromJson(await _json(_metadata(config.http('/api/files'))) as Map<String, dynamic>);
   Future<void> setRetention(int days) => _json(

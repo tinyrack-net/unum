@@ -190,8 +190,17 @@ async def main():
                     else:
                         await host.get_by_role('button', name='Full screen').click()
                         await host.get_by_role('button', name='Split view').click()
+                        await host.get_by_role('button', name='New chat', exact=True).first.click()
+                        await page.wait_for_url(lambda u: '/c/' not in u)
+                        await expect(host).to_contain_text('Found files')
+                        await open_page(page.url[len(BASE):])
+                        await expect(host).to_contain_text('Found files')
+                        await page.screenshot(path=pathlib.Path(OUT) / 'inspector-restored.png')
                     await host.get_by_role('button', name='Back', exact=True).first.click()
                     await expect(host).not_to_contain_text('Found files')
+                    if width == 1280:
+                        await open_page('/c/' + cid)
+                        await host.get_by_role('button', name='Subagents · 2/2').first.click()
                 async with Socket(token) as peer:
                     cid = await start_background(peer, token)
                 # The seed client has no reader during the browser interactions.
