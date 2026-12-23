@@ -11,13 +11,13 @@ import '../text_roles.dart';
 
 enum _Panel { queue, agents }
 
-/// The whole dock participates in composer measurement, including the animated
-/// reveal. Keep the triggers next to the editor while the list grows upwards.
+/// The triggers stay next to the editor as the list floats over the transcript.
 class QueuePanel extends StatefulWidget {
   const QueuePanel({
     required this.queue,
     required this.running,
     required this.onChange,
+    this.revealKey,
     this.agents,
     this.activeCount = 0,
     this.awaitingApproval = false,
@@ -28,6 +28,7 @@ class QueuePanel extends StatefulWidget {
   final QueueChanged queue;
   final bool running;
   final ValueChanged<QueueChange>? onChange;
+  final Key? revealKey;
   final Widget? agents;
   final int activeCount;
   final bool awaitingApproval;
@@ -103,6 +104,7 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
         children: [
           Flexible(
             child: TRDisclosureRegion(
+              key: widget.revealKey,
               open: _expanded,
               child: Column(
                 mainAxisSize: MainAxisSize.min,

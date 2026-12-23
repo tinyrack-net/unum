@@ -652,8 +652,18 @@ void main() {
         .single;
     final jump = find.byType(TRChatJumpButton);
     expect(scroll.atTail, isTrue);
+    final reply = find.byType(ReplyActions).last;
+    final tail = tester.getRect(reply);
+    final extent = scroll.position.maxScrollExtent;
+    expect(tail.bottom, lessThan(tester.getRect(agents).top));
     await tester.tap(agents);
+    await tester.pump();
+    await tester.pump(TRMotion.normal ~/ 2);
+    await tester.pump();
+    expect(tester.getRect(reply), tail);
     await settle();
+    expect(scroll.position.maxScrollExtent, extent);
+    expect(tester.getRect(reply), tail);
     expect(task.hitTestable(), findsOneWidget);
     expect(action('Stop all agents').hitTestable(), findsOneWidget);
     final stop = tester.getRect(action('Stop all agents'));
@@ -686,10 +696,18 @@ void main() {
     tester.view.resetViewInsets();
     await settle();
     expect(scroll.atTail, isTrue);
-    expect(
-      tester.getBottomLeft(find.byType(ReplyActions).last).dy,
-      lessThan(tester.getTopLeft(find.byType(QueuePanel)).dy),
-    );
+    expect(tester.getRect(reply), tail);
+    expect(frame.overlaps(tail), isTrue);
+    await tester.tap(_queuePill);
+    await settle();
+    expect(message.hitTestable(), findsOneWidget);
+    expect(tester.getRect(reply), tail);
+    expect(scroll.position.maxScrollExtent, extent);
+    await tester.tap(_queuePill);
+    await settle();
+    expect(tester.getRect(reply), tail);
+    await tester.tap(agents);
+    await settle();
     scroll.position.pointerScroll(-280);
     await settle();
     final before = scroll.offset;

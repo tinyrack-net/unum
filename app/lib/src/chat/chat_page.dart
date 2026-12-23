@@ -335,13 +335,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   final _composerKey = GlobalKey();
   final _dockKey = GlobalKey();
+  final _floatingPanelKey = GlobalKey();
   double _composerHeight = 0;
   bool _measuringComposer = false;
 
-  // The scrollable extends to the bottom of the pane. Only its trailing
-  // scroll padding follows the actual editor, attachments, pills and open
-  // panel. The jump button sits above this box, outside the measurement,
-  // so showing it never shifts the tail or covers a trigger.
+  // The jump button follows the full dock, but the transcript reserves only
+  // the editor, attachments and pills. Exclude the reveal (including its gap)
+  // at every animation frame so the last message stays put underneath it.
   void _measureComposer() {
     if (_measuringComposer) return;
     _measuringComposer = true;
@@ -350,7 +350,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (!mounted) return;
       final box = _dockKey.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.attached || !box.hasSize) return;
-      if (box.size.height != _composerHeight) setState(() => _composerHeight = box.size.height);
+      final panel = _floatingPanelKey.currentContext?.findRenderObject();
+      final overlayHeight = panel is RenderBox && panel.attached && panel.hasSize ? panel.size.height : 0.0;
+      final height = box.size.height - overlayHeight;
+      if (height != _composerHeight) setState(() => _composerHeight = height);
     });
   }
 
@@ -1439,6 +1442,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                       if (queue.pending.isNotEmpty || queue.paused || activeRuns.isNotEmpty)
                                         QueuePanel(
                                           key: ValueKey(_open),
+                                          revealKey: _floatingPanelKey,
                                           running: _running,
                                           queue: queue,
                                           activeCount: activeRuns.length,
