@@ -92,6 +92,11 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         ctx.globals()
             .set("encodeBytes", Function::new(ctx.clone(), |bytes: Vec<u8>| STANDARD.encode(bytes))?)?;
         ctx.globals().set("decodeBytes", Function::new(ctx.clone(), |s: String| STANDARD.decode(s).ok())?)?;
+        // Compile the inert DOM library only on demand, in the guest's existing budget.
+        fn load_projection(ctx: rquickjs::Ctx<'_>) -> rquickjs::Result<Function<'_>> {
+            ctx.eval(include_str!("../dom/projection.js"))
+        }
+        ctx.globals().set("loadProjection", Function::new(ctx.clone(), load_projection)?)?;
         if let Some(handle) = db.clone() {
             ctx.globals().set(
                 "podSql",
@@ -150,6 +155,54 @@ pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn detached_document() -> Result<()> {
+        let rows = json!([
+            [-1, "html", null, null],
+            [0, "body", null, null],
+            [1, "article", null, null,{"id":"item","class":"product"}],
+            [2, "button", null, 42],
+            [3, "#text", "<script>bad()</script>", null]
+        ]);
+        let input = json!({"tool_results":{"browser_snapshot":[rows,rows]},"code":r#"
+            const doc = await browser.document();
+            const [button] = doc.querySelectorAll('#item.product > button');
+            const parent = button.closest('article');
+            button.remove();
+            const fresh = await browser.document();
+            return [button.ref, button.textContent, parent.children.length, fresh.body.querySelector('button').ref,
+                    fresh.querySelector('script'), typeof fresh.defaultView.fetch,typeof fresh.defaultView.localStorage];
+        "#});
+        let out = run(serde_json::from_value(input)?, |_| panic!("unexpected host call"));
+        assert_eq!(out.error, None);
+        assert_eq!(out.result, json!([42, "<script>bad()</script>", 0, 42, null, "undefined", "undefined"]));
+        Ok(())
+    }
+
+    #[test]
+    fn model_sees_refs_and_detached_action_errors() -> Result<()> {
+        let rows = json!([[-1,"html",null,1],[0,"body",null,2],[1,"article",null,7,{"class":"card"}],
+          [2,"button",null,44],[3,"#text","<Pick>",null],[2,"input",null,58]]);
+        let req = json!({"tool_results":{"browser_snapshot":[rows]},"code":r#"
+            const doc=await browser.document(), button=doc.querySelector('button'), input=doc.querySelector('input');
+            const errors=[];
+            try { button.click() } catch(e) { errors.push(e.message) }
+            try { input.value='ordinary' } catch(e) { errors.push(e.message) }
+            return {doc,button,errors,form:input.value};
+        "#});
+        let out = run(serde_json::from_value(req)?, |_| panic!("must not call browser"));
+        assert_eq!(out.error, None);
+        let result = out.result;
+        assert_eq!(result["doc"]["nodes"][2]["attributes"]["class"], "card");
+        assert_eq!(result["doc"]["nodes"][3], json!({"parent":2,"tag":"button","ref":44}));
+        assert_eq!(result["doc"]["nodes"][4], json!({"parent":3,"text":"<Pick>"}));
+        assert_eq!(result["button"], json!({"tag":"button","ref":44,"attributes":{},"text":"<Pick>"}));
+        assert_eq!(result["form"], "");
+        assert!(result["errors"][0].as_str().unwrap().contains("browser_click with {ref:44}"));
+        assert!(result["errors"][1].as_str().unwrap().contains("browser_type with {ref:58"));
+        Ok(())
+    }
 
     #[test]
     fn only_parent_can_authorize_sql_writes() -> Result<()> {

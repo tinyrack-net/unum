@@ -74,7 +74,9 @@ Read `README.md` for the architecture. Keep these invariants:
   @say, @count, @slow, @fail). Keep suites independent and under a minute;
   prefer readiness signals over sleeps. Logs live in out/runs/<id>/.
 * For explicitly user-authorized, isolated manual live LLM checks, use only
-  Bifrost with model `opencode-go/deepseek-v4.1-flash`. The calling process
+  Bifrost at `https://llm.winetree94.com/v1` with model
+  `opencode-go/deepseek-v4.1-flash`. Launch the manual check from the user's
+  interactive login shell (`zsh -lic` in WSL, not just `zsh -lc`). The calling process
   must read `BIFROST_DEV_API_KEY` directly from its environment. If unavailable,
   stop; never substitute another credential, provider or model. Use synthetic
   inputs only. Never send private conversations, project data or real tool

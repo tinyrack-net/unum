@@ -100,13 +100,12 @@ async def main():
         await page.wait_for_timeout(200)
         open_ = json.dumps({"url": f"{SITE}/choose"})
         ask = json.dumps({"question": "How do you want to verify?", "options": ["Acme Guard app", "Approve on your Watch"]})
-        one = json.dumps({"ref": 1})
         await page.keyboard.type(
             f"Sign in @call browser_open {open_} "
             '@call browser_fill_secret {"field":"username","ref":1} @call browser_click {"ref":2} '
-            '@call browser_fill_secret {"field":"password","ref":1} @call browser_click {"ref":2} '
-            f"@call browser_click {one} @call ask_user {ask} @call browser_click {one} "
-            '@call browser_enter_code {"refs":[1]} @call browser_click {"ref":2} '
+            '@call browser_fill_secret {"field":"password","ref":3} @call browser_click {"ref":4} '
+            '@call browser_click {"ref":5} @call ask_user ' + ask + ' @call browser_click {"ref":6} '
+            '@call browser_enter_code {"refs":[8]} @call browser_click {"ref":9} '
             '@call browser_screenshot {} @say {{out:9}}')
         await page.keyboard.press("Enter")
         check(await wait(page, r"Sign in to ", 180), "sign-in card shown")

@@ -101,7 +101,17 @@ impl<'a> CodeHost<'a> {
         }
         let result = async {
             authorize(r.turn, r.mcp, name, &args, r.worker).await?;
-            let out = self.dispatch(name, &args).await?;
+            // Only authorized, declared calls from inline code. A child can forge
+            // any frame, but cannot set the parent's capsule stack or turn mode.
+            let out = if name == "browser_snapshot" && args["document"] == true {
+                ensure!(
+                    self.stack.is_empty() && r.worker.is_none() && !conv.unattended(),
+                    "browser.document requires interactive inline code"
+                );
+                r.turn.browsers.document(conv.id).await?
+            } else {
+                self.dispatch(name, &args).await?
+            };
             self.result(out)
         }
         .await;
@@ -118,6 +128,13 @@ impl<'a> CodeHost<'a> {
     }
     pub(super) async fn dispatch(&mut self, name: &str, args: &Value) -> Result<String> {
         let r = self.runner;
+        if name == "browser_snapshot" && args["format"] == "dom" {
+            ensure!(
+                self.stack.is_empty() && r.worker.is_none() && !r.turn.conv.unattended(),
+                "DOM inspection requires an interactive owner session"
+            );
+            return r.turn.browsers.outline(r.turn.conv.id).await;
+        }
         let visible;
         let turn = if let Some(w) = r.worker {
             w.recheck(r.turn, name, r.mcp).await?;

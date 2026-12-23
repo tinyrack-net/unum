@@ -55,9 +55,17 @@ pub fn specs(access: SkillAccess) -> Vec<ToolSpec> {
 }
 
 pub async fn prompt_section(skills: &Skills, access: SkillAccess) -> String {
+    listing(skills, access, false).await
+}
+
+async fn listing(skills: &Skills, access: SkillAccess, revisions: bool) -> String {
     let mut out = format!("\n\nEnabled skills ({access:?}):\n");
     for s in skills.list().await.unwrap_or_default().into_iter().filter(|s| s.enabled) {
-        out += &format!("- {}: {} [revision {}]\n", s.name, s.description, s.revision);
+        out += &format!("- {}: {}", s.name, s.description);
+        if revisions {
+            out += &format!(" [revision {}]", s.revision);
+        }
+        out.push('\n');
     }
     out
 }
@@ -120,7 +128,7 @@ fn edit(req: &mut PutSkill, tool: &str, path: Option<String>, a: Args) -> Result
 
 pub async fn call(skills: &Skills, access: SkillAccess, tool: &str, args: &Value) -> Result<String> {
     if tool == "skill_list" {
-        return Ok(prompt_section(skills, access).await);
+        return Ok(listing(skills, access, true).await);
     }
     let mut a: Args = serde_json::from_value(args.clone())?;
     let path = a.file.take().as_deref().map(normalize_path).transpose()?;

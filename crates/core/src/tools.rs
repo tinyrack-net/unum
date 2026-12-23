@@ -14,7 +14,7 @@ use crate::{
 const MAX_TOOL_OUTPUT: usize = 24_000;
 
 pub fn specs() -> Vec<ToolSpec> {
-    let env = json!({"type": "string", "description": "Environment name from env_list"});
+    let env = json!({"type": "string", "description": "Environment name from env_list. Required unless a project supplies the default."});
     vec![
         spec(
             "env_list",
@@ -32,27 +32,27 @@ pub fn specs() -> Vec<ToolSpec> {
                 "cwd": {"type": "string"},
                 "stdin": {"type": "string"},
                 "timeout_sec": {"type": "integer", "description": "Default 120, max 1800"}
-            }, "required": ["env", "cmd"]}),
+            }, "required": ["cmd"]}),
         ),
         spec(
             "env_read_file",
             "Read a text file from an environment (up to 1 MiB).",
-            json!({"type": "object", "properties": {"env": env, "path": {"type": "string"}}, "required": ["env", "path"]}),
+            json!({"type": "object", "properties": {"env": env, "path": {"type": "string"}}, "required": ["path"]}),
         ),
         spec(
             "env_write_file",
             "Create or overwrite a text file in an environment. Requires fs_write.",
-            json!({"type": "object", "properties": {"env": env, "path": {"type": "string"}, "content": {"type": "string"}}, "required": ["env", "path", "content"]}),
+            json!({"type": "object", "properties": {"env": env, "path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}),
         ),
         spec(
             "env_list_dir",
             "List a directory in an environment.",
-            json!({"type": "object", "properties": {"env": env, "path": {"type": "string"}}, "required": ["env", "path"]}),
+            json!({"type": "object", "properties": {"env": env, "path": {"type": "string"}}, "required": ["path"]}),
         ),
         spec(
             "env_status",
             "Health and resource usage of an environment (uptime, running processes, load, memory, disk).",
-            json!({"type": "object", "properties": {"env": env}, "required": ["env"]}),
+            json!({"type": "object", "properties": {"env": env}}),
         ),
     ]
 }

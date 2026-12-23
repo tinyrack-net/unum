@@ -222,7 +222,6 @@ impl Projects {
 /// A project skill found in the folder.
 #[derive(Debug, Clone)]
 pub struct FolderSkill {
-    revision: String,
     pub name: String,
     pub description: String,
     /// Folder of the skill (absolute, in the environment).
@@ -284,8 +283,6 @@ impl ProjectContext {
                 let Some(md) = read(hub, &project.env, &join(&dir, "SKILL.md")).await else { continue };
                 let fm = front_matter(&md);
                 ctx.skills.push(FolderSkill {
-                    revision: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(md.as_bytes()))[..16]
-                        .to_owned(),
                     name: fm.get("name").cloned().unwrap_or(name),
                     description: fm.get("description").cloned().unwrap_or_default(),
                     dir,
@@ -318,13 +315,7 @@ impl ProjectContext {
         if !self.skills.is_empty() {
             s += "\nProject skills:\n";
             for k in &self.skills {
-                s += &format!(
-                    "- {}: {} [revision {}] ({})\n",
-                    k.name,
-                    k.description,
-                    k.revision,
-                    join(&k.dir, "SKILL.md")
-                );
+                s += &format!("- {}: {} ({})\n", k.name, k.description, join(&k.dir, "SKILL.md"));
             }
         }
         s

@@ -62,7 +62,7 @@ pub fn instructions(tools: &[Tool]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "\n## Editing custom instructions\nThe user's custom instructions (shown above when set) can be read with instructions_read",
+        "\n## Editing custom instructions\nThe user's custom instructions can be read with instructions_read",
     );
     if tools.contains(&Tool::Write) {
         out.push_str(

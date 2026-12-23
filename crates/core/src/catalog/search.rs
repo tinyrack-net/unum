@@ -9,7 +9,7 @@ const BUDGET: usize = 12288;
 pub(super) fn spec() -> ToolSpec {
     crate::agent::spec(
         "tool_search",
-        "Find available tools by capability or exact names. Empty object lists namespaces. Use namespace alone to browse, names for exact schemas. Follow next_cursor with the same filters. Does not run or load tools.",
+        "Search by capability or exact name. Pass filters directly, not inside arguments. {} lists live namespaces. Use namespace alone to browse, names for exact schemas. Follow next_cursor with the same filters. Does not run or load tools.",
         json!({"type":"object","additionalProperties":false,"properties":{
             "query":{"type":"string","maxLength":256},"namespace":{"type":"string"},"names":{"type":"array","items":{"type":"string"},"maxItems":16},"detail":{"type":"string","enum":["summary","schema"]},"limit":{"type":"integer","minimum":1,"maximum":30},"cursor":{"type":"integer","minimum":0}
         }}),
@@ -128,7 +128,7 @@ impl Catalog {
             .collect()
     }
     pub fn search(&self, args: &Value) -> Result<String> {
-        let r: Search = serde_json::from_value(args.clone())?;
+        let r: Search = serde_json::from_value(args.clone()).map_err(|_|anyhow::anyhow!("INVALID_ARGUMENTS: call tool_search directly with {{}} or filters such as query, namespace or names; do not wrap in name/arguments"))?;
         let browse = r.query.trim().is_empty() && r.names.is_empty() && r.namespace.is_empty();
         let limit = r.limit.unwrap_or(if browse { 30 } else { 6 });
         ensure!(
@@ -136,7 +136,7 @@ impl Catalog {
                 && r.names.len() <= 16
                 && r.query.chars().count() <= 256
                 && matches!(r.detail.as_deref(), None | Some("summary" | "schema")),
-            "INVALID_ARGUMENTS: check tool_search filters"
+            "INVALID_ARGUMENTS: tool_search detail is summary or schema; limit 1..30, up to 16 names or 256 query characters"
         );
         let mut rows = Vec::new();
         let mut size = 0;

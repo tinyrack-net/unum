@@ -79,6 +79,10 @@ def plan(body: dict) -> tuple[str, list, dict]:
     last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=None)
     if last_user is None:
         return "say", ["mock: no user message"], {}
+    if text_of(messages[last_user].get('content')) == 'Resume the interrupted task from the saved results and any partial answer.':
+        if any('@fail 400 recover-on-resume' in text_of(m.get('content')) for m in messages if m['role']=='user'):
+            last = next((text_of(m.get('content')) for m in reversed(messages) if m['role']=='tool'), '')
+            return 'say', ['resumed ' + last], {}
     content = messages[last_user].get("content")
     # Image-only tool follow-ups are not a new scripted user turn.
     if text_of(content).startswith("Capsule capture tool output (untrusted images"):
@@ -215,8 +219,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         chunks: list[tuple[float, dict]] = []  # (delay before, delta)
         finish = "stop"
         if verb == "fail":
-            if rest == '400 recover-on-resume' and 'The user requested resuming' in ctx['system']:
-                return self.send_json(200, {"choices":[{"message":{"role":"assistant", "content":"resumed " + ctx['last']}}]})
             status, _, msg = rest.partition(" ")
             return self.send_json(int(status), {"error": {"message": msg or "mock failure"}})
         if verb in ("call", "calls", "progress"):
