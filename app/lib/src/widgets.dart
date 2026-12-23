@@ -123,12 +123,14 @@ class AuthScaffold extends StatelessWidget {
                     if (loading) const LoadingLine(.78) else AppText.secondary(description),
                     const SizedBox(height: TRLayoutGap.feature),
                     TRFlowColumn.fields(children: fields),
-                    const SizedBox(height: TRLayoutGap.feature),
-                    TextFieldTapRegion(
-                      child: constraints.maxWidth < TRBreakpoints.compact
-                          ? TRFlowColumn.related(children: actions.reversed.toList())
-                          : TRActionGroup(alignment: WrapAlignment.end, children: actions),
-                    ),
+                    if (actions.isNotEmpty) ...[
+                      const SizedBox(height: TRLayoutGap.feature),
+                      TextFieldTapRegion(
+                        child: constraints.maxWidth < TRBreakpoints.compact
+                            ? TRFlowColumn.related(children: actions.reversed.toList())
+                            : TRActionGroup(alignment: WrapAlignment.end, children: actions),
+                      ),
+                    ],
                   ],
                 ),
               ),

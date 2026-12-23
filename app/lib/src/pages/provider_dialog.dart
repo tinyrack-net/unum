@@ -14,7 +14,6 @@ import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart';
-import '../loading.dart';
 import 'provider_headers.dart';
 import 'provider_window.dart';
 
@@ -56,6 +55,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   int _modelGeneration = 0;
   bool get busy => _closing || commandActive(_mutation);
   bool get loading => commandActive(_lookup);
+  bool manual = false;
   bool get canLoad => saved != null && !replacing && !urlChanged;
   late final overrides = <String, int>{...?saved?.modelOverrides};
   bool get limitsChanged => !mapEquals(overrides, saved?.modelOverrides ?? const <String, int>{});
@@ -82,6 +82,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     setState(() {
       final next = presets.firstWhere((p) => p.id == id);
       if (name.text.trim().isEmpty || name.text == preset.name) name.text = next.name;
+      _credentialsChanged();
+      manual = false;
       preset = next;
       url.text = preset.baseUrl;
       model.clear();
@@ -98,28 +100,61 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   void _credentialsChanged() {
     _modelGeneration++;
     models = [];
+    if (model.text.isNotEmpty) manual = true;
     error = null;
   }
 
   Future<void> load() async {
-    if (!mounted || busy || !canLoad) return;
+    if (!mounted || busy || (saved != null && !canLoad)) return;
+    // Unsaved connections must never use a saved provider or the server key.
+    PutLlmProvider? draft;
+    if (saved == null) {
+      final values = headerValues(headers);
+      if (url.text.trim().isEmpty || values == null) {
+        setState(
+          () => error = values == null
+              ? context.l10n.providerHeaderInvalid
+              : context.l10n.providerAddressNeeded,
+        );
+        return;
+      }
+      final key = keyField.text.trim();
+      draft = PutLlmProvider(
+        name: name.text.trim().isEmpty ? preset.name : name.text.trim(),
+        preset: preset.id,
+        baseUrl: url.text.trim(),
+        model: '',
+        apiKey: key.isEmpty ? null : key,
+        headers: values,
+      );
+    }
     await runCommand(
       () async {
         final generation = _modelGeneration;
         final session = widget.session;
-        bool current() => mounted && generation == _modelGeneration && canLoad;
+        bool current() => mounted && generation == _modelGeneration && (saved == null || canLoad);
         try {
-          final result = await session.queries.fetch(session.queries.models(saved!.id));
+          final result = draft == null
+              ? await session.queries.fetch(session.queries.models(saved!.id))
+              : await session.api.models(provider: draft, useServerKey: false);
           if (!current()) return;
           setState(() {
             models = result.toSet().toList();
-            if (models.isEmpty) error = context.l10n.providerNoModels;
+            if (models.isEmpty) {
+              manual = true;
+              error = context.l10n.providerNoModels;
+            } else {
+              manual = model.text.isNotEmpty && !models.contains(model.text);
+            }
           });
         } on ApiException catch (e) {
           if (e.unauthorized) {
             await session.unauthorized();
           } else if (current()) {
-            setState(() => error = context.l10n.providerListFailed);
+            setState(() {
+              manual = true;
+              error = context.l10n.providerListFailed;
+            });
           }
         }
       },
@@ -188,7 +223,10 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
 
   Future<void> save() => _mutate(() async {
     if ([name, url, model].any((c) => c.text.trim().isEmpty)) {
-      setState(() => error = context.l10n.providerRequired);
+      setState(() {
+        if (model.text.isEmpty && models.isEmpty) manual = true;
+        error = context.l10n.providerRequired;
+      });
       return;
     }
     final key = keyField.text.trim();
@@ -245,7 +283,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
               if (saved == null)
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(context),
-                  label: context.l10n.providerPreset,
+                  label: l.modelProvider,
                   width: double.infinity,
                   value: preset.id,
                   enabled: !busy,
@@ -310,42 +348,53 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           ),
           TRSettingsForm(
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                spacing: TRLayoutGap.inline,
-                children: [
-                  Expanded(
-                    child: TRTextField(
-                      label: context.l10n.modelIdentifier,
-                      enabled: !busy,
-                      controller: model,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => save(),
-                    ),
-                  ),
-                  if (canLoad)
-                    TRIconButton(
-                      label: context.l10n.providerListSaved,
-                      icon: const Icon(LucideIcons.refreshCw),
-                      loading: loading,
-                      onPressed: busy || loading ? null : load,
-                    ),
-                ],
-              ),
-              if (canLoad && loading && models.isEmpty)
-                LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
-              else if (canLoad && models.isNotEmpty)
+              if (saved == null || canLoad)
+                TRButton(
+                  appearance: AppAction.alternative,
+                  leading: const Icon(LucideIcons.refreshCw),
+                  loading: loading,
+                  onPressed: busy || loading ? null : load,
+                  child: Text(models.isEmpty ? l.modelLoad : l.modelReload),
+                ),
+              if (models.isNotEmpty && !manual)
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(context),
                   width: double.infinity,
-                  label: context.l10n.modelAvailable,
+                  label: l.modelAvailable,
+                  placeholder: l.modelChoose,
+                  searchPlaceholder: l.modelSearch,
+                  noResultsText: l.modelNoResults,
                   searchable: true,
                   enabled: !busy,
                   value: models.contains(model.text) ? model.text : null,
                   items: [for (final id in models) TRSelectItem(value: id, label: id)],
                   onValueChange: (v) {
-                    if (v != null) setState(() => model.text = v);
+                    if (v == null) return;
+                    setState(() {
+                      model.text = v;
+                      error = null;
+                    });
                   },
+                )
+              else if (saved != null || manual || model.text.isNotEmpty)
+                TRTextField(
+                  label: l.modelIdentifier,
+                  enabled: !busy,
+                  controller: model,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => save(),
+                ),
+              if (models.isNotEmpty || (saved == null && !manual && model.text.isEmpty))
+                TRButton(
+                  appearance: AppAction.auxiliary,
+                  onPressed: busy
+                      ? null
+                      : () => setState(() {
+                          // Do not submit a hidden value when returning from manual entry.
+                          if (manual && !models.contains(model.text)) model.clear();
+                          manual = !manual;
+                        }),
+                  child: Text(manual ? l.modelChooseList : l.modelEnterId),
                 ),
             ],
           ),

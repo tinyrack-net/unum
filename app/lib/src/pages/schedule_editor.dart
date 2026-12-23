@@ -28,6 +28,8 @@ class _EditorState extends State<_Editor>
   String frequency = 'once', type = 'agent', project = '', notify = 'always', capsule = '';
   Set<int> weekdays = {1, 2, 3, 4, 5};
   bool last = false, zoneEdited = false;
+  late bool _limitsOpen;
+  int _draftRevision = 0;
   List<int> upcoming = [];
   List<String> capsules = [], tools = [];
   String tool = '';
@@ -95,6 +97,7 @@ class _EditorState extends State<_Editor>
     for (final entry in initial.entries) {
       fields[entry.key] = TextEditingController(text: entry.value?.toString() ?? '');
     }
+    _limitsOpen = getText('End date').isNotEmpty || getText('Occurrences').isNotEmpty;
     _initialFields = fields.map((k, v) => MapEntry(k, v.text));
     _initialOptions = _options;
     protect(widget.session, SettingsDraft.schedule);
@@ -159,8 +162,13 @@ class _EditorState extends State<_Editor>
   int? number(String key) {
     final value = getText(key);
     if (value.isEmpty) return null;
-    return int.tryParse(value) ??
-        (throw FormatException(context.l10n.scheduleNumberRequired((_fieldLabel(key)).toString())));
+    final parsed = int.tryParse(value);
+    if (parsed == null) {
+      // Reveal the offending field before the editor reports validation.
+      if (key == 'Occurrences') _limitsOpen = true;
+      throw FormatException(context.l10n.scheduleNumberRequired(_fieldLabel(key)));
+    }
+    return parsed;
   }
 
   int get initialTimeout =>
@@ -212,9 +220,9 @@ class _EditorState extends State<_Editor>
   };
   Future<void> submit(bool preview) => run(() async {
     if (preview) {
-      final key = jsonEncode(trigger());
+      final revision = _draftRevision;
       final times = await api.previewSchedule(trigger());
-      if (mounted && key == jsonEncode(trigger())) upcoming = times;
+      if (mounted && revision == _draftRevision) upcoming = times;
       return;
     }
     final d = definition();
@@ -233,6 +241,7 @@ class _EditorState extends State<_Editor>
 
   void update(VoidCallback f) => setState(() {
     f();
+    _draftRevision++;
     upcoming = [];
     error = null;
   });
@@ -263,9 +272,30 @@ class _EditorState extends State<_Editor>
     placeholder: hint,
     onChanged: (_) {
       if (key == "Time zone") zoneEdited = true;
-      if (upcoming.isNotEmpty) update(() {});
+      if (key == 'End date' || key == 'Occurrences' || upcoming.isNotEmpty || busy) update(() {});
     },
   );
+  Widget _endConditions() {
+    final l = context.l10n;
+    // Incomplete drafts must remain editable. Only parse numbers on preview/save.
+    final date = getText('End date');
+    final count = getText('Occurrences');
+    final summary = [
+      if (date.isNotEmpty) l.scheduleUntilValue(date),
+      if (count.isNotEmpty) l.scheduleCountValue(count),
+    ];
+    return TRDisclosureRow(
+      label: Text(l.scheduleEndConditions),
+      description: Text(summary.isEmpty ? l.scheduleNoEnd : summary.join(' · ')),
+      open: _limitsOpen,
+      onOpenChange: (open) => setState(() => _limitsOpen = open),
+      content: TRFlowColumn.group(
+        mainAxisSize: MainAxisSize.max,
+        children: [field('End date', l.scheduleOptionalDate), field('Occurrences', l.scheduleOptionalCount)],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final projectMap = {'': context.l10n.notesGlobal, for (final p in projects) p.id: p.name};
@@ -321,18 +351,13 @@ class _EditorState extends State<_Editor>
                 field('Arguments', context.l10n.scheduleJson),
                 Text(context.l10n.scheduleApprove),
               ] else ...[
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(_fieldLabel(type == 'agent' ? 'Instructions' : 'Message')),
-                    TRTextarea(
-                      controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
-                      minLines: 3,
-                      placeholder: type == 'agent'
-                          ? context.l10n.scheduleAgentHint
-                          : context.l10n.scheduleReminderHint,
-                    ),
-                  ],
+                TRTextarea(
+                  label: _fieldLabel(type == 'agent' ? 'Instructions' : 'Message'),
+                  controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
+                  minLines: 3,
+                  placeholder: type == 'agent'
+                      ? context.l10n.scheduleAgentHint
+                      : context.l10n.scheduleReminderHint,
                 ),
               ],
               if (updating)
@@ -379,10 +404,7 @@ class _EditorState extends State<_Editor>
               field('Start date', 'YYYY-MM-DD'),
               field('Time', 'HH:MM'),
               field('Time zone', 'Asia/Seoul'),
-              if (frequency != 'once') ...[
-                field('End date', context.l10n.scheduleOptionalDate),
-                field('Occurrences', context.l10n.scheduleOptionalCount),
-              ],
+              if (frequency != 'once') _endConditions(),
               TRButton(
                 onPressed: busy ? null : () => submit(true),
                 child: Text(context.l10n.schedulePreview),

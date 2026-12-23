@@ -42,11 +42,24 @@ void main() {
     Rect form(String label) =>
         t.getRect(find.ancestor(of: find.text(label), matching: find.byType(TRSettingsForm)));
     final identity = form('Name');
-    expect(form('Description'), identity);
+    expect(form('Role'), identity);
+    const delegate = 'Let other agents assign work to this agent';
+    expect(form(delegate), identity);
+    await t.enterText(find.byType(EditableText).first, 'Coach');
+    await t.pumpAndSettle();
+    final save = find.widgetWithText(TRButton, 'Save');
+    expect(t.widget<TRButton>(save).onPressed, isNotNull);
+    await press(t, delegate);
+    expect(t.widget<TRButton>(save).onPressed, isNull);
+    expect(find.textContaining('Describe the role'), findsOneWidget);
+    await t.enterText(find.byType(EditableText).at(1), 'Reviews drafts');
+    await t.pumpAndSettle();
+    expect(t.widget<TRButton>(save).onPressed, isNotNull);
+    expect(find.textContaining('Describe the role'), findsNothing);
     final instructions = form('Instructions');
     expect(instructions.left, identity.left);
     expect(instructions.right, identity.right);
-    expect(instructions.top, greaterThan(identity.bottom));
+    expect(instructions.top, greaterThan(form('Name').bottom));
     await press(t, 'Advanced permissions');
     final field = t.getRect(
       find.ancestor(of: find.text('Tool or service key'), matching: find.byType(TRTextField)),

@@ -253,15 +253,24 @@ class SettingsCategoryList extends StatelessWidget {
         l.chatGroupTools,
         if (session.activity.alerts.supported) ...[l.alertSettings, l.alertEnabled, l.alertShowTitle],
       ],
-      SettingsCategory.model => [l.providerList, l.providerDefault],
+      SettingsCategory.model => [l.providerList, l.providerDefault, l.modelKey, l.modelProvider],
       SettingsCategory.about => [l.authAddress, l.appVersionLabel],
       SettingsCategory.files => [l.filesRetention],
       SettingsCategory.archive => [l.archiveRetention, l.manageArchive],
-      SettingsCategory.policy => [l.policyAdvancedPermissions],
+      SettingsCategory.policy => [
+        l.policyAdvancedPermissions,
+        l.policyAsk,
+        l.policyAllowAll,
+        l.policyNeverAllow,
+      ],
       SettingsCategory.notes => [l.notesAccess],
       SettingsCategory.scheduledTasks => [l.schedulesEnable, l.schedulesAccess],
       SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
-      SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
+      SettingsCategory.environments => [
+        l.environmentsAddEnvironment,
+        l.environmentDisconnect,
+        l.environmentsConnectYourComputer,
+      ],
       SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
       SettingsCategory.browser => [l.browserResetAction],
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
@@ -277,7 +286,16 @@ class SettingsCategoryList extends StatelessWidget {
         l.policyAdvancedPermissions,
       ],
     };
-    return [c.label(l), c._group.label(l), ...keywords].any((s) => s.toLowerCase().contains(term));
+    // Match the words people see in page introductions, not only the product
+    // name for each feature. Do not index credentials or user content.
+    String normalize(String value) => value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    final needle = normalize(term);
+    return [
+      c.label(l),
+      c._group.label(l),
+      c.description(l),
+      ...keywords,
+    ].any((s) => normalize(s).contains(needle));
   }
 
   final SettingsCategory? selected;
@@ -306,6 +324,7 @@ class SettingsCategoryList extends StatelessWidget {
                   TRNavigationRow(
                     leading: Icon(c.icon),
                     label: Text(c.label(context.l10n)),
+                    description: query?.trim().isNotEmpty == true ? Text(c.description(context.l10n)) : null,
                     // A chevron promises a deeper page: true on phones, where the
                     // category is pushed; beside the content it switches in place.
                     disclosure: compact,

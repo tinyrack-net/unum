@@ -47,7 +47,10 @@ def check_field_rails(scheme: str):
         return abs(im.getpixel((x, y))[1] - background) > 65
 
     def bounds(left, right, y):
-        xs = [x for x in range(left, right) if any(ink(x, j) for j in range(y - 19, y + 19))]
+        # Restrict sampling to the central 24px content band of a 48px
+        # control. The contrasting curved input border enters the old 38px
+        # band (at x=20 and x=369), well outside the 20px glyph box.
+        xs = [x for x in range(left, right) if any(ink(x, j) for j in range(y - 12, y + 12))]
         assert xs, f"missing {scheme} ink at {left}:{right}, y={y}"
         return xs[0], xs[-1]
 
@@ -171,7 +174,7 @@ async def main():
         toggle = sem(page).get_by_role("button", name="Toggle sidebar")
         # Flutter drops the placeholder from semantics once the field has text.
         field = sem(page).get_by_role("textbox").last
-        await sem(page).get_by_role("button", name="Check system").click()
+        await sem(page).get_by_role("button", name="Make a plan").click()
         await toggle.click()
         await sem(page).get_by_role("button", name="Add project").wait_for(state="hidden", timeout=3000)
         await toggle.click()
@@ -216,7 +219,7 @@ async def main():
         await sem(page).get_by_role("button", name="site", exact=True).click()
         check(await wait(page, r"^src$"), "opening a folder lists its sub-folders")
         await sem(page).get_by_role("button", name="Open this folder").click()
-        check(await wait(page, r"I work in site"), "creating opens a new chat in the project")
+        check(await wait(page, r"This chat uses the site folder"), "creating opens a new chat in the project")
         check("/p/" in page.url, f"the project chat has an address ({page.url})")
         await shots(page, "03-project-new-chat")
         await sem(page).get_by_role("button", name="Options for project site").click(timeout=3000)
@@ -236,7 +239,7 @@ async def main():
         await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
         # The folder is shown in the new-chat picker, not in a saved chat.
         await sem(page).get_by_role('button', name='site Dev box · /workspace/site', exact=True).click(timeout=3000)
-        check(await wait(page, r'I work in site', 3), 'desktop picker switches from general to the project')
+        check(await wait(page, r'This chat uses the site folder', 3), 'desktop picker switches from general to the project')
         await sem(page).get_by_role('textbox').last.click()
         await page.wait_for_timeout(150)
         await page.keyboard.type('Global chat @say hello from global')
@@ -254,7 +257,7 @@ async def main():
         await shots(page, "05-sidebar-both")
         await sem(page).get_by_role('button', name='site Dev box', exact=True).first.hover()
         await sem(page).get_by_role('button', name='New chat in site', exact=True).click(timeout=3000)
-        check(await wait(page, r'I work in site', 3), 'desktop plus preselects the project from a global chat')
+        check(await wait(page, r'This chat uses the site folder', 3), 'desktop plus preselects the project from a global chat')
         await sem(page).get_by_role('button', name='site', exact=True).last.click(timeout=3000)
         await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
         await page.wait_for_url(BASE + '/', timeout=3000)
@@ -264,7 +267,7 @@ async def main():
         await page.wait_for_timeout(500)
         await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
         await sem(page).get_by_role('button', name='site Dev box · /workspace/site', exact=True).click(timeout=3000)
-        check(await wait(page, r'I work in site', 3), 'mobile sheet selects a project')
+        check(await wait(page, r'This chat uses the site folder', 3), 'mobile sheet selects a project')
         await sem(page).get_by_role("button", name="Open navigation").click()
         check(await wait(page, r"site", 3) and await wait(page, r"Dev box", 3), "the drawer shows the project and environment")
         # No drawer reopen, navigation or reload after the other client writes.
