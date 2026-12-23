@@ -239,6 +239,7 @@ void main() {
       'chat/chat_page': 'AlertDialog AlertDialog Editor Select',
       'chat/chat_setup': 'Drawer Select Popover',
       'chat/context_meter': 'Drawer Popover',
+      'chat/queue_panel': 'Drawer Popover',
       'chat/model_effort': 'Select',
       'chat/edit_message': 'Dialog',
       'chat/request_card': 'Viewer',

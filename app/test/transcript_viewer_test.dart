@@ -7,7 +7,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/chat/attachments.dart';
-import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
@@ -152,6 +151,31 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('desktop agent inspector closes the floating list', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1280, 800);
+    addTearDown(t.view.reset);
+    final session = Scenario.find('chat.agents')!.create();
+    addTearDown(session.dispose);
+    await t.pumpWidget(UnumApp(session: session));
+    Future<void> settle() async {
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+    }
+
+    await settle();
+    await t.tap(find.byKey(const ValueKey('agents-pill')));
+    await settle();
+    final live = find.descendant(of: find.byType(TRPopover), matching: find.byKey(const ValueKey('agent-2')));
+    await t.tap(live);
+    await settle();
+    expect(live, findsNothing);
+    expect(find.bySemanticsLabel('Stop agent'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('mobile chat keeps its scrolled header after closing a live inspector', (t) async {
     SharedPreferences.setMockInitialValues({});
     t.view.devicePixelRatio = 1;
@@ -221,11 +245,16 @@ void main() {
     // The live dock offers the same inspector even far from the batch.
     await t.tap(find.byKey(const ValueKey('agents-pill')));
     await settle();
-    final live = find.descendant(of: find.byType(QueuePanel), matching: row);
+    final live = find.descendant(of: find.byType(TRDrawer), matching: row);
     await t.tap(live);
     await settle();
     expect(find.byType(TRSelect<String>), findsNothing);
     expect(find.bySemanticsLabel('Stop agent'), findsOneWidget);
+    expect(find.byType(TRDrawer, skipOffstage: false), findsNothing);
+    await t.binding.handlePopRoute();
+    await settle();
+    expect(find.byType(TRDrawer), findsNothing);
+    expect(position.pixels, before);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

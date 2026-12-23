@@ -233,7 +233,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (item == null || _savingEdit != null) return;
     _changeQueue(_queue, QueueChange(_queue.revision, QueueAction.cancelEdit, id: item.id));
     setState(_clearEdit);
-    _inputFocus.requestFocus();
   }
 
   void _saveEdit() {
@@ -526,13 +525,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (_editInput.value.composing.isValid || event is! KeyDownEvent) return KeyEventResult.ignored;
       if (event.logicalKey == LogicalKeyboardKey.escape) {
         _cancelEdit();
-        return KeyEventResult.handled;
-      }
-      if (trChatComposerEnterSends(defaultTargetPlatform) &&
-          !HardwareKeyboard.instance.isShiftPressed &&
-          (event.logicalKey == LogicalKeyboardKey.enter ||
-              event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-        _saveEdit();
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -873,7 +865,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             text: item.text,
             selection: TextSelection.collapsed(offset: item.text.length),
           );
-          _editFocus.requestFocus();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _editing?.id == id) _editFocus.requestFocus();
+          });
         case QueueError(:final message):
           _requestingEdit = null;
           _savingEdit = null;
@@ -887,7 +881,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             final updated = e.pending.where((m) => m.id == editing.id).firstOrNull;
             if (updated == null || updated.text == _savingEdit) {
               _clearEdit();
-              _inputFocus.requestFocus();
             }
           }
           final accepted = e.pending.any((item) => item.id == _adding?.message.id);
@@ -1314,7 +1307,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // Background runs can outlive their parent turn and span multiple batches.
     final activeRuns = [
       for (final item in _items.whereType<_RunItem>())
-        if (item.run.active) item.run,
+        if (item.run.active && item.run.status == 'waiting_for_approval') item.run,
+      for (final item in _items.whereType<_RunItem>())
+        if (item.run.active && item.run.status != 'waiting_for_approval') item.run,
     ];
     final conversation = _open;
     void stopError(String message) {
@@ -1499,15 +1494,40 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                       enabled: !_running,
                                     ),
                                   ),
-                                if (_editing case final item?)
-                                  QueueEditor(
-                                    item: item,
-                                    controller: _editInput,
-                                    focus: _editFocus,
-                                    enabled: _synced && _savingEdit == null,
-                                    onSave: _saveEdit,
-                                    onCancel: _cancelEdit,
-                                    onStop: _running && _synced && !_stopping ? _stop : null,
+                                if (_editing case final message?)
+                                  PopScope(
+                                    canPop: false,
+                                    child: TRChatComposer(
+                                      key: ValueKey(message.id),
+                                      controller: _editInput,
+                                      focusNode: _editFocus,
+                                      scope:
+                                          '${l.chatQueueEdit} · ${queue.pending.indexWhere((m) => m.id == message.id) + 1}/${queue.pending.length}',
+                                      scopeIcon: LucideIcons.pencil,
+                                      attachments: [
+                                        for (final file in message.attachments)
+                                          TRChatAttachment(name: file.name),
+                                      ],
+                                      leading: TRIconButton(
+                                        appearance: AppAction.cancel,
+                                        label: l.commonCancel,
+                                        icon: const Icon(LucideIcons.x),
+                                        onPressed: _savingEdit == null ? _cancelEdit : null,
+                                      ),
+                                      sendLabel: l.commonSave,
+                                      sendIcon: LucideIcons.save,
+                                      canSendEmpty: message.attachments.isNotEmpty,
+                                      enabled: _savingEdit == null,
+                                      sendEnabled: _synced,
+                                      // The composer clears on submit. Keep the edit until the server acknowledges it.
+                                      onSend: (text) {
+                                        _editInput.value = TextEditingValue(
+                                          text: text,
+                                          selection: TextSelection.collapsed(offset: text.length),
+                                        );
+                                        _saveEdit();
+                                      },
+                                    ),
                                   )
                                 else ...[
                                   if (queue.pending.isNotEmpty ||
@@ -1517,6 +1537,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                       _goalRequest > 0)
                                     QueuePanel(
                                       revealExtent: _revealExtent,
+                                      requestingEdit: _requestingEdit != null,
                                       key: ValueKey(_open),
                                       running: _running,
                                       queue: queue,
@@ -1536,7 +1557,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                       ),
                                       agents: activeRuns.isEmpty
                                           ? null
-                                          : _AgentTasks(
+                                          : (dismiss) => _AgentTasks(
+                                              dismissList: dismiss,
                                               session: widget.session,
                                               conversation: conversation,
                                               approval: _approvalNeeded,
@@ -1580,8 +1602,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                       builder: (menu, content) => ValueListenableBuilder(
                                         valueListenable: _input,
                                         builder: (context, value, _) {
-                                          final showSeparateStop =
-                                              _running &&
+                                          final hasDraft =
                                               !secureEntry &&
                                               (value.text.trim().isNotEmpty || _draft.hasFiles);
                                           // The editor animates height within a draft, never between conversations.
@@ -1604,13 +1625,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                   ? null
                                                   : () => _send('/compact'),
                                             ),
-                                            secondaryAction: showSeparateStop
-                                                ? TRIconButton(
-                                                    label: context.l10n.chatStop,
-                                                    icon: const Icon(LucideIcons.square),
-                                                    onPressed: _synced && !_stopping ? _stop : null,
-                                                  )
-                                                : null,
                                             sendLabel: queueing
                                                 ? _steerByDefault
                                                       ? context.l10n.chatSteer
@@ -1621,7 +1635,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                             controller: _input,
                                             focusNode: _inputFocus,
                                             enabled: !secureEntry,
-                                            running: _running && !showSeparateStop,
+                                            running: _running && !hasDraft,
                                             showStopProgress: _synced && !_approvalNeeded.value,
                                             onStop: _synced && !_stopping ? _stop : null,
                                             // The draft stays editable while the socket reconnects.

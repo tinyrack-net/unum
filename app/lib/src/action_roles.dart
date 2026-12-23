@@ -13,6 +13,7 @@ abstract final class AppAction {
   static const inlineRemoval = TRAppearance.ghost;
   static const editorRemoval = TRAppearance.outline;
 
+  static TRIntent queueRemoval({required bool highlighted}) => highlighted ? destructive : TRIntent.neutral;
   static TRIntent panel({required bool open, required bool warning}) => warning
       ? TRIntent.warning
       : open

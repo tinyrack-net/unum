@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
@@ -137,6 +138,60 @@ void main() {
     await tester.pump();
   }
 
+  Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('queue actions follow compact desktop and full touch sizing at $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.reset);
+      final socket = (await _mount(tester, adaptive: true)).sockets.single;
+      socket.snapshot(const [UserItem('initial')], running: false);
+      socket.frames.add(
+        const QueueChanged(1, false, [QueuedMessage('1', 'short'), QueuedMessage('2', 'two')]),
+      );
+      await settle(tester);
+      await tester.tap(_queuePill);
+      await tester.pumpAndSettle();
+      final handle = find.byType(ReorderableDragStartListener).first;
+      final row = find.byKey(const ValueKey('1'));
+      final deleteButton = find.descendant(of: row, matching: action('Delete 1'));
+      final pause = action('Pause queue');
+      final actionHeight = width == 390 ? 48.0 : 32.0;
+      expect(tester.getSize(_queuePill).height, width == 390 ? 40.0 : 32.0);
+      expect(tester.getSize(pause), Size.square(actionHeight));
+      expect(tester.getSize(deleteButton), Size.square(actionHeight));
+      final grip = tester.getRect(handle);
+      final bounds = tester.getRect(row);
+      expect(grip.width, actionHeight);
+      expect(grip.height, bounds.height);
+      expect(grip.left, bounds.left);
+      expect(tester.getTopLeft(find.text('short')).dx, grip.right);
+      await tester.tapAt(grip.bottomRight - const Offset(2, 2));
+      await settle(tester);
+      expect(socket.changes, isEmpty);
+      expect(tester.getCenter(deleteButton).dy, closeTo(tester.getCenter(handle).dy, 1));
+      expect(tester.getCenter(deleteButton).dy, closeTo(tester.getCenter(row).dy, 1));
+      expect(find.ancestor(of: deleteButton, matching: find.byType(TRNavigationRow)), findsOneWidget);
+      await tester.tap(deleteButton);
+      await settle(tester);
+      expect(socket.changes.single.action, QueueAction.remove);
+      expect(socket.changes.single.id, '1');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  final drawer = find.byType(TRDrawer);
+  final popover = find.byType(TRPopover);
+  Finder inside(Finder parent, Finder child) => find.descendant(of: parent, matching: child);
+
+  Finder deleteFor(Finder row) => inside(row, action('Delete 1'));
+
+  Future<void> dismissDrawer(WidgetTester tester) async {
+    Navigator.of(tester.element(drawer)).pop();
+    await settle(tester);
+    expect(drawer, findsNothing);
+  }
+
   final goalPill = find.byKey(const ValueKey('goal-pill'));
   Goal goal(GoalStatus status, {String? reason}) =>
       Goal(objective: 'Verify release', status: status, continuations: 2, createdAt: 1, reason: reason);
@@ -156,12 +211,13 @@ void main() {
     expect(tester.getRect(goalPill).bottom, lessThan(tester.getRect(find.byType(TRChatComposer)).top));
     await tester.tap(_queuePill);
     await settle(tester);
-    expect(find.text('Later'), findsOneWidget);
+    expect(inside(drawer, find.text('Later')), findsOneWidget);
     _composer(tester).onSend('/goal');
+    await tester.pump();
     await settle(tester);
     expect(socket.writes, isEmpty);
     expect(find.text('Later'), findsNothing);
-    expect(find.text('Automatic follow-ups: 2'), findsOneWidget);
+    expect(inside(drawer, find.text('Automatic follow-ups: 2')), findsOneWidget);
     await tester.tap(find.text('Pause'));
     expect(socket.writes, ['goal:pause']);
     socket.frames.add(GoalChanged(goal(GoalStatus.paused, reason: 'Waiting')));
@@ -458,7 +514,6 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
   for (final width in [390.0, 1280.0]) {
     testWidgets('prompt actions pack against the right edge through failure and resume at $width', (t) async {
       t.view.devicePixelRatio = 1;
@@ -708,6 +763,32 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('one composer action switches between stop and send at $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.reset);
+      final socket = (await _mount(tester, adaptive: true)).sockets.single;
+      socket.snapshot(const [UserItem('initial')], running: true);
+      await settle(tester);
+      final draft = _composer(tester).controller!;
+      final stop = action('Stop');
+      final send = action('Apply to current reply');
+      final bounds = tester.getRect(stop);
+      for (final text in ['message', '', 'new draft', '   ']) {
+        draft.text = text;
+        await settle(tester);
+        final typing = text.trim().isNotEmpty;
+        expect(typing ? stop : send, findsNothing);
+        expect(tester.getRect(typing ? send : stop), bounds);
+        expect(_composer(tester).secondaryAction, isNull);
+      }
+      expect(socket.writes, isEmpty);
+      expect(socket.adds, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('one send button queues a draft; applying a queued item is a named action', (tester) async {
     final socket = (await _mount(tester, followUp: true)).sockets.single;
     socket.snapshot(const [UserItem('initial')], running: true);
@@ -718,7 +799,7 @@ void main() {
     editor.controller!.text = 'follow-up';
     await tester.pump();
     expect(action('Add to queue'), findsOneWidget);
-    expect(action('Stop'), findsOneWidget);
+    expect(action('Stop'), findsNothing);
     expect(action('Steer now'), findsNothing);
     await tester.tap(action('Add to queue'));
     expect(socket.adds.single.steer, isFalse);
@@ -730,10 +811,10 @@ void main() {
     await tester.tap(_queuePill);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.longPress(find.text('follow-up'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('Apply to current reply'));
+    final row = inside(popover, find.byKey(ValueKey(message.id)));
+    expect(inside(row, find.text('follow-up')), findsOneWidget);
+    expect(inside(row, find.byType(TRMenu)), findsNothing);
+    await tester.tap(inside(row, action('Apply to current reply 1')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(socket.changes.single.toJson(), {
@@ -757,9 +838,8 @@ void main() {
       draft.value = const TextEditingValue(text: 'Unsent', selection: TextSelection.collapsed(offset: 2));
       await tester.pump();
       await tester.tap(_queuePill);
-      await tester.pump();
-      await tester.pump(TRMotion.normal);
-      await tester.tap(find.text('Original'));
+      await settle(tester);
+      await tester.tap(inside(popover, find.text('Original')));
       await tester.pump();
       expect(socket.changes.single.toJson(), {
         'type': 'queue_change',
@@ -767,16 +847,25 @@ void main() {
         'action': 'begin_edit',
         'id': 'q',
       });
-      expect(find.byType(QueueEditor), findsNothing);
+      expect(action('Save'), findsNothing);
+      expect(inside(popover, find.text('Original')), findsOneWidget);
       socket.frames.add(const QueueEditing('q'));
-      await tester.pump();
-      await tester.pump();
+      await settle(tester);
       expect(find.byType(TRDialog), findsNothing);
-      final field = find.descendant(of: find.byType(QueueEditor), matching: find.byType(EditableText));
+      final edit = find.byType(TRChatComposer);
+      expect(find.byType(QueuePanel), findsNothing);
+      expect(_composer(tester).scope, 'Editing queued message · 1/1');
+      expect(action('Stop'), findsNothing);
+      expect(edit, findsOneWidget);
+      expect(_composer(tester).controller, isNot(same(draft)));
+      expect(draft.text, 'Unsent');
+      final field = inside(edit, find.byType(EditableText));
+      expect(tester.widget<EditableText>(field).controller.text, 'Original');
       await tester.enterText(field, 'Revised');
       await tester.pump();
-      expect(find.descendant(of: action('Cancel'), matching: find.byIcon(LucideIcons.x)), findsOneWidget);
-      await tester.tap(action(save ? 'Save' : 'Cancel'));
+      expect(inside(action('Cancel'), find.byIcon(LucideIcons.x)), findsOneWidget);
+      expect(inside(action('Save'), find.byIcon(LucideIcons.save)), findsOneWidget);
+      await tester.tap(inside(edit, action(save ? 'Save' : 'Cancel')));
       await tester.pump();
       expect(socket.changes.last.toJson(), {
         'type': 'queue_change',
@@ -786,11 +875,15 @@ void main() {
         if (save) 'text': 'Revised',
       });
       if (save) {
-        expect(find.byType(QueueEditor), findsOneWidget);
+        expect(edit, findsOneWidget);
         socket.frames.add(const QueueChanged(6, false, [QueuedMessage('q', 'Revised')]));
         await tester.pump();
         await tester.pump();
       }
+      await settle(tester);
+      expect(action('Save'), findsNothing);
+      expect(_composer(tester).controller, same(draft));
+      expect(_queuePill, findsOneWidget);
       expect(_composer(tester).controller!.text, 'Unsent');
       expect(draft.selection.baseOffset, 2);
       expect(socket.adds, isEmpty);
@@ -798,16 +891,14 @@ void main() {
     });
   }
 
-  testWidgets('stopping waits for an explicit resume while an active queue needs no controls', (
-    tester,
-  ) async {
+  testWidgets('stopping waits for resume and the open queue switches back to pause', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('initial')], running: true);
     const messages = [QueuedMessage('queued', 'Follow up')];
     socket.frames.add(const QueueChanged(1, false, messages));
     await tester.pump();
     await tester.pump();
-    final resume = find.text('Send queued messages');
+    final resume = inside(popover, find.text('Resume'));
     expect(resume, findsNothing);
     await tester.tap(action('Stop'));
     expect(socket.writes, ['stop']);
@@ -818,12 +909,21 @@ void main() {
     expect(socket.adds, isEmpty);
     await tester.tap(_queuePill);
     await tester.pumpAndSettle();
+    Finder buttonFor(Finder label) => find.ancestor(of: label, matching: find.byType(TRButton));
+    final resumeButton = buttonFor(resume);
+    final edge = tester.getRect(resumeButton).right;
+    expect(tester.widget<TRButton>(resumeButton).appearance, TRAppearance.solid);
     await tester.tap(resume);
     expect(socket.changes.single.toJson(), {'type': 'queue_change', 'revision': 2, 'action': 'resume'});
     socket.frames.add(const QueueChanged(3, false, messages));
     await tester.pumpAndSettle();
     expect(resume, findsNothing);
-    expect(find.text('Follow up'), findsOneWidget);
+    expect(inside(popover, find.text('Follow up')), findsOneWidget);
+    final pauseButton = inside(popover, action('Pause queue'));
+    expect(tester.widget<TRIconButton>(pauseButton).appearance, TRAppearance.ghost);
+    expect(tester.getRect(pauseButton).right, closeTo(edge, .01));
+    await tester.tap(pauseButton);
+    expect(socket.changes.last.toJson(), {'type': 'queue_change', 'revision': 3, 'action': 'pause'});
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -885,50 +985,31 @@ void main() {
     await settle();
     expect(scroll.position.maxScrollExtent, extent);
     expect(tester.getRect(reply), tail);
-    expect(task.hitTestable(), findsOneWidget);
-    expect(action('Stop all agents').hitTestable(), findsOneWidget);
-    final stop = tester.getRect(action('Stop all agents'));
-    final frame = tester.getRect(
-      find.descendant(of: find.byType(QueuePanel), matching: find.byType(TRFieldset)),
-    );
-    final first = tester.getRect(task);
-    expect(stop.size, const Size.square(48));
-    expect(stop.right, first.right);
-    expect(first.left - frame.left, greaterThanOrEqualTo(TRSpacing.small));
-    expect(first.left - frame.left, frame.right - stop.right);
-    expect(first.top - stop.bottom, greaterThanOrEqualTo(TRLayoutGap.heading));
-    expect(tester.getRect(agents).top - frame.bottom, QueuePanel.gap);
+    expect(inside(drawer, task).hitTestable(), findsOneWidget);
+    final stop = inside(drawer, action('Stop all agents'));
+    expect(stop.hitTestable(), findsOneWidget);
+    expect(tester.getSize(stop), const Size.square(48));
     expect(scroll.atTail, isTrue);
     tester.view.viewInsets = const FakeViewPadding(bottom: 380);
     await settle();
-    expect(action('Stop all agents').hitTestable(), findsOneWidget);
-    final agentScroll = find.descendant(
-      of: find.byType(QueuePanel),
-      matching: find.byType(SingleChildScrollView),
-    );
-    final viewport = tester.getRect(agentScroll);
-    final keyboardStop = tester.getRect(action('Stop all agents'));
-    expect(keyboardStop.size, const Size.square(48));
-    expect(keyboardStop.top, greaterThanOrEqualTo(viewport.top));
-    expect(keyboardStop.bottom, lessThanOrEqualTo(viewport.bottom));
-    await tester.drag(agentScroll, const Offset(0, -250));
+    expect(stop.hitTestable(), findsOneWidget);
+    expect(tester.getBottomRight(stop).dy, lessThanOrEqualTo(300));
+    final second = inside(drawer, find.byKey(const ValueKey('b')));
+    await tester.ensureVisible(second);
     await settle();
-    expect(find.byKey(const ValueKey('b')).hitTestable(), findsOneWidget);
+    expect(second.hitTestable(), findsOneWidget);
     tester.view.resetViewInsets();
     await settle();
+    await dismissDrawer(tester);
     expect(scroll.atTail, isTrue);
     expect(tester.getRect(reply), tail);
-    expect(frame.overlaps(tail), isTrue);
     await tester.tap(_queuePill);
     await settle();
-    expect(message.hitTestable(), findsOneWidget);
+    expect(inside(drawer, message).hitTestable(), findsOneWidget);
     expect(tester.getRect(reply), tail);
     expect(scroll.position.maxScrollExtent, extent);
-    await tester.tap(_queuePill);
-    await settle();
+    await dismissDrawer(tester);
     expect(tester.getRect(reply), tail);
-    await tester.tap(agents);
-    await settle();
     scroll.position.pointerScroll(-280);
     await settle();
     final before = scroll.offset;
@@ -940,13 +1021,16 @@ void main() {
     expect(message.hitTestable(), findsOneWidget);
     expect(scroll.offset, before);
     expect(task, findsNothing);
-    tester.widget<TRChatJumpButton>(jump).onPressed();
+    await dismissDrawer(tester);
+    await tester.tap(jump);
     await tester.pump();
     await settle();
     expect(scroll.atTail, isTrue);
     socket.frames.add(SubagentEvent(run('a', 'completed')));
     await settle();
     expect(find.bySemanticsLabel('Subagents · 1 active · Waiting for approval'), findsOneWidget);
+    await tester.tap(_queuePill);
+    await settle();
     expect(message.hitTestable(), findsOneWidget);
     socket.frames.add(SubagentEvent(run('b', 'cancelled')));
     await settle();
@@ -973,11 +1057,6 @@ void main() {
     final editor = find.byType(TRChatComposer);
     final origin = tester.getRect(editor);
     expect(origin.bottom, lessThanOrEqualTo(420));
-    await tester.tap(_queuePill);
-    await tester.pump();
-    expect(tester.getRect(editor), origin);
-    expect(tester.getTopLeft(find.byType(QueuePanel)).dy, isPositive);
-    expect(find.byType(TRPopover), findsNothing);
     final panel = find.byType(QueuePanel);
     final input = _composer(tester).controller!;
     expect(_composer(tester).adaptive, isTrue);
@@ -995,36 +1074,51 @@ void main() {
       if (text.isNotEmpty) expect(field.height, greaterThan(origin.height));
       expect(queue.top, isPositive);
     }
-    await tester.tap(find.text('Queued text 0'));
+    await tester.tap(_queuePill);
+    await settle(tester);
+    expect(tester.getRect(editor), origin);
+    await tester.tap(inside(drawer, find.text('Queued text 0')));
+    await tester.pump();
+    expect(socket.changes.single.action, QueueAction.beginEdit);
     socket.frames.add(const QueueEditing('q0'));
-    await tester.pump();
-    await tester.pump();
-    final frame = tester.getRect(find.byType(QueueEditor));
-    final cancel = tester.getRect(action('Cancel'));
-    final stop = tester.getRect(action('Stop'));
-    final inputBox = tester.getRect(
-      find.descendant(of: find.byType(QueueEditor), matching: find.byType(TRTextField)),
-    );
-    expect(cancel.size, const Size.square(48));
-    expect(cancel.center.dy, stop.center.dy);
-    expect(frame.right - cancel.right, greaterThanOrEqualTo(6));
-    expect(cancel.top - frame.top, greaterThanOrEqualTo(6));
-    expect(cancel.left - stop.right, TRLayoutGap.action);
-    expect(inputBox.top - cancel.bottom, greaterThanOrEqualTo(TRLayoutGap.heading));
-    expect(inputBox.right, closeTo(cancel.right, .01));
-    expect(inputBox.left - frame.left, closeTo(frame.right - cancel.right, .01));
-    expect(tester.getBottomRight(action('Save')).dy, lessThanOrEqualTo(420));
-    expect(action('Cancel').hitTestable(), findsOneWidget);
-    await tester.tap(action('Cancel'));
-    await tester.pump();
+    await settle(tester);
+    expect(drawer, findsNothing);
+    final edit = find.byType(TRChatComposer);
+    expect(_composer(tester).scope, 'Editing queued message · 1/8');
+    expect(edit, findsOneWidget);
+    // Back must not abandon a server-held edit.
+    await Navigator.of(tester.element(edit)).maybePop();
+    await settle(tester);
+    expect(edit, findsOneWidget);
+    expect(tester.getRect(editor).bottom, origin.bottom);
+    final field = inside(edit, find.byType(EditableText));
+    expect(field.hitTestable(), findsOneWidget);
+    await tester.enterText(field, 'Changed on phone');
+    await settle(tester);
+    final cancelButton = inside(edit, action('Cancel'));
+    final save = inside(edit, action('Save'));
+    for (final control in [field, cancelButton, save]) {
+      expect(control.hitTestable(), findsOneWidget);
+      expect(tester.getBottomRight(control).dy, lessThanOrEqualTo(420));
+    }
+    await tester.tap(cancelButton);
+    await settle(tester);
+    expect(socket.changes.last.action, QueueAction.cancelEdit);
+    expect(drawer, findsNothing);
+    expect(_queuePill, findsOneWidget);
+    expect(action('Save'), findsNothing);
     expect(tester.getRect(editor), origin);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final (width, language) in [(390.0, 'ko'), (320.0, 'en'), (320.0, 'ja'), (720.0, 'ko')]) {
-    testWidgets('paused queue aligns resume and the first row above its pill ($width, $language)', (
-      tester,
-    ) async {
+  for (final (width, language) in [
+    (390.0, 'ko'),
+    (320.0, 'en'),
+    (320.0, 'ja'),
+    (720.0, 'ko'),
+    (768.0, 'ko'),
+  ]) {
+    testWidgets('paused queue keeps resume and the first row accessible ($width, $language)', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 844);
       addTearDown(tester.view.resetPhysicalSize);
@@ -1038,7 +1132,8 @@ void main() {
           home: Scaffold(
             body: TRUiDensityScope(
               density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
-              child: Center(
+              child: Align(
+                alignment: Alignment.bottomCenter,
                 child: SizedBox(
                   width: width - 2 * TRSpacing.extraLarge,
                   child: QueuePanel(
@@ -1058,33 +1153,129 @@ void main() {
       expect(pill.width, lessThan(width / 2));
       await tester.tap(_queuePill);
       await tester.pumpAndSettle();
-      final resume = tester.getRect(find.byType(TRButton).first);
-      final row = tester.getRect(find.byKey(const ValueKey('q')));
-      expect(row.top - resume.bottom, QueuePanel.gap);
-      expect(row.left, resume.left);
-      expect(row.right, resume.right);
-      final frame = tester.getRect(find.byType(TRFieldset));
-      expect(frame.left, tester.getRect(find.byType(QueuePanel)).left);
-      expect(frame.right, pill.right);
-      expect(row.left - frame.left, greaterThanOrEqualTo(TRSpacing.small));
-      expect(row.left - frame.left, frame.right - row.right);
-      final topInset = resume.top - frame.top;
-      final bottomInset = frame.bottom - row.bottom;
-      expect(topInset, greaterThanOrEqualTo(TRSpacing.small));
-      expect(bottomInset, closeTo(topInset, 1));
-      expect(tester.getRect(_queuePill).top - frame.bottom, QueuePanel.gap);
-      expect(tester.getRect(_queuePill).top - row.bottom, QueuePanel.gap + bottomInset);
+      final overlay = TRAppShellBreakpoint.sm.isMobile(width) ? drawer : popover;
+      final list = inside(overlay, find.byType(ReorderableListView));
+      expect(list, findsOneWidget);
+      final l = tester.element(list).l10n;
+      expect(inside(overlay, find.text('${l.chatQueueTitle} · 1')), findsOneWidget);
+      final resume = inside(overlay, find.text(l.commonResume));
+      final row = inside(list, find.byKey(const ValueKey('q')));
+      expect(resume.hitTestable(), findsOneWidget);
+      expect(tester.getBottomRight(resume).dy, lessThanOrEqualTo(tester.getTopLeft(row).dy));
+      final deleteButton = inside(row, action('${l.commonDelete} 1'));
+      expect(inside(row, find.byType(TRMenu)), findsNothing);
+      expect(deleteButton.hitTestable(), findsOneWidget);
+      expect(tester.getRect(_queuePill), pill);
       tester.view.viewInsets = const FakeViewPadding(bottom: 544);
       addTearDown(tester.view.resetViewInsets);
       await tester.pumpAndSettle();
-      expect(find.byType(TRButton).first.hitTestable(), findsOneWidget);
-      await tester.drag(find.byType(ReorderableListView), const Offset(0, -180));
+      expect(resume.hitTestable(), findsOneWidget);
+      await tester.ensureVisible(deleteButton);
       await tester.pumpAndSettle();
-      expect(find.byType(TRIconButton).hitTestable(), findsOneWidget);
+      expect(deleteButton.hitTestable(), findsOneWidget);
+      expect(tester.getBottomRight(deleteButton).dy, lessThanOrEqualTo(300));
     });
   }
 
-  testWidgets('short paused queue opens above the editor and removes the selected message', (tester) async {
+  testWidgets('focused queue rows can move without dragging or opening an editor', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('initial')]);
+    socket.frames.add(
+      const QueueChanged(4, true, [QueuedMessage('a', 'First'), QueuedMessage('b', 'Second')]),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(_queuePill);
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(inside(popover, find.text('First')))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pump();
+    expect(socket.changes.single.toJson(), {
+      'type': 'queue_change',
+      'revision': 4,
+      'action': 'move',
+      'id': 'a',
+      'index': 1,
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('queue delete highlights only its own target and releases on exit', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('initial')]);
+    socket.frames.add(
+      const QueueChanged(4, true, [QueuedMessage('a', 'First'), QueuedMessage('b', 'Second')]),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(_queuePill);
+    await tester.pumpAndSettle();
+    final row = inside(popover, find.byKey(const ValueKey('a')));
+    final remove = deleteFor(row);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    for (final target in [row, remove, row]) {
+      await mouse.moveTo(tester.getCenter(target));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TRIconButton>(remove).intent,
+        target == remove ? TRIntent.danger : TRIntent.neutral,
+      );
+    }
+    expect(socket.changes, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('only the dedicated handle reorders queued messages', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('initial')]);
+    const first = QueuedMessage('first', 'First');
+    const second = QueuedMessage('second', 'Second');
+    socket.frames.add(const QueueChanged(4, true, [first, second]));
+    await tester.pumpAndSettle();
+    await tester.tap(_queuePill);
+    await tester.pumpAndSettle();
+    final row = inside(popover, find.byKey(const ValueKey('first')));
+    final handle = inside(row, find.byType(ReorderableDragStartListener));
+    final deleteButton = deleteFor(row);
+    expect(handle.hitTestable(), findsOneWidget);
+    expect(
+      tester.widget<Icon>(inside(handle, find.byType(Icon))).semanticLabel,
+      'Drag to reorder messages 1',
+    );
+    expect(deleteButton.hitTestable(), findsOneWidget);
+    expect(inside(handle, find.byType(TRMenu)), findsNothing);
+    expect(inside(handle, find.text('First')), findsNothing);
+    final next = inside(popover, find.byKey(const ValueKey('second')));
+    final distance = tester.getCenter(next).dy - tester.getCenter(row).dy;
+    final initialSize = tester.getSize(row);
+    final drag = await tester.startGesture(tester.getCenter(handle));
+    for (var i = 0; i < 12; i++) {
+      await drag.moveBy(Offset(0, (distance + 8) / 12));
+      await tester.pump(const Duration(milliseconds: 32));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byKey(const ValueKey('first')).last), initialSize);
+    expect(action('Delete 1').hitTestable(), findsNothing);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(socket.changes.single.toJson(), {
+      'type': 'queue_change',
+      'revision': 4,
+      'action': 'move',
+      'id': 'first',
+      'index': 1,
+    });
+    expect(find.text('Delete'), findsNothing);
+    socket.frames.add(const QueueChanged(5, true, [second, first]));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(next).dy, lessThan(tester.getCenter(row).dy));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('paused queue removes only the selected message directly', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.resetPhysicalSize);
@@ -1098,27 +1289,29 @@ void main() {
     await tester.pump();
     final panel = find.byType(QueuePanel);
     final editor = tester.getRect(find.byType(TRChatComposer));
-    expect(find.text('Send queued messages'), findsNothing);
+    expect(find.text('Resume'), findsNothing);
     await tester.tap(_queuePill);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    Finder inRow(String id, String label) =>
-        find.descendant(of: find.byKey(ValueKey(id)), matching: action(label));
-    expect(inRow('second', 'Message options 2'), findsOneWidget);
+    Finder inRow(String id, String label) => inside(find.byKey(ValueKey(id)), action(label));
     expect(inRow('second', 'Delete 2'), findsOneWidget);
     socket.frames.add(const QueueChanged(3, true, [second, first]));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(inRow('second', 'Message options 1'), findsOneWidget);
+    await settle(tester);
+    expect(inRow('second', 'Delete 1'), findsOneWidget);
     expect(inRow('first', 'Delete 2'), findsOneWidget);
     for (final (revision, id) in [(3, 'second'), (4, 'first')]) {
-      final row = find.byKey(ValueKey(id));
-      expect(tester.getBottomRight(row).dy, lessThan(editor.top));
+      final row = inside(drawer, find.byKey(ValueKey(id)));
       expect(tester.getRect(find.byType(TRChatComposer)), editor);
-      final remove = inRow(id, 'Delete 1');
-      expect(tester.widget<TRIconButton>(remove).intent, TRIntent.danger);
-      expect(find.descendant(of: remove, matching: find.byIcon(LucideIcons.trash2)), findsOneWidget);
+      final remove = deleteFor(row);
+      expect(tester.widget<TRIconButton>(remove).intent, TRIntent.neutral);
+      expect(inside(remove, find.byIcon(LucideIcons.trash2)), findsOneWidget);
+      expect(
+        inside(row, find.byType(ReorderableDragStartListener)),
+        revision == 3 ? findsOneWidget : findsNothing,
+      );
+      expect(socket.changes, hasLength(revision - 3));
       await tester.tap(remove);
+      await settle(tester);
       expect(socket.changes.last.toJson(), {
         'type': 'queue_change',
         'revision': revision,
@@ -1126,11 +1319,11 @@ void main() {
         'id': id,
       });
       socket.frames.add(QueueChanged(revision + 1, revision == 3, [if (revision == 3) first]));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await settle(tester);
       expect(row, findsNothing);
     }
     expect(socket.changes, hasLength(2));
+    expect(drawer, findsNothing);
     expect(panel, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1156,7 +1349,7 @@ void main() {
       expect(input.top - bar.bottom, TRSpacing.small);
       expect(find.bySemanticsLabel('Queued · $count'), findsOneWidget);
       expect(action('Pause queue'), findsNothing);
-      expect(find.text('Send queued messages'), findsNothing);
+      expect(find.text('Resume'), findsNothing);
       final trigger = tester.getRect(_queuePill);
       expect(trigger.right, bar.right);
       expect(trigger.left, greaterThan(bar.center.dx));
@@ -1166,34 +1359,23 @@ void main() {
     await tester.tap(_queuePill);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    final first = tester.getRect(find.byKey(const ValueKey('0')));
-    final second = tester.getRect(find.byKey(const ValueKey('1')));
-    final anchor = tester.getRect(composer);
-    expect(first.left - anchor.left, closeTo(anchor.right - first.right, 0.5));
-    expect(second.top, first.bottom);
-    final remove = tester.getRect(
-      find.descendant(of: find.byKey(const ValueKey('0')), matching: action('Delete 1')),
-    );
-    expect(remove.right, first.right);
-    expect(remove.center.dy, first.center.dy);
-    final last = find.byKey(const ValueKey('29'));
+    final list = inside(popover, find.byType(ReorderableListView));
+    expect(list, findsOneWidget);
+    final first = inside(list, find.byKey(const ValueKey('0')));
+    final second = inside(list, find.byKey(const ValueKey('1')));
+    expect(tester.getTopLeft(second).dy, tester.getBottomLeft(first).dy);
+    expect(deleteFor(first).hitTestable(), findsOneWidget);
+    expect(inside(first, find.byType(TRMenu)), findsNothing);
+    final last = inside(list, find.byKey(const ValueKey('29')));
     expect(tester.getTopLeft(composer), origin);
-    await tester.drag(find.byType(ReorderableListView), const Offset(0, -1800));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump();
+    await tester.scrollUntilVisible(last, 240, scrollable: inside(list, find.byType(Scrollable)));
+    await settle(tester);
     expect(last.hitTestable(), findsOneWidget);
-    final bar = tester.getRect(panel);
-    expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(bar.bottom + 1));
-    expect(
-      bar.height,
-      lessThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.md) + QueuePanel.gap + TRMeasurements.measureLg),
-    );
-    expect(anchor.top - bar.bottom, QueuePanel.gap);
+    expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(tester.getBottomRight(list).dy + 1));
+    expect(tester.getTopLeft(composer).dy - tester.getBottomRight(panel).dy, QueuePanel.gap);
     await tester.tap(_queuePill);
-    await tester.pump();
-    expect(last.hitTestable(), findsNothing);
-    await tester.pump(TRMotion.normal + const Duration(milliseconds: 16));
-    expect(last, findsNothing);
+    await settle(tester);
+    expect(list, findsNothing);
     expect(tester.getTopLeft(composer), origin);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1224,7 +1406,7 @@ void main() {
     expect(socket.changes, isEmpty);
     await tester.tap(_queuePill);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Send queued messages'));
+    await tester.tap(inside(popover, find.text('Resume')));
     expect(socket.changes.single.toJson(), {'type': 'queue_change', 'revision': 5, 'action': 'resume'});
     socket.frames.add(QueueAck(socket.adds.single.id));
     socket.frames.add(const QueueChanged(6, false, []));
