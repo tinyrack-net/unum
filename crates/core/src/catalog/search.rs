@@ -337,7 +337,7 @@ impl Catalog {
         let key = if browse { "namespaces" } else { "matches" };
         let mut out = json!({(key):rows,"total":total});
         if !browse && next > r.cursor {
-            out["hint"] = json!("For tool_execute copy name exactly; namespace is a filter only.");
+            out["hint"] = json!("Copy name exactly; namespace is a filter only.");
         }
 
         if next < total {

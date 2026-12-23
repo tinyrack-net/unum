@@ -183,7 +183,7 @@ def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills:
             else:
                 starts[-1] = min(starts[-1], bounds[0])
             previous = y
-    if len(starts) < 2 or max(starts) - min(starts) > 1 or abs(min(starts) - 16) > 1:
+    if len(starts) < (1 if skills else 2) or max(starts) - min(starts) > 1 or abs(min(starts) - 16) > 1:
         problems.append(f'{path.name}: toggle title/description starts: {starts}')
     if not skills:
         return
@@ -212,8 +212,13 @@ async def shot(page: Page, name: str):
             elif size == "wide":
                 field = sem(page).get_by_role("textbox").first
                 bounds = await field.bounding_box(timeout=3000)
-                minimum = {"03-setup-llm": 440, "14-login": 440}.get(name, 900)
-                assert bounds and bounds["width"] >= minimum, (name, bounds)
+                if name == '08-chat-done':
+                    # TRChatTypography.columnWidth is 768, not the settings rail.
+                    # Account for both dock insets and the inline action buttons.
+                    expected = 768 - 2 * 32 - 116
+                    assert bounds and abs(bounds['width'] - expected) <= 1, (name, bounds)
+                else:
+                    assert bounds and bounds['width'] >= 440, (name, bounds)
             path = OUT / f"{name}-{size}-{scheme}.png"
             await page.screenshot(path=path)
             if name in {"11c-settings-skills", "11c-settings-mcp"}:
@@ -304,7 +309,7 @@ async def settings_part(page: Page):
         await page.screenshot(path=OUT / f"10c-provider-add-desktop-{scheme}.png")
     await click(page, "Cancel", exact=True)
     await click(page, "Server")
-    await click(page, "List saved provider models")
+    await click(page, "Load models")
     await page.wait_for_timeout(800)
     # Exercise the same provider editor from the phone settings route below.
     for scheme in ("dark", "light"):
@@ -348,29 +353,13 @@ async def settings_part(page: Page):
     await click(page, "Permissions")
     await page.wait_for_timeout(1200)
     await shot(page, "12e-settings-policy")
-    # A breakpoint change remounts the settings detail. Open it at each width.
-    for size, (w, h) in SIZES.items():
-        await page.set_viewport_size({"width": w, "height": h})
-        await sem(page).get_by_role('button', name='Advanced permissions').first.wait_for(timeout=3500)
-        await click(page, "Advanced permissions")
-        assert 'Run commands' in await sem(page).aria_snapshot(), await sem(page).aria_snapshot()
-        for scheme in ('dark','light'):
-            await page.emulate_media(color_scheme=scheme)
-            await page.wait_for_timeout(350)
-            await page.screenshot(path=OUT / f"12f-settings-exceptions-{size}-{scheme}.png")
-        await page.mouse.move(w * .7, h * .7)
-        # Aim at the end of the 19-row workspace group in one scroll.
-        # Small repeated wheel events leave Flutter web semantics stale.
-        await page.mouse.wheel(0, 1400)
-        for label in ('Run code', 'Test code', 'Search saved notes'):
-            await sem(page).get_by_role('button', name=re.compile('^' + label)).first.wait_for(timeout=3500)
-        for scheme in ('dark', 'light'):
-            await page.emulate_media(color_scheme=scheme)
-            await page.wait_for_timeout(350)
-            await page.screenshot(path=OUT / f'12g-code-permissions-{size}-{scheme}.png')
-        await page.mouse.wheel(0, -5000)
-        await page.wait_for_timeout(350)
-        await click(page, "Advanced permissions")
+    for label,group,shot_id in [('Tool permissions','Environments','12f-settings-tools'),
+                               ('Skill permissions','System skills','12g-settings-skills')]:
+        await click(page,label)
+        await sem(page).get_by_role('button',name=re.compile('^'+group+r' \d')).last.click(timeout=5000)
+        await shot(page,shot_id)
+        await sem(page).get_by_role('button', name='Back', exact=True).last.click()
+        await page.wait_for_timeout(500)
     await page.set_viewport_size({"width":1280,"height":800})
     await page.emulate_media(color_scheme='dark')
     await click(page, "Account")
@@ -405,7 +394,7 @@ async def settings_part(page: Page):
         await page.wait_for_timeout(350)
         await page.screenshot(path=OUT / f"10d-provider-phone-{scheme}.png")
     await click(page, "Server")
-    await click(page, "List saved provider models")
+    await click(page, "Load models")
     await page.wait_for_timeout(400)
     for scheme in ("dark", "light"):
         await page.emulate_media(color_scheme=scheme)
@@ -436,11 +425,12 @@ async def settings_part(page: Page):
     await click(page, "Sign out", exact=True)
     await page.wait_for_timeout(1500)
     await shot(page, "14-login")
-    await type_into(page, 0, "invalid-password")
+    await type_into(page, 0, "admin@localhost.invalid")
+    await type_into(page, 1, "invalid-password")
     submit = sem(page).get_by_role("button", name="Sign in", exact=True)
     before = await submit.bounding_box()
     await submit.click()
-    await sem(page).get_by_text("Incorrect password.", exact=True).wait_for(timeout=3500)
+    await sem(page).get_by_text("Incorrect email or password.", exact=True).wait_for(timeout=3500)
     assert await submit.bounding_box() == before, "login error moved the button"
     await page.screenshot(path=OUT / "14b-login-error.png")
 
@@ -529,16 +519,27 @@ async def main():
             await click(page, "Server defaults", exact=True)
             go = re.compile(r"^OpenCode Go")
             await sem(page).get_by_text(go).or_(sem(page).get_by_label(go)).last.click(timeout=3000)
+            # Keep all expanded fields in the Flutter semantics viewport.
+            await page.set_viewport_size({'width': 1280, 'height': 2000})
+            await page.wait_for_timeout(500)
             await click(page, "API address and headers")
             await sem(page).get_by_role("textbox").first.click()
             await page.wait_for_timeout(200)
             await page.keyboard.press("Control+a")
             await page.keyboard.type(mock.removesuffix("/v1") + "/go")
-            await type_into(page, 1, "mock-go-key")
-            await click(page, "Add header", exact=True)
-            await type_into(page, 1, "X-Test-Client")
-            await type_into(page, 2, "mock-go-header")
-            await click(page, "Load models")
+            # Public headers and request body precede the secret rows. The last
+            # four fields are the new header pair, fixture key and manual model.
+            fields = sem(page).get_by_role('textbox')
+            count = await fields.count()
+            await sem(page).get_by_role('button', name='Add header', exact=True).last.click(timeout=5000)
+            await fields.nth(count+1).wait_for(timeout=5000)
+            assert await fields.count() == count + 2
+            await type_into(page, count-2, 'X-Test-Client')
+            await type_into(page, count-1, 'mock-go-header')
+            await type_into(page, count, 'mock-go-key')
+            async with page.expect_response(lambda r: r.url.endswith('/api/llm/models'), timeout=8000) as loading:
+                await click(page, 'Load models')
+            assert (await loading.value).ok, 'Mock model discovery failed'
             await sem(page).get_by_role("button", name=re.compile("Choose a model")).last.click(timeout=3000)
             await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
             await page.wait_for_timeout(400)

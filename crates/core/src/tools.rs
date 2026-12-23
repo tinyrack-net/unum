@@ -6,15 +6,16 @@ use serde_json::{Value, json};
 use unum_proto::envd::{ExecRequest, Op, OpResult, OpValue};
 
 use crate::{
-    Environments,
+    agent::Turn,
     llm::{FunctionSpec, ToolSpec},
+    mcp_tools::McpTurn,
 };
 
 /// Tool output is cut to this many characters before it reaches the model.
 const MAX_TOOL_OUTPUT: usize = 24_000;
 
 pub fn specs() -> Vec<ToolSpec> {
-    let env = json!({"type": "string", "description": "Environment name from env_list. Required unless a project supplies the default."});
+    let env = json!({"type": "string", "description": "Environment name. Required unless a project supplies the default."});
     vec![
         spec(
             "env_list",
@@ -25,7 +26,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "env_exec",
-            "Run a shell command in an environment with the exec capability. Shell output is text only, not visual or audio input. file_send publishes an environment file to the user without model input. file_read accepts its returned Files ID for direct image, audio or PDF inspection.",
+            "Run a shell command in an environment with the exec capability. Shell output is text only, not visual or audio input.",
             json!({"type": "object", "properties": {
                 "env": env,
                 "cmd": {"type": "string"},
@@ -54,14 +55,17 @@ pub(crate) fn apply_model_defaults(name: &str, args: &mut Value) {
     }
 }
 
-pub async fn call(hub: &Environments, name: &str, args: &Value) -> Result<String> {
+pub async fn call(turn: &Turn<'_>, mcp: &McpTurn, name: &str, args: &Value) -> Result<String> {
+    let hub = turn.hub;
     let out = match name {
         "env_list" => {
             let include = args
                 .get("include_mcp_tools")
                 .map_or(Ok(true), |v| v.as_bool().context("include_mcp_tools must be a boolean"))?;
             let mut envs = hub.list().await?;
-            if !include {
+            if include {
+                mcp.filter_inventory(&mut envs, &turn.policy, &turn.current_policy().await?);
+            } else {
                 // EnvInfo omits empty maps. Strip before serialization and truncation.
                 for env in &mut envs {
                     env.mcp_tools.clear();

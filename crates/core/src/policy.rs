@@ -12,28 +12,60 @@ fn strictest(a: Decision, b: Decision) -> Decision {
     }
 }
 
-/// Ceilings are cumulative, not exceptions. In particular a more specific
-/// child rule must never shadow a parent wildcard, or vice versa.
+/// Resolve exceptions within ONE profile before intersecting independent limits.
+/// Auto means no extra restriction here, never an authorization. Never merge
+/// maps: a worker's exact exception cannot relax its parent's wildcard.
 pub fn restrict(p: &mut Policy, permissions: &BTreeMap<String, Decision>) {
-    for (key, &d) in permissions {
-        if d != Decision::Auto {
-            p.ceilings.entry(key.clone()).and_modify(|v| *v = strictest(*v, d)).or_insert(d);
-        }
+    if !permissions.is_empty() && !p.ceilings.contains(permissions) {
+        p.ceilings.push(permissions.clone());
     }
 }
 
+fn lookup(rules: &BTreeMap<String, Decision>, name: &str) -> Option<Decision> {
+    rules.get(name).copied().or_else(|| {
+        rules
+            .iter()
+            .filter(|(k, _)| {
+                if k.as_str() == "*" && matches!(name, "tool_search" | "tool_execute") {
+                    return false;
+                }
+                k.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix))
+            })
+            .max_by_key(|(k, _)| k.len())
+            .map(|(_, d)| *d)
+    })
+}
+
 pub fn ceiling(p: &Policy, name: &str, service: Option<&str>) -> Decision {
+    use Decision::Auto;
     p.ceilings
         .iter()
-        .filter_map(|(key, &d)| {
-            let matches =
-                |s: &str| key == s || key.strip_suffix('*').is_some_and(|prefix| s.starts_with(prefix));
-            let applies = service.is_some_and(|id| {
-                matches(id) || id.rsplit_once(':').is_some_and(|(server, _)| key == server)
-            });
-            (matches(name) || applies).then_some(d)
+        .map(|rules| {
+            if name.starts_with("skill:") {
+                // Skill resource defaults are independent of the tool wildcard.
+                return service
+                    .and_then(|key| rules.get(key))
+                    .or_else(|| rules.get(name))
+                    .or_else(|| rules.get("skill:*"))
+                    .copied()
+                    .unwrap_or(Auto);
+            }
+            let Some(id) = service else { return lookup(rules, name).unwrap_or(Auto) };
+            // Old profiles also used the bare server key, or the model-facing
+            // name. These independent limits must still hold after migration.
+            let server = id.rsplit_once(':').and_then(|(server, _)| rules.get(server)).copied();
+            let alias = rules
+                .iter()
+                .filter(|(k, _)| {
+                    k.as_str() != "*"
+                        && (k.as_str() == name
+                            || k.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix)))
+                })
+                .map(|(_, d)| *d)
+                .fold(Auto, strictest);
+            strictest(strictest(server.unwrap_or(Auto), alias), lookup(rules, id).unwrap_or(Auto))
         })
-        .fold(Decision::Auto, strictest)
+        .fold(Auto, strictest)
 }
 
 pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
@@ -45,13 +77,7 @@ pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
 }
 
 fn global_rule(p: &Policy, name: &str) -> Option<Decision> {
-    p.rules.get(name).copied().or_else(|| {
-        p.rules
-            .iter()
-            .filter(|(k, _)| k.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix)))
-            .max_by_key(|(k, _)| k.len())
-            .map(|(_, d)| *d)
-    })
+    lookup(&p.rules, name)
 }
 
 /// Service rules are tied to the connection id, not a reusable display name.
@@ -102,7 +128,7 @@ pub(crate) fn global_decision(
         let inherited = global_decision(p, parent, None, false, false, args);
         return match (inherited, global_rule(p, name)) {
             (Deny, _) | (_, Some(Deny)) => Deny,
-            (Ask, _) | (_, Some(Ask)) if p.mode != Mode::Auto => Ask,
+            (Ask, _) | (_, Some(Ask)) => Ask,
             _ => Auto,
         };
     }
@@ -115,12 +141,11 @@ pub(crate) fn global_decision(
     {
         return Decision::Auto;
     }
-    // Allow all suppresses questions, not explicit blocks. Retain Ask rules for mode switches.
-    if p.mode == Mode::Auto {
-        return if override_for(p, name, service) == Some(Deny) { Deny } else { Auto };
-    }
     if let Some(d) = override_for(p, name, service) {
         return d;
+    }
+    if p.mode == Mode::Auto {
+        return Auto;
     }
     let mode = p.mode;
     if read_only
@@ -250,8 +275,7 @@ mod tests {
                     }
                     for rule in [Decision::Ask, Decision::Deny] {
                         p.rules.insert(target.into(), rule);
-                        let expected =
-                            if mode == Mode::Auto && rule == Decision::Ask { Decision::Auto } else { rule };
+                        let expected = rule;
                         assert_eq!(decide(&p, &name, None, false, false, &Value::Null), expected);
                     }
                 }
@@ -267,11 +291,11 @@ mod tests {
         p.rules.insert("device_*".into(), Decision::Deny);
         assert_eq!(decision(&p), Decision::Deny);
         p.rules.insert("device_list".into(), Decision::Ask);
-        assert_eq!(decision(&p), Decision::Auto);
+        assert_eq!(decision(&p), Decision::Ask);
     }
 
     #[test]
-    fn allow_all_suppresses_ask_but_not_blocks() {
+    fn explicit_asks_and_blocks_override_automatic_approval() {
         let mut p = Policy::default();
         for (name, service) in [
             ("capsule_save", None),
@@ -281,7 +305,7 @@ mod tests {
             ("mcp__shop__buy", Some("service:123:buy")),
         ] {
             let key = service.unwrap_or(name);
-            for (rule, expected) in [(Decision::Ask, Decision::Auto), (Decision::Deny, Decision::Deny)] {
+            for (rule, expected) in [(Decision::Ask, Decision::Ask), (Decision::Deny, Decision::Deny)] {
                 p.rules.insert(key.into(), rule);
                 assert_eq!(decide(&p, name, service, false, false, &Value::Null), expected);
             }
@@ -350,6 +374,28 @@ mod tests {
             p.rules.insert(name.into(), Decision::Deny);
             assert_eq!(decision(&p), Decision::Deny);
         }
+    }
+    #[test]
+    fn profile_allowlist_is_not_a_grant() {
+        use Decision::*;
+        let mut p = Policy::default();
+        let limits = BTreeMap::from([
+            ("*".into(), Deny),
+            ("env_list".into(), Auto),
+            ("service:1:read".into(), Auto),
+            ("skill:*".into(), Deny),
+            ("skill:1".into(), Auto),
+        ]);
+        restrict(&mut p, &limits);
+        assert_eq!(rule(&p, "env_exec"), Some(Deny));
+        assert_eq!(rule(&p, "env_list"), None);
+        assert_eq!(ceiling(&p, "mcp__a__read", Some("service:1:read")), Auto);
+        assert_eq!(ceiling(&p, "skill:user:*", Some("skill:1")), Auto);
+        assert_eq!(ceiling(&p, "skill:user:*", Some("skill:2")), Deny);
+        p.rules.insert("env_list".into(), Ask);
+        assert_eq!(rule(&p, "env_list"), Some(Ask));
+        restrict(&mut p, &BTreeMap::from([("env_*".into(), Deny)]));
+        assert_eq!(rule(&p, "env_list"), Some(Deny));
     }
     #[test]
     fn service_exceptions_use_stable_ids() {

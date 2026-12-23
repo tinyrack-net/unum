@@ -63,6 +63,7 @@ impl<'a> CodeHost<'a> {
     pub(crate) async fn search(&mut self, query: &Value) -> Result<Value> {
         self.budget.charge(query.to_string().len())?;
         let r = self.runner;
+        ensure!(r.specs.iter().any(|s| s.function.name == "tool_search"), "tool_search unavailable");
         authorize(r.turn, r.mcp, "tool_search", query, r.worker).await?;
         self.result(self.runner.catalog.search(query)?)
     }

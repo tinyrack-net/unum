@@ -10,16 +10,14 @@ import 'package:unum_app/src/session.dart';
 
 Future<void> press(WidgetTester t, String label) async {
   final target = find.text(label, findRichText: true).last;
-  await t.ensureVisible(target);
+  await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
   await t.pumpAndSettle();
   await t.tap(target);
   await t.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('new agent separates identity and instructions; restriction action follows its field', (
-    t,
-  ) async {
+  testWidgets('new agent separates identity, instructions and permission navigation', (t) async {
     await t.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final session = DemoSession('settings.agents', '/settings/agents/new', AppStage.ready);
@@ -60,14 +58,15 @@ void main() {
     expect(instructions.left, identity.left);
     expect(instructions.right, identity.right);
     expect(instructions.top, greaterThan(form('Name').bottom));
-    await press(t, 'Advanced permissions');
-    final field = t.getRect(
-      find.ancestor(of: find.text('Tool or service key'), matching: find.byType(TRTextField)),
-    );
-    final add = t.getRect(find.ancestor(of: find.text('Add restriction'), matching: find.byType(TRButton)));
-    expect(add.left, field.left);
-    expect(add.top - field.bottom, TRLayoutGap.heading);
-    expect(add.width, lessThan(field.width));
+    Rect navigation(String label) =>
+        t.getRect(find.ancestor(of: find.text(label), matching: find.byType(TRNavigationRow)));
+    final tools = navigation('Tool permissions');
+    final skills = navigation('Skill permissions');
+    expect(tools.top, greaterThan(instructions.bottom));
+    expect(skills.top, greaterThanOrEqualTo(tools.bottom));
+    expect(tools.left, skills.left);
+    expect(tools.right, skills.right);
+    expect(find.text('Tool or service key'), findsNothing);
   });
   testWidgets('advanced heading and hint share a rail; long model stays above token actions', (t) async {
     await t.binding.setSurfaceSize(const Size(360, 800));

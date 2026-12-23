@@ -610,15 +610,26 @@ async def deny_list_checks(c: httpx.AsyncClient, token: str, h: dict):
     saved = None
     _, during = await chat(token, script(call('ask_user', {'question':'Continue?', 'options':['Yes','No']}),
                                          call('env_list'), '@say {{tools}}'), on_request=revoke)
-    check('env_list' in answer(during).split(',') and 'does not allow' in outputs(during),
-          'revocation rejects a previously advertised tool without changing the turn prefix')
+    check('env_list' not in answer(during).split(',') and 'does not allow' in outputs(during),
+          'revocation removes a previously advertised tool from the next model request')
     _, ev = await chat(token, "@say {{tools}}")
     check("env_list" not in answer(ev).split(","), "a denied tool is not offered")
     _, ev = await chat(token, script(call("env_list"), "@say {{last}}"))
     check("does not allow" in outputs(ev), "a denied tool called anyway is refused")
     check((await c.put(f"{BASE}/api/settings/policy", headers=h, json=pol)).status_code == 400,
           "stale permission writes cannot overwrite newer choices")
-    restored = await c.put(f"{BASE}/api/settings/policy", headers=h, json={**pol, "revision": saved.json()["revision"]})
+    url = f"{BASE}/api/settings/policy"
+    async def replace(rules):
+        nonlocal saved
+        saved = (await c.put(url, headers=h, json={**saved.json(), 'rules':rules})).raise_for_status()
+    await replace({'*':'deny', 'env_list':'auto', 'skill:*':'deny'})
+    _, ev = await chat(token, '@say {{tools}}')
+    check(answer(ev).strip() == 'env_list', 'default-deny exposes only the exact direct exception')
+    await replace({'skill:*':'deny'})
+    _, ev = await chat(token, '@say {{tools}} {{system}}')
+    check(not any(x in answer(ev) for x in ['skill_list','skill_read','Enabled skills','capsule-development']),
+          'blocked skills and unusable operations omitted from the request')
+    restored = await c.put(url, headers=h, json={**pol, "revision": saved.json()["revision"]})
     check(restored.status_code == 200, "restore policy with current revision")
 
 
@@ -757,7 +768,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.get(base+'/source?revision=1',headers=h)).json()['files']==fixture, 'capture does not commit edits')
     await save('auto', {'capsule_save':'ask','capsule_read':'ask'})
     _, result=await chat(token,script(execute('capsule_save',edit),'@say done'),on_request=lambda _: {'type':'approve'})
-    check(not requests(result) and not json.loads(outputs(result))['browser'], 'Allow all saves without prompting or granting browser access')
+    check(len(requests(result)) == 1 and not json.loads(outputs(result))['browser'], 'explicit Ask requires approval without granting browser access')
     check(json.loads(outputs(result))['revision']==2 and '추가' in (await c.get(base+'/source?revision=2',headers=h)).json()['files']['public/app.html'],'same edit saves once without resending the title')
     live=(await c.post(base+'/http',headers=h,json=dict(revision=2,request=dict(method='GET',path='/api/add')))).json()
     check(live['generation']==0 and json.loads(live['response']['body'])['item']=='empty','interaction writes stay in preview')
@@ -785,8 +796,8 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(not requests(ev) and 'auto-ok' in outputs(ev),
           f'Auto reads shared files without prompting ({len(requests(ev))} requests, {outputs(ev)[:150]})')
     await save('auto', {'file_send': 'ask'})
-    _, ev = await chat(token, live)
-    check(not requests(ev) and '"result":42' in outputs(ev), 'Allow all suppresses explicit Ask on a grant')
+    _, ev = await chat(token, live, on_request=lambda _: {'type':'approve'})
+    check(len(requests(ev)) == 1 and '"result":42' in outputs(ev), 'explicit Ask applies to runtime grants')
     await save('auto', {'runtime_run': 'ask', 'file_send': 'deny'})
     _, ev = await chat(token, live)
     check(not requests(ev) and 'policy denies file_send' in outputs(ev), 'denied grant blocks execution before asking')
@@ -794,7 +805,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     nested = script(execute('runtime_run', {'calls':['env_list'], 'code':"return (await tools.call('env_list')).length"}), '@say done')
     await save('auto', {'env_list':'ask'})
     _, ev = await chat(token, nested, on_request=lambda _: {'type':'deny'})
-    check(not requests(ev) and '"result":' in outputs(ev), 'Allow all suppresses nested Ask')
+    check(len(requests(ev)) == 1 and '"result":' not in outputs(ev), 'nested Ask respects denial')
     await save('auto', {'env_list':'deny'})
     _, ev = await chat(token, nested)
     check(calls(ev)==['runtime_run'] and 'TOOL_NOT_FOUND' in outputs(ev), 'code cannot access a denied tool')

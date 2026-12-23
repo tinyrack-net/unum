@@ -39,7 +39,7 @@ pub fn spec() -> ToolSpec {
         function: FunctionSpec {
             name: "subagent_run".into(),
             description: "Delegate independent tasks and wait for their reports.".into(),
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional agent name or UUID from subagent_list({targets:true}). Omission selects the default profile if eligible, otherwise the sole eligible profile. With multiple alternatives specify an agent."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional eligible agent name or UUID. Omission selects the default profile if eligible, otherwise the sole eligible profile. With multiple alternatives specify an agent."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }
 }

@@ -1,5 +1,6 @@
 //! A policy-filtered, immutable view for one generation and its whole call batch.
 //! Discovery has no side effects: an exact call never depends on prior searches.
+use crate::policy::{self, Decision, Policy};
 use crate::{agent::spec, llm::ToolSpec, mcp_tools::McpTurn};
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
@@ -75,6 +76,30 @@ fn classify(name: &str, mcp: &McpTurn) -> (String, String) {
 }
 
 impl Catalog {
+    pub(crate) fn for_agent(mut specs: Vec<ToolSpec>, mcp: &McpTurn, p: &Policy) -> (Self, Vec<ToolSpec>) {
+        specs.retain(|s| {
+            let name = s.function.name.as_str();
+            let denied = |n| policy::rule(p, n) == Some(Decision::Deny);
+            if name.starts_with("capsule__") && denied("runtime_run")
+                || name == "capsule_capture" && (denied("browser_screenshot") || denied("capsule_preview"))
+            {
+                return false;
+            }
+            let key = crate::agent::service_key(mcp, name);
+            policy::decide(p, name, key.as_deref(), crate::agent::is_read(mcp, name), false, &Value::Null)
+                != Decision::Deny
+        });
+        // A wildcard does not itself disable discovery. Only advertise the
+        // wrappers if at least one permitted target needs catalog routing.
+        let (catalog, mut exposed) = Self::build(specs, mcp);
+        exposed.retain(|s| {
+            let name = s.function.name.as_str();
+            !matches!(name, "tool_execute" | "tool_search")
+                || !catalog.entries.is_empty() && policy::rule(p, name) != Some(Decision::Deny)
+        });
+        (catalog, exposed)
+    }
+
     pub fn build(specs: Vec<ToolSpec>, mcp: &McpTurn) -> (Self, Vec<ToolSpec>) {
         let mut exposed = vec![
             search::spec(),
@@ -155,7 +180,7 @@ impl Catalog {
         } else if !exposed.iter().any(|s| s.function.name == name) {
             bail!(
                 "{}",
-                json!({"code":"TOOL_NOT_FOUND","message":"Unknown or unavailable tool; policy or configuration does not allow this name. Check tool_search.","suggestions":self.suggestions(&name)})
+                json!({"code":"TOOL_NOT_FOUND","message":"Unknown or unavailable tool; policy or configuration does not allow this name.","suggestions":self.suggestions(&name)})
             );
         }
         Ok((name, args))

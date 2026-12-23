@@ -1,7 +1,3 @@
-import '../command_lane.dart';
-import '../action_roles.dart';
-import '../text_roles.dart';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -11,171 +7,338 @@ import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
-import '../widgets.dart';
-import 'policy_page.dart';
+import 'permission_editor.dart';
+import 'policy_page.dart' show serviceToolKey;
+import 'settings_page.dart' show SettingsUp;
 
-/// Profile rules are restrictions, never grants. Inherit is represented by
-/// absence, including for disconnected services and previously unknown tools.
-class AgentPermissions extends StatefulWidget {
-  const AgentPermissions({
-    required this.session,
-    required this.rules,
-    required this.disabled,
-    required this.onChanged,
+class PermissionLinks extends StatelessWidget {
+  const PermissionLinks({
     super.key,
+    required this.session,
+    required this.policy,
+    required this.disabled,
+    this.onProfile,
+    this.onSaved,
   });
   final AppSession session;
-  final Map<String, String> rules;
+  final ToolPolicy? policy;
   final bool disabled;
-  final ValueChanged<Map<String, String>> onChanged;
+  final ValueChanged<ToolPolicy>? onProfile, onSaved;
   @override
-  State<AgentPermissions> createState() => _AgentPermissionsState();
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    TRNavigationRow row(bool skills) {
+      final root = skills ? 'skill:*' : '*';
+      final rules = policy?.rules ?? {};
+      final count = rules.keys.where((k) => k != root && k.startsWith('skill:') == skills).length;
+      final value = switch (rules[root]) {
+        'deny' => skills ? l.permOff : l.permDeny,
+        'auto' =>
+          onProfile != null
+              ? l.permUnrestricted
+              : skills
+              ? l.permWrite
+              : l.permAllow,
+        'ask' => skills ? l.permRead : l.permAsk,
+        _ =>
+          onProfile != null
+              ? l.profileInherit
+              : skills
+              ? l.policyUseDefault
+              : l.permMode,
+      };
+      return TRNavigationRow(
+        label: Text(skills ? l.permSkills : l.permTools),
+        description: policy == null
+            ? const LoadingRegion(child: LoadingLine(.4))
+            : Text([value, if (count > 0) l.policyExceptionCount(count)].join(' · ')),
+        onPressed: disabled
+            ? null
+            : () => openPermissions(
+                context,
+                session,
+                skills,
+                policy: policy,
+                onProfile: onProfile,
+                onSaved: onSaved,
+              ),
+      );
+    }
+
+    return TRSettingsGroup(children: [row(false), row(true)]);
+  }
 }
 
-class _AgentPermissionsState extends State<AgentPermissions> with CommandLane, SettingsAsyncAction {
-  @override
-  AppSession get actionSession => widget.session;
-  List<McpServerInfo>? servers;
-  final tool = TextEditingController();
-  @override
-  void dispose() {
-    tool.dispose();
-    super.dispose();
-  }
+Future<void> openPermissions(
+  BuildContext context,
+  AppSession session,
+  bool skills, {
+  ToolPolicy? policy,
+  ValueChanged<ToolPolicy>? onProfile,
+  ValueChanged<ToolPolicy>? onSaved,
+}) => Navigator.of(context).push<void>(
+  MaterialPageRoute(
+    builder: (_) => TRSurface.page(
+      child: PermissionPage(
+        session: session,
+        skills: skills,
+        policy: policy,
+        onProfile: onProfile,
+        onSaved: onSaved,
+      ),
+    ),
+  ),
+);
 
-  Future<void> load() => run(() async {
-    servers = await widget.session.queries.fetch(Queries.mcpServers);
+class PermissionPage extends StatefulWidget {
+  const PermissionPage({
+    super.key,
+    required this.session,
+    required this.skills,
+    this.policy,
+    this.onProfile,
+    this.onSaved,
   });
+  final AppSession session;
+  final bool skills;
+  final ToolPolicy? policy;
+  final ValueChanged<ToolPolicy>? onProfile, onSaved;
+  @override
+  State<PermissionPage> createState() => _PermissionPageState();
+}
 
-  void change(String key, String? value) {
-    if (widget.disabled || value == null) return;
-    final next = {...widget.rules}..remove(key);
-    if (value != 'inherit') next[key] = value;
-    widget.onChanged(next);
+class _PermissionPageState extends State<PermissionPage> {
+  late final queries = widget.session.queries;
+  List<SkillSummary> skills = [];
+  List<McpServerInfo> servers = [];
+  List<PodSummary> pods = [];
+  String fallback = 'inherit';
+  late ToolPolicy policy;
+  bool ready = false;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    load();
   }
 
-  Widget rule(String key, String label) {
-    final l = context.l10n;
-    return TRSelect<String>.controlled(
-      key: ValueKey(key),
-      inlineValue: true,
-      presentation: TRSelectPresentation.adaptive(context),
-      enabled: !widget.disabled,
-      label: label,
-      value: widget.rules[key] ?? 'inherit',
-      items: [
-        TRSelectItem(value: 'inherit', label: l.profileInherit),
-        TRSelectItem(value: 'ask', label: l.policyAskFirst),
-        TRSelectItem(value: 'deny', label: l.policyNeverAllow),
-      ],
-      onValueChange: (v) => change(key, v),
-    );
+  Future<void> load() async {
+    if (error != null) setState(() => error = null);
+    try {
+      policy = widget.policy ?? await queries.fetch(Queries.policy);
+      if (widget.skills) {
+        final (list, access) = await (queries.fetch(Queries.skills), queries.fetch(Queries.skillAccess)).wait;
+        skills = list;
+        if (widget.onProfile == null) fallback = access == 'read_write' ? 'auto' : 'ask';
+      } else {
+        final (connections, library) = await (
+          queries.fetch(Queries.mcpServers),
+          queries.fetch(Queries.capsuleLibrary),
+        ).wait;
+        servers = connections;
+        pods = library;
+      }
+      if (mounted) setState(() => ready = true);
+    } catch (e) {
+      if (mounted) setState(() => error = context.l10n.policyCouldNotLoadPermissions);
+    }
+  }
+
+  Future<ToolPolicy> save(ToolPolicy next) async {
+    if (widget.onProfile case final commit?) {
+      commit(next);
+      Navigator.pop(context);
+      return next;
+    }
+    final session = widget.session;
+    try {
+      final saved = await session.api.savePolicy(next);
+      queries.invalidate([Queries.policy]);
+      if (mounted) {
+        policy = saved;
+        widget.onSaved?.call(saved);
+      }
+      return saved;
+    } on ApiException catch (e) {
+      if (e.unauthorized) await session.unauthorized();
+      rethrow;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final groups = permissionGroups(context).entries
-        .map((e) => (e.key, e.value.where((r) => !r.$1.contains('*')).toList()))
-        .toList();
-    groups.add((
-      l.editorTools,
-      [
-        for (final key in const [
-          'env_list',
-          'env_status',
-          'time_now',
-          'ask_user',
-          'request_credential',
-          'device_list',
-          'skill_list',
-          'skill_read',
-          'skill_tree',
-          'browser_open',
-          'browser_snapshot',
-          'browser_click',
-          'browser_type',
-          'browser_press',
-          'browser_fill_secret',
-          'browser_enter_code',
-          'browser_screenshot',
-          'browser_scroll',
-          'browser_back',
-          'browser_close',
-          'browser_request_help',
-        ])
-          (key, key),
-      ],
-    ));
-    for (final server in servers ?? const <McpServerInfo>[]) {
-      final prefix = 'service:${server.id}:';
-      groups.add((
-        server.name,
-        [
-          ('service:${server.id}', l.policyServicePermission),
-          for (final t in server.tools) (serviceToolKey(prefix, t.name), t.name),
-        ],
-      ));
+    if (!ready && error != null) {
+      return SettingsPage(
+        pattern: const Preferences(),
+        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools),
+        leading: const SettingsUp(),
+        error: error,
+        retry: load,
+        children: const [],
+      );
     }
-    final known = groups.expand((g) => g.$2).map((r) => r.$1).toSet();
-    final others = widget.rules.keys.where((k) => !known.contains(k)).toList();
-    if (others.isNotEmpty) groups.add((l.policyPreviousExceptions, [for (final k in others) (k, k)]));
-    final key = tool.text.trim();
-    return TRSettingsForm(
-      children: [
-        TRDisclosureRow(
-          label: Text(l.policyAdvancedPermissions),
-          description: widget.rules.isEmpty ? null : Text(l.policyExceptionCount(widget.rules.length)),
-          onOpenChange: (open) {
-            if (open && servers == null) load();
-          },
-          content: TRFlowColumn.sections(
-            children: [
-              AppText.support(l.profileLimits),
-              if (busy) const LoadingRegion(child: LoadingField()),
-              if (error != null)
-                SettingsErrorState(error!, title: l.policyCouldNotLoadPermissions, retry: load),
-              TRFlowColumn.pageGroups(
-                children: [
-                  for (final (title, items) in groups)
-                    if (items.isNotEmpty)
-                      Section(
-                        title: title,
-                        child: TRDividedRows(children: [for (final (key, label) in items) rule(key, label)]),
+    final snapshot = ready ? policy : widget.policy ?? ToolPolicy(mode: 'auto', rules: {});
+    final groups = widget.skills
+        ? [
+            for (final system in [false, true])
+              PermissionGroup(
+                system ? 'skill:system:*' : 'skill:user:*',
+                system ? l.permSystemSkills : l.permUserSkills,
+                [
+                  for (final s in skills)
+                    if ((s.source == 'system') == system)
+                      PermissionItem(
+                        'skill:${s.id}',
+                        s.name,
+                        readOnly: system,
+                        enabled: s.enabled,
+                        description: s.enabled ? s.description : l.permDisabled,
                       ),
                 ],
               ),
-              TRFlowColumn.related(
-                children: [
-                  TRTextField(
-                    label: l.profileTool,
-                    controller: tool,
-                    enabled: !widget.disabled,
-                    onChanged: (_) => setState(() {}),
-                  ),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TRButton(
-                      appearance: AppAction.alternative,
-                      onPressed:
-                          key.isEmpty ||
-                              RegExp(r'[\s*\x00]').hasMatch(key) ||
-                              widget.rules.containsKey(key) ||
-                              widget.disabled
-                          ? null
-                          : () {
-                              change(key, 'ask');
-                              tool.clear();
-                            },
-                      child: Text(l.profileAddRule),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
+            PermissionGroup('skill:project:*', l.permProjectSkills, []),
+          ]
+        : _tools(l, servers, pods);
+    final known = {
+      for (final g in groups) ...[g.key, ...g.items.map((i) => i.key)],
+      '*',
+      'skill:*',
+    };
+    final others = [
+      for (final k in snapshot.rules.keys)
+        if (!known.contains(k) && k.startsWith('skill:') == widget.skills) PermissionItem(k, k),
+    ];
+    if (others.isNotEmpty) {
+      groups.add(PermissionGroup(widget.skills ? 'skill:*' : '*', l.policyPreviousExceptions, others));
+    }
+    return PermissionEditor(
+      skills: widget.skills,
+      profile: widget.onProfile != null,
+      policy: snapshot,
+      loading: !ready,
+      key: ValueKey(ready),
+      groups: groups,
+      fallback: fallback,
+      save: save,
     );
   }
+}
+
+List<PermissionGroup> _tools(AppLocalizations l, List<McpServerInfo> servers, List<PodSummary> pods) {
+  PermissionGroup group(String key, String label, Map<String, String> data) =>
+      PermissionGroup(key, label, [for (final e in data.entries) PermissionItem(e.key, e.value)]);
+  return [
+    group('env_*', l.settingsEnvironments, {
+      'env_exec': l.policyRunCommands,
+      'env_list': l.requestListWorkspaces,
+    }),
+    group('file_*', l.settingsFiles, {
+      'file_list': l.activityFindSharedFiles,
+      'file_search': l.approvalSearchFiles,
+      'file_read': l.activityReadASharedFile,
+      'file_send': l.activitySaveASharedFile,
+      'file_copy': l.filesCopy,
+    }),
+    group('browser_*', l.settingsBrowser, {
+      'browser_open': l.activityOpenAWebsite,
+      'browser_snapshot': l.activityReadThePage,
+      'browser_click': l.activitySelectAnItemOnThePage,
+      'browser_type': l.activityEnterInformationOnThePage,
+      'browser_press': l.activityPressAKey,
+      'browser_fill_secret': l.activitySignInToTheWebsite,
+      'browser_enter_code': l.activityEnterAVerificationCode,
+      'browser_request_help': l.activityAskForHelpInTheBrowser,
+      'browser_scroll': l.activityScrollThroughThePage,
+      'browser_back': l.activityReturnToThePreviousPage,
+      'browser_screenshot': l.activityCaptureThePage,
+      'browser_close': l.activityCloseTheBrowser,
+    }),
+    group('device_*', l.settingsDevices, {
+      'device_list': l.approvalDevices,
+      'device_location': l.activityCheckYourLocation,
+    }),
+    group('subagent_*', l.subagentTitle, {
+      'subagent_run': l.profileRun,
+      'subagent_spawn': l.profileSpawn,
+      'subagent_list': l.permListAgents,
+      'subagent_wait': l.permWait,
+      'subagent_cancel': l.commonCancel,
+    }),
+    group('skill_*', l.settingsSkills, {
+      'skill_list': l.approvalListSkills,
+      'skill_read': l.requestReadSkill,
+      'skill_tree': l.approvalSkillTree,
+      'skill_write': l.policyCreateOrUpdateSkills,
+      'skill_edit': l.policyEditSkillText,
+      'skill_move': l.policyMoveSkillFile,
+      'skill_delete': l.policyDeleteSkills,
+    }),
+    group('notes_*', l.notesTitle, {
+      'notes_search': l.activitySearchNotes,
+      'notes_read': l.policyNotesRead,
+      'notes_write': l.policyNotesWrite,
+    }),
+    group('instructions_*', l.customInstructions, {
+      'instructions_read': l.activityReadInstructions,
+      'instructions_write': l.activityEditInstructions,
+    }),
+    group('chats_*', l.searchChats, {
+      'chats_search': l.activitySearchChats,
+      'chats_read': l.activityReadChat,
+    }),
+    group('goal_*', l.chatGoal, {'goal_create': l.environmentsCreate, 'goal_update': l.commonEdit}),
+    group('schedule_*', l.schedulesTitle, {
+      'schedule_list': l.activityCheckSchedules,
+      'schedule_get': l.approvalReadTask,
+      'schedule_history': l.approvalReadHistory,
+      'schedule_create': l.activitySchedule,
+      'schedule_update': l.commonEdit,
+      'schedule_pause': l.permPause,
+      'schedule_resume': l.permResume,
+      'schedule_run': l.schedulesRun,
+      'schedule_delete': l.commonDelete,
+    }),
+    group('capsule_*', l.settingsCapsules, {
+      'capsule_list': l.activityInstalledCapsules,
+      'capsule_create': l.environmentsCreate,
+      'capsule_info': l.chatView,
+      'capsule_read': l.requestReadFile,
+      'capsule_write': l.policyCreateOrReplaceFiles,
+      'capsule_edit': l.activityEditCapsule,
+      'capsule_delete_file': l.skillsRemoveFile,
+      'capsule_save': l.activitySaveCapsule,
+      'capsule_validate': l.activityTestCapsule,
+      'capsule_preview': l.permPreview,
+      'capsule_capture': l.activityCaptureThePage,
+    }),
+    group('capsule__*', l.permCapsuleTools, {
+      for (final pod in pods)
+        for (final t in pod.tools) 'capsule__${pod.id}__$t': '${pod.title} · $t',
+    }),
+    group('*', l.permOtherTools, {
+      'runtime_run': l.activityRunCode,
+      'dry_run': l.activityTestCode,
+      'fetch': l.activityContactAWebsite,
+      'time_now': l.permTime,
+      'ask_user': l.permQuestion,
+      'request_credential': l.permCredential,
+      'mcp_add': l.policyAddAService,
+      'env_service:*': l.localMcp,
+    }),
+    for (final s in servers)
+      PermissionGroup('service:${s.id}:*', s.name, [
+        for (final t in s.tools)
+          PermissionItem(
+            serviceToolKey('service:${s.id}:', t.name),
+            t.name,
+            enabled: s.enabled,
+            description: !s.enabled
+                ? l.permServiceDisabled
+                : t.readOnly
+                ? l.policyReportedAsReadOnly
+                : null,
+          ),
+      ]),
+  ];
 }

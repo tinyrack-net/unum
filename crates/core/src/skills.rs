@@ -262,34 +262,37 @@ impl Skills {
         })
     }
 
-    pub async fn list(&self) -> Result<Vec<SkillSummary>> {
+    pub async fn summaries(&self) -> Result<Vec<SkillSummary>> {
         let rows = sqlx::query(
             "SELECT id, name, description, enabled, source, updated_at, revision FROM skills WHERE owner_id = $1 ORDER BY name",
         )
         .bind(self.db.owner.to_string())
         .fetch_all(&self.db.pool)
         .await?;
+        let mut list = rows.iter().map(|r| Self::summary_from(r, vec![])).collect::<Result<Vec<_>>>()?;
+        // Existing user skills with conflicting names remain accessible by ID for renaming.
+        let system: Vec<_> = builtins().map(|b| b.summary).collect();
+        list.retain(|s| !system.iter().any(|b| b.name == s.name));
+        list.extend(system);
+        Ok(list)
+    }
+
+    pub async fn list(&self) -> Result<Vec<SkillSummary>> {
+        let mut list = self.summaries().await?;
         let paths = sqlx::query(
             "SELECT skill_id, path FROM skill_files WHERE owner_id = $1 AND path NOT LIKE '%/' ORDER BY path",
         )
         .bind(self.db.owner.to_string())
         .fetch_all(&self.db.pool)
         .await?;
-        let mut list = rows
-            .iter()
-            .map(|r| {
-                let id: String = r.get("id");
-                let files = paths
-                    .iter()
-                    .filter(|p| p.get::<String, _>("skill_id") == id)
-                    .map(|p| p.get::<String, _>("path"))
-                    .collect();
-                Self::summary_from(r, files)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        // Existing user skills with conflicting names remain accessible by ID for renaming.
-        list.retain(|s| !builtins().any(|b| b.summary.name == s.name));
-        list.extend(builtins().map(|b| b.summary));
+        for skill in list.iter_mut().filter(|s| s.source != SkillSource::System) {
+            let id = skill.id.to_string();
+            skill.files = paths
+                .iter()
+                .filter(|p| p.get::<String, _>("skill_id") == id)
+                .map(|p| p.get::<String, _>("path"))
+                .collect();
+        }
         Ok(list)
     }
 
@@ -648,7 +651,7 @@ mod tests {
 
     #[tokio::test]
     async fn document_edits_preserve_siblings_and_reject_stale_revisions() -> Result<()> {
-        use crate::skill_tools::call;
+        use crate::skill_tools::Permissions;
         use serde_json::json;
         use unum_proto::skills::SkillAccess::ReadWrite;
         let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
@@ -659,30 +662,32 @@ mod tests {
         input.metadata = Some("version: 3".into());
         input.directories = Some(vec!["refs/empty".into()]);
         let original = skills.put(None, input, SkillSource::User).await?;
+        let policy = crate::policy::Policy::default();
+        let permissions = Permissions::new(&policy, ReadWrite);
         let args = json!({"name":"guide","revision":original.summary.revision,"body":"updated"});
-        call(&skills, ReadWrite, "skill_write", &args).await?;
-        assert!(call(&skills, ReadWrite, "skill_write", &args).await.is_err());
+        permissions.call(&skills, "skill_write", &args).await?;
+        assert!(permissions.call(&skills, "skill_write", &args).await.is_err());
         let get = || async { skills.by_name("guide").await.unwrap().unwrap() };
         let mut args = json!({"name":"guide","file":"refs/a.md","revision":get().await.summary.revision,"old_text":"old","new_text":"new"});
-        call(&skills, ReadWrite, "skill_edit", &args).await?;
+        permissions.call(&skills, "skill_edit", &args).await?;
         args["revision"] = json!(get().await.summary.revision);
         args["to"] = json!("nested/refs/b.md");
-        call(&skills, ReadWrite, "skill_move", &args).await?;
+        permissions.call(&skills, "skill_move", &args).await?;
         let saved = get().await;
         assert_eq!(saved.files[0].content, "new");
         assert_eq!(saved.body, "updated");
         assert_eq!(saved.metadata, "version: 3");
         let args = json!({"name":"guide","file":"nested/refs/b.md","revision":saved.summary.revision});
-        call(&skills, ReadWrite, "skill_delete", &args).await?;
+        permissions.call(&skills, "skill_delete", &args).await?;
         let saved = get().await;
         assert!(saved.files.is_empty());
         assert_eq!(saved.directories, ["refs/empty"]);
         let args = json!({"name":"guide"});
         for tool in ["skill_tree", "skill_read"] {
-            assert!(!call(&skills, ReadWrite, tool, &args).await?.contains("refs/empty"));
+            assert!(!permissions.call(&skills, tool, &args).await?.contains("refs/empty"));
         }
         let args = json!({"name":"guide", "file":"refs/empty/"});
-        assert!(call(&skills, ReadWrite, "skill_read", &args).await.is_err());
+        assert!(permissions.call(&skills, "skill_read", &args).await.is_err());
         for version in 1..=5 {
             assert!(
                 matches!(events.try_recv()?, unum_proto::client::ActivityEvent::ResourcesChanged {resources} if resources.collections["skills"] == version)

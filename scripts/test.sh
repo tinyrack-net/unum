@@ -157,7 +157,9 @@ run_suite() {
     address=$("${compose[@]}" port core 7000)
     export BASE="http://$address"
     echo "stack $STACK on $BASE"
-    curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --max-time 2 "$BASE/api/status" >/dev/null
+    # The published port may reset a connection before the app is ready.
+    # Retry only this read-only readiness probe, never the test actions.
+    curl -fsS --retry 8 --retry-delay 1 --retry-all-errors --max-time 2 "$BASE/api/status" >/dev/null
     eval "${SUITES[$suite]}"
   } >"$log" 2>&1
 }

@@ -1,73 +1,182 @@
 //! Skills contain knowledge, not executable programs.
 use crate::{
     llm::{FunctionSpec, ToolSpec},
+    policy::{self, Decision, Policy},
     skills::{Skills, normalize_path, to_skill_md},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use unum_proto::skills::{PutSkill, SkillAccess, SkillFile, SkillSource};
+use unum_proto::skills::{PutSkill, SkillAccess, SkillFile, SkillSource, SkillSummary};
 
 const READ: &[&str] = &["skill_list", "skill_tree", "skill_read"];
 const WRITE: &[&str] = &["skill_write", "skill_edit", "skill_move", "skill_delete"];
 pub fn is_skill_tool(name: &str) -> bool {
     READ.contains(&name) || WRITE.contains(&name)
 }
-pub fn specs(access: SkillAccess) -> Vec<ToolSpec> {
-    let mut tools = Vec::new();
-    let mut add = |name: &str, description: &str, fields: &[&str], required: &[&str]| {
-        let mut properties = json!({});
-        for field in fields {
-            properties[*field] = json!({"type":"string"});
-        }
-        tools.push(ToolSpec{kind:"function",function:FunctionSpec { name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}});
-    };
-    add("skill_list", "List enabled skills and current revisions.", &[], &[]);
-    add("skill_tree", "List relative paths and revision without reading contents.", &["name"], &["name"]);
-    add("skill_read", "Read SKILL.md or one relative file.", &["name", "file"], &["name"]);
-    if access == SkillAccess::ReadWrite {
-        add(
-            "skill_write",
-            "Create with name, description and Markdown body. To update, include current revision and body or description, or file + content for one supporting text document. Other files are preserved.",
-            &["name", "revision", "description", "body", "file", "content"],
-            &["name"],
-        );
-        add(
-            "skill_edit",
-            "Replace exactly one occurrence in the Markdown body or a supporting file.",
-            &["name", "revision", "file", "old_text", "new_text"],
-            &["name", "revision", "old_text", "new_text"],
-        );
-        add(
-            "skill_move",
-            "Move one supporting document to a new relative path.",
-            &["name", "revision", "file", "to"],
-            &["name", "revision", "file", "to"],
-        );
-        add(
-            "skill_delete",
-            "Delete one supporting file, or the whole skill if file is omitted. Only on explicit request.",
-            &["name", "revision", "file"],
-            &["name", "revision"],
-        );
-    }
-    tools
+
+/// Resource rules are access levels, independent of approval mode and tool rules.
+#[derive(Clone, Copy)]
+pub struct Permissions<'a> {
+    policy: &'a Policy,
+    fallback: SkillAccess,
 }
 
-pub async fn prompt_section(skills: &Skills, access: SkillAccess) -> String {
-    listing(skills, access, false).await
+const USER: &str = "skill:user:*";
+const SYSTEM: &str = "skill:system:*";
+const PROJECT: &str = "skill:project:*";
+
+impl<'a> Permissions<'a> {
+    pub fn new(policy: &'a Policy, fallback: SkillAccess) -> Self {
+        Self { policy, fallback }
+    }
+
+    // Exact grants can override global defaults, never a profile or parent ceiling.
+    fn access(self, group: &str, id: Option<uuid::Uuid>) -> Option<SkillAccess> {
+        let key = id.map(|id| format!("skill:{id}"));
+        let rules = &self.policy.rules;
+        let rule = key
+            .as_ref()
+            .and_then(|k| rules.get(k))
+            .or_else(|| rules.get(group))
+            .or_else(|| rules.get("skill:*"));
+        let cap = policy::ceiling(self.policy, group, key.as_deref());
+        match (rule, cap) {
+            (Some(Decision::Deny), _) | (_, Decision::Deny) => None,
+            (Some(Decision::Ask), _) | (_, Decision::Ask) => Some(SkillAccess::Read),
+            (Some(Decision::Auto), _) => Some(SkillAccess::ReadWrite),
+            (None, _) => Some(self.fallback),
+        }
+    }
+
+    pub fn project(self) -> bool {
+        self.access(PROJECT, None).is_some()
+    }
+
+    pub fn allowed(self, skill: &SkillSummary) -> Option<SkillAccess> {
+        if !skill.enabled {
+            return None;
+        }
+        match skill.source {
+            SkillSource::System => self.access(SYSTEM, Some(skill.id)).map(|_| SkillAccess::Read),
+            SkillSource::Agent | SkillSource::User => self.access(USER, Some(skill.id)),
+        }
+    }
+
+    pub async fn catalog(self, skills: &Skills) -> Result<SkillCatalog> {
+        let entries =
+            skills.summaries().await?.into_iter().filter_map(|s| self.allowed(&s).map(|a| (s, a))).collect();
+        Ok(SkillCatalog { entries, create: self.access(USER, None) == Some(SkillAccess::ReadWrite) })
+    }
 }
 
-async fn listing(skills: &Skills, access: SkillAccess, revisions: bool) -> String {
-    let mut out = format!("\n\nEnabled skills ({access:?}):\n");
-    for s in skills.list().await.unwrap_or_default().into_iter().filter(|s| s.enabled) {
-        out += &format!("- {}: {}", s.name, s.description);
-        if revisions {
-            out += &format!(" [revision {}]", s.revision);
-        }
-        out.push('\n');
+pub struct SkillCatalog {
+    entries: Vec<(SkillSummary, SkillAccess)>,
+    create: bool,
+}
+
+impl SkillCatalog {
+    pub fn readable(&self) -> bool {
+        !self.entries.is_empty()
     }
-    out
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.summaries().any(|s| s.name == name)
+    }
+
+    pub fn add_hints(&self, runtime: &mut [ToolSpec]) {
+        for spec in runtime {
+            let hint = match spec.function.name.as_str() {
+                "runtime_run" if self.contains("runtime") => " Read runtime skill first.",
+                "capsule_create" if self.contains("capsule-development") => {
+                    " Read capsule-development first."
+                }
+                "capsule_save" if self.contains("capsule-development") => {
+                    " Read the capsule-development skill before writing code."
+                }
+                _ => continue,
+            };
+            spec.function.description.push_str(hint);
+        }
+    }
+
+    pub fn summaries(&self) -> impl Iterator<Item = &SkillSummary> {
+        self.entries.iter().map(|(s, _)| s)
+    }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        let mut tools = Vec::new();
+        let mut add = |name: &str, description: &str, fields: &[&str], required: &[&str]| {
+            let mut properties = json!({});
+            for field in fields {
+                properties[*field] = json!({"type":"string"});
+            }
+            tools.push(ToolSpec{kind:"function",function:FunctionSpec { name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}});
+        };
+        if self.readable() {
+            add("skill_list", "List enabled skills and current revisions.", &[], &[]);
+            add(
+                "skill_tree",
+                "List relative paths and revision without reading contents.",
+                &["name"],
+                &["name"],
+            );
+            add("skill_read", "Read SKILL.md or one relative file.", &["name", "file"], &["name"]);
+        }
+        let update = self.entries.iter().any(|(_, a)| *a == SkillAccess::ReadWrite);
+        if self.create || update {
+            add(
+                "skill_write",
+                match (self.create, update) {
+                    (true, true) => {
+                        "Create with name, description and Markdown body. To update, include current revision and body or description, or file + content for one supporting text document. Other files are preserved."
+                    }
+                    (true, false) => "Create with name, description and Markdown body.",
+                    _ => {
+                        "Update a writable skill with current revision and body or description, or file + content for one supporting text document."
+                    }
+                },
+                &["name", "revision", "description", "body", "file", "content"],
+                &["name"],
+            );
+        }
+        if update {
+            add(
+                "skill_edit",
+                "Replace exactly one occurrence in the Markdown body or a supporting file.",
+                &["name", "revision", "file", "old_text", "new_text"],
+                &["name", "revision", "old_text", "new_text"],
+            );
+            add(
+                "skill_move",
+                "Move one supporting document to a new relative path.",
+                &["name", "revision", "file", "to"],
+                &["name", "revision", "file", "to"],
+            );
+            add(
+                "skill_delete",
+                "Delete one supporting file, or the whole skill if file is omitted. Only on explicit request.",
+                &["name", "revision", "file"],
+                &["name", "revision"],
+            );
+        }
+        tools
+    }
+
+    pub fn listing(&self, revisions: bool) -> String {
+        if !self.readable() {
+            return String::new();
+        }
+        let mut out = String::from("\n\nEnabled skills:\n");
+        for (s, access) in &self.entries {
+            out += &format!("- {}: {} [{access:?}]", s.name, s.description);
+            if revisions {
+                out += &format!(" [revision {}]", s.revision);
+            }
+            out.push('\n');
+        }
+        out
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,61 +235,163 @@ fn edit(req: &mut PutSkill, tool: &str, path: Option<String>, a: Args) -> Result
     Ok(())
 }
 
-pub async fn call(skills: &Skills, access: SkillAccess, tool: &str, args: &Value) -> Result<String> {
-    if tool == "skill_list" {
-        return Ok(listing(skills, access, true).await);
-    }
-    let mut a: Args = serde_json::from_value(args.clone())?;
-    let path = a.file.take().as_deref().map(normalize_path).transpose()?;
-    let existing = skills.by_name(&a.name).await?;
-    if let Some(s) = &existing {
-        ensure!(s.summary.enabled, "skill disabled");
-        let tree = || format!("revision: {}\nSKILL.md\n{}", s.summary.revision, s.summary.files.join("\n"));
-        if tool == "skill_tree" {
-            return Ok(tree());
+impl Permissions<'_> {
+    pub async fn call(self, skills: &Skills, tool: &str, args: &Value) -> Result<String> {
+        if tool == "skill_list" {
+            let catalog = self.catalog(skills).await?;
+            ensure!(catalog.readable(), "skills unavailable");
+            return Ok(catalog.listing(true));
         }
-        if tool == "skill_read" {
-            return match path.as_deref() {
-                None | Some("SKILL.md") => Ok(format!("{}\nFiles and {}", to_skill_md(s), tree())),
-                Some(p) => Ok(format!(
-                    "revision: {}\n{}",
-                    s.summary.revision,
-                    s.files.iter().find(|f| f.path == p).context("no such file")?.content
-                )),
-            };
+        let mut a: Args = serde_json::from_value(args.clone())?;
+        let path = a.file.take().as_deref().map(normalize_path).transpose()?;
+        let existing = skills.by_name(&a.name).await?;
+        if let Some(s) = &existing {
+            let access = self.allowed(&s.summary).context("skill unavailable")?;
+            let tree =
+                || format!("revision: {}\nSKILL.md\n{}", s.summary.revision, s.summary.files.join("\n"));
+            if tool == "skill_tree" {
+                return Ok(tree());
+            }
+            if tool == "skill_read" {
+                return match path.as_deref() {
+                    None | Some("SKILL.md") => Ok(format!("{}\nFiles and {}", to_skill_md(s), tree())),
+                    Some(p) => Ok(format!(
+                        "revision: {}\n{}",
+                        s.summary.revision,
+                        s.files.iter().find(|f| f.path == p).context("no such file")?.content
+                    )),
+                };
+            }
+            ensure!(access == SkillAccess::ReadWrite, "read-only skill");
+            ensure!(a.revision.as_ref() == Some(&s.summary.revision), "revision mismatch; read again");
+        } else {
+            ensure!(
+                tool == "skill_write" && a.revision.is_none() && a.body.is_some() && path.is_none(),
+                "no such skill; create with description and body"
+            );
+            ensure!(self.access(USER, None) == Some(SkillAccess::ReadWrite), "skill creation unavailable");
         }
-        ensure!(a.revision.as_ref() == Some(&s.summary.revision), "revision mismatch; read again");
-    } else {
-        ensure!(
-            tool == "skill_write" && a.revision.is_none() && a.body.is_some() && path.is_none(),
-            "no such skill; create with description and body"
-        );
+        let id = existing.as_ref().map(|s| s.summary.id);
+        if tool == "skill_delete" && path.is_none() {
+            ensure!(
+                skills.delete(id.context("missing skill")?, a.revision.as_deref()).await?,
+                "changed or read-only skill"
+            );
+            return Ok(format!("Deleted skill {}", a.name));
+        }
+        let mut req = PutSkill {
+            name: a.name.clone(),
+            revision: a.revision.take(),
+            enabled: true,
+            metadata: None,
+            description: String::new(),
+            body: String::new(),
+            files: vec![],
+            directories: None,
+        };
+        if let Some(s) = existing {
+            req.description = s.summary.description;
+            req.body = s.body;
+            req.files = s.files;
+        }
+        edit(&mut req, tool, path, a)?;
+        let saved = skills.put(id, req, SkillSource::Agent).await?;
+        Ok(format!("Saved skill {} revision: {}", saved.summary.name, saved.summary.revision))
     }
-    ensure!(access == SkillAccess::ReadWrite, "read-only skills");
-    let id = existing.as_ref().map(|s| s.summary.id);
-    if tool == "skill_delete" && path.is_none() {
-        ensure!(
-            skills.delete(id.context("missing skill")?, a.revision.as_deref()).await?,
-            "changed or read-only skill"
-        );
-        return Ok(format!("Deleted skill {}", a.name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Decision::{Ask, Auto, Deny};
+    use SkillAccess::{Read, ReadWrite};
+
+    #[tokio::test]
+    async fn skill_defaults_groups_and_profile_ceilings() -> Result<()> {
+        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let mut p = Policy::default();
+        let access = Permissions::new(&p, Read);
+        assert!(access.project());
+        assert_eq!(access.access(USER, None), Some(Read));
+        assert_eq!(Permissions::new(&p, ReadWrite).access(USER, None), Some(ReadWrite));
+        p.rules.insert("skill:*".into(), Deny);
+        let access = Permissions::new(&p, ReadWrite);
+        assert!(!access.project());
+        let catalog = access.catalog(&skills).await?;
+        assert!(catalog.specs().is_empty());
+        assert!(catalog.listing(false).is_empty());
+        let mut runtime = crate::runtime::specs();
+        catalog.add_hints(&mut runtime);
+        assert!(!runtime.iter().any(|s| s.function.description.contains("capsule-development")));
+        p.rules.insert(PROJECT.into(), Ask);
+        p.rules.insert(SYSTEM.into(), Auto);
+        let access = Permissions::new(&p, ReadWrite);
+        assert!(access.project());
+        let catalog = access.catalog(&skills).await?;
+        assert!(catalog.contains("runtime"));
+        assert_eq!(catalog.specs().len(), READ.len());
+        let system = skills.by_name("runtime").await?.unwrap().summary;
+        assert_eq!(access.allowed(&system), Some(Read));
+        let args = json!({"name":"runtime", "revision":system.revision,"body":"replacement"});
+        assert!(access.call(&skills, "skill_write", &args).await.is_err());
+        p.rules.insert(format!("skill:{}", system.id), Deny);
+        assert!(!Permissions::new(&p, Read).catalog(&skills).await?.contains("runtime"));
+        p.rules.insert(USER.into(), Auto);
+        let access = Permissions::new(&p, Read);
+        assert_eq!(access.catalog(&skills).await?.specs().len(), READ.len() + 1);
+        access
+            .call(&skills, "skill_write", &json!({"name":"guide","description":"desc","body":"hello"}))
+            .await?;
+        let agent = skills.by_name("guide").await?.unwrap().summary;
+        assert_eq!(agent.source, SkillSource::Agent);
+        assert_eq!(access.allowed(&agent), Some(ReadWrite));
+        let key = format!("skill:{}", agent.id);
+        p.rules.insert(key.clone(), Auto);
+        policy::restrict(&mut p, &[(USER.into(), Ask)].into());
+        assert_eq!(Permissions::new(&p, ReadWrite).allowed(&agent), Some(Read));
+        policy::restrict(&mut p, &[(key, Deny)].into());
+        assert_eq!(Permissions::new(&p, ReadWrite).allowed(&agent), None);
+        policy::restrict(&mut p, &[("skill:*".into(), Deny)].into());
+        assert!(!Permissions::new(&p, ReadWrite).project());
+        Ok(())
     }
-    let mut req = PutSkill {
-        name: a.name.clone(),
-        revision: a.revision.take(),
-        enabled: true,
-        metadata: None,
-        description: String::new(),
-        body: String::new(),
-        files: vec![],
-        directories: None,
-    };
-    if let Some(s) = existing {
-        req.description = s.summary.description;
-        req.body = s.body;
-        req.files = s.files;
+
+    #[tokio::test]
+    async fn exact_skill_exception_filters_metadata_and_rechecks_mutations() -> Result<()> {
+        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let req =
+            serde_json::from_value(json!({"name":"guide","description":"secret marker","body":"hello"}))?;
+        let s = skills.put(None, req, SkillSource::User).await?.summary;
+        let args = json!({"name":"guide","revision":s.revision,"body":"replacement"});
+        let mut p = Policy::default();
+        p.rules.insert("skill:*".into(), Deny);
+        p.rules.insert(USER.into(), Deny);
+        p.rules.insert(SYSTEM.into(), Ask);
+        let access = Permissions::new(&p, ReadWrite);
+        assert!(!access.catalog(&skills).await?.listing(false).contains("secret marker"));
+        assert!(!access.call(&skills, "skill_list", &json!({})).await?.contains(&s.revision));
+        for tool in ["skill_read", "skill_tree", "skill_write", "skill_delete"] {
+            assert!(access.call(&skills, tool, &args).await.is_err());
+        }
+        let key = format!("skill:{}", s.id);
+        p.rules.insert(key.clone(), Ask);
+        let access = Permissions::new(&p, ReadWrite);
+        assert!(access.catalog(&skills).await?.listing(false).contains("secret marker"));
+        assert!(access.call(&skills, "skill_read", &args).await?.contains("hello"));
+        for tool in WRITE {
+            assert_eq!(access.call(&skills, tool, &args).await.unwrap_err().to_string(), "read-only skill");
+        }
+        p.rules.insert(key, Auto);
+        let access = Permissions::new(&p, Read);
+        let catalog = access.catalog(&skills).await?;
+        assert_eq!(catalog.specs().len(), READ.len() + WRITE.len());
+        assert!(!catalog.create);
+        let create = json!({"name":"other","description":"desc","body":"test"});
+        assert!(access.call(&skills, "skill_write", &create).await.is_err());
+        access.call(&skills, "skill_write", &args).await?;
+        assert!(skills.set_enabled(s.id, false).await?);
+        assert!(!access.catalog(&skills).await?.contains("guide"));
+        assert!(access.call(&skills, "skill_read", &args).await.is_err());
+        Ok(())
     }
-    edit(&mut req, tool, path, a)?;
-    let saved = skills.put(id, req, SkillSource::Agent).await?;
-    Ok(format!("Saved skill {} revision: {}", saved.summary.name, saved.summary.revision))
 }

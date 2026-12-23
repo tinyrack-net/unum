@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use unum_proto::{
     agents::{AgentProfile, AgentProfiles},
     instructions::{Instructions, MAX_CHARS},
-    policy::Decision,
 };
 use uuid::Uuid;
 
@@ -48,17 +47,13 @@ fn validate(value: &AgentProfiles) -> Result<()> {
             );
             ensure!(model.effort.as_deref().is_none_or(crate::llm::effort::valid), "Invalid thinking level");
         }
-        for (key, decision) in &agent.permissions {
+        for key in agent.permissions.keys() {
             ensure!(
                 !key.is_empty()
                     && !key.strip_suffix('*').unwrap_or(key).contains('*')
                     && !key.contains(char::is_control)
                     && !key.contains(char::is_whitespace),
                 "Invalid tool or service name"
-            );
-            ensure!(
-                matches!(decision, Decision::Ask | Decision::Deny),
-                "Agent permissions may only ask or deny"
             );
         }
     }
@@ -263,6 +258,7 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use unum_proto::agents::AgentModel;
+    use unum_proto::policy::Decision;
 
     #[tokio::test]
     async fn legacy_instructions_and_profile_revisions_are_owner_local() -> Result<()> {
@@ -458,7 +454,7 @@ mod tests {
             |p| p.agents[0].name = "   ".into(),
             |p| p.agents[0].instructions = "가".repeat(MAX_CHARS + 1),
             |p| {
-                p.agents[0].permissions.insert("env_exec".into(), Decision::Auto);
+                p.agents[0].permissions.insert("env*exec".into(), Decision::Auto);
             },
             |p| {
                 p.agents[0].permissions.insert("".into(), Decision::Deny);
