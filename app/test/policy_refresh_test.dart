@@ -142,13 +142,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(advanced);
     await tester.pumpAndSettle();
-    final reset = find.text('Reset permissions');
+    final reset = find.text('Allow all and clear rules');
     await tester.ensureVisible(reset);
     await tester.pumpAndSettle();
     await tester.tap(reset);
     await tester.pumpAndSettle();
     expect(session.api.writes, isEmpty);
-    await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: reset));
+    expect(find.text('Allow all and remove exceptions?'), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
+    await tester.pumpAndSettle();
+    expect(session.api.writes, isEmpty);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Allow all')));
     await tester.pumpAndSettle();
     expect(session.api.writes.single.toJson(), {'mode': 'auto', 'rules': <String, String>{}, 'revision': 7});
     expect(

@@ -238,6 +238,44 @@ void main() {
     expect(find.byType(TRSplitView), findsOneWidget);
   });
 
+  testWidgets('invalid skill metadata focuses the first error and keeps the draft', (t) async {
+    final session = AppSession();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: SkillEditor(session: session, id: 'new'),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final fields = find.byType(EditableText);
+    EditableText field(int index) => t.widget<EditableText>(fields.at(index));
+    Future<void> save() async {
+      await t.tap(find.text('Save'));
+      await t.pumpAndSettle();
+    }
+
+    await t.enterText(fields.last, 'Keep these steps');
+    await t.enterText(fields.first, 'report-');
+    await save();
+    expect(field(0).focusNode.hasFocus, isTrue);
+    expect(find.textContaining('Describe when to use'), findsOneWidget);
+    await t.enterText(fields.first, 'pdf-report');
+    await t.enterText(fields.at(1), '   ');
+    await save();
+    expect(field(1).focusNode.hasFocus, isTrue);
+    await t.enterText(fields.at(1), '🍎' * 1025);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Describe when to use'), findsOneWidget);
+    await t.enterText(fields.at(1), '🍎' * 1024);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Describe when to use'), findsNothing);
+    expect(field(2).controller.text, 'Keep these steps');
+  });
+
   testWidgets('skills are one growing form and keep text across reference edits', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 780);

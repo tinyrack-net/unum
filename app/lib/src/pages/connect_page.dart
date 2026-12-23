@@ -61,41 +61,54 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
 
   @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
+    final local = widget.onLocal;
+    final address = TRTextField(
+      label: l.authAddress,
+      placeholder: 'https://unum.example.com',
+      controller: _url,
+      keyboardType: TextInputType.url,
+      autofocus: widget.onLocal == null,
+      onChanged: (_) {
+        _revision++;
+        if (_error != null) setState(() => _error = null);
+      },
+      errorText: _error,
+      onEditingComplete: _url.clearComposing,
+      onSubmitted: (_) => _submit(),
+    );
+    final connect = TRButton(
+      intent: AppAction.commit,
+      loading: commandBusy,
+      onPressed: commandBusy ? null : _submit,
+      child: Text(local == null ? l.commonContinue : l.authConnect),
+    );
     return AuthScaffold(
-      title: context.l10n.authConnect,
-      description: widget.onLocal == null ? context.l10n.authAddressHint : context.l10n.desktopChoice,
+      title: l.authConnect,
+      description: local == null ? l.authAddressHint : l.desktopChoice,
       fields: [
-        if (widget.onLocal != null) ...[
+        if (local == null)
+          address
+        else ...[
           TRButton(
             intent: AppAction.commit,
-            onPressed: commandBusy ? null : () => runCommand(widget.onLocal!),
-            child: Text(context.l10n.desktopStart),
+            onPressed: commandBusy ? null : () => runCommand(local),
+            child: Text(l.desktopStart),
           ),
-          const TRSeparator(),
+          TRCollapsible(
+            trigger: Text(l.connectExisting),
+            defaultOpen: (widget.initialUrl?.trim().isNotEmpty ?? false) || widget.error != null,
+            disabled: commandBusy,
+            content: TRFlowColumn.fields(
+              children: [
+                address,
+                TextFieldTapRegion(child: connect),
+              ],
+            ),
+          ),
         ],
-        TRTextField(
-          label: context.l10n.authAddress,
-          placeholder: 'https://unum.example.com',
-          controller: _url,
-          keyboardType: TextInputType.url,
-          autofocus: widget.onLocal == null,
-          onChanged: (_) {
-            _revision++;
-            if (_error != null) setState(() => _error = null);
-          },
-          errorText: _error,
-          onEditingComplete: _url.clearComposing,
-          onSubmitted: (_) => _submit(),
-        ),
       ],
-      actions: [
-        TRButton(
-          intent: AppAction.commit,
-          loading: commandBusy,
-          onPressed: commandBusy ? null : _submit,
-          child: Text(widget.onLocal == null ? context.l10n.commonContinue : context.l10n.authConnect),
-        ),
-      ],
+      actions: [if (local == null) connect],
     );
   }
 }

@@ -230,6 +230,8 @@ class _ComputerSwitch extends StatelessWidget {
               description: Text(
                 [
                   ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfUnumDoesNotInclude,
+                  if (ThisComputer.bundled && !c.enabled && DeviceLinkPlatform.current == 'windows')
+                    l.wslBeforeEnable,
                   if (c.enabled) '${c.name} · $status',
                 ].join('\n'),
               ),
