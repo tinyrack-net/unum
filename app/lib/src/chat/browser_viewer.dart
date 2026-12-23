@@ -34,7 +34,7 @@ class BrowserViewer extends StatefulWidget {
   State<BrowserViewer> createState() => _BrowserViewerState();
 }
 
-class _BrowserViewerState extends State<BrowserViewer> {
+class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserver {
   final _surface = GlobalKey();
   final _focus = FocusNode(debugLabel: 'remote page');
   late final _text = BrowserTextInput(
@@ -83,18 +83,23 @@ class _BrowserViewerState extends State<BrowserViewer> {
   String _button = 'none';
   Offset? _tap;
   Timer? _tapFade;
+  DateTime _tappedAt = DateTime(0);
+  bool _covered = false;
+  Timer? _dismissed;
 
   @override
   void initState() {
     super.initState();
     _focus.addListener(_syncKeyboard);
+    WidgetsBinding.instance.addObserver(this);
     if (kIsWeb) unawaited(BrowserContextMenu.disableContextMenu());
   }
 
   @override
   void dispose() {
     if (kIsWeb) unawaited(BrowserContextMenu.enableContextMenu());
-    for (final timer in [_resize, _flush, _tapFade]) {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final timer in [_resize, _flush, _tapFade, _dismissed]) {
       timer?.cancel();
     }
     _text.close();
@@ -102,6 +107,23 @@ class _BrowserViewerState extends State<BrowserViewer> {
     _focus.dispose();
     _image?.dispose();
     super.dispose();
+  }
+
+  /// Android hides its keyboard on Back or an app switch without telling the
+  /// input connection. Switching fields can also uncover the page briefly.
+  @override
+  void didChangeMetrics() {
+    if (!mounted || !_touchLayout) return;
+    final covered = View.of(context).viewInsets.bottom > 0;
+    if (covered == _covered) return;
+    _covered = covered;
+    _dismissed?.cancel();
+    if (covered || !_keyboard) return;
+    _dismissed = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted || !_keyboard) return;
+      setState(() => _keyboard = false);
+      _syncKeyboard();
+    });
   }
 
   void _send(String type, [Map<String, Object> fields = const {}]) => _stream.send(type, fields);
@@ -152,7 +174,10 @@ class _BrowserViewerState extends State<BrowserViewer> {
 
   void _onPage(BrowserPageState page) {
     if (!mounted) return;
-    final focusChanged = page.editable != _page.editable;
+    // A tap that lands in another field asks for the keyboard again.
+    final tapped = DateTime.now().difference(_tappedAt) < const Duration(seconds: 2);
+    final focusChanged =
+        page.editable != _page.editable || (tapped && page.editable && page.field != _page.field);
     setState(() {
       _page = page;
       if (focusChanged && _touchLayout) _keyboard = page.editable;
@@ -299,6 +324,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
     _flushMove();
     if (e.kind == PointerDeviceKind.touch) {
       final known = _fingers.remove(e.pointer) != null;
+      _tappedAt = phase == 'up' && _tap != null ? DateTime.now() : DateTime(0);
       // Tapping the focused field again reopens a dismissed keyboard.
       if (_page.field case (final top, final bottom) when _tap != null && _touchLayout && !_keyboard) {
         final (_, y) = _at(e.localPosition);

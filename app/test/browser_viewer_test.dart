@@ -63,7 +63,11 @@ class _Hub implements WebSocketChannel {
 
   void frame() =>
       event({'type': 'frame', 'seq': 1, 'width': 10, 'height': 10, 'sharp': false}, kTransparentImage);
-  void page({bool editable = false, String origin = 'https://example.test'}) => event({
+  void page({
+    bool editable = false,
+    String origin = 'https://example.test',
+    List<double> field = const [.8, .9],
+  }) => event({
     'type': 'page',
     'seq': 2,
     'origin': origin,
@@ -71,7 +75,7 @@ class _Hub implements WebSocketChannel {
     'multiline': false,
     'private': false,
     'cursor': 'default',
-    'field': editable ? [.8, .9] : null,
+    'field': editable ? field : null,
   });
   List<Map<String, dynamic>> of(String type) => [
     for (final c in commands)
@@ -186,6 +190,33 @@ void main() {
     expect(hub.of('resize'), hasLength(1));
     expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Next field'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a phone keyboard dismissed by the system reopens on the next field', (t) async {
+    final hub = await _open(t, size: const Size(390, 844));
+    final hide = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Hide keyboard');
+    hub.page(editable: true);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    t.view.viewInsets = const FakeViewPadding(bottom: 336);
+    await t.pump();
+    expect(hide, findsOneWidget);
+
+    // Back or an app switch: the keyboard goes away without a message.
+    t.view.viewInsets = FakeViewPadding.zero;
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(hide, findsNothing);
+
+    // Another field, while the page was already editable.
+    await t.tapAt(t.getCenter(page));
+    hub.page(editable: true, field: [.1, .2]);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    expect(hide, findsOneWidget);
+    expect(t.testTextInput.isVisible, true);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('keys go to the page, and input follows a site change', (t) async {
