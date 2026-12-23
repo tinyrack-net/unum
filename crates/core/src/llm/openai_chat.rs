@@ -30,13 +30,19 @@ fn wire(message: &Message) -> serde_json::Value {
     let mut v = serde_json::to_value(message).expect("serializable message");
     let map = v.as_object_mut().expect("message object");
     map.remove("images");
-    if !message.images.is_empty() {
+    if !message.media.is_empty() {
         let mut parts = vec![];
         if let Some(text) = message.content.as_deref().filter(|t| !t.is_empty()) {
             parts.push(serde_json::json!({"type": "text", "text": text}));
         }
-        for image in &message.images {
-            if let Some(url) = image.data_url() {
+        for image in &message.media {
+            if image.source.audio() {
+                if let Some(data) = &image.data {
+                    parts.push(
+                        serde_json::json!({"type":"input_audio","input_audio":{"format":"wav","data":data}}),
+                    );
+                }
+            } else if let Some(url) = image.data_url() {
                 parts.push(serde_json::json!({"type": "image_url", "image_url": {"url": url}}));
             }
         }
@@ -49,7 +55,8 @@ fn wire(message: &Message) -> serde_json::Value {
 #[test]
 fn chat_image_wire_does_not_leak_internal_fields() {
     let mut m = Message::user("photo");
-    m.images.push(crate::llm::ImagePart {
+    m.media.push(crate::llm::MediaPart {
+        source: Default::default(),
         attachment: uuid::Uuid::new_v4(),
         mime: "image/png".into(),
         width: 1,
@@ -60,6 +67,20 @@ fn chat_image_wire_does_not_leak_internal_fields() {
     assert!(v.get("images").is_none());
     assert_eq!(v["content"][0]["text"], "photo");
     assert_eq!(v["content"][1]["image_url"]["url"], "data:image/png;base64,YWJj");
+    let old = serde_json::to_value(&m).unwrap();
+    assert!(old["images"][0].get("source").is_none());
+    assert_eq!(
+        serde_json::from_value::<Message>(old).unwrap().media[0].source,
+        crate::media::Source::Attachment
+    );
+    m.media[0].source = crate::media::Source::Audio { start_ms: 0, end_ms: None, duration_ms: 1000 };
+    m.media[0].mime = "audio/wav".into();
+    let v = wire(&m);
+    assert_eq!(
+        v["content"][1],
+        serde_json::json!({"type":"input_audio","input_audio":{"format":"wav","data":"YWJj"}})
+    );
+    assert!(!v.to_string().contains(&m.media[0].attachment.to_string()));
 }
 
 #[derive(Serialize)]
@@ -391,7 +412,7 @@ impl LlmClient {
                 tool_call_id: None,
                 continuation: (!reasoning.is_empty()).then(|| self.continuation(vec![])),
                 reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
-                images: vec![],
+                media: vec![],
             },
             tokens.finish(self),
         ))

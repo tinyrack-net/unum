@@ -16,6 +16,7 @@ mod llm;
 mod mcp;
 mod mcp_input;
 mod mcp_tools;
+mod media;
 mod policy;
 mod projects;
 mod runtime;

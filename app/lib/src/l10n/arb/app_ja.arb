@@ -558,6 +558,7 @@
   "chatAllEnvironments": "すべての環境",
   "chatThinkingSummary": "思考の要約",
   "chatHide": "非表示",
+  "chatAttachToMessage": "メッセージに添付",
   "chatView": "表示",
   "commonSomethingWentWrong": "問題が発生しました",
   "chatEditMessage": "メッセージを編集",

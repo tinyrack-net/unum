@@ -31,12 +31,10 @@ fn direct(name: &str) -> bool {
                 | "time_now"
                 | "env_list"
                 | "env_exec"
-                | "env_read_file"
-                | "env_write_file"
-                | "env_list_dir"
                 | "skill_list"
                 | "skill_read"
                 | "file_list"
+                | "file_search"
                 | "file_read"
                 | "file_send"
         )

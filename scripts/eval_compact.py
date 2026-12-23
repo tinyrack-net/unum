@@ -105,7 +105,7 @@ async def evaluate(base, code, model, args):
 async def exercise(ws, provider, model, args, result):
     seed, question, facts, stale = SCENARIOS[args.scenario]
     tools = args.scenario == 'tools'
-    instruction = ('먼저 file_list를 정확히 한 번 호출해 이 채팅의 첨부를 확인해. 다른 도구 금지. '
+    instruction = ('먼저 file_list를 conversation_id=current로 정확히 한 번 호출해 이 채팅의 첨부를 확인해. 다른 도구 금지. '
                    if tools else '도구 사용 금지. ')
     probe = f'{question}를 원문 그대로 출력해. 폐기된 값은 제외해.'
     await ws.send(json.dumps(dict(type='open')))
@@ -129,7 +129,7 @@ async def exercise(ws, provider, model, args, result):
         else:
             prompt = instruction + text if text == probe else text + '\n' + instruction + 'OK만 답해.'
             if not args.live:
-                prompt += (' @call file_list {}' if tools else '') + ' @say OK'
+                prompt += (' @call file_list {"conversation_id":"current"}' if tools else '') + ' @say OK'
             req = dict(type='user_message', text=prompt)
         start = time.monotonic()
         await ws.send(json.dumps(dict(req, selection=selection)))
@@ -141,10 +141,10 @@ async def exercise(ws, provider, model, args, result):
                 if kind == 'error':
                     check_error(e.get('message', ''))
                 elif kind == 'tool_call':
-                    assert tools and text is not None and e['name'] == 'file_list' and not e['arguments']
+                    assert tools and text is not None and e['name'] == 'file_list' and e['arguments'] == {'conversation_id':'current'}
                     calls.append(e['id'])
                 elif kind == 'tool_result':
-                    assert e['id'] in calls and e['ok'] and json.loads(e['output']) == []
+                    assert e['id'] in calls and e['ok'] and json.loads(e['output'])['files'] == []
                     results.append(e['id'])
                 elif kind in ('compacted', 'context_usage'):
                     events.append(e)

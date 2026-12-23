@@ -22,6 +22,7 @@ pub struct Manager<'a> {
     tokenizer: &'static tiktoken_rs::CoreBPE,
     attachments: Option<&'a crate::attachments::Attachments>,
     vision: bool,
+    pub(crate) disable_audio: bool,
     totals: std::sync::Mutex<unum_proto::subagents::TokenUsage>,
 }
 
@@ -45,16 +46,16 @@ pub(crate) fn message_cost(tokenizer: &tiktoken_rs::CoreBPE, m: &Message) -> usi
     // The attachment references (UUIDs, original dimensions, etc.) aren't
     // sent as JSON to the model. Charge tiles instead, never base64.
     let mut text;
-    let body = if m.images.is_empty() {
+    let body = if m.media.is_empty() {
         m
     } else {
         text = m.clone();
-        text.images.clear();
+        text.media.clear();
         &text
     };
     count(tokenizer, &serde_json::to_string(body).unwrap())
         + 4
-        + m.images.iter().map(|i| i.tokens()).sum::<usize>()
+        + m.media.iter().map(|i| i.tokens()).sum::<usize>()
 }
 
 pub(crate) fn summary_cost(tokenizer: &tiktoken_rs::CoreBPE, s: &str) -> usize {
@@ -117,6 +118,7 @@ impl<'a> Manager<'a> {
             tokenizer,
             attachments: None,
             vision: true,
+            disable_audio: false,
             totals: Default::default(),
         })
     }
@@ -176,15 +178,28 @@ impl<'a> Manager<'a> {
             if message.role == "subagent_report" {
                 message.role = "user".into();
             }
-            if message.images.is_empty() {
+            if message.media.is_empty() {
                 continue;
             }
+            let audio = self.llm.accepts_audio() && !self.disable_audio;
+            if !audio && message.media.iter().any(|p| p.source.audio()) {
+                message.media.retain(|p| !p.source.audio());
+                message.content.get_or_insert_default().push_str(
+                    "\n[Audio omitted: this model cannot accept it. Do not claim to have heard it.]",
+                );
+            }
             if !self.vision {
-                *message = message.without_images();
-            } else if let Some(files) = self.attachments {
-                for image in std::mem::take(&mut message.images) {
-                    if files.find(image.attachment).await?.is_some() {
-                        message.images.push(image);
+                message.omit_visuals();
+            }
+            if let Some(files) = self.attachments {
+                for part in std::mem::take(&mut message.media) {
+                    if files.find(part.attachment).await?.is_some() {
+                        message.media.push(part);
+                    } else {
+                        message
+                            .content
+                            .get_or_insert_default()
+                            .push_str("\n[File unavailable; content omitted.]");
                     }
                 }
             }
@@ -222,7 +237,7 @@ impl<'a> Manager<'a> {
     }
     pub fn observe(&self, conv: &Conversation, input: usize, messages: &[Message], usage: &ContextUsage) {
         // Image availability can change independently of the immutable log.
-        if input <= self.fixed || input > self.llm.window || messages.iter().any(|m| !m.images.is_empty()) {
+        if input <= self.fixed || input > self.llm.window || messages.iter().any(|m| !m.media.is_empty()) {
             return;
         }
         let actual = input - self.fixed;
@@ -519,7 +534,7 @@ mod tests;
 #[cfg(test)]
 mod accounting_tests {
     use super::*;
-    use crate::{chat::Conversations, db::Db, llm::ImagePart};
+    use crate::{chat::Conversations, db::Db, llm::MediaPart};
 
     #[tokio::test]
     async fn vision_projection_is_shared_by_estimate_prepare_and_cutoff() -> Result<()> {
@@ -529,14 +544,15 @@ mod accounting_tests {
         let mut manager = Manager::new(&llm, "system", &[])?;
         let mut user = Message::user("photo");
         let text = manager.cost(&user);
-        user.images.push(ImagePart {
+        user.media.push(MediaPart {
+            source: Default::default(),
             attachment: uuid::Uuid::new_v4(),
             mime: "image/png".into(),
             width: 1024,
             height: 1024,
             data: None,
         });
-        let expected = text + user.images[0].tokens();
+        let expected = text + user.media[0].tokens();
         conv.commit_reply(&user).await?;
         assert_eq!(manager.estimate(&conv).await?.history, expected);
         let (messages, usage, _) = manager.prepare(&conv, None, false).await?;
@@ -547,9 +563,9 @@ mod accounting_tests {
         assert!(fallback < expected);
         assert_eq!(manager.estimate(&conv).await?.history, fallback);
         let (messages, usage, _) = manager.prepare(&conv, None, false).await?;
-        assert!(messages[1].images.is_empty());
+        assert!(messages[1].media.is_empty());
         assert_eq!(usage.history, fallback);
-        assert_eq!(conv.active_history().2[0].images.len(), 1);
+        assert_eq!(conv.active_history().2[0].media.len(), 1);
         Ok(())
     }
 

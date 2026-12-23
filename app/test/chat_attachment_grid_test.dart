@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -25,7 +26,11 @@ class _Api extends CoreApi {
   final discarded = <String>[];
 
   @override
-  Future<Uint8List?> attachmentThumbnail(String id) async => null;
+  Future<Uint8List?> attachmentThumbnail(String id) async => id == 'image'
+      ? base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        )
+      : null;
 
   @override
   Future<List<int>> attachmentBytes(String id) async {
@@ -164,6 +169,72 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
+  });
+
+  testWidgets('secondary click and long press append removable references without reading originals', (
+    t,
+  ) async {
+    final api = _Api();
+    final draft = DraftAttachments(api);
+    addTearDown(draft.dispose);
+    await t.pumpWidget(
+      _app(
+        Column(
+          children: [
+            AttachmentGrid(api, const [first], alignment: WrapAlignment.end, onAttach: draft.addReference),
+            AttachmentGrid(api, const [second], onAttach: draft.addReference),
+            ListenableBuilder(
+              listenable: draft,
+              builder: (context, _) => Row(children: draft.chips(context)),
+            ),
+          ],
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    api.reads.clear(); // Exclude the original transcript thumbnail previews.
+    Future<void> attach() async {
+      await t.pumpAndSettle();
+      await t.tap(find.text('Attach to message'));
+      await t.pumpAndSettle();
+    }
+
+    await t.tap(find.byType(TRCard).first, buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+    await attach();
+    await t.longPress(find.byType(TRCard).last);
+    await attach();
+    final chips = find.byType(TRChatAttachment);
+    expect(t.widgetList<TRChatAttachment>(chips).map((chip) => chip.name), [first.name, second.name]);
+    t.widget<TRChatAttachment>(chips.first).onRemove!();
+    await t.pumpAndSettle();
+    expect(t.widget<TRChatAttachment>(chips).name, second.name);
+    draft.clear();
+    expect(api.discarded, isEmpty);
+    expect(api.reads, isEmpty);
+  });
+
+  testWidgets('referenced images use a thumbnail without claiming or reading the original', (t) async {
+    final api = _Api();
+    final draft = DraftAttachments(api);
+    addTearDown(draft.dispose);
+    await t.pumpWidget(
+      _app(
+        ListenableBuilder(
+          listenable: draft,
+          builder: (context, _) => Row(children: draft.chips(context)),
+        ),
+      ),
+    );
+    draft.addReference(const ChatAttachment('image', 'image.png', 'image/png', 123, 32, 32));
+    expect(draft.ready, isTrue);
+    await t.pumpAndSettle();
+    final chip = t.widget<TRChatAttachment>(find.byType(TRChatAttachment));
+    expect(chip.image, isA<MemoryImage>());
+    expect(api.reads, isEmpty);
+    chip.onRemove!();
+    await t.pumpAndSettle();
+    expect(api.discarded, isEmpty);
+    expect(find.byType(TRChatAttachment), findsNothing);
   });
 
   testWidgets('ready draft chips open as a gallery without consuming the draft', (t) async {

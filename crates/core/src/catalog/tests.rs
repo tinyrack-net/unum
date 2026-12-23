@@ -17,6 +17,13 @@ fn search(c: &Catalog, v: Value) -> Value {
     serde_json::from_str(&c.search(&v).unwrap()).unwrap()
 }
 #[test]
+fn environment_tools_are_direct_and_limited_to_list_and_exec() {
+    let (catalog, exposed) = catalog(crate::tools::specs());
+    assert!(catalog.entries.is_empty());
+    let names: Vec<_> = exposed.iter().map(|s| s.function.name.as_str()).collect();
+    assert_eq!(names, ["env_exec", "env_list", "tool_execute", "tool_search"]);
+}
+#[test]
 fn core_is_constant_and_discovery_is_paged() {
     let mut tools = crate::tools::specs();
     let (small, core) = catalog(tools.clone());
@@ -227,8 +234,6 @@ fn capability_ranking() {
         ("브라우저 클릭", "browser_click"),
         ("browser DOM", "browser_snapshot"),
         ("브라우저 스크린샷", "browser_screenshot"),
-        ("env status", "env_status"),
-        ("환경 상태", "env_status"),
         ("file copy", "file_copy"),
         ("warehouse stock", "mcp__warehouse__lookupStock"),
         ("재고 조회", "mcp__warehouse__lookupStock"),
@@ -257,7 +262,6 @@ fn capability_ranking() {
         ("lookupStock", "mcp__warehouse__lookupStock"),
         ("자바스크립트 실행", "runtime_run"),
         ("list saved capsules", "capsule_list"),
-        ("환경 리소스 사용량", "env_status"),
     ];
     let mut misses = vec![];
     for (q, target) in queries.into_iter().chain(paraphrases) {

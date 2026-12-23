@@ -46,6 +46,11 @@ void main() {
       'type': 'queue_add',
       'attachments': ['file'],
     });
+    final reused = QueuedMessage.fromJson({
+      ...entry,
+      'attachment_refs': ['file'],
+    });
+    expect(reused.toJson()['attachment_refs'], ['file']);
     expect(QueueChange(snapshot.revision, QueueAction.move, id: 'm', index: 0).toJson(), {
       'type': 'queue_change',
       'revision': 4,

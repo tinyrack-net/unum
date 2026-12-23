@@ -22,6 +22,7 @@ class _Pending {
   _Pending(this.name);
   final String name;
   Uint8List? image;
+  Uint8List? thumbnail;
   ChatAttachment? file;
   bool checking = false;
   String? error;
@@ -33,6 +34,7 @@ class DraftAttachments extends ChangeNotifier {
   DraftAttachments(this.api);
   final CoreApi api;
   final _pending = <_Pending>[];
+  static const _limit = 10;
   int _generation = 0;
   // Core sweeps unclaimed uploads after 24 hours (attachments::PENDING_TTL).
   // Keep the original deadline across take/putBack without retaining sent files.
@@ -43,7 +45,10 @@ class DraftAttachments extends ChangeNotifier {
 
   Future<void>? _previousPaste;
   int _reading = 0;
-  bool get ready => _reading == 0 && _pending.every((a) => a.file != null && !a.checking && a.error == null);
+  bool get ready =>
+      _pending.length <= _limit &&
+      _reading == 0 &&
+      _pending.every((a) => a.file != null && !a.checking && a.error == null);
   bool get hasFiles => _pending.isNotEmpty;
 
   List<Map<String, dynamic>> toJson() => [
@@ -56,7 +61,7 @@ class DraftAttachments extends ChangeNotifier {
           'size': file.size,
           'width': ?file.width,
           'height': ?file.height,
-          'expires_at': _deadline(file),
+          if (file.isReference) 'reference': true else 'expires_at': _deadline(file),
         },
   ];
 
@@ -65,10 +70,11 @@ class DraftAttachments extends ChangeNotifier {
     final batch = <_Pending>[];
     final now = _now;
     for (final json in files) {
-      if (_pending.length + batch.length >= 10) break;
+      if (_pending.length + batch.length >= _limit) break;
       if (json is! Map<String, dynamic>) continue;
+      final reference = json['reference'] == true;
       final expires = json['expires_at'];
-      if (expires is! int || expires <= now || expires > now + _ttl.inMilliseconds) continue;
+      if (!reference && (expires is! int || expires <= now || expires > now + _ttl.inMilliseconds)) continue;
       final ChatAttachment file;
       try {
         file = ChatAttachment.fromJson(json);
@@ -82,10 +88,10 @@ class DraftAttachments extends ChangeNotifier {
           !ids.add(file.id)) {
         continue;
       }
-      _deadlines[file] = expires;
+      if (!reference) _deadlines[file] = expires as int;
       batch.add(
         _Pending(file.name)
-          ..file = file
+          ..file = reference ? ChatAttachment.reference(file) : file
           ..checking = true,
       );
     }
@@ -114,9 +120,10 @@ class DraftAttachments extends ChangeNotifier {
       a.error = currentMessages.commonSomethingWentWrong;
     }
     if (!_pending.contains(a)) return;
-    if (_deadline(file) <= _now) _pending.remove(a);
+    if (!file.isReference && _deadline(file) <= _now) _pending.remove(a);
     a.checking = false;
     notifyListeners();
+    if (a.error == null) unawaited(_loadThumbnail(a));
   }
 
   void putBack(List<ChatAttachment> files) {
@@ -128,6 +135,9 @@ class DraftAttachments extends ChangeNotifier {
     if (batch.isEmpty) return;
     _pending.insertAll(0, batch);
     notifyListeners();
+    for (final a in batch) {
+      unawaited(_loadThumbnail(a));
+    }
   }
 
   List<ChatAttachment> take() {
@@ -139,6 +149,7 @@ class DraftAttachments extends ChangeNotifier {
   }
 
   void _discard(ChatAttachment a) {
+    if (a.isReference) return;
     // The server also expires abandoned uploads, including failed deletes.
     unawaited(api.discardAttachment(a.id).catchError((Object _) {}));
   }
@@ -215,13 +226,36 @@ class DraftAttachments extends ChangeNotifier {
     }
   }
 
-  Future<void> add(List<XFile> files) async {
-    if (files.isEmpty) return;
-    if (files.length + _pending.length > 10) {
+  bool _hasRoom(int count) {
+    if (_pending.length + count <= _limit) return true;
+    if (!_pending.any((a) => a.error == currentMessages.chatLimit)) {
       _pending.add(_Pending(currentMessages.chatAttach)..error = currentMessages.chatLimit);
       notifyListeners();
-      return;
     }
+    return false;
+  }
+
+  void addReference(ChatAttachment file) {
+    if (file.removal != null || _pending.any((a) => a.file?.id == file.id) || !_hasRoom(1)) return;
+    final pending = _Pending(file.name)..file = ChatAttachment.reference(file);
+    _pending.add(pending);
+    notifyListeners();
+    unawaited(_loadThumbnail(pending));
+  }
+
+  // A chip can use a bounded thumbnail, but gallery and export must always
+  // open the original. Preview availability never gates submission.
+  Future<void> _loadThumbnail(_Pending pending) async {
+    final file = pending.file!;
+    if (!file.isReference || !file.isImage || !_pending.contains(pending)) return;
+    final bytes = await api.attachmentThumbnail(file.id);
+    if (bytes == null || !_pending.contains(pending)) return;
+    pending.thumbnail = bytes;
+    notifyListeners();
+  }
+
+  Future<void> add(List<XFile> files) async {
+    if (files.isEmpty || !_hasRoom(files.length)) return;
     final batch = files.map((f) => _Pending(f.name)).toList();
     _pending.addAll(batch);
     notifyListeners();
@@ -281,7 +315,10 @@ class DraftAttachments extends ChangeNotifier {
         name: a.name,
         uploading: a.checking || (a.file == null && a.error == null),
         error: a.error,
-        image: a.image == null ? null : MemoryImage(a.image!),
+        image: switch (a.image ?? a.thumbnail) {
+          final bytes? => MemoryImage(bytes),
+          null => null,
+        },
         onOpen: a.checking || a.error != null || a.file == null ? null : () => _preview(context, a),
         onRemove: () => _remove(a),
         removeLabel: context.l10n.commonRemove,
@@ -312,10 +349,17 @@ class DraftAttachments extends ChangeNotifier {
 
 /// A single user message or a contiguous run of assistant files.
 class AttachmentGrid extends StatefulWidget {
-  const AttachmentGrid(this.api, this.files, {this.alignment = WrapAlignment.start, super.key});
+  const AttachmentGrid(
+    this.api,
+    this.files, {
+    this.alignment = WrapAlignment.start,
+    this.onAttach,
+    super.key,
+  });
   final CoreApi api;
   final List<ChatAttachment> files;
   final WrapAlignment alignment;
+  final ValueChanged<ChatAttachment>? onAttach;
 
   @override
   State<AttachmentGrid> createState() => _AttachmentGridState();
@@ -393,7 +437,13 @@ class _AttachmentGridState extends State<AttachmentGrid> {
                     SizedBox(
                       key: ObjectKey(file),
                       width: width,
-                      child: _AttachmentTile(file, sources[file], gallery, single: widget.files.length == 1),
+                      child: _AttachmentTile(
+                        file,
+                        sources[file],
+                        gallery,
+                        single: widget.files.length == 1,
+                        onAttach: widget.onAttach,
+                      ),
                     ),
                 ],
               ),
@@ -405,7 +455,8 @@ class _AttachmentGridState extends State<AttachmentGrid> {
 }
 
 class _AttachmentTile extends StatefulWidget {
-  const _AttachmentTile(this.file, this.source, this.gallery, {required this.single});
+  const _AttachmentTile(this.file, this.source, this.gallery, {required this.single, required this.onAttach});
+  final ValueChanged<ChatAttachment>? onAttach;
   final bool single;
   final ChatAttachment file;
   final FileSource? source;
@@ -492,6 +543,8 @@ class _AttachmentTileState extends State<_AttachmentTile> {
       child: TRContextMenu(
         menuChildren: [
           TRMenuItem(onPressed: open, child: Text(l.chatView)),
+          if (widget.onAttach case final attach?)
+            TRMenuItem(onPressed: () => attach(file), child: Text(l.chatAttachToMessage)),
           if (source.canExport)
             TRMenuItem(
               onPressed: saving ? null : () => download(source),

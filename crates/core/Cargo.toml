@@ -38,7 +38,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "isomp4"] }
+pdfium-wasm = { version = "0.3.0", default-features = false, features = ["runtime"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "isomp4", "wav", "pcm"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 chrono = "0.4.46"
 chrono-tz = "0.10.4"

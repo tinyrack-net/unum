@@ -14,10 +14,14 @@ const _text = ChatAttachment('b', 'b.txt', 'text/plain', 2, null, null);
 class _Api extends CoreApi {
   _Api() : super(const CoreConfig(baseUrl: 'http://localhost'));
   final probes = <String, Completer<http.Response>>{};
+  final uploads = <String>[];
   final discarded = <String>[];
 
   @override
-  Future<ChatAttachment> uploadAttachment(String name, List<int> bytes) async => _image;
+  Future<ChatAttachment> uploadAttachment(String name, List<int> bytes) async {
+    uploads.add(name);
+    return _image;
+  }
 
   @override
   Future<http.Response> fileRange({required String attachment, required int end}) {
@@ -35,6 +39,49 @@ void main() {
   setUp(() {
     api = _Api();
     draft = DraftAttachments(api);
+  });
+
+  test('references preserve mixed order through upload, rejection and draft restoration', () async {
+    draft.addReference(_text);
+    final upload = draft.add([XFile.fromData(Uint8List(5), name: _image.name)]);
+    draft.addReference(const ChatAttachment('c', 'b.txt', 'text/plain', 2, null, null));
+    draft.addReference(_text);
+    expect(draft.ready, isFalse);
+    await upload;
+    expect(api.uploads, hasLength(1));
+    final sent = draft.take();
+    final wire = QueuedMessage('m', '', attachments: sent).toJson();
+    expect(wire['attachments'], ['b', 'a', 'c']);
+    expect(wire['attachment_refs'], ['b', 'c']);
+    draft.putBack(sent);
+    final saved = jsonDecode(jsonEncode(draft.toJson())) as List;
+    draft.detach();
+    final restored = DraftAttachments(api)..restore(saved);
+    for (final probe in api.probes.values) {
+      probe.complete(http.Response('x', 206));
+    }
+    await Future<void>.delayed(Duration.zero);
+    final files = restored.take();
+    expect(QueuedMessage('m', '', attachments: files).toJson(), wire);
+    restored.putBack(files);
+    restored.clear();
+    restored.dispose();
+    expect(api.discarded, ['a']);
+  });
+
+  test('ten-file limit counts references and uploads, not duplicate IDs or tombstones', () async {
+    draft.addReference(const ChatAttachment('gone', 'x', 'text/plain', 1, null, null, 'expired'));
+    await draft.add([XFile.fromData(Uint8List(5), name: _image.name)]);
+    for (var i = 0; i < 9; i++) {
+      draft.addReference(ChatAttachment('$i', 'same', 'text/plain', 1, null, null));
+    }
+    draft.addReference(_image);
+    expect(draft.ready, isTrue);
+    draft.addReference(_text);
+    expect(draft.ready, isFalse);
+    expect(draft.toJson(), hasLength(10));
+    draft.dispose();
+    expect(api.discarded, ['a']);
   });
 
   test('only uploaded metadata survives detach; validation immediately blocks send', () async {

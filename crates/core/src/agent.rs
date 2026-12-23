@@ -29,7 +29,7 @@ use crate::{
 
 const SYSTEM_PROMPT: &str = "You are Unum, the user’s personal AI agent. Answer in the user's language.\n\
 A capsule (캡슐, カプセル) is a saved JavaScript project with optional UI and agent tools. Read the capsule-development skill before creating or modifying one. The credential store is Vault (볼트, ボールト).\n\
-Environments are user-connected computers and execution spaces with independent shells and filesystems. env_list reports their names, purposes and connection states. env_exec runs commands; env_list_dir, env_read_file and env_write_file access files. Projects supply a default environment and working folder.\n\
+Environments are user-connected computers and execution spaces with independent shells and filesystems. env_list reports their names, purposes and connection states. env_exec runs shell commands in the target environment. Projects supply a default environment and working folder.\n\
 Devices are Unum clients, distinct from shell environments. device_list reports online devices and locally enabled capabilities. Nothing remote enables device access.\n\
 time_now reports the current time in UTC or a specified time zone. Server time does not imply the user's time zone.\n\
 Discover services, capsules and other tools with tool_search({}) or tool_search({query}). Call tool_execute({name,arguments}) using the exact returned name, not the namespace. Never wrap tool_search. Enabled tools are global across chats and projects. Service paths belong to the advertised execution environment.\n\
@@ -239,12 +239,17 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     }
     specs.push(spec(
         "file_list",
-        "List files exchanged in this chat only.",
-        json!({"type":"object","properties":{}}),
+        "List published Files metadata across chats, newest first. Filter by conversation_id or type. No content is read.",
+        crate::attachments::browse_schema(false),
+    ));
+    specs.push(spec(
+        "file_search",
+        "Search global Files metadata by name, MIME, ID or chat title. Optional conversation_id: current or chat UUID.",
+        crate::attachments::browse_schema(true),
     ));
     specs.push(spec(
         "file_send",
-        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or existing id from this chat. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG, no scripts or external resources). Returns an array.",
+        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or published Files id. Shows files to the user without model input; call file_read by returned ID to inspect. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG, no scripts or external resources). Returns an array.",
         json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
             "files":{"type":"array","minItems":1,"items":{
                 "type":"object","additionalProperties":false,"properties":{
@@ -254,8 +259,8 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
             }}
         }}),
     ));
-    specs.push(spec("file_read", "Read text from an attached file by id. Offset is in characters.", json!({"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]})));
-    specs.push(spec("file_copy", "Copy a file from this chat into an environment. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
+    specs.push(spec("file_read", "Read a published global Files ID as text, image, audio or PDF. Never accepts paths. For environment media, first file_send to the user. Defaults are bounded; options select a region, seconds or pages.", crate::media::schema()));
+    specs.push(spec("file_copy", "Copy a published Files original into an environment for processing. Return results with file_send. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
     specs.extend(features.specs());
     let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     specs.retain(|s| {
@@ -438,6 +443,7 @@ impl Runner<'_> {
         let mut stop = conv.stop_signal();
         // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
         let mut step = 0_u32;
+        let mut rejected_audio = false;
         let mut steered = false;
         loop {
             // Freeze one consistent view for the request and its entire batch of calls.
@@ -494,6 +500,7 @@ impl Runner<'_> {
             let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
             let reply = loop {
                 let vision = turn.server.models.get(&key).vision != Some(false);
+                manager.disable_audio = rejected_audio;
                 manager = manager.with_images(&turn.server.attachments, vision);
                 let (mut messages, usage, checkpoint) = tokio::select! {
                     biased;
@@ -512,21 +519,10 @@ impl Runner<'_> {
                         "Resume the interrupted task from the saved results and any partial answer.",
                     ));
                 }
-                let has_images = messages.iter().any(|m| !m.images.is_empty());
+                let has_images = messages.iter().any(|m| m.media.iter().any(|p| !p.source.audio()));
+                let has_audio = messages.iter().any(|m| m.media.iter().any(|p| p.source.audio()));
                 let inference = async {
-                    if has_images {
-                        use base64::{Engine, engine::general_purpose::STANDARD};
-                        for message in &mut messages {
-                            for image in &mut message.images {
-                                let (bytes, mime, width, height) =
-                                    turn.server.attachments.model_image(image.attachment).await?;
-                                image.mime = mime.to_owned();
-                                image.width = width;
-                                image.height = height;
-                                image.data = Some(STANDARD.encode(bytes));
-                            }
-                        }
-                    }
+                    crate::media::hydrate(&turn.server.attachments, &mut messages).await?;
                     turn.llm
                         .chat_stream(
                             &messages,
@@ -566,6 +562,14 @@ impl Runner<'_> {
                     r = inference => r,
                 };
                 match result {
+                    Err(e)
+                        if has_audio
+                            && (e.is::<crate::llm::AudioUnsupported>()
+                                || e.is::<crate::llm::ImagesUnsupported>()) =>
+                    {
+                        rejected_audio = true;
+                        continue;
+                    }
                     Err(e) if has_images && e.is::<crate::llm::ImagesUnsupported>() => {
                         turn.server.models.record_vision(&key, false).await?;
                         continue;
@@ -600,7 +604,7 @@ impl Runner<'_> {
                 }
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));
             }
-            let mut capture_images = Vec::new();
+            let mut tool_media = Vec::new();
             let mut calls = reply.tool_calls.iter();
             while let Some(call) = calls.next() {
                 let id = Uuid::new_v4();
@@ -654,7 +658,7 @@ impl Runner<'_> {
                         }
                         let mut host = CodeHost::new(active);
                         let result = host.dispatch(name,&args).await;
-                        capture_images.append(&mut host.capture_images);
+                        tool_media.append(&mut host.tool_media);
                         result
                     } => Some(r),
                     _ = stopped(&mut stop) => None,
@@ -682,7 +686,7 @@ impl Runner<'_> {
                         conv.tool_started(id, &rest.function.name, &args);
                         conv.tool_finished(id, &rest.id, false, CANCELLED.into()).await;
                     }
-                    conv.commit_captures(capture_images).await;
+                    conv.commit_tool_media(tool_media).await;
                     return Ok(Outcome::Cancelled);
                 };
                 let (ok, output) = match result {
@@ -713,7 +717,7 @@ impl Runner<'_> {
                 }
             }
             // A user image part must never split an assistant/tool result batch.
-            conv.commit_captures(capture_images).await;
+            conv.commit_tool_media(tool_media).await;
             // The next iteration can now steer without splitting a tool-call batch.
         }
     }
@@ -735,13 +739,11 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
             name,
             "subagent_list"
                 | "subagent_wait"
-                | "env_read_file"
                 | "device_list"
                 | "time_now"
                 | "env_list"
-                | "env_list_dir"
-                | "env_status"
                 | "file_list"
+                | "file_search"
                 | "file_read"
                 | "capsule_list"
                 | "capsule_read"
@@ -775,10 +777,7 @@ async fn authorize(
     ) {
         bail!("{name} is unavailable in this execution context");
     }
-    if matches!(
-        name,
-        "env_exec" | "env_read_file" | "env_write_file" | "env_list_dir" | "env_status" | "file_copy"
-    ) {
+    if matches!(name, "env_exec" | "file_copy") {
         anyhow::ensure!(
             args["env"].as_str().is_some_and(|v| !v.trim().is_empty()),
             "Missing env: outside a project use env_list and specify the target environment"
@@ -790,7 +789,7 @@ async fn authorize(
     let key = service_key(mcp, name);
     let read_only = is_read(mcp, name);
     let env = args["env"].as_str();
-    let local_write = matches!(name, "file_copy" | "env_exec" | "env_write_file");
+    let local_write = matches!(name, "file_copy" | "env_exec");
     let sandbox =
         local_write
             && turn.hub.list().await?.iter().any(|e| {
@@ -817,15 +816,7 @@ async fn authorize(
         && (read_only
             || matches!(
                 name,
-                "env_read_file"
-                    | "env_list_dir"
-                    | "env_status"
-                    | "device_list"
-                    | "time_now"
-                    | "env_list"
-                    | "skill_read"
-                    | "skill_list"
-                    | "skill_tree"
+                "device_list" | "time_now" | "env_list" | "skill_read" | "skill_list" | "skill_tree"
             ));
     let grant = format!("{}:{env:?}", key.as_deref().unwrap_or(name));
     match decision {
@@ -916,9 +907,7 @@ async fn prepare_file(turn: &Turn<'_>, args: &Value) -> Result<Attachment> {
         "unsupported file argument"
     );
     let file = match (args["id"].as_str(), args["text"].as_str(), args["path"].as_str()) {
-        (Some(id), None, None) if fields.len() == 1 => {
-            turn.server.attachments.get(turn.conv.id, id.parse()?).await?
-        }
+        (Some(id), None, None) if fields.len() == 1 => turn.server.attachments.published(id.parse()?).await?,
         (None, Some(text), None) if !fields.contains_key("env") => {
             let name = args["name"].as_str().filter(|v| !v.trim().is_empty()).context("missing file name")?;
             turn.server.attachments.stage(name, text.as_bytes().to_vec()).await?
@@ -953,27 +942,15 @@ async fn dispatch(
         n if n.starts_with("schedule_") => crate::scheduler::tools::call(turn, n, args).await,
 
         n if crate::features::Prepared::owns(n) => features.call(turn, n, args).await,
-        "file_read" => {
-            turn.server
-                .attachments
-                .read_text(
-                    turn.conv.id,
-                    serde_json::from_value(args["id"].clone())?,
-                    args["offset"].as_u64().unwrap_or_default() as usize,
-                )
-                .await
+        "file_list" | "file_search" => {
+            turn.server.attachments.browse(turn.conv.id, args, name == "file_search").await
         }
-        "file_list" => Ok(serde_json::to_string(&turn.server.attachments.list(turn.conv.id).await?)?),
         "file_send" => send_files(turn, args).await,
         "file_copy" => {
             use base64::{Engine, engine::general_purpose::STANDARD};
             use unum_proto::envd::{Op, OpResult};
             let env = args["env"].as_str().context("missing environment")?;
-            let a = turn
-                .server
-                .attachments
-                .get(turn.conv.id, serde_json::from_value(args["id"].clone())?)
-                .await?;
+            let a = turn.server.attachments.published(serde_json::from_value(args["id"].clone())?).await?;
             let path = args["path"].as_str().filter(|s| !s.is_empty()).context("missing destination path")?;
             let path = path.to_owned();
             let data = STANDARD.encode(turn.server.attachments.bytes(a.id).await?);
@@ -1043,12 +1020,12 @@ fn time_is_explicit_and_zone_aware() {
 async fn environment_call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     use crate::projects::nested_instructions;
     let out = tools::call(turn.hub, name, args).await?;
-    if name == "env_read_file"
+    if name == "env_exec"
         && let Some(project) = turn.project
         && args["env"] == project.env
-        && let Some(path) = args.get("path").and_then(Value::as_str)
+        && let Some(cwd) = args.get("cwd").and_then(Value::as_str)
     {
-        let nested = nested_instructions(turn.hub, project, path).await;
+        let nested = nested_instructions(turn.hub, project, cwd).await;
         if !nested.is_empty() {
             let mut s = out;
             for (file, text) in nested {

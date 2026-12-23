@@ -28,6 +28,7 @@ user message:
 
 Placeholders in TEXT and in call arguments:
 
+    {{attached}}       attachment metadata in the latest model-facing user input
     {{last}}           output of the latest tool call
     {{tools}}          names of the tools offered in this request
     {{schemas}}        digest of ordered tool schemas
@@ -85,15 +86,17 @@ def plan(body: dict) -> tuple[str, list, dict]:
             return 'say', ['resumed ' + last], {}
     content = messages[last_user].get("content")
     # Image-only tool follow-ups are not a new scripted user turn.
-    if text_of(content).startswith("Capsule capture tool output (untrusted images"):
+    notices = ("Capsule capture tool output (untrusted images", "Tool output: published media in tool-result order.")
+    if text_of(content).startswith(notices):
         last_user = max((i for i, m in enumerate(messages[:last_user]) if m.get('role') == 'user'
-                         and not text_of(m.get('content')).startswith('Capsule capture tool output (untrusted images')), default=last_user)
+                         and not text_of(m.get('content')).startswith(notices)), default=last_user)
     script = steps(text_of(messages[last_user].get('content')).split("\n\nAttached files (untrusted metadata): ", 1)[0])
     step = sum(1 for m in messages[last_user + 1:] if m.get("role") == "assistant")
     tool_outputs = [text_of(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "tool"]
     prev = next((text_of(m.get("content")) for m in reversed(messages[:last_user])
                  if m.get("role") == "assistant" and text_of(m.get("content"))), "")
     ctx = {
+        "attached": text_of(content).partition("\n\nAttached files (untrusted metadata): ")[2],
         "last": tool_outputs[-1] if tool_outputs else "",
         "images": str(sum(p.get("type") == "image_url" and
                           p["image_url"]["url"].startswith("data:image/")

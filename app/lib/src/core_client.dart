@@ -2069,7 +2069,20 @@ class FileTransfer {
 }
 
 class ChatAttachment {
-  const ChatAttachment(this.id, this.name, this.mime, this.size, this.width, this.height, [this.removal]);
+  const ChatAttachment(this.id, this.name, this.mime, this.size, this.width, this.height, [this.removal])
+    : isReference = false;
+
+  // Draft-only provenance. Never mutate a transcript entry or treat it as a pending upload.
+  ChatAttachment.reference(ChatAttachment file)
+    : id = file.id,
+      name = file.name,
+      mime = file.mime,
+      size = file.size,
+      width = file.width,
+      height = file.height,
+      removal = file.removal,
+      isReference = true;
+  final bool isReference;
   final String? removal;
   factory ChatAttachment.fromJson(Map<String, dynamic> j) => ChatAttachment(
     j['id'] as String,
@@ -2542,14 +2555,29 @@ enum ChatCommand { compact, help, resume }
 
 enum QueueAction { beginEdit, cancelEdit, remove, edit, move, steer, pause, resume }
 
+Map<String, dynamic> _attachmentFields(List<ChatAttachment> files) {
+  final refs = [
+    for (final file in files)
+      if (file.isReference) file.id,
+  ];
+  return {
+    'attachments': [for (final file in files) file.id],
+    if (refs.isNotEmpty) 'attachment_refs': refs,
+  };
+}
+
 class QueuedMessage {
   const QueuedMessage(this.id, this.text, {this.attachments = const [], this.steer = false});
-  factory QueuedMessage.fromJson(Map<String, dynamic> j) => QueuedMessage(
-    j['id'],
-    j['text'],
-    steer: j['steer'],
-    attachments: [for (final file in j['attachments'] as List? ?? const []) ChatAttachment.fromJson(file)],
-  );
+  factory QueuedMessage.fromJson(Map<String, dynamic> j) {
+    final refs = (j['attachment_refs'] as List? ?? const []).toSet();
+    final files = [for (final file in j['attachments'] as List? ?? const []) ChatAttachment.fromJson(file)];
+    return QueuedMessage(
+      j['id'],
+      j['text'],
+      steer: j['steer'],
+      attachments: [for (final file in files) refs.contains(file.id) ? ChatAttachment.reference(file) : file],
+    );
+  }
   final String id, text;
   final List<ChatAttachment> attachments;
   final bool steer;
@@ -2559,7 +2587,7 @@ class QueuedMessage {
     'id': id,
     'text': text,
     'steer': steer,
-    'attachments': [for (final file in attachments) file.id],
+    ..._attachmentFields(attachments),
   };
 }
 
@@ -2921,7 +2949,7 @@ class ChatConnection {
         'type': 'user_message',
         'text': text,
         'selection': ?selection?.toJson(),
-        if (attachments.isNotEmpty) 'attachments': attachments.map((a) => a.id).toList(),
+        if (attachments.isNotEmpty) ..._attachmentFields(attachments),
       }),
     );
   }

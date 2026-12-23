@@ -214,15 +214,15 @@ async def exercise(token):
         assert preview['history'] > preview['budget'] and preview['summary'] > 0, preview
         assert (await usage(request_id=5))['model'] == large['model']
         events = await turn(type='user_message', selection=small,
-                            text='Continue @call file_list {} @say resumed {{last}}')
+                            text='Continue @call file_list {"conversation_id":"current"} @say resumed {{last}}')
         checkpoint(events, 'auto', small)
         kinds = [e['type'] for e in events]
         call, result = kinds.index('tool_call'), kinds.index('tool_result')
         assert kinds.index('compacted') < call < result < kinds.index('assistant_delta'), kinds
         tool = events[result]
         assert events[call]['name'] == 'file_list' and tool['id'] == events[call]['id'], tool
-        assert tool['ok'] and tool['output'] == '[]', tool
-        assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'resumed []'
+        assert tool['ok'] and json.loads(tool['output'])['files'] == [], tool
+        assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'resumed ' + tool['output']
         previous = next(e for e in reversed(events[:result]) if e['type'] == 'context_usage')
         committed = next(e for e in events[result+1:kinds.index('assistant_delta')] if e['type'] == 'context_usage')
         check_meter(committed, cid, None, previous['revision'] + 1)
@@ -390,7 +390,113 @@ async def attachments(token):
         (await client.put('/api/files/' + note, json={'kept':True})).raise_for_status()
         (await client.delete('/api/files/' + other)).raise_for_status()
         assert (await client.get('/api/attachments/' + other)).status_code == 404
-        return cid, data
+        chats = []
+        for _ in range(2):
+            await send(type='open')
+            files = {name: await upload(name, b'Project plan') for name in ('spring.txt', 'summer.txt')}
+            chat, _ = await turn('mock-model', list(files.values()), 'Compare these two plans. @say Ready.')
+            chats.append((chat, files))
+        return cid, data, chats
+
+
+async def capture(page, size, state):
+    for scheme in ('light', 'dark'):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(300)
+        await page.screenshot(path=pathlib.Path(OUT) / f'reattach-{size}-{state}-{scheme}.png')
+
+
+async def context_menu(page, host, name, size):
+    tile = host.get_by_role('button', name=name, exact=True).first
+    await tile.wait_for()
+    box = await tile.bounding_box()
+    point = dict(x=box['x'] + box['width'] / 2, y=box['y'] + box['height'] / 2)
+    # Flutter's accessibility overlay translates touches into semantic clicks.
+    # Deliver the pointer gesture to the canvas, then restore the overlay.
+    await host.evaluate('el => el.inert = true')
+    try:
+        if size == 'mobile':
+            cdp = await page.context.new_cdp_session(page)
+            await cdp.send('Input.dispatchTouchEvent', dict(type='touchStart', touchPoints=[point]))
+            await page.wait_for_timeout(650)  # Hold past the long-press threshold.
+            await cdp.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
+            await cdp.detach()
+        else:
+            await page.mouse.click(**point, button='right')
+    finally:
+        await host.evaluate('el => el.inert = false')
+    await host.get_by_role('button', name='View', exact=True).wait_for()
+
+
+async def reattach(browser, token, size, width, height, cid, files):
+    mobile = size == 'mobile'
+    page = await browser.new_page(viewport=dict(width=width, height=height), has_touch=mobile)
+    page.set_default_timeout(5000)
+    await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                               f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+    uploads = []
+    page.on('request', lambda r: uploads.append(r.url) if r.method == 'POST'
+            and r.url.split('?')[0] == BASE + '/api/attachments' else None)
+    messages = []
+    done = asyncio.Event()
+
+    def observe(ws):
+        if '/ws?' not in ws.url:
+            return
+
+        def sent(frame):
+            event = json.loads(frame)
+            if event['type'] == 'user_message':
+                messages.append(event)
+
+        def received(frame):
+            if json.loads(frame)['type'] == 'turn_done':
+                done.set()
+
+        ws.on('framesent', sent)
+        ws.on('framereceived', received)
+
+    page.on('websocket', observe)
+    host = page.locator('flt-semantics-host')
+    try:
+        await page.goto(BASE + '/c/' + cid)
+        await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
+        await host.get_by_role('button', name=next(iter(files)), exact=True).wait_for()
+        await host.get_by_role('textbox').last.click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.insert_text('Compare the dates.')
+        for index, name in enumerate(files):
+            await context_menu(page, host, name, size)
+            attach = host.get_by_role('button', name='Attach to message', exact=True)
+            await attach.wait_for()
+            if not index:
+                await capture(page, size, 'menu')
+            await (attach.tap() if mobile else attach.click())
+            await attach.wait_for(state='hidden')
+            await host.get_by_role('button', name='Remove', exact=True).nth(index).wait_for()
+        snapshot = await host.aria_snapshot()
+        assert all(snapshot.count(name) >= 2 for name in files), snapshot
+        await capture(page, size, 'composer')
+        send = host.get_by_role('button', name='Send', exact=True)
+        await (send.tap() if mobile else send.click())
+        await host.get_by_role('button', name='Remove', exact=True).first.wait_for(state='hidden')
+        await asyncio.wait_for(done.wait(), 5)
+        [message] = messages
+        assert message['text'] == 'Compare the dates.', message
+        assert message['attachments'] == message['attachment_refs'] == list(files.values()), message
+        # Reopen independently to verify persistence, not the optimistic UI.
+        async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as peer:
+            await peer.send(json.dumps(dict(type='open', id=cid)))
+            opened = json.loads(await asyncio.wait_for(peer.recv(), 5))
+            original, repeated = [item for item in opened['items'] if item['type'] == 'user']
+            assert repeated['attachments'] == original['attachments'], repeated
+        assert not uploads, uploads
+        print(size, 'reattach: two chips, original IDs, no upload OK', flush=True)
+    except Exception:
+        print(size, await host.aria_snapshot() if await host.count() else 'No semantics', flush=True)
+        raise
+    finally:
+        await page.close()
 
 
 async def main():
@@ -398,7 +504,7 @@ async def main():
     token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
     compact_id = await exercise(token)
-    cid, data = await attachments(token)
+    cid, data, chats = await attachments(token)
     print('attachments, image fallback, heartbeat OK', flush=True)
     print('auto, manual, switch, replay OK', flush=True)
     async with async_playwright() as p:
@@ -493,6 +599,8 @@ async def main():
             assert 'system.txt' in snapshot and 'note.txt' not in snapshot, snapshot
             await host.get_by_role('button', name='Reset', exact=True).click()
             await host.get_by_role('button', name='Filters', exact=True).last.wait_for()
+        for dims, chat in zip([('desktop', 1280, 800), ('mobile', 390, 844)], chats, strict=True):
+            await reattach(browser, token, *dims, *chat)
         await browser.close()
 
 

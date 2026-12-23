@@ -558,6 +558,7 @@
   "chatAllEnvironments": "모든 환경",
   "chatThinkingSummary": "사고 과정 요약",
   "chatHide": "숨기기",
+  "chatAttachToMessage": "메시지에 첨부하기",
   "chatView": "보기",
   "commonSomethingWentWrong": "문제가 발생했습니다",
   "chatEditMessage": "메시지 수정",

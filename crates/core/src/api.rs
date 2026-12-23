@@ -1222,11 +1222,13 @@ async fn chat_session(
                 current = Some(conv);
                 open_failed = false;
             }
-            Ok(ClientToCore::QueueAdd { id, text, attachments, steer }) => {
+            Ok(ClientToCore::QueueAdd { id, text, attachments, attachment_refs, steer }) => {
                 let message = match &current {
-                    Some(c) => {
-                        c.queue_add(id, text, attachments, steer, session).await.err().map(|e| e.to_string())
-                    }
+                    Some(c) => c
+                        .queue_add(id, text, attachments, attachment_refs, steer, session)
+                        .await
+                        .err()
+                        .map(|e| e.to_string()),
                     None => Some("No conversation is open.".into()),
                 };
                 if message.is_none()
@@ -1271,9 +1273,9 @@ async fn chat_session(
                     send_error("This conversation is no longer open.".into()).await;
                     continue;
                 }
-                let (text, command, selection, attachments) = match input {
-                    ClientToCore::UserMessage { text, selection, attachments } => {
-                        (text, None, selection, attachments)
+                let (text, command, selection, attachments, attachment_refs) = match input {
+                    ClientToCore::UserMessage { text, selection, attachments, attachment_refs } => {
+                        (text, None, selection, attachments, attachment_refs)
                     }
                     ClientToCore::ExecuteCommand { command, selection } => {
                         let notice = match command {
@@ -1288,7 +1290,7 @@ async fn chat_session(
                             let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
                             continue;
                         }
-                        (String::new(), Some(command), selection, vec![])
+                        (String::new(), Some(command), selection, vec![], vec![])
                     }
                     _ => unreachable!(),
                 };
@@ -1302,6 +1304,10 @@ async fn chat_session(
                         continue;
                     }
                 };
+                if current.is_none() && !attachment_refs.is_empty() {
+                    send_error("No such attachment in this conversation".into()).await;
+                    continue;
+                }
                 let conv = match current.clone() {
                     Some(c) => c,
                     None => match app.conversations.create(&text, new_project).await {
@@ -1326,7 +1332,9 @@ async fn chat_session(
                     }
                 };
                 deps.session = Some(session);
-                if let Err(e) = chat::start_turn(conv, deps, text, command, route, attachments).await {
+                if let Err(e) =
+                    chat::start_turn(conv, deps, text, command, route, attachments, attachment_refs).await
+                {
                     send_error(format!("{e:#}")).await;
                 }
             }

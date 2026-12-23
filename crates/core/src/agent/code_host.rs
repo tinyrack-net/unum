@@ -7,7 +7,7 @@ pub(crate) struct CodeHost<'a> {
     stack: Vec<String>,
     remaining: usize,
     bytes: usize,
-    pub(crate) capture_images: Vec<crate::llm::ImagePart>,
+    pub(crate) tool_media: Vec<crate::llm::MediaPart>,
     pub(crate) pins: Option<std::collections::BTreeMap<String, String>>,
 }
 
@@ -25,14 +25,7 @@ impl Drop for Activity<'_> {
 
 impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
-        Self {
-            runner,
-            capture_images: vec![],
-            pins: None,
-            stack: vec![],
-            remaining: 32,
-            bytes: 4 * 1024 * 1024,
-        }
+        Self { runner, tool_media: vec![], pins: None, stack: vec![], remaining: 32, bytes: 4 * 1024 * 1024 }
     }
     pub(crate) fn enter(&mut self, name: &str) -> Result<()> {
         ensure!(
@@ -143,6 +136,9 @@ impl<'a> CodeHost<'a> {
         } else {
             r.turn
         };
+        if name == "file_read" {
+            return crate::media::read(turn, args, &mut self.tool_media).await;
+        }
         if crate::runtime::is_tool(name) {
             let depth = self.stack.len();
             let result = crate::runtime::call(self, turn, name, args).await;

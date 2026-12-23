@@ -183,7 +183,8 @@ pub(in crate::runtime) async fn run(
     }
     turn.conv.show_attachments(&attachments).await?;
     for file in attachments {
-        host.capture_images.push(crate::llm::ImagePart {
+        host.tool_media.push(crate::llm::MediaPart {
+            source: Default::default(),
             attachment: file.id,
             mime: file.mime,
             width: file.metadata.width.context("invalid capture")?,

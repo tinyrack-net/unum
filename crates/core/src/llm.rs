@@ -122,6 +122,14 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
         return Err(Overflow.into());
     }
     if status.is_client_error()
+        && body.contains("audio")
+        && ["unsupported", "not support", "does not accept", "only text", "invalid content type"]
+            .iter()
+            .any(|s| body.contains(s))
+    {
+        return Err(AudioUnsupported.into());
+    }
+    if status.is_client_error()
         && ["image", "vision", "multimodal", "image_url", "unsupported content"]
             .iter()
             .any(|s| body.contains(s))
@@ -151,6 +159,10 @@ impl crate::store::Provider {
 }
 
 impl LlmClient {
+    pub(crate) fn accepts_audio(&self) -> bool {
+        self.protocol == Protocol::Gemini
+            || (self.protocol == Protocol::Chat && self.model.to_ascii_lowercase().contains("audio"))
+    }
     /// Test helper: a fixed window.
     #[cfg(test)]
     pub fn with_window(mut self, n: Option<usize>) -> Self {
@@ -224,15 +236,15 @@ pub struct Message {
     /// Private continuation parts are persisted only in core history, not the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
-    /// Images sent with a user message, by attachment id. History stores the
-    /// reference; the runner loads the bytes for one
-    /// request.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<ImagePart>,
+    /// Preserve the original storage key and default old records to ordinary images.
+    #[serde(rename = "images", default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<MediaPart>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ImagePart {
+pub struct MediaPart {
+    #[serde(default, skip_serializing_if = "crate::media::Source::is_default")]
+    pub source: crate::media::Source,
     pub attachment: uuid::Uuid,
     pub mime: String,
     pub width: u32,
@@ -242,12 +254,19 @@ pub struct ImagePart {
     pub data: Option<String>,
 }
 
-impl ImagePart {
+impl MediaPart {
     /// Tokens an image costs, by the common tiling rule (OpenAI high detail:
     /// 512 px tiles of 170 tokens plus 85; Anthropic and Gemini are close).
     pub fn tokens(&self) -> usize {
+        if let crate::media::Source::Audio { duration_ms, .. } = self.source {
+            return (duration_ms as usize).div_ceil(1000) * 32;
+        }
         // History retains original dimensions; inference sees a bounded copy.
-        let edge = crate::attachments::MAX_IMAGE_EDGE;
+        let edge = if self.source.is_default() {
+            crate::attachments::MAX_IMAGE_EDGE
+        } else {
+            self.width.max(self.height).max(1)
+        };
         let longest = self.width.max(self.height).max(edge);
         let tiles_for = |n: u32| {
             ((f64::from(n) * f64::from(edge) / f64::from(longest)).round() as u32).max(1).div_ceil(512)
@@ -260,6 +279,15 @@ impl ImagePart {
         Some(format!("data:{};base64,{}", self.mime, self.data.as_deref()?))
     }
 }
+
+#[derive(Debug)]
+pub struct AudioUnsupported;
+impl std::fmt::Display for AudioUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This model does not accept audio")
+    }
+}
+impl std::error::Error for AudioUnsupported {}
 
 /// A model rejected an image. The turn is retried without images.
 #[derive(Debug)]
@@ -304,25 +332,31 @@ impl Message {
     pub fn strip_private(&mut self) {
         self.reasoning_content = None;
         self.continuation = None;
-        for image in &mut self.images {
+        for image in &mut self.media {
             image.data = None;
         }
     }
     /// Replaces images with a note for models that cannot see them.
-    pub fn without_images(&self) -> Self {
-        let mut m = self.clone();
-        if m.images.is_empty() {
-            return m;
+    pub fn omit_visuals(&mut self) {
+        let m = self;
+        let count = m.media.iter().filter(|p| !p.source.audio()).count();
+        if count == 0 {
+            return;
         }
         let note = format!(
             "[{} image(s) attached; this model cannot view images. Refer to the attached file metadata above instead.]",
-            m.images.len()
+            count
         );
         m.content = Some(match m.content.take().filter(|c| !c.is_empty()) {
             Some(c) => format!("{c}\n\n{note}"),
             None => note,
         });
-        m.images.clear();
+        m.media.retain(|p| p.source.audio());
+    }
+    #[cfg(test)]
+    pub fn without_images(&self) -> Self {
+        let mut m = self.clone();
+        m.omit_visuals();
         m
     }
     fn new(role: &str, content: String) -> Self {
@@ -333,7 +367,7 @@ impl Message {
             tool_call_id: None,
             reasoning_content: None,
             continuation: None,
-            images: vec![],
+            media: vec![],
         }
     }
     pub fn system(text: impl Into<String>) -> Self {

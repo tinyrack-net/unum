@@ -59,6 +59,8 @@ class _ConversationTranscript extends StatefulWidget {
     this.onStopError,
     this.actions,
     this.userActions,
+    this.onAttach,
+    this.sending,
     this.rejected,
     this.leading,
   });
@@ -79,6 +81,8 @@ class _ConversationTranscript extends StatefulWidget {
   final String? conversation;
   final ValueNotifier<bool>? approval;
   final ValueChanged<String>? onStopError;
+  final ValueChanged<ChatAttachment>? onAttach;
+  final _UserItem? sending;
   final _UserItem? rejected;
   final Widget Function(int, _UserItem, bool)? userActions;
   final Widget Function(int, String, {required bool latest})? actions;
@@ -329,7 +333,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             items[i + 1] is _AttachmentItem) {
           files.add((items[++i] as _AttachmentItem).file);
         }
-        children.add(AttachmentGrid(api, files));
+        children.add(AttachmentGrid(api, files, onAttach: widget.onAttach));
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
@@ -585,7 +589,13 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        if (files.isNotEmpty) AttachmentGrid(api, files, alignment: WrapAlignment.end),
+        if (files.isNotEmpty)
+          AttachmentGrid(
+            api,
+            files,
+            alignment: WrapAlignment.end,
+            onAttach: item == widget.rejected || item == widget.sending ? null : widget.onAttach,
+          ),
         if (files.isNotEmpty && text.isNotEmpty) const SizedBox(height: TRLayoutGap.inline),
         if (text.isNotEmpty) _userBubble(Text(text)),
         if (userActions != null)
@@ -654,7 +664,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         responder: widget.responder!,
       ),
     ),
-    _AttachmentItem(:final file) => AttachmentGrid(api, [file]),
+    _AttachmentItem(:final file) => AttachmentGrid(api, [file], onAttach: widget.onAttach),
     _ImageItem(:final bytes, :final ratio) => _Screenshot(bytes: bytes, ratio: ratio),
     _CommandItem(:final text) => TRText(context.l10n.serverError(text)),
     _NoticeItem(:final message) => TRChatStatusRow(

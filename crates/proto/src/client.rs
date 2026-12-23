@@ -46,6 +46,9 @@ pub enum ClientToCore {
         text: String,
         #[serde(default)]
         attachments: Vec<Uuid>,
+        /// Subset of attachments already visible in this chat. Others must be pending uploads.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_refs: Vec<Uuid>,
         #[serde(default)]
         steer: bool,
     },
@@ -62,10 +65,12 @@ pub enum ClientToCore {
         /// with the default model.
         #[serde(default)]
         selection: Option<ModelSelection>,
-        /// Uploaded attachments (`POST /api/attachments`) sent with the
-        /// message. Each id can be sent once.
+        /// Ordered pending upload and existing file IDs, each listed once.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Uuid>,
+        /// Subset of attachments already visible in this chat. Others must be pending uploads.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_refs: Vec<Uuid>,
     },
     /// Asks for the open conversation's context usage with `selection` (or
     /// its own model), without running a turn. Also works for a new
@@ -105,6 +110,8 @@ pub struct PendingMessage {
     pub id: Uuid,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_refs: Vec<Uuid>,
     pub steer: bool,
 }
 
@@ -654,10 +661,11 @@ pub struct FileTimeline {
 
 // Attachments
 //
-// Files the user sends with a message. The client uploads each one first
+// Files the user sends with a message. The client uploads new files first
 // (`POST /api/attachments?name=...`, raw body), shows it as pending, and
 // names the returned ids in `UserMessage::attachments`. Sending binds them
-// to the conversation. Forks share the same files; deleting a conversation
+// to the conversation. Existing visible IDs in `attachment_refs` keep their
+// original binding. Forks share the same files; deleting a conversation
 // does not delete files. Uploads never sent expire.
 // Images go to the model as images (resized to fit the model); other files
 // are listed to the agent, which reads them with `file_read`.
@@ -1092,6 +1100,14 @@ fn conversation_invalidation_has_no_payload() {
 fn queue_wire_contract() {
     use serde_json::{from_value, json, to_value};
     let id = Uuid::nil();
+    for kind in ["user_message", "queue_add"] {
+        let other = Uuid::new_v4();
+        let frame =
+            json!({"type":kind,"id":id,"text":"test","attachments":[other,id],"attachment_refs":[id]});
+        let encoded = to_value(from_value::<ClientToCore>(frame).unwrap()).unwrap();
+        assert_eq!(encoded["attachments"], json!([other, id]));
+        assert_eq!(encoded["attachment_refs"], json!([id]));
+    }
     let change = json!({"type":"queue_change","revision":3,"action":"move","id":id,"index":0});
     assert!(matches!(
         from_value::<ClientToCore>(change).unwrap(),

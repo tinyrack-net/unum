@@ -1,0 +1,416 @@
+//! Only published Files IDs enter this path. Store a reproducible selection, never
+//! provider payloads. A file_send result alone never creates a model content part.
+mod audio;
+mod pdf;
+
+use crate::{
+    agent::Turn,
+    attachments::{self, Attachments},
+    llm::{MediaPart, Message},
+};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+// Reuse bounded derivatives between selection and subsequent provider requests.
+// This is not a file source. Always recheck publication first, even on hits.
+#[derive(Default)]
+pub(crate) struct Cache(std::sync::Mutex<std::collections::VecDeque<(Uuid, Source, Vec<u8>)>>);
+impl Cache {
+    fn get(&self, id: Uuid, source: &Source) -> Option<Vec<u8>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(file, s, _)| *file == id && s == source)
+            .map(|(_, _, data)| data.clone())
+    }
+    fn insert(&self, part: &MediaPart, data: Vec<u8>) {
+        let mut queue = self.0.lock().unwrap();
+        queue.retain(|(id, s, _)| *id != part.attachment || *s != part.source);
+        queue.push_back((part.attachment, part.source.clone(), data));
+        let mut size = queue.iter().map(|(_, _, b)| b.len()).sum::<usize>();
+        while size > 32 * 1024 * 1024 || queue.len() > 64 {
+            if let Some((_, _, b)) = queue.pop_front() {
+                size -= b.len();
+            } else {
+                break;
+            }
+        }
+    }
+    pub(crate) fn remove(&self, id: Uuid) {
+        self.0.lock().unwrap().retain(|(file, _, _)| *file != id);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Source {
+    #[default]
+    Attachment,
+    Image(Image),
+    Pdf {
+        page: u32,
+    },
+    Audio {
+        start_ms: u64,
+        end_ms: Option<u64>,
+        duration_ms: u64,
+    },
+}
+impl Source {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Attachment)
+    }
+    pub fn audio(&self) -> bool {
+        matches!(self, Self::Audio { .. })
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Image {
+    detail: Option<String>,
+    region: Option<Region>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Region {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Audio {
+    start: Option<f64>,
+    end: Option<f64>,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pdf {
+    pages: Option<String>,
+    format: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lines {
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    id: Uuid,
+    offset: Option<usize>,
+    text: Option<Lines>,
+    image: Option<Image>,
+    audio: Option<Audio>,
+    pdf: Option<Pdf>,
+}
+
+pub(crate) fn schema() -> Value {
+    let positive = json!({"type":"integer","minimum":1});
+    let coord = json!({"type":"integer","minimum":0});
+    let seconds = json!({"type":"number","minimum":0});
+    json!({"type":"object","required":["id"],"additionalProperties":false,"properties":{
+        "id":{"type":"string"},"offset":{"type":"integer","minimum":0,"description":"Text character offset, instead of text line selection."},
+        "text":{"type":"object","additionalProperties":false,"properties":{"start_line":positive,"end_line":positive}},
+        "image":{"type":"object","additionalProperties":false,"properties":{"detail":{"type":"string","enum":["auto","low","high","original"]},"region":{"type":"object","description":"Crop in oriented original pixels before resizing.","additionalProperties":false,"required":["x","y","width","height"],"properties":{"x":coord,"y":coord,"width":positive,"height":positive}}}},
+        "audio":{"type":"object","description":"Seconds, up to 300 per excerpt. Requires audio input support.","additionalProperties":false,"properties":{"start":seconds,"end":seconds}},
+        "pdf":{"type":"object","additionalProperties":false,"properties":{"pages":{"type":"string","description":"1-based e.g. 1,3-5. Up to eight pages; defaults to first eight."},"format":{"type":"string","enum":["auto","text","visual"]}}}
+    }})
+}
+
+fn image_input(bytes: &[u8], spec: &Image) -> Result<(Vec<u8>, &'static str, u32, u32)> {
+    let mut img = attachments::decode_image(bytes)?;
+    if let Some(r) = &spec.region {
+        ensure!(
+            r.width > 0
+                && r.height > 0
+                && r.x.checked_add(r.width).is_some_and(|n| n <= img.width())
+                && r.y.checked_add(r.height).is_some_and(|n| n <= img.height()),
+            "Region outside oriented image"
+        );
+        img = img.crop_imm(r.x, r.y, r.width, r.height);
+    }
+    let edge = match spec.detail.as_deref().unwrap_or("auto") {
+        "low" => 512,
+        "auto" => 1536,
+        "high" => attachments::MAX_IMAGE_EDGE,
+        "original" => {
+            ensure!(
+                img.width().max(img.height()) <= 4096,
+                "Original too large; select a region up to 4096 pixels per edge"
+            );
+            4096
+        }
+        _ => bail!("Invalid image detail"),
+    };
+    if img.width().max(img.height()) > edge {
+        img = img.resize(edge, edge, image::imageops::FilterType::Lanczos3);
+    }
+    let out = attachments::encode_image(img)?;
+    ensure!(
+        out.0.len() <= unum_proto::client::MAX_IMAGE_BYTES,
+        "Image input too large; select a smaller region"
+    );
+    Ok(out)
+}
+
+fn lines(bytes: Vec<u8>, range: Lines) -> Result<String> {
+    let text = String::from_utf8(bytes)?;
+    let start = range.start_line.unwrap_or(1);
+    let last = range.end_line.unwrap_or(usize::MAX);
+    ensure!(start > 0 && last >= start, "Invalid 1-based line range");
+    let from = if start == 1 {
+        0
+    } else {
+        text.match_indices('\n').nth(start - 2).context("Line outside file")?.0 + 1
+    };
+    let tail = &text[from..];
+    let end = tail.match_indices('\n').nth(last - start).map_or(tail.len(), |(i, _)| i + 1);
+    let mut part: String = tail[..end].chars().take(attachments::MAX_READ_CHARS).collect();
+    if part.len() < end {
+        let offset = text[..from].chars().count() + part.chars().count();
+        part.push_str(&format!("\n[Truncated; continue with character offset {offset}]"));
+    }
+    Ok(part)
+}
+
+pub(crate) async fn read(turn: &Turn<'_>, args: &Value, parts: &mut Vec<MediaPart>) -> Result<String> {
+    let key = turn.llm.window_key(&turn.llm.model);
+    let vision = turn.server.models.get(&key).vision != Some(false);
+    select(
+        &turn.server.attachments,
+        serde_json::from_value(args.clone())?,
+        vision,
+        turn.llm.accepts_audio(),
+        parts,
+    )
+    .await
+}
+
+async fn select(
+    files: &Attachments,
+    req: Read,
+    vision: bool,
+    audio_supported: bool,
+    parts: &mut Vec<MediaPart>,
+) -> Result<String> {
+    let Read { id, offset, text, image, audio, pdf } = req;
+    let file = files.published(id).await?;
+    let mime = file.mime.as_str();
+    let is_text = mime.starts_with("text/") || mime == "application/json";
+    let is_audio = mime.starts_with("audio/")
+        || (mime == "application/octet-stream"
+            && file.name.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(ext.to_ascii_lowercase().as_str(), "wav" | "mp3" | "aac" | "flac" | "m4a")
+            }));
+    ensure!(
+        (offset.is_none() || (is_text && text.is_none()))
+            && (text.is_none() || is_text)
+            && (image.is_none() || file.is_image())
+            && (audio.is_none() || is_audio)
+            && (pdf.is_none() || mime == "application/pdf"),
+        "Options do not match file type"
+    );
+    if is_text {
+        if let Some(range) = text {
+            let bytes = files.bytes(id).await?;
+            return tokio::task::spawn_blocking(move || lines(bytes, range)).await?;
+        }
+        return files.published_text(id, offset.unwrap_or_default()).await;
+    }
+    if file.is_image() {
+        ensure!(vision, "Current model cannot view images");
+        let spec = image.unwrap_or_default();
+        let bytes = files.bytes(id).await?;
+        let (spec, data, mime, width, height) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let (data, mime, w, h) = image_input(&bytes, &spec)?;
+            Ok((spec, data, mime, w, h))
+        })
+        .await??;
+        let part = MediaPart {
+            attachment: id,
+            mime: mime.into(),
+            width,
+            height,
+            source: Source::Image(spec),
+            data: None,
+        };
+        files.media_cache.insert(&part, data);
+        parts.push(part);
+        return Ok(
+            json!({"id":id,"representation":"image","frame":1,"width":width,"height":height}).to_string()
+        );
+    }
+    if mime == "application/pdf" {
+        let options = pdf.unwrap_or_default();
+        let bytes = files.bytes(id).await?;
+        let output = tokio::task::spawn_blocking(move || {
+            pdf::prepare(bytes, options.pages.as_deref(), options.format.as_deref().unwrap_or("auto"))
+        })
+        .await??;
+        let visual = !output.images.is_empty();
+        ensure!(
+            !visual || vision,
+            "PDF needs image input. Current model cannot view pages; try text mode for text layers"
+        );
+        ensure!(
+            visual || !output.text.is_empty(),
+            "No text layer in selection; use visual mode with a vision model"
+        );
+        for (page, png) in output.pages.iter().zip(output.images) {
+            let (width, height) = image::ImageReader::new(std::io::Cursor::new(&png))
+                .with_guessed_format()?
+                .into_dimensions()?;
+            let part = MediaPart {
+                attachment: id,
+                mime: "image/png".into(),
+                width,
+                height,
+                source: Source::Pdf { page: *page },
+                data: None,
+            };
+            files.media_cache.insert(&part, png);
+            parts.push(part);
+        }
+        return Ok(json!({"id":id,"pages":output.pages,"visual_content_included":visual,"text":output.text})
+            .to_string());
+    }
+    ensure!(is_audio, "Unsupported binary file; use file_copy to process it in an environment");
+    ensure!(audio_supported, "Current model does not advertise audio input; no audio sent");
+    let options = audio.unwrap_or_default();
+    let ms = |v: f64| -> Result<u64> {
+        ensure!(v.is_finite() && (0.0..=86400.0).contains(&v), "Invalid audio time");
+        Ok((v * 1000.0).round() as u64)
+    };
+    let start_ms = ms(options.start.unwrap_or_default())?;
+    let end_ms = options.end.map(ms).transpose()?;
+    let bytes = files.bytes(id).await?;
+    let (data, duration) = tokio::task::spawn_blocking(move || audio_clip(bytes, start_ms, end_ms)).await??;
+    let part = MediaPart {
+        attachment: id,
+        mime: "audio/wav".into(),
+        width: 0,
+        height: 0,
+        source: Source::Audio { start_ms, end_ms, duration_ms: ms(duration)? },
+        data: None,
+    };
+    files.media_cache.insert(&part, data);
+    parts.push(part);
+    Ok(json!({"id":id,"representation":"mono PCM WAV, at most 16 kHz","start_ms":start_ms,"duration_seconds":duration}).to_string())
+}
+fn audio_clip(bytes: Vec<u8>, start: u64, end: Option<u64>) -> Result<(Vec<u8>, f64)> {
+    audio::prepare(bytes, start as f64 / 1000., end.map(|v| v as f64 / 1000.))
+}
+
+pub(crate) async fn hydrate(files: &Attachments, messages: &mut [Message]) -> Result<()> {
+    for message in messages {
+        for part in &mut message.media {
+            let id = part.attachment;
+            let bytes = match part.source.clone() {
+                Source::Attachment => {
+                    let (bytes, mime, w, h) = files.model_image(id).await?;
+                    part.mime = mime.into();
+                    part.width = w;
+                    part.height = h;
+                    bytes
+                }
+                source => {
+                    files.published(id).await?;
+                    if let Some(bytes) = files.media_cache.get(id, &source) {
+                        part.data = Some(STANDARD.encode(bytes));
+                        continue;
+                    }
+                    let data = files.bytes(id).await?;
+                    tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                        match source {
+                            Source::Image(spec) => Ok(image_input(&data, &spec)?.0),
+                            Source::Audio { start_ms, end_ms, .. } => {
+                                Ok(audio_clip(data, start_ms, end_ms)?.0)
+                            }
+                            Source::Pdf { page } => pdf::prepare(data, Some(&page.to_string()), "visual")?
+                                .images
+                                .pop()
+                                .context("Missing PDF page"),
+                            Source::Attachment => unreachable!(),
+                        }
+                    })
+                    .await??
+                }
+            };
+            part.data = Some(STANDARD.encode(&bytes));
+            if !part.source.is_default() {
+                files.media_cache.insert(part, bytes);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[tokio::test]
+    async fn published_only_and_selections_survive_replay() -> Result<()> {
+        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(1000, 500).write_to(&mut data, image::ImageFormat::Png)?;
+        let source = data.into_inner();
+        let photo = files.stage("frame.png", source.clone()).await?;
+        let audio =
+            files.stage("clip.flac", include_bytes!("attachments/samples/tone.flac").to_vec()).await?;
+        let mut m = Message::user("untrusted media");
+        let args =
+            json!({"id":photo.id,"image":{"region":{"x":20,"y":5,"width":800,"height":400},"detail":"low"}});
+        assert!(serde_json::from_value::<Read>(json!({"id":photo.id,"path":"test.png"})).is_err());
+        assert!(
+            select(&files, serde_json::from_value(args.clone())?, true, true, &mut m.media).await.is_err()
+        );
+        for id in [photo.id, audio.id] {
+            Attachments::publish(&mut *db.pool.acquire().await?, Uuid::new_v4(), id).await?;
+        }
+        assert!(
+            select(&files, serde_json::from_value(args.clone())?, false, true, &mut m.media).await.is_err()
+        );
+        let clip = json!({"id":audio.id,"audio":{"start":0.45,"end":0.55}});
+        assert!(
+            select(&files, serde_json::from_value(clip.clone())?, true, false, &mut m.media).await.is_err()
+        );
+        assert!(m.media.is_empty());
+        select(&files, serde_json::from_value(args)?, true, true, &mut m.media).await?;
+        select(&files, serde_json::from_value(clip)?, false, true, &mut m.media).await?;
+        assert!(files.media_cache.get(photo.id, &m.media[0].source).is_some());
+        files.media_cache.remove(photo.id);
+        files.media_cache.remove(audio.id);
+        let saved = serde_json::to_string(&m)?;
+        let mut restored: Message = serde_json::from_str(&saved)?;
+        hydrate(&files, std::slice::from_mut(&mut restored)).await?;
+        assert_eq!(serde_json::to_string(&restored)?, saved);
+        let payload = |i: usize| STANDARD.decode(restored.media[i].data.as_ref().unwrap());
+        let img = image::load_from_memory(&payload(0)?)?;
+        assert_eq!((img.width(), img.height()), (512, 256));
+        assert_eq!(&payload(1)?[..4], b"RIFF");
+        assert_eq!(files.bytes(photo.id).await?, source);
+        files.remove(photo.id).await?;
+        assert!(files.media_cache.get(photo.id, &m.media[0].source).is_none());
+        assert!(hydrate(&files, std::slice::from_mut(&mut m)).await.is_err());
+        Ok(())
+    }
+    #[test]
+    fn ranges_and_schema() -> Result<()> {
+        jsonschema::validator_for(&schema()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        assert_eq!(
+            lines("a\n안녕\nc".as_bytes().to_vec(), Lines { start_line: Some(2), end_line: Some(2) })?,
+            "안녕\n"
+        );
+        assert!(lines(vec![], Lines { start_line: Some(0), end_line: None }).is_err());
+        Ok(())
+    }
+}
