@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/transcript_extent.dart';
 import 'package:unum_app/src/chat/frame_buffer.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
 
@@ -11,6 +13,48 @@ void main() {
       children: [SizedBox(height: height)],
     ),
   );
+
+  testWidgets('turn retargets the prompt, then hands new overflow to live following', (t) async {
+    final scroll = TranscriptController(follow: () => true, live: () => true);
+    addTearDown(scroll.dispose);
+    await t.pumpWidget(list(scroll, 1200));
+    scroll.page = (row: TranscriptExtent(600), available: 600);
+    scroll.moveToTail(sent: true);
+    await t.pumpWidget(list(scroll, 1600));
+    expect(scroll.offset, 600);
+    await t.pump(TRMotion.normal);
+    expect(scroll.offset, inExclusiveRange(600, 1000));
+    // A newly measured row adds 40 pixels before the prompt and the reply
+    // grows 250 pixels beyond the page while the animation is in progress.
+    scroll.page!.row.height = 850;
+    await t.pumpWidget(list(scroll, 1890));
+    await t.pump(TRMotion.normal);
+    expect(scroll.offset, closeTo(1040, 0.5));
+    await t.pumpAndSettle(const Duration(milliseconds: 16));
+    expect(scroll.offset, 1290);
+  });
+
+  testWidgets('scrolling interrupts a long turn and reduced motion skips it', (t) async {
+    var follow = true;
+    final scroll = TranscriptController(follow: () => follow, live: () => false);
+    addTearDown(scroll.dispose);
+    await t.pumpWidget(list(scroll, 1200));
+    scroll.moveToTail(sent: true);
+    await t.pumpWidget(list(scroll, 3200));
+    await t.pump(TRMotion.normal);
+    expect(scroll.offset, inExclusiveRange(600, 2600));
+    scroll.position.pointerScroll(-80);
+    follow = false;
+    final reading = scroll.offset;
+    await t.pumpAndSettle();
+    expect(scroll.offset, reading);
+    scroll.reduceMotion = true;
+    follow = true;
+    scroll.moveToTail(sent: true);
+    await t.pumpWidget(list(scroll, 3400));
+    expect(scroll.offset, 2800);
+    expect(scroll.position.isScrollingNotifier.value, isFalse);
+  });
 
   for (final hz in [60, 90, 120, 144]) {
     testWidgets('$hz Hz: growing reply glides, retargets and stops at the exact tail', (tester) async {

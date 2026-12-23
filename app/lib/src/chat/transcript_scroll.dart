@@ -29,6 +29,14 @@ class TranscriptController extends ScrollController {
         : TranscriptScrollMode.following;
   }
 
+  /// Start before the new layout so idle correction cannot consume the
+  /// transition. A fresh viewport has no previous frame to animate from.
+  /// The activity belongs to this position, never to a future conversation.
+  void moveToTail({bool sent = false}) {
+    if (positions.length != 1 || !follow()) return;
+    (position as _TranscriptPosition).moveToTail(sent);
+  }
+
   // A centered viewport clamps its computed end to zero. With a short
   // tail the real end can be negative (part of the history is visible).
   // The trailing sliver supplies it during the same layout pass.
@@ -66,6 +74,15 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
   final TranscriptController owner;
   bool _scheduled = false;
   double? _viewport;
+
+  void moveToTail(bool sent) {
+    if (owner.reduceMotion) {
+      goIdle();
+      if (hasContentDimensions && pixels != maxScrollExtent) jumpTo(maxScrollExtent);
+      return;
+    }
+    beginActivity(_TurnActivity(this, sent));
+  }
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
@@ -108,6 +125,58 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
       }
     }
     return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+  }
+}
+
+/// Animate the question, not a snapshot of the reply end. As geometry
+/// changes, spend only the remaining fraction of the curve on the new gap.
+/// Overflow accumulated during the turn is handed to the stream follower.
+class _TurnActivity extends ScrollActivity {
+  _TurnActivity(_TranscriptPosition position, this.sent) : super(position) {
+    _ticker = position.context.vsync.createTicker(_tick)..start();
+  }
+  final bool sent;
+  late final Ticker _ticker;
+  double _progress = 0;
+
+  @override
+  bool get isScrolling => true;
+  @override
+  bool get shouldIgnorePointer => false;
+  @override
+  double get velocity => 0;
+
+  void _tick(Duration elapsed) {
+    final pos = delegate as _TranscriptPosition;
+    if (!pos.owner.follow()) {
+      pos.goIdle();
+      return;
+    }
+    final page = sent ? pos.owner.page : null;
+    final end = pos.maxScrollExtent;
+    final overflow = page == null ? 0.0 : (page.row.height - page.available).clamp(0.0, double.infinity);
+    final target = (end - overflow).clamp(pos.minScrollExtent, end);
+    final duration = sent ? TRMotion.normal * 2 : TRMotion.normal;
+    final curve = sent ? Curves.easeInOutCubic : TRMotion.standard;
+    final progress = pos.owner.reduceMotion
+        ? 1.0
+        : curve.transform((elapsed.inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0));
+    final fraction = (progress - _progress) / (1 - _progress);
+    _progress = progress;
+    pos.setPixels(progress == 1 ? target : pos.pixels + (target - pos.pixels) * fraction);
+    if (progress == 1 && _ticker.isActive) {
+      if (pos.extentAfter > 0 && pos.owner.mode == TranscriptScrollMode.following) {
+        pos.beginActivity(_FollowActivity(pos, SchedulerBinding.instance.currentFrameTimeStamp));
+      } else {
+        pos.goIdle();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
   }
 }
 
