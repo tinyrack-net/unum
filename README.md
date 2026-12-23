@@ -284,8 +284,13 @@ capsule tool declare an exact `calls` list. Use `await tools.call(name, args)` (
 capsule: `ctx.tools.call`) or `tools.search(filters)`. The parent checks each target,
 including project defaults, approvals and delegated restrictions. Nested results
 stay out of model history unless the program returns or logs them. Calls execute
-serially and are not transactional. A run allows 32 searches/calls across up to
-four capsule levels; cycles are rejected. Dry runs consume only `tool_results`
+serially and are not transactional. A run allows 256 searches/calls across up to
+four capsule levels; cycles are rejected. Tool arguments are bounded at 256 KiB,
+responses at 8 MiB each and 64 MiB in aggregate. Each of four worker slots
+allows 256 MiB of QuickJS allocations (not a process RSS cap), 2 MiB stack,
+30 s active time excluding host waits, 16 MiB IPC frames and 4 MiB serialized
+JS output. Agent live exchanges have a 600 s deadline. Capsule UI calls retain
+separate permissions and request limits. Dry runs consume only `tool_results`
 queues and cannot request live access.
 
 The system prompt describes environments without embedding live device lists or

@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
+pub mod limits;
 mod pod_db;
 struct Relative;
 impl rquickjs::loader::Resolver for Relative {
@@ -35,7 +36,7 @@ impl rquickjs::loader::Resolver for Relative {
         Ok(parts.join("/"))
     }
 }
-const LIMIT: u64 = 2 * 1024 * 1024;
+const LIMIT: u64 = limits::IPC as u64;
 
 fn read_line() -> Result<String> {
     let mut line = String::new();
@@ -51,6 +52,14 @@ fn send(message: WorkerMessage) -> Result<()> {
     Ok(())
 }
 pub fn worker() -> Result<()> {
+    // Reserve native stack headroom even on platforms with a small main stack.
+    std::thread::Builder::new()
+        .stack_size(4 * limits::STACK)
+        .spawn(worker_main)?
+        .join()
+        .map_err(|_| anyhow!("runtime worker panicked"))?
+}
+fn worker_main() -> Result<()> {
     let req = serde_json::from_str(&read_line()?)?;
     let out = run(req, |frame| {
         send(WorkerMessage::Call(frame)).ok()?;
@@ -77,15 +86,17 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         }
         engine.set_loader(Relative, loader);
     }
-    engine.set_memory_limit(32 * 1024 * 1024);
-    engine.set_max_stack_size(512 * 1024);
+    engine.set_memory_limit(limits::HEAP);
+    engine.set_max_stack_size(limits::STACK);
     let start = Instant::now();
     let paused = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
     let wait = paused.clone();
+    let host_wait = paused.clone();
     engine.set_interrupt_handler(Some(Box::new(move || {
-        start.elapsed().saturating_sub(wait.get()) > Duration::from_secs(2)
+        start.elapsed().saturating_sub(wait.get()) > limits::ACTIVE
     })));
-    Context::full(&engine)?.with(|ctx| {
+    let context = Context::full(&engine)?;
+    let result: Result<Output> = context.with(|ctx| {
         ctx.globals().set("snapshot", serde_json::to_string(&req)?)?;
         use base64::{Engine, engine::general_purpose::STANDARD};
         use rquickjs::Function;
@@ -110,10 +121,10 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
                 "hostCall",
                 Function::new(ctx.clone(), move |s: String| -> Option<String> {
                     let begin = Instant::now();
-                    let frame: Frame = serde_json::from_str(&s).ok()?;
-                    if s.len() > 2 * 1024 * 1024 {
-                        return None;
+                    if let Err(e) = limits::check("host request bytes", s.len(), limits::IPC) {
+                        return Some(serde_json::json!({"error":e.to_string()}).to_string());
                     }
+                    let frame: Frame = serde_json::from_str(&s).ok()?;
                     let line = host(frame)?;
                     paused.set(paused.get() + begin.elapsed());
                     Some(line)
@@ -125,7 +136,7 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             .and_then(|p| p.finish::<String>())
             .catch(&ctx)
             .map_err(|e| anyhow!("{e}"))?;
-        ensure!(out.len() <= 1024 * 1024, "output too large");
+        limits::check("runtime output bytes", out.len(), limits::OUTPUT)?;
         let mut output: Output = serde_json::from_str(&out)?;
         output.pod_db = match db {
             Some(handle) if output.error.is_none() && output.tests.iter().all(|t| t.error.is_none()) => {
@@ -134,7 +145,33 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             _ => None,
         };
         Ok(output)
-    })
+    });
+    let active = start.elapsed().saturating_sub(host_wait.get());
+    ensure!(
+        active <= limits::ACTIVE,
+        "JavaScript interrupted: active_ms={} limit_ms={} host_wait_ms={}",
+        active.as_millis(),
+        limits::ACTIVE.as_millis(),
+        host_wait.get().as_millis()
+    );
+    // Sample outside Context::with (it holds the engine lock). This is not a peak.
+    let annotate = |error: String| {
+        let lower = error.to_ascii_lowercase();
+        if lower.contains("out of memory") || lower.contains("allocation failed") {
+            format!(
+                "QuickJS heap: allocated_after_error_bytes={} limit_bytes={}; {error}",
+                engine.memory_usage().malloc_size,
+                limits::HEAP
+            )
+        } else if lower.contains("stack overflow") || lower.contains("maximum call stack") {
+            format!("QuickJS stack: limit_bytes={}; {error}", limits::STACK)
+        } else {
+            error
+        }
+    };
+    let mut output = result.map_err(|err| anyhow!(annotate(err.to_string())))?;
+    output.error = output.error.map(annotate);
+    Ok(output)
 }
 
 pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Output {

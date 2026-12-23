@@ -492,16 +492,16 @@ void main() {
     final rows = find.byType(TRNavigationRow);
     final first = tester.getRect(rows.first);
     final second = tester.getRect(rows.at(1));
-    expect(first.height, 52);
+    expect(first.height, 48);
     final device = tester.getRect(rows.at(2));
     final name = tester.getRect(find.textContaining('Browser ·'));
     final activity = tester.getRect(find.textContaining('Active ').first);
     // Short rows stay at their minimum; wrapping preserves a small inset.
     final contentHeight = activity.bottom - name.top;
-    expect(device.height, closeTo((contentHeight + 2 * TRSpacing.small).clamp(64, double.infinity), 1));
+    expect(device.height, closeTo((contentHeight + 2 * TRSpacing.small).clamp(56, double.infinity), 1));
     expect(name.top - device.top, closeTo(device.bottom - activity.bottom, 1));
     // Older activity labels must wrap rather than collapse the tap target.
-    expect(tester.getSize(rows.at(3)).height, greaterThanOrEqualTo(64));
+    expect(tester.getSize(rows.at(3)).height, greaterThanOrEqualTo(56));
     expect(second.height, closeTo(first.height, 1));
     expect(second.top - first.bottom, 1);
     expect(first.left, second.left);

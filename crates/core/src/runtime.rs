@@ -20,6 +20,7 @@ mod database;
 pub(crate) mod pods;
 mod project;
 mod worker;
+use unum_runtime::limits;
 use worker::Worker;
 
 pub struct Resources {
@@ -601,11 +602,17 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
     let mut sensitive =
         !s.read.is_empty() || !req.storage.is_empty() || req.pod_db.as_ref().is_some_and(|db| !db.is_empty());
     let mut worker = Worker::start(req).await?;
-    for _ in 0..65 {
+    let mut other_calls = 0;
+    loop {
         let frame = match worker.next().await? {
             WorkerMessage::Done(out) => return Ok(*out),
             WorkerMessage::Call(frame) => frame,
         };
+        // Search and Tool share CodeHost's budget across nested capsules.
+        if matches!(frame, Frame::Read { .. } | Frame::Fetch(_)) {
+            other_calls += 1;
+            limits::check("file/fetch calls", other_calls, 64)?;
+        }
         let reply = match frame {
             Frame::Search(query) => json!({"value":host.search(&query).await?}),
             Frame::Tool { name, arguments } => {
@@ -615,7 +622,8 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
                 json!({"value":value})
             }
             Frame::Read { name, offset, length } => {
-                ensure!(s.read.contains(&name) && length <= 512 * 1024, "unapproved file or invalid length");
+                ensure!(s.read.contains(&name), "unapproved file");
+                ensure!(length <= 2 * 1024 * 1024, "file read bytes: actual={length} limit=2097152");
                 allowed(turn, "file_read").await?;
                 let path = input_path(turn, &name).await?;
                 let size = turn.runtime.store.head(&path).await?.size;
@@ -656,7 +664,6 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
         };
         worker.send(serde_json::to_vec(&reply)?).await?;
     }
-    bail!("too many runtime operations")
 }
 
 #[test]
@@ -786,15 +793,12 @@ async fn run(
         Capsule { script: serde_json::from_value(data.clone())?, storage: Default::default() }
     };
     let s = &capsule.script;
-    ensure!(
-        !s.code.is_empty()
-            && s.code.len() <= 128 * 1024
-            && s.read.len() <= 8
-            && s.write.len() <= 8
-            && s.fetch.len() <= 4
-            && s.calls.len() <= 32,
-        "invalid script or too many grants"
-    );
+    ensure!(!s.code.is_empty(), "empty script");
+    limits::check("script bytes", s.code.len(), 256 * 1024)?;
+    limits::check("read grants", s.read.len(), 32)?;
+    limits::check("write grants", s.write.len(), 16)?;
+    limits::check("fetch grants", s.fetch.len(), 8)?;
+    limits::check("tool grants", s.calls.len(), 32)?;
     if let Some(mut req) = mock {
         req.pod_db_write = pod_db.is_some();
         req.pod_db = pod_db;
@@ -804,7 +808,6 @@ async fn run(
             req.tests = s.tests.clone();
         }
         req.args = data.get("args").unwrap_or(&s.args).clone();
-        ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
         ensure!(!req.live, "dry runs cannot make live requests");
         let has_tests = !req.tests.trim().is_empty();
         let WorkerMessage::Done(mut out) = Worker::start(req).await?.next().await? else {
@@ -887,10 +890,10 @@ async fn run(
             req.inputs.insert(name.clone(), text);
         }
     }
-    ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
-    let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(host, turn, req, s))
+    let started = std::time::Instant::now();
+    let out = tokio::time::timeout(limits::WALL, exchange(host, turn, req, s))
         .await
-        .map_err(|_| anyhow::anyhow!("live execution timed out"))??;
+        .map_err(|_| limits::timeout("live execution", started, limits::WALL))??;
     if let Some(error) = out.error {
         bail!("{error}")
     }

@@ -1,12 +1,35 @@
 //! Parent-side bridge. A guest cannot choose its own grants, activity IDs or budget.
 use super::*;
 use anyhow::ensure;
+use unum_runtime::limits;
+
+#[derive(Default)]
+struct Budget {
+    calls: usize,
+    bytes: usize,
+}
+impl Budget {
+    fn charge(&mut self, args: usize) -> Result<()> {
+        limits::check("code tool call", self.calls + 1, limits::TOOL_CALLS)?;
+        limits::check("tool argument bytes", args, limits::TOOL_ARGS)?;
+        self.calls += 1;
+        Ok(())
+    }
+    fn record(&mut self, size: usize) -> Result<()> {
+        limits::check("tool response bytes", size, limits::TOOL_RESPONSE)
+            .and_then(|_| {
+                limits::check("cumulative tool response bytes", self.bytes + size, limits::TOOL_TOTAL)
+            })
+            .map_err(|e| anyhow::anyhow!("{e}; narrow the request; do not repeat writes"))?;
+        self.bytes += size;
+        Ok(())
+    }
+}
 
 pub(crate) struct CodeHost<'a> {
     runner: &'a Runner<'a>,
     stack: Vec<String>,
-    remaining: usize,
-    bytes: usize,
+    budget: Budget,
     pub(crate) tool_media: Vec<crate::llm::MediaPart>,
     pub(crate) pins: Option<std::collections::BTreeMap<String, String>>,
 }
@@ -25,30 +48,20 @@ impl Drop for Activity<'_> {
 
 impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
-        Self { runner, tool_media: vec![], pins: None, stack: vec![], remaining: 32, bytes: 4 * 1024 * 1024 }
+        Self { runner, tool_media: vec![], pins: None, stack: vec![], budget: Budget::default() }
     }
     pub(crate) fn enter(&mut self, name: &str) -> Result<()> {
-        ensure!(
-            self.stack.len() < 4 && !self.stack.iter().any(|s| s == name),
-            "recursive capsule or depth limit"
-        );
+        ensure!(!self.stack.iter().any(|s| s == name), "recursive capsule");
+        limits::check("capsule depth", self.stack.len() + 1, 4)?;
         self.stack.push(name.to_owned());
         Ok(())
     }
-    fn charge(&mut self) -> Result<()> {
-        self.remaining = self.remaining.checked_sub(1).context("code tool call limit reached")?;
-        Ok(())
-    }
     fn result(&mut self, output: String) -> Result<Value> {
-        ensure!(
-            output.len() <= 512 * 1024 && output.len() <= self.bytes,
-            "tool result too large; narrow the request; do not repeat writes"
-        );
-        self.bytes -= output.len();
+        self.budget.record(output.len())?;
         Ok(serde_json::from_str(&output).unwrap_or(Value::String(output)))
     }
     pub(crate) async fn search(&mut self, query: &Value) -> Result<Value> {
-        self.charge()?;
+        self.budget.charge(query.to_string().len())?;
         let r = self.runner;
         authorize(r.turn, r.mcp, "tool_search", query, r.worker).await?;
         self.result(self.runner.catalog.search(query)?)
@@ -79,10 +92,9 @@ impl<'a> CodeHost<'a> {
         Ok(())
     }
     pub(crate) async fn invoke(&mut self, name: &str, args: Value) -> Result<Value> {
-        self.charge()?;
         let r = self.runner;
         let raw = args.to_string();
-        ensure!(raw.len() <= 64 * 1024, "tool arguments too large");
+        self.budget.charge(raw.len())?;
         let (_, mut args) = r.catalog.resolve(r.specs, name, &raw)?;
         if let Some(project) = r.turn.project {
             crate::projects::apply_defaults(project, name, &mut args);
@@ -150,4 +162,27 @@ impl<'a> CodeHost<'a> {
             super::dispatch(turn, r.features, r.mcp, name, args).await
         }
     }
+}
+
+#[test]
+fn shared_code_budget_boundaries() -> Result<()> {
+    let mut budget = Budget::default();
+    assert!(budget.charge(256 * 1024 + 1).unwrap_err().to_string().contains("actual=262145 limit=262144"));
+    for _ in 0..256 {
+        budget.charge(256 * 1024)?;
+    }
+    assert!(budget.charge(0).unwrap_err().to_string().contains("actual=257 limit=256"));
+    assert!(
+        budget.record(8 * limits::MIB + 1).unwrap_err().to_string().contains("actual=8388609 limit=8388608")
+    );
+    for _ in 0..8 {
+        budget.record(8 * limits::MIB)?;
+    }
+    let error = budget.record(1).unwrap_err().to_string();
+    assert!(
+        error.contains("cumulative")
+            && error.contains("actual=67108865 limit=67108864")
+            && error.contains("do not repeat writes")
+    );
+    Ok(())
 }

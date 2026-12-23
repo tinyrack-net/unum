@@ -68,6 +68,19 @@ Widget _app(_Session session) => MaterialApp(
 );
 
 void main() {
+  testWidgets('one provider stays searchable without repeated row metadata', (t) async {
+    final session = _Session();
+    await t.pumpWidget(_app(session));
+    await t.pumpAndSettle();
+    final select = t.widget<TRSelect<ModelChoice>>(find.byType(TRSelect<ModelChoice>));
+    expect(select.items.map((item) => item.label), ['first', 'second']);
+    for (final item in select.items) {
+      expect(item.description, isNull);
+      expect(item.leading, isNull);
+      expect(select.filter!(item, 'DEMO PROVIDER'), isTrue);
+    }
+    expect(select.filter!(select.items.first, 'second'), isFalse);
+  });
   testWidgets('Provider refresh failure retains cached connections and retries the read', (tester) async {
     final session = _Session();
     await session.queries.fetch(Queries.providers);

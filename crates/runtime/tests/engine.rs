@@ -46,7 +46,11 @@ fn denies_ambient_access() {
         assert!(v["error"].as_str().unwrap().contains("Missing"));
     }
     let out = run("while(true){}");
-    assert!(out["error"].as_str().unwrap().contains("interrupted"));
+    let msg = out["error"].as_str().unwrap();
+    assert!(
+        msg.contains("interrupted: active_ms=") && msg.contains("limit_ms=30000 host_wait_ms=0"),
+        "{msg}"
+    );
     assert_eq!(run("return 7")["result"], 7);
 }
 #[test]
@@ -71,4 +75,16 @@ fn rejects_type_annotations() {
 fn fresh_globals() {
     run("globalThis.leftover = 42;");
     assert_eq!(run("return typeof globalThis.leftover")["result"], "undefined");
+}
+
+#[test]
+fn expanded_heap_and_output() {
+    assert_eq!(run("return new Uint8Array(48*1024*1024).byteLength")["result"], 48 * 1024 * 1024);
+    assert_eq!(run("return 'a'.repeat(1500000)")["result"].as_str().unwrap().len(), 1500000);
+    let out = run("return 'a'.repeat(4194304)");
+    let msg = out["error"].as_str().unwrap();
+    assert!(msg.contains("output bytes limit exceeded: actual=") && msg.contains("limit=4194304"), "{msg}");
+    let out = run("return new ArrayBuffer(300*1024*1024)");
+    let msg = out["error"].as_str().unwrap();
+    assert!(msg.contains("allocated_after_error_bytes=") && msg.contains("limit_bytes=268435456"), "{msg}");
 }

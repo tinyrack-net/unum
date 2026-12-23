@@ -1432,6 +1432,97 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('stream refresh preserves tool choices but updates results', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    const calls = [UserItem('inspect'), ToolItem('a', 'env_exec', {}), ToolItem('b', 'env_exec', {})];
+    socket.snapshot(calls, running: true);
+    Future<void> frame() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+
+    await frame();
+    final rows = find.byType(TRChatToolDisclosure);
+    await tester.tap(rows.first);
+    await frame();
+    await tester.tap(rows.at(1));
+    await frame();
+    List<bool?> choices() => tester.widgetList<TRChatToolDisclosure>(rows).map((row) => row.open).toList();
+    expect(choices(), [true, true, false]);
+    socket.frames.add(
+      const Opened(
+        'demo',
+        [
+          UserItem('inspect'),
+          ToolItem('a', 'env_exec', {}, ok: true, output: 'updated result'),
+          ToolItem('b', 'env_exec', {}, ok: true),
+        ],
+        running: true,
+        revision: 1,
+      ),
+    );
+    await frame();
+    expect(choices(), [true, true, false]);
+    expect(tester.widget<TRChatToolDisclosure>(rows.at(1)).status, TRChatToolStatus.succeeded);
+    socket.frames.add(const AssistantDelta('All done'));
+    await frame();
+    expect(choices(), [true, true, false]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an expanded single tool stays expanded when the reply starts', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('inspect'), ToolItem('a', 'env_exec', {})], running: true);
+    await tester.pump();
+    await tester.pump();
+    final rows = find.byType(TRChatToolDisclosure);
+    await tester.tap(rows.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
+    socket.frames.add(const ToolResultEvent('a', true, 'ok'));
+    socket.frames.add(const AssistantDelta('All done'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('tool input stays visible when output arrives and the live group ends', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [
+      UserItem('inspect'),
+      ToolItem('a', 'env_list_dir', {'path': 'docs/guide'}),
+    ], running: true);
+    Future<void> frame() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+
+    await frame();
+    final rows = find.byType(TRChatToolDisclosure);
+    await tester.tap(rows.first);
+    await frame();
+    await tester.tap(rows.at(1));
+    await frame();
+    final input = find.text('docs/guide', findRichText: true).hitTestable();
+    final output = find.text('directory listing', findRichText: true).hitTestable();
+    expect(input, findsOneWidget);
+    expect(output, findsNothing);
+    socket.frames.add(const ToolResultEvent('a', true, 'directory listing'));
+    await frame();
+    expect(input, findsOneWidget);
+    expect(output, findsOneWidget);
+    socket.frames.add(const AssistantDelta('Done'));
+    await frame();
+    expect(input, findsOneWidget);
+    expect(output, findsOneWidget);
+    expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('tool gaps keep the same group, transcript extent and stop ring', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;

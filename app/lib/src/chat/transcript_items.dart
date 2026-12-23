@@ -52,6 +52,15 @@ class _RunItem extends _Item {
   bool open = false;
 }
 
+class _ToolDisclosure {
+  bool? groupOpen;
+  bool? detailsOpen;
+
+  bool get expanded => groupOpen ?? detailsOpen ?? false;
+  // The live one-call group becomes a standalone row when the reply starts.
+  bool get standaloneOpen => expanded && (detailsOpen ?? true);
+}
+
 class _ToolItem extends _Item {
   _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output, this.startedAt}) {
     if (output != null) finish(ok, output!);
@@ -103,8 +112,7 @@ class _ToolItem extends _Item {
 
   // ListView recycles off-screen rows. Keep explicit choices with the call,
   // including when a second call turns an open single row into a group.
-  bool detailsOpen = false;
-  bool? groupOpen;
+  _ToolDisclosure disclosure = _ToolDisclosure();
 
   bool get cancelled => output == 'Cancelled by the user.';
   TRChatToolStatus get status {
