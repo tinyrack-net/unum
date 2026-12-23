@@ -38,8 +38,8 @@ impl Conn {
 
 impl Devices {
     pub(crate) fn capture_available(&self, conn: Uuid, enabled: bool) {
-        let mut conns = self.conns.lock().unwrap();
-        let Some(c) = conns.get_mut(&conn) else { return };
+        let mut registry = self.registry();
+        let Some(c) = registry.conns.get_mut(&(self.owner, conn)) else { return };
         if !enabled {
             c.capture.epoch = None;
             c.cancel_capture();
@@ -49,8 +49,9 @@ impl Devices {
     }
 
     pub(crate) fn capture_target(&self, session: Option<Uuid>) -> Option<CaptureTarget> {
-        let conns = self.conns.lock().unwrap();
-        let eligible = conns.iter().filter(|(_, c)| c.capture.epoch.is_some() && !c.tx.is_closed());
+        let registry = self.registry();
+        let eligible =
+            registry.owned(self.owner).filter(|(_, c)| c.capture.epoch.is_some() && !c.tx.is_closed());
         let local = eligible.clone().any(|(_, c)| Some(c.session) == session);
         let mut choices = eligible.filter(|(_, c)| !local || Some(c.session) == session);
         let (&conn, c) = choices.next()?;
@@ -64,10 +65,9 @@ impl Devices {
     pub(crate) fn may_send_capture(&self, conn: Uuid, msg: &CoreToDevice) -> bool {
         match msg {
             CoreToDevice::CaptureStart { id, .. } | CoreToDevice::CaptureReply { id, .. } => self
+                .registry()
                 .conns
-                .lock()
-                .unwrap()
-                .get(&conn)
+                .get(&(self.owner, conn))
                 .and_then(|c| c.capture.active.as_ref())
                 .is_some_and(|a| a.id == *id),
             _ => true,
@@ -75,8 +75,8 @@ impl Devices {
     }
 
     pub(crate) fn capture_request(&self, conn: Uuid, id: Uuid, packet: String) {
-        let mut conns = self.conns.lock().unwrap();
-        let Some(c) = conns.get_mut(&conn) else { return };
+        let mut registry = self.registry();
+        let Some(c) = registry.conns.get_mut(&(self.owner, conn)) else { return };
         let Some(a) = c.active(id) else { return };
         if a.awaiting_reply
             || a.calls >= 8
@@ -91,8 +91,8 @@ impl Devices {
     }
 
     pub(crate) fn capture_result(&self, conn: Uuid, id: Uuid, ok: bool, jpeg: String, info: Value) {
-        let mut conns = self.conns.lock().unwrap();
-        let Some(c) = conns.get_mut(&conn) else { return };
+        let mut registry = self.registry();
+        let Some(c) = registry.conns.get_mut(&(self.owner, conn)) else { return };
         let Some(a) = c.active(id) else { return };
         if ok && !a.awaiting_reply && info.is_object() && jpeg.len() <= MAX_JPEG_BASE64 {
             let _ = a.events.try_send(Event::Result(jpeg, info));
@@ -118,9 +118,10 @@ impl Devices {
         let id = Uuid::new_v4();
         let (events, mut rx) = mpsc::channel(1);
         {
-            let mut conns = self.conns.lock().unwrap();
-            let c = conns
-                .get_mut(&conn)
+            let mut registry = self.registry();
+            let c = registry
+                .conns
+                .get_mut(&(self.owner, conn))
                 .filter(|c| c.capture.epoch == Some(target.epoch))
                 .context("approved desktop no longer available")?;
             ensure!(c.capture.active.is_none(), "desktop capture busy");
@@ -142,8 +143,8 @@ impl Devices {
                             _ = rx.recv() => bail!("desktop capture interrupted"),
                             r = respond(packet) => r?,
                         };
-                        let mut conns = self.conns.lock().unwrap();
-                        let c = conns.get_mut(&conn).context("desktop offline")?;
+                        let mut registry = self.registry();
+                        let c = registry.conns.get_mut(&(self.owner, conn)).context("desktop offline")?;
                         c.active(id).context("capture revoked")?.awaiting_reply = false;
                         c.tx.try_send(CoreToDevice::CaptureReply { id, reply })
                             .map_err(|_| anyhow::anyhow!("desktop unavailable"))?;
@@ -166,7 +167,7 @@ struct Cancel<'a> {
 }
 impl Drop for Cancel<'_> {
     fn drop(&mut self) {
-        if let Some(c) = self.devices.conns.lock().unwrap().get_mut(&self.conn)
+        if let Some(c) = self.devices.registry().conns.get_mut(&(self.devices.owner, self.conn))
             && c.active(self.id).is_some()
         {
             c.cancel_capture();
@@ -201,6 +202,30 @@ mod tests {
         };
         assert_eq!(bundle, json!({"internet":false}));
         id
+    }
+
+    #[tokio::test]
+    async fn same_session_and_device_name_do_not_share_capture_or_connections() {
+        let a = Devices::default();
+        let b = a.scoped(Uuid::new_v4());
+        let session = Uuid::new_v4();
+        let (id, mut rx) = connect(&a, session, "linux");
+        a.capture_available(id, true);
+        assert!(b.capture_target(Some(session)).is_none());
+        b.capture_available(id, false);
+        let pin = a.capture_target(None).unwrap();
+        assert!(start(&b, pin).await.unwrap().is_err());
+        assert!(rx.try_recv().is_err());
+        let (second, other) = connect(&b, session, "linux");
+        assert_eq!(b.online()[0].name, "PC");
+        b.disconnect(id);
+        a.drop_session(session);
+        assert!(rx.is_closed() && !other.is_closed());
+        a.suspend();
+        assert_eq!(b.online()[0].id, second);
+        assert!(connect(&a, session, "linux").1.is_closed());
+        b.clear();
+        assert!(other.is_closed());
     }
 
     #[tokio::test]

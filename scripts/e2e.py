@@ -1536,7 +1536,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
     """A device offers a capability over its own socket; the agent sees it
     only while the device is online and the tool is on."""
-    r = await c.post(f"{BASE}/api/auth/login", json={"password": PASSWORD, "device_name": "Test Phone"})
+    r = await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": PASSWORD, "device_name": "Test Phone"})
     phone = r.json()["token"]
     url = BASE.replace("http", "ws", 1) + f"/devices/ws?token={phone}"
     loc = {"name": "location", "description": "Current location of the device",
@@ -2293,7 +2293,7 @@ async def main():
                  "api_key":"mock-go-key", "headers":{"X-Test-Client":"mock-go-header"}, "model":""}
         r = await c.post(f"{BASE}/api/llm/models", json={"setup_code":CODE,"provider":draft})
         check(r.status_code == 200 and "mock-other" in r.json(), "discover models before saving a preset with credentials")
-        r = await c.post(f"{BASE}/api/setup", json={"setup_code":CODE,"password":PASSWORD,"device_name":"invalid","provider":draft})
+        r = await c.post(f"{BASE}/api/setup", json={"email":"admin@localhost.invalid", "setup_code":CODE,"password":PASSWORD,"device_name":"invalid","provider":draft})
         check(r.status_code == 400, "setup rejects empty model without claiming server")
         preset = {"name":"Server", "preset":"bifrost", "base_url":st["llm_defaults"]["base_url"], "model":st["llm_defaults"]["model"]}
         r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "provider":preset})
@@ -2304,18 +2304,18 @@ async def main():
         check(r.status_code == 200 and r.json() == ["mock-model", "mock-other"], f"models listed ({r.text[:80]})")
         r = await c.post(f"{BASE}/api/setup", json={
             "provider":preset, "use_server_key":True,
-            "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web", "permission_mode": "smart",
+            "email":"admin@localhost.invalid", "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web", "permission_mode": "smart",
         })
         if not check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})"):
             sys.exit(1)
         token = r.json()["token"]
         h = {"authorization": f"Bearer {token}"}
         check((await c.get(f"{BASE}/api/status")).json()["configured"], "server reports configured")
-        r = await c.post(f"{BASE}/api/setup", json={"setup_code": CODE, "password": "x" * 10, "device_name": "x", "provider":preset})
+        r = await c.post(f"{BASE}/api/setup", json={"email":"admin@localhost.invalid", "setup_code": CODE, "password": "x" * 10, "device_name": "x", "provider":preset})
         check(r.status_code == 409, "setup cannot run twice")
-        check((await c.post(f"{BASE}/api/auth/login", json={"password": "nope", "device_name": "phone"})).status_code == 401,
+        check((await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": "nope", "device_name": "phone"})).status_code == 401,
               "wrong password rejected")
-        r = await c.post(f"{BASE}/api/auth/login", json={"password": PASSWORD, "device_name": "e2e phone"})
+        r = await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": PASSWORD, "device_name": "e2e phone"})
         check(r.status_code == 200, "second device signs in")
         phone = r.json()["token"]
         check(len((await c.get(f"{BASE}/api/sessions", headers=h)).json()) == 2, "two device sessions listed")

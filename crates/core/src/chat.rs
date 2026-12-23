@@ -341,6 +341,13 @@ pub struct Conversations {
     runtimes: Arc<RuntimeManager>,
 }
 
+#[cfg(test)]
+async fn seed_project(db: &Db, id: Uuid) -> Result<()> {
+    sqlx::query("INSERT INTO projects(id,name,env,path,created_at,updated_at,owner_id) VALUES($1,'test','env',$1,0,0,$2)")
+        .bind(id.to_string()).bind(db.owner.to_string()).execute(&db.pool).await?;
+    Ok(())
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -369,6 +376,13 @@ impl std::fmt::Display for InvalidBranch {
 impl std::error::Error for InvalidBranch {}
 
 impl Conversations {
+    pub(crate) fn scoped(&self, owner: Uuid) -> Self {
+        Self::handle(self.db.scoped(owner), self.runtimes.clone())
+    }
+    fn handle(db: Db, runtimes: Arc<RuntimeManager>) -> Self {
+        Self { sidebar: runtimes.sidebar(&db), repository: ConversationRepository(db.clone()), db, runtimes }
+    }
+    /// Global startup only. Recover all owners before accepting requests.
     pub async fn load(db: Db) -> Result<Self> {
         // Never resume queued work implicitly after a server restart.
         sqlx::query(
@@ -376,17 +390,11 @@ impl Conversations {
         )
         .execute(&db.pool)
         .await?;
-        let chats = Self {
-            sidebar: Arc::new(Sidebar::new(db.clone())),
-            repository: ConversationRepository(db.clone()),
-            db,
-            runtimes: Default::default(),
-        };
+        let chats = Self::handle(db, Default::default());
         // Only ids are buffered. Release the query before writing back on single-connection SQLite.
-        for id in chats.repository.interrupted().await? {
-            chats.get(id.parse()?).await?;
+        for (owner, id) in chats.repository.interrupted().await? {
+            chats.scoped(owner.parse()?).get(id.parse()?).await?;
         }
-        chats.db.observe(&chats.sidebar);
         Ok(chats)
     }
 
@@ -406,7 +414,7 @@ impl Conversations {
         self.repository.project_ids(project).await
     }
     pub fn current(&self, id: Uuid) -> Option<Arc<Conversation>> {
-        self.runtimes.lookup(id)
+        self.runtimes.lookup(self.db.owner, id)
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Arc<Conversation>>> {
@@ -508,6 +516,7 @@ impl Conversations {
         request: &unum_proto::client::BranchRequest,
         files: &crate::attachments::Attachments,
     ) -> Result<Stored> {
+        anyhow::ensure!(source.db.owner == self.db.owner, "Conversation unavailable");
         let (item_base, history_base) = source.with(|st| (st.persisted.item_base, st.persisted.history_base));
         let mut prefix_items = source.prefix::<TranscriptItem>("items", item_base).await?;
         let mut prefix_history = source.prefix::<Message>("history", history_base).await?;
@@ -621,7 +630,7 @@ impl Conversations {
         let mut tx = self.db.pool.begin().await?;
         let result = sqlx::query(
             "UPDATE conversations SET archived_at=$1, updated_at=$2, history_count=$3, item_count=$4, usage=$5, running=0, activity=$7, background_reports=$8 \
-             WHERE id=$6 AND archived_at IS NULL AND scheduled=0",
+             WHERE id=$6 AND owner_id=$9 AND archived_at IS NULL AND scheduled=0",
         )
         .bind(now() as i64)
         .bind(updated as i64)
@@ -630,16 +639,16 @@ impl Conversations {
         .bind(usage)
         .bind(id.to_string())
         .bind(serde_json::to_string(&status)?)
-        .bind(reports)
+        .bind(reports).bind(self.db.owner.to_string())
         .execute(&mut *tx).await?;
         if result.rows_affected() == 0 {
             return Ok(false);
         }
-        delta.write(&mut tx, id).await?;
+        delta.write(&mut tx, self.db.owner, id).await?;
         tx.commit().await?;
         // Permanently retire this handle, including on a subsequent restore.
         c.with(|st| st.deleted = true);
-        self.runtimes.retire(id);
+        self.runtimes.retire(self.db.owner, id);
         self.sidebar.remove(id);
         Ok(true)
     }
@@ -651,16 +660,16 @@ impl Conversations {
         // Claim only a still-archived row; decode before committing so malformed
         // data cannot leave a conversation invisible in both lists.
         let Some(row) = sqlx::query(
-            "UPDATE conversations SET archived_at=NULL WHERE id=$1 AND archived_at IS NOT NULL \
-             AND (project_id IS NULL OR project_id IN (SELECT id FROM projects)) RETURNING *",
+            "UPDATE conversations SET archived_at=NULL WHERE id=$1 AND owner_id=$2 AND archived_at IS NOT NULL \
+             AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE owner_id=$2)) RETURNING *",
         )
-        .bind(id.to_string())
+        .bind(id.to_string()).bind(self.db.owner.to_string())
         .fetch_optional(&mut *tx)
         .await?
         else {
             return Ok(false);
         };
-        entries::decode(&mut tx, &row).await?;
+        entries::decode(&mut tx, self.db.owner, &row).await?;
         let status = activity_from(&row, id)?;
         tx.commit().await?;
         self.sidebar.conversations_changed();
@@ -672,8 +681,9 @@ impl Conversations {
         let days = self.archive_days().await?;
         let rows = sqlx::query(
             "SELECT id, title, created_at, updated_at, project_id, archived_at FROM conversations \
-             WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id",
+             WHERE owner_id=$1 AND archived_at IS NOT NULL ORDER BY archived_at DESC, id",
         )
+        .bind(self.db.owner.to_string())
         .fetch_all(&self.db.pool)
         .await?;
         let mut conversations = Vec::with_capacity(rows.len());
@@ -691,29 +701,34 @@ impl Conversations {
     }
 
     pub async fn delete_project_archives(&self, project: Uuid) -> Result<()> {
-        let result = sqlx::query("DELETE FROM conversations WHERE project_id=$1 AND archived_at IS NOT NULL")
-            .bind(project.to_string())
-            .execute(&self.db.pool)
-            .await?;
+        let result = sqlx::query(
+            "DELETE FROM conversations WHERE project_id=$1 AND owner_id=$2 AND archived_at IS NOT NULL",
+        )
+        .bind(project.to_string())
+        .bind(self.db.owner.to_string())
+        .execute(&self.db.pool)
+        .await?;
         self.sidebar.archives_deleted(result.rows_affected());
         Ok(())
     }
 
     async fn archive_days(&self) -> Result<i64> {
-        Ok(sqlx::query_scalar("SELECT days FROM archive_retention WHERE singleton=1")
-            .fetch_one(&self.db.pool)
-            .await?)
+        Ok(sqlx::query_scalar("SELECT days FROM archive_retention WHERE owner_id=$1")
+            .bind(self.db.owner.to_string())
+            .fetch_optional(&self.db.pool)
+            .await?
+            .unwrap_or(0))
     }
 
     pub async fn set_archive_days(&self, days: i64, max_deletions: i64) -> Result<()> {
         anyhow::ensure!(matches!(days, 0 | 7 | 30 | 90 | 180 | 365), "invalid retention period");
         anyhow::ensure!(max_deletions >= 0, "invalid deletion limit");
         let mut tx = self.db.pool.begin().await?;
-        let change = sqlx::query("UPDATE archive_retention SET days=$1 WHERE singleton=1 AND days<>$1")
-            .bind(days)
+        let change = sqlx::query("INSERT INTO archive_retention(days,owner_id) VALUES($1,$2) ON CONFLICT(owner_id) DO UPDATE SET days=excluded.days WHERE archive_retention.days<>excluded.days")
+            .bind(days).bind(self.db.owner.to_string())
             .execute(&mut *tx)
             .await?;
-        let deleted = Self::delete_due(&mut tx, days).await?;
+        let deleted = self.delete_due(&mut tx, days).await?;
         anyhow::ensure!(deleted <= max_deletions as u64, "Archive changed. Refresh and try again.");
         tx.commit().await?;
         if change.rows_affected() > 0 {
@@ -735,14 +750,15 @@ impl Conversations {
         let mut tx = self.db.pool.begin().await?;
         // Recheck under the same row lock as a policy change (SQLite: writer
         // lock). A stale worker cannot delete after a longer policy commits.
-        let removed = if sqlx::query("UPDATE archive_retention SET days=days WHERE singleton=1 AND days=$1")
+        let removed = if sqlx::query("UPDATE archive_retention SET days=days WHERE owner_id=$2 AND days=$1")
             .bind(days)
+            .bind(self.db.owner.to_string())
             .execute(&mut *tx)
             .await?
             .rows_affected()
             != 0
         {
-            Self::delete_due(&mut tx, days).await?
+            self.delete_due(&mut tx, days).await?
         } else {
             0
         };
@@ -751,12 +767,13 @@ impl Conversations {
         Ok(removed)
     }
 
-    async fn delete_due(tx: &mut sqlx::Transaction<'_, sqlx::Any>, days: i64) -> Result<u64> {
+    async fn delete_due(&self, tx: &mut sqlx::Transaction<'_, sqlx::Any>, days: i64) -> Result<u64> {
         if days == 0 {
             return Ok(0);
         }
-        Ok(sqlx::query("DELETE FROM conversations WHERE archived_at <= $1")
+        Ok(sqlx::query("DELETE FROM conversations WHERE archived_at <= $1 AND owner_id=$2")
             .bind(now() as i64 - days * 86400)
+            .bind(self.db.owner.to_string())
             .execute(&mut **tx)
             .await?
             .rows_affected())
@@ -778,11 +795,11 @@ impl Conversations {
         };
         let _publication = self.sidebar.publication.read().await;
         let row = sqlx::query(
-            "DELETE FROM conversations WHERE id=$1 AND ($2=0 OR (scheduled<>0 AND archived_at IS NULL)) \
+            "DELETE FROM conversations WHERE id=$1 AND owner_id=$3 AND ($2=0 OR (scheduled<>0 AND archived_at IS NULL)) \
              RETURNING scheduled, archived_at",
         )
         .bind(id.to_string())
-        .bind(i64::from(scheduled_only))
+        .bind(i64::from(scheduled_only)).bind(self.db.owner.to_string())
         .fetch_optional(&self.db.pool)
         .await?;
         let Some(row) = row else { return Ok(false) };
@@ -793,7 +810,7 @@ impl Conversations {
             });
             c.stop();
         }
-        self.runtimes.retire(id);
+        self.runtimes.retire(self.db.owner, id);
         if row.try_get::<Option<i64>, _>("archived_at")?.is_some() {
             self.sidebar.archives_deleted(1);
         } else if row.try_get::<i64, _>("scheduled")? == 0 {
@@ -1000,7 +1017,7 @@ impl Conversation {
             return Ok(vec![]);
         }
         let mut conn = self.db.pool.acquire().await?;
-        entries::range(&mut conn, self.id, stream, 0, end).await
+        entries::range(&mut conn, self.db.owner, self.id, stream, 0, end).await
     }
 
     pub async fn open_socket(&self, paged: bool) -> Result<Opened> {
@@ -1019,8 +1036,8 @@ impl Conversation {
     }
 
     pub async fn saved_run(&self, id: Uuid) -> Result<Option<Run>> {
-        let row=sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries e JOIN conversations c ON c.id=e.conversation_id WHERE e.conversation_id=$1 AND e.run_id=$2 AND c.archived_at IS NULL")
-            .bind(self.id.to_string()).bind(id.to_string()).fetch_optional(&self.db.pool).await?;
+        let row=sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries e JOIN conversations c ON c.id=e.conversation_id WHERE e.conversation_id=$1 AND e.run_id=$2 AND e.owner_id=c.owner_id AND c.owner_id=$3 AND c.archived_at IS NULL")
+            .bind(self.id.to_string()).bind(id.to_string()).bind(self.db.owner.to_string()).fetch_optional(&self.db.pool).await?;
         if let Some(data) = row
             && let TranscriptItem::Subagent { run } = serde_json::from_str(&data)?
             && run.id == id
@@ -1190,8 +1207,15 @@ impl Conversation {
             Some(UserInput::Direct(direct, start)) => {
                 let Direct { text, route, ids, refs } = *direct;
                 goal = start.or(goal);
-                let attachments =
-                    crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, &refs, false).await?;
+                let attachments = crate::attachments::Attachments::reserve(
+                    &mut tx,
+                    self.db.owner,
+                    self.id,
+                    &ids,
+                    &refs,
+                    false,
+                )
+                .await?;
                 uploads = ids.len() > refs.len();
                 let message = user_message(&text, &attachments)?;
                 let item = TranscriptItem::User { text, route: Some(route), attachments };
@@ -1201,7 +1225,7 @@ impl Conversation {
             }
             Some(UserInput::Queued(mut p)) => {
                 p.stage(&mut delta, &mut extra)?;
-                uploads = p.write(&mut tx, self.id).await?;
+                uploads = p.write(&mut tx, self.db.owner, self.id).await?;
                 promotion = Some(p);
             }
             None => {
@@ -1211,14 +1235,14 @@ impl Conversation {
             }
         }
         for file in files {
-            crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
+            crate::attachments::Attachments::publish(&mut tx, self.db.owner, self.id, file.id).await?;
         }
-        sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread, background_reports, goal) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+        let saved=sqlx::query(
+            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread, background_reports, goal,owner_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
              history_count=excluded.history_count, item_count=excluded.item_count, scheduled = excluded.scheduled, running = excluded.running, \
-             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread, background_reports=excluded.background_reports, goal=excluded.goal",
+             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread, background_reports=excluded.background_reports, goal=excluded.goal WHERE conversations.owner_id=excluded.owner_id",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -1233,11 +1257,12 @@ impl Conversation {
         .bind(serde_json::to_string(&status)?)
         .bind(i64::from(status.result_seq>status.read_seq))
         .bind(reports)
-        .bind(goal.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(goal.as_ref().map(serde_json::to_string).transpose()?).bind(self.db.owner.to_string())
         .execute(&mut *tx)
         .await
         .context("save conversation")?;
-        delta.write(&mut tx, self.id).await?;
+        anyhow::ensure!(saved.rows_affected() == 1, "Conversation unavailable");
+        delta.write(&mut tx, self.db.owner, self.id).await?;
         tx.commit().await?;
         if uploads || !files.is_empty() {
             self.db.changed("files");
@@ -2005,7 +2030,7 @@ pub struct TurnDeps {
     pub agent_id: Uuid,
     pub session: Option<Uuid>,
     pub instructions: unum_proto::instructions::Instructions,
-    pub server: Arc<crate::App>,
+    pub server: Arc<crate::UserScope>,
     pub hub: Environments,
     pub llm: LlmClient,
     pub policy: crate::policy::Policy,
@@ -2054,7 +2079,13 @@ pub async fn start_turn(
     ids: Vec<Uuid>,
     refs: Vec<Uuid>,
 ) -> Result<()> {
+    anyhow::ensure!(conv.db.owner == deps.server.owner, "Conversation unavailable");
+    let active = deps.server.active.subscribe();
+    anyhow::ensure!(*active.borrow(), "Account disabled");
     prepare_input(&conv, command.as_ref(), false, Direct { text, route, ids, refs }).await?;
+    if active.has_changed()? {
+        conv.stop();
+    }
     tokio::spawn(async move {
         let _ = execute_turn(conv, deps, command, None).await;
     });
@@ -2172,6 +2203,11 @@ async fn prepare_locked(
 ) -> Result<()> {
     let mut direct = direct;
     let (previous, delivery, goal) = conv.with(|st| {
+        // Check under the same lock that stop() takes, before resetting its signal.
+        anyhow::ensure!(
+            !conv.runtime.as_ref().is_some_and(|r| r.suspended(conv.db.owner)),
+            "Account disabled"
+        );
         if st.deleted {
             bail!("Conversation deleted");
         }
@@ -2268,13 +2304,19 @@ pub async fn execute_turn(
     command: Option<unum_proto::client::ChatCommand>,
     capsule: Option<(String, Option<String>, serde_json::Value, String)>,
 ) -> Result<bool> {
+    anyhow::ensure!(conv.db.owner == deps.server.owner, "Conversation unavailable");
     let turn = deps.turn(&conv);
 
-    let outcome = if let Some((name, tool, args, digest)) = capsule {
+    let mut active = deps.server.active.subscribe();
+    let outcome = if !*active.borrow() {
+        conv.stop();
+        Ok(true)
+    } else if let Some((name, tool, args, digest)) = capsule {
         let mut stop = conv.stop_signal();
         tokio::select! {
-          r=crate::agent::scheduled(&turn,&name,tool,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
+          biased;
           _=crate::agent::stopped(&mut stop)=>Ok(true),
+          r=crate::agent::scheduled(&turn,&name,tool,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
         }
     } else {
         use unum_proto::client::ChatCommand;
@@ -2292,8 +2334,12 @@ pub async fn execute_turn(
     if (conv.usage().is_none()
         || !matches!(outcome, Ok(false))
         || matches!(command, Some(unum_proto::client::ChatCommand::Resume)))
-        && let Ok(Ok(usage)) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), crate::agent::usage(&turn)).await
+        && *active.borrow()
+        && let Ok(Ok(usage)) = tokio::select! {
+            biased;
+            _ = active.changed() => Err(()),
+            result = tokio::time::timeout(std::time::Duration::from_secs(2), crate::agent::usage(&turn)) => result.map_err(|_| ()),
+        }
     {
         conv.set_usage(usage);
     }
@@ -2315,7 +2361,9 @@ pub async fn execute_turn(
         warn!(id=%conv.id,"saving turn outcome failed: {e:#}");
         return Err(e);
     }
-    conv.wake_queue(&deps.server);
+    if !active.has_changed().unwrap_or(true) {
+        conv.wake_queue(&deps.server);
+    }
     outcome
 }
 
@@ -2831,10 +2879,11 @@ mod archive_tests {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
         let project = Uuid::new_v4();
+        seed_project(&db, project).await?;
         let scoped = chats.create("project", Some(project)).await?.id;
         let global = chats.create("global", None).await?.id;
-        sqlx::query("INSERT INTO attachments (id, conversation_id, name, mime, size, created_at) VALUES ('file',$1,'a','text/plain',1,0)")
-            .bind(global.to_string()).execute(&db.pool).await?;
+        sqlx::query("INSERT INTO attachments (id, conversation_id, name, mime, size, created_at,owner_id) VALUES ('file',$1,'a','text/plain',1,0,$2)")
+            .bind(global.to_string()).bind(db.owner.to_string()).execute(&db.pool).await?;
         assert!(chats.archive(scoped).await?);
         assert!(chats.archive(global).await?);
         chats.delete_project_archives(project).await?;

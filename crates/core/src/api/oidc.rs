@@ -4,14 +4,14 @@ use super::{ApiError, ApiResult, AppState, session_view};
 use anyhow::{Context, Result, ensure};
 use axum::http::HeaderMap;
 use axum::{
-    Form, Json,
-    extract::{Query, State},
+    Extension, Form, Json,
+    extract::Query,
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, TokenResponse,
+    PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
     core::{CoreAuthPrompt, CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
     reqwest,
 };
@@ -58,10 +58,22 @@ struct Provider {
     id: ClientId,
     secret: ClientSecret,
     origin: String,
-    identity: String,
+    auto_signup: bool,
     http: reqwest::Client,
 }
+struct VerifiedIdentity {
+    key: String,
+    profile: Option<(String, String)>,
+}
+#[derive(Clone)]
+pub(crate) struct SetupIdentity {
+    pub key: String,
+    pub issuer: String,
+    pub email: String,
+    pub display_name: String,
+}
 struct Login {
+    identity: Option<VerifiedIdentity>,
     expires: Instant,
     device: String,
     challenge: String,
@@ -81,7 +93,7 @@ struct Transactions {
     starts: Vec<Instant>,
     exchanges: Vec<Instant>,
     logins: HashMap<String, Login>,
-    tickets: HashMap<String, Instant>,
+    tickets: HashMap<String, (Instant, SetupIdentity)>,
 }
 pub(crate) struct Auth {
     pub(super) status: AuthStatus,
@@ -107,11 +119,15 @@ impl Auth {
                 reqwest::Url::parse(&origin)?.origin().ascii_serialization() == origin,
                 "CORE_PUBLIC_URL must be a canonical origin"
             );
-            let subject = required("CORE_OIDC_ALLOWED_SUBJECT")?;
             let secret = std::fs::read_to_string(required("CORE_OIDC_CLIENT_SECRET_FILE")?)?;
             ensure!(!secret.trim().is_empty(), "Empty OIDC secret");
+            let auto_signup = match env::var("CORE_OIDC_AUTO_SIGNUP").as_deref() {
+                Err(env::VarError::NotPresent) | Ok("false") => false,
+                Ok("true") => true,
+                _ => anyhow::bail!("CORE_OIDC_AUTO_SIGNUP must be true or false"),
+            };
             Some(Provider {
-                identity: hash(&format!("{issuer}\0{subject}")),
+                auto_signup,
                 issuer: IssuerUrl::new(issuer)?,
                 id: ClientId::new(required("CORE_OIDC_CLIENT_ID")?),
                 secret: ClientSecret::new(secret.trim().into()),
@@ -129,8 +145,8 @@ impl Auth {
     pub(crate) fn password(&self) -> bool {
         self.status.mode != AuthMode::Oidc
     }
-    pub(crate) fn identity(&self) -> Option<&str> {
-        self.provider.as_ref().map(|p| p.identity.as_str())
+    pub(crate) fn issuer(&self) -> Option<&str> {
+        self.provider.as_ref().map(|p| p.issuer.as_str())
     }
     pub(super) fn require_password(&self) -> Result<(), ApiError> {
         self.password().then_some(()).ok_or_else(denied)
@@ -139,15 +155,19 @@ impl Auth {
         let mut t = self.transactions.lock().unwrap();
         let now = Instant::now();
         t.logins.retain(|_, l| l.expires > now);
-        t.tickets.retain(|_, e| *e > now);
+        t.tickets.retain(|_, (e, _)| *e > now);
         t
     }
-    pub(super) fn check_setup(&self, ticket: Option<&str>) -> Result<(), ApiError> {
-        if self.password() || ticket.is_some_and(|v| self.lock().tickets.contains_key(v)) {
-            Ok(())
-        } else {
-            Err(denied())
+    pub(super) fn check_setup(&self, ticket: Option<&str>) -> Result<Option<SetupIdentity>, ApiError> {
+        if self.provider.is_none() {
+            return Ok(None);
         }
+        let t = self.lock();
+        let (_, profile) = t.tickets.get(ticket.ok_or_else(denied)?).ok_or_else(denied)?;
+        Ok(Some(profile.clone()))
+    }
+    pub(super) fn finish_setup(&self) {
+        self.lock().tickets.clear();
     }
 }
 macro_rules! client {
@@ -158,7 +178,7 @@ macro_rules! client {
 }
 
 pub(super) async fn start(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     Json(input): Json<OidcStart>,
 ) -> ApiResult<OidcStarted> {
     let p = app.auth.provider.as_ref().ok_or_else(denied)?;
@@ -175,6 +195,9 @@ pub(super) async fn start(
     let mut request = client
         .authorize_url(CoreAuthenticationFlow::AuthorizationCode, CsrfToken::new_random, Nonce::new_random)
         .set_pkce_challenge(challenge);
+    if p.auto_signup || !super::configured(&app.store).await? {
+        request = request.add_scope(Scope::new("email".into())).add_scope(Scope::new("profile".into()));
+    }
     if input.select_account {
         request = request.add_prompt(CoreAuthPrompt::SelectAccount);
     }
@@ -184,6 +207,7 @@ pub(super) async fn start(
     app.auth.lock().logins.insert(
         transaction_id.clone(),
         Login {
+            identity: None,
             expires: Instant::now() + Duration::from_secs(300),
             device: input.device_name.chars().take(80).collect(),
             native: input.native,
@@ -199,7 +223,7 @@ pub(super) async fn start(
     );
     Ok(Json(OidcStarted { transaction_id, authorization_url: url.into(), confirmation }))
 }
-async fn verify(p: &Provider, phase: Phase, code: Option<String>) -> Option<()> {
+async fn verify(p: &Provider, phase: Phase, code: Option<String>) -> Option<VerifiedIdentity> {
     let Phase::Waiting { nonce, pkce, metadata, .. } = phase else { return None };
     let client = client!(p, *metadata);
     let token = client
@@ -215,11 +239,68 @@ async fn verify(p: &Provider, phase: Phase, code: Option<String>) -> Option<()> 
     {
         return None;
     }
-    (hash(&format!("{}\0{}", claims.issuer().as_str(), claims.subject().as_str())) == p.identity)
-        .then_some(())
+    let subject = claims.subject().as_str();
+    if subject.is_empty() || subject.contains('\0') {
+        return None;
+    }
+    let key = hash(&format!("{}\0{}", claims.issuer().as_str(), subject));
+    let profile = claims
+        .email()
+        .filter(|_| claims.email_verified() == Some(true))
+        .map(|email| email.as_str().trim().to_ascii_lowercase())
+        .filter(|email| super::accounts::valid_email(email))
+        .map(|email| {
+            let name = claims
+                .name()
+                .and_then(|names| names.get(None))
+                .map(|v| v.as_str().trim())
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .unwrap_or(&email);
+            let display = name.chars().take(80).collect();
+            (email, display)
+        });
+    Some(VerifiedIdentity { key, profile })
+}
+
+// Only exchange reaches this point, after verifying PKCE, the client proof,
+// and native confirmation. The directory writer lock serializes first logins.
+async fn resolve(app: &AppState, identity: &VerifiedIdentity) -> Result<uuid::Uuid, ApiError> {
+    let p = app.auth.provider.as_ref().ok_or_else(denied)?;
+    let pool = &app.accounts.db.pool;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT owner_id FROM oidc_identities WHERE identity_hash=$1 AND issuer=$2")
+            .bind(&identity.key)
+            .bind(p.issuer.as_str())
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| unavailable())?;
+    if let Some(id) = existing {
+        return id.parse().map_err(|_| unavailable());
+    }
+    if !p.auto_signup {
+        return Err(denied());
+    }
+    let (email, name) = identity.profile.as_ref().ok_or_else(denied)?;
+    let owner = uuid::Uuid::new_v4();
+    let mut tx = pool.begin().await.map_err(|_| unavailable())?;
+    let inserted=sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,$2,$3,'user','active') ON CONFLICT(email) DO NOTHING")
+        .bind(owner.to_string()).bind(email).bind(name).execute(&mut *tx).await.map_err(|_|unavailable())?;
+    if inserted.rows_affected() != 1 {
+        return Err(denied());
+    }
+    sqlx::query("INSERT INTO oidc_identities(identity_hash,issuer,owner_id) VALUES($1,$2,$3)")
+        .bind(&identity.key)
+        .bind(p.issuer.as_str())
+        .bind(owner.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| unavailable())?;
+    crate::store::audit(&mut tx, owner, owner, "oidc_signup").await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(|_| unavailable())?;
+    Ok(owner)
 }
 pub(super) async fn callback(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     headers: HeaderMap,
     Query(q): Query<OidcCallback>,
 ) -> Result<Response, ApiError> {
@@ -233,9 +314,11 @@ pub(super) async fn callback(
         };
         (id.clone(), std::mem::replace(&mut l.phase, Phase::Checking))
     };
-    let valid = verify(p, phase, q.code).await.is_some();
+    let identity = verify(p, phase, q.code).await;
+    let valid = identity.is_some();
     let mut t = app.auth.lock();
     let Some(l) = t.logins.get_mut(&id) else { return Ok(Page::Expired.render(&headers)) };
+    l.identity = identity;
     if !valid {
         l.phase = Phase::Failed;
         if l.native {
@@ -260,14 +343,14 @@ pub(super) async fn callback(
         .into_response())
 }
 pub(super) async fn approve(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     headers: HeaderMap,
     Form(q): Form<OidcApproval>,
 ) -> Response {
     decide(&app.auth, &headers, q, true)
 }
 pub(super) async fn decline(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     headers: HeaderMap,
     Form(q): Form<OidcApproval>,
 ) -> Response {
@@ -316,26 +399,39 @@ fn take(auth: &Auth, q: OidcExchange, cancel: bool) -> Result<Option<Login>, Api
     Ok(t.logins.remove(&q.transaction_id))
 }
 pub(super) async fn cancel(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     Json(q): Json<OidcExchange>,
 ) -> Result<StatusCode, ApiError> {
     take(&app.auth, q, true)?;
     Ok(StatusCode::NO_CONTENT)
 }
 pub(super) async fn exchange(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     Json(q): Json<OidcExchange>,
 ) -> ApiResult<OidcResult> {
-    let identity = app.auth.identity().ok_or_else(denied)?;
+    let _guard = app.accounts.write.lock().await;
     let Some(l) = take(&app.auth, q, false)? else { return Ok(Json(OidcResult::Pending)) };
+    let identity = l.identity.ok_or_else(denied)?;
     if !super::configured(&app.store).await? {
-        if app.auth.password() {
-            return Err(denied());
-        }
+        let (email, display_name) = identity.profile.ok_or_else(denied)?;
+        let profile = SetupIdentity {
+            key: identity.key,
+            issuer: app.auth.issuer().ok_or_else(denied)?.into(),
+            email,
+            display_name,
+        };
         let setup_ticket = random();
-        app.auth.lock().tickets.insert(setup_ticket.clone(), Instant::now() + Duration::from_secs(900));
+        app.auth
+            .lock()
+            .tickets
+            .insert(setup_ticket.clone(), (Instant::now() + Duration::from_secs(900), profile));
         return Ok(Json(OidcResult::Setup { setup_ticket }));
     }
-    let (s, token) = app.store.create_session(&l.device, Some(identity.to_owned())).await?;
+    let target = app.for_owner(resolve(&app, &identity).await?);
+    if !target.is_active() {
+        return Err(denied());
+    }
+    let (s, token) = target.store.create_session(&l.device, Some(identity.key)).await?;
+
     Ok(Json(OidcResult::SignedIn(AuthResponse { session: session_view(&s, s.id), token })))
 }

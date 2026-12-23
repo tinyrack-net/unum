@@ -486,7 +486,7 @@ async def main():
                 return json.load(urllib.request.urlopen(req))
 
             st = json.load(urllib.request.urlopen(BASE + "/api/status"))
-            token = post("/api/setup", {"setup_code": CODE, "password": PASSWORD, "device_name": "tour",
+            token = post("/api/setup", {"email":"admin@localhost.invalid", "setup_code": CODE, "password": PASSWORD, "device_name": "tour",
                                         "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"],
                                                 "model": st["llm_defaults"]["model"]}})["token"]
             await page.goto(BASE + "/")

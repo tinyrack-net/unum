@@ -33,6 +33,7 @@ import 'provider_dialog.dart';
 import 'provider_account.dart';
 import 'capsules_page.dart';
 import 'archive_page.dart';
+import 'account_editor.dart';
 import 'files_page.dart';
 import 'notes_page.dart';
 import 'schedules_page.dart';
@@ -248,6 +249,8 @@ class SettingsCategoryList extends StatelessWidget {
     if (term.isEmpty) return true;
     final keywords = switch (c) {
       SettingsCategory.account => [
+        l.accountProfile,
+        l.authEmail,
         l.settingsDevices,
         if (session.status?.oidcOnly != true) l.settingsChangePassword,
         l.settingsSignOut,
@@ -642,6 +645,9 @@ class AccountSettings extends StatefulWidget {
 
 class _AccountSettingsState extends State<AccountSettings> with CommandLane, LiveResources {
   late final CoreApi _api = widget.session.api;
+  AccountInfo? _me;
+  List<AccountInfo>? _users;
+  String? _accountError;
   List<SessionInfo>? _sessions;
   String? _sessionError;
   String? _onlineError;
@@ -650,6 +656,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
   @override
   void initState() {
     super.initState();
+    _loadAccounts();
     _sessions = widget.session.queries.peek(Queries.sessions);
     _showDevices(widget.session.queries.peek(Queries.devices) ?? []);
     watchResources(widget.session, {'sessions'}, () async {
@@ -774,6 +781,118 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
     );
   }
 
+  int _generation = 0;
+  Future<void> _loadAccounts() async {
+    final generation = ++_generation;
+    AccountInfo? verified;
+    setState(() {
+      _accountError = null;
+    });
+    await _guard(
+      widget.session,
+      (error) {
+        if (mounted && generation == _generation) {
+          setState(() {
+            _accountError = error;
+            _users = null;
+            _me = verified;
+          });
+        }
+      },
+      () async {
+        final me = await _api.me();
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _me = verified = me;
+          if (me.role != AccountRole.admin) _users = null;
+        });
+        if (me.role != AccountRole.admin) return;
+        final users = await _api.users();
+        if (mounted && generation == _generation) setState(() => _users = users);
+      },
+    );
+  }
+
+  Future<void> _editAccount([AccountInfo? account]) async {
+    final changed = await showTREditor<bool>(
+      context: context,
+      builder: (_) =>
+          AccountEditor(api: _api, account: account, profile: account != null && account.id == _me?.id),
+    );
+    if (mounted && changed == true) await _loadAccounts();
+  }
+
+  Future<void> _adminAction(AccountInfo account, {required bool reset}) async {
+    final l = context.l10n;
+    final action = reset ? l.accountIssue : l.accountRevoke;
+    String? issued;
+    await runCommand(
+      () => _guard(
+        widget.session,
+        (error) {
+          if (mounted) setState(() => _accountError = error);
+        },
+        () async {
+          if (!reset) {
+            await _api.revokeUserSessions(account.id);
+            if (mounted) TRToast.show(context, message: l.accountRevoked, variant: TRStatusVariant.success);
+            return;
+          }
+          issued = await _api.issueResetCode(account.id);
+        },
+      ),
+      key: account.id,
+      confirm: () =>
+          confirmSettingsDanger(context, title: action, description: account.email, action: action),
+      onStart: () => _accountError = null,
+    );
+    final code = issued;
+    if (code == null || !mounted || ModalRoute.isCurrentOf(context) == false) return;
+    await showTRDialog<void>(
+      context: context,
+      builder: (dialog) => TRDialog(
+        title: Text(l.authResetCode),
+        content: TRFlowColumn.fields(
+          children: [TRText(account.email), TRText.selectable(code), TRText(l.accountShare)],
+        ),
+        actions: TRButton(onPressed: () => Navigator.pop(dialog), child: Text(l.windowClose)),
+      ),
+    );
+  }
+
+  TRNavigationRow _userRow(AppLocalizations l, AccountInfo user) {
+    final self = user.id == _me?.id;
+    return TRNavigationRow.staticContent(
+      leading: const Icon(LucideIcons.userRound),
+      label: Text(user.displayName.isEmpty ? user.email : user.displayName),
+      description: Text(
+        [
+          if (user.displayName.isNotEmpty) user.email,
+          roleLabel(l, user.role),
+          statusLabel(l, user.status),
+        ].join(' · '),
+      ),
+      trailing: TRMenu.icon(
+        label: l.commonOptions(user.email),
+        enabled: !commandActive(user.id),
+        icon: commandRunning(user.id)
+            ? const TRSpinner(uiSize: TRVisualSize.sm)
+            : const Icon(LucideIcons.ellipsis),
+        menuChildren: [
+          TRMenuItem(
+            onPressed: () => _editAccount(user),
+            child: Text(self ? l.accountProfile : l.accountEdit),
+          ),
+          if (!self) ...[
+            TRMenuItem(onPressed: () => _adminAction(user, reset: false), child: Text(l.accountRevoke)),
+            if (widget.session.status?.oidcOnly != true && user.status == AccountStatus.active)
+              TRMenuItem(onPressed: () => _adminAction(user, reset: true), child: Text(l.accountIssue)),
+          ],
+        ],
+      ),
+    );
+  }
+
   Future<void> _changePassword(BuildContext context) async {
     final changed = await showTREditor<bool>(
       context: context,
@@ -792,12 +911,28 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
       pattern: const Detail(),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.account),
-      error: _sessionError ?? _onlineError,
-      retry: _load,
+      error: _sessionError ?? _onlineError ?? _accountError,
+      retry: () {
+        _load();
+        _loadAccounts();
+      },
       children: [
         for (final error in _actionErrors.values) SettingsErrorState(error.message, title: error.name),
         TRSettingsGroup(
           children: [
+            if (_me case final me?)
+              TRNavigationRow(
+                leading: const Icon(LucideIcons.userRound),
+                label: Text(l.accountProfile),
+                description: Text([if (me.displayName.isNotEmpty) me.displayName, me.email].join(' · ')),
+                onPressed: () => _editAccount(me),
+              )
+            else if (_accountError == null)
+              const TRNavigationRow.staticContent(
+                leading: Icon(LucideIcons.userRound),
+                label: LoadingLine(.35),
+                description: LoadingLine(.6),
+              ),
             if (widget.session.status?.oidcOnly != true)
               TRNavigationRow(
                 leading: const Icon(LucideIcons.keyRound),
@@ -813,6 +948,27 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ],
         ),
 
+        if (_me?.role == AccountRole.admin)
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(l.accountUsers)),
+            child: TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.userRoundPlus),
+                  label: Text(l.accountCreate),
+                  onPressed: () => _editAccount(),
+                ),
+                if (_users case final users?)
+                  for (final user in users) _userRow(l, user)
+                else if (_accountError == null)
+                  const TRNavigationRow.staticContent(
+                    leading: Icon(LucideIcons.userRound),
+                    label: LoadingLine(.35),
+                    description: LoadingLine(.6),
+                  ),
+              ],
+            ),
+          ),
         if (sessions != null || _sessionError == null)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(l.settingsDevices)),
@@ -960,7 +1116,6 @@ class _PasswordDialogState extends State<_PasswordDialog> with CommandLane, Edit
       title: Text(context.l10n.settingsChangePassword),
       content: TRFlowColumn.fields(
         children: [
-          TRText(context.l10n.settingsOnePasswordProtectsThisServerEveryApp),
           TRSettingsForm(
             children: [
               TRTextField(

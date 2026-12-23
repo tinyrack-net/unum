@@ -373,8 +373,16 @@ mod tests {
         assert!(
             select(&files, serde_json::from_value(args.clone())?, true, true, &mut m.media).await.is_err()
         );
+        let chat = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversations(owner_id,id,title,created_at,updated_at) VALUES($1,$2,'media',0,0)",
+        )
+        .bind(db.owner.to_string())
+        .bind(chat.to_string())
+        .execute(&db.pool)
+        .await?;
         for id in [photo.id, audio.id] {
-            Attachments::publish(&mut *db.pool.acquire().await?, Uuid::new_v4(), id).await?;
+            Attachments::publish(&mut *db.pool.acquire().await?, db.owner, chat, id).await?;
         }
         assert!(
             select(&files, serde_json::from_value(args.clone())?, false, true, &mut m.media).await.is_err()

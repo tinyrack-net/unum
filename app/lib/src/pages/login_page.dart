@@ -41,6 +41,11 @@ class _LoginPageState extends State<LoginPage> with CommandLane {
   late final _password = TextEditingController(
     text: widget.config.backend == null ? Uri.base.queryParameters['password'] ?? '' : '',
   );
+  // Preserve local preview links for the server's bootstrap account only.
+  late final _email = TextEditingController(text: _password.text.isEmpty ? '' : 'admin@localhost.invalid');
+  final _code = TextEditingController();
+  bool _reset = false;
+  bool _changed = false;
   final _device = TextEditingController();
   String _previousDefault = '';
 
@@ -56,24 +61,55 @@ class _LoginPageState extends State<LoginPage> with CommandLane {
 
   @override
   void dispose() {
+    _email.dispose();
+    _code.dispose();
     _password.dispose();
     _device.dispose();
     super.dispose();
   }
 
+  void _switchMode(bool reset, {bool changed = false}) => setState(() {
+    _reset = reset;
+    _error = null;
+    _changed = changed;
+    _password.clear();
+    _code.clear();
+  });
+  bool get _ready =>
+      !commandBusy &&
+      _email.text.trim().isNotEmpty &&
+      _password.text.isNotEmpty &&
+      (!_reset || _code.text.trim().isNotEmpty);
+  void _edited(String _) => setState(() {
+    _error = null;
+    _changed = false;
+  });
+
   Future<void> _submit() async {
-    if (commandBusy || _password.text.isEmpty) return;
+    if (!_ready) return;
+    final email = _email.text.trim();
+    if (_reset && _password.text.runes.length < 8) {
+      setState(() => _error = context.l10n.setupShort);
+      return;
+    }
     await runCommand(() async {
       final password = _password.text;
       try {
-        final token = await CoreApi(widget.config).login(
+        final api = CoreApi(widget.config);
+        if (_reset) {
+          await api.resetPassword(email: email, code: _code.text.trim(), password: password);
+          if (mounted) _switchMode(false, changed: true);
+          return;
+        }
+        final token = await api.login(
+          email: email,
           password: _password.text,
           deviceName: _device.text.trim().isEmpty ? defaultDeviceName(context.l10n) : _device.text.trim(),
         );
         if (mounted) widget.onSignedIn(token);
       } on ApiException catch (e) {
-        if (mounted && password == _password.text) {
-          setState(() => _error = e.unauthorized ? context.l10n.authWrongPassword : e.message);
+        if (mounted && password == _password.text && email == _email.text.trim()) {
+          setState(() => _error = !_reset && e.unauthorized ? context.l10n.authWrongPassword : e.message);
         }
       }
     }, onStart: () => _error = null);
@@ -111,52 +147,83 @@ class _LoginPageState extends State<LoginPage> with CommandLane {
       );
     }
     return AuthScaffold(
-      title: widget.signedOut ? context.l10n.authSignedOut : context.l10n.authSignInTitle(widget.status.name),
-      description: CoreConfig.normalize(widget.config.baseUrl),
+      title: _reset
+          ? context.l10n.authReset
+          : widget.signedOut
+          ? context.l10n.authSignedOut
+          : context.l10n.authSignInTitle(widget.status.name),
+      description: _reset ? context.l10n.authResetHint : CoreConfig.normalize(widget.config.baseUrl),
       fields: [
-        if (widget.oidcError case final error?) ErrorAlert(error),
-        if (widget.status.oidcName case final name?)
-          TRButton(
-            intent: AppAction.commit,
-            onPressed: commandBusy ? null : widget.onOidc,
-            child: Text(
-              widget.oidcError == null ? context.l10n.authContinueWith(name) : context.l10n.authOtherAccount,
+        if (!_reset) ...[
+          if (widget.oidcError case final error?) ErrorAlert(error),
+          if (widget.status.oidcName case final name?)
+            TRButton(
+              intent: AppAction.commit,
+              onPressed: commandBusy ? null : widget.onOidc,
+              child: Text(
+                widget.oidcError == null
+                    ? context.l10n.authContinueWith(name)
+                    : context.l10n.authOtherAccount,
+              ),
             ),
-          ),
-        if (!widget.status.oidcOnly) ...[
+        ],
+        if (!widget.status.oidcOnly && !widget.status.oidcSetup) ...[
+          if (_changed) TRText(context.l10n.settingsPasswordChanged),
           TRTextField(
-            label: context.l10n.authPassword,
+            label: context.l10n.authEmail,
+            controller: _email,
+            keyboardType: TextInputType.emailAddress,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            onChanged: _edited,
+          ),
+          if (_reset)
+            TRTextField(
+              label: context.l10n.authResetCode,
+              controller: _code,
+              onChanged: _edited,
+              textInputAction: TextInputAction.next,
+              obscureText: true,
+            ),
+          TRTextField(
+            label: _reset ? context.l10n.settingsNewPassword : context.l10n.authPassword,
             controller: _password,
             onEditingComplete: _password.clearComposing,
-            helperText: context.l10n.authPasswordHint,
+            helperText: _reset ? context.l10n.setupLength : null,
             errorText: _error,
-            onChanged: (_) => setState(() => _error = null),
+            onChanged: _edited,
             obscureText: true,
-            autofocus: true,
             onSubmitted: (_) => _submit(),
           ),
-          TRTextField(
-            label: context.l10n.authDevice,
-            helperText: context.l10n.authDeviceHint,
-            onEditingComplete: _device.clearComposing,
-            onSubmitted: (_) => _submit(),
-            controller: _device,
-          ),
+          if (!_reset)
+            TRTextField(
+              label: context.l10n.authDevice,
+              helperText: context.l10n.authDeviceHint,
+              onEditingComplete: _device.clearComposing,
+              onSubmitted: (_) => _submit(),
+              controller: _device,
+            ),
         ],
       ],
       actions: [
-        if (widget.onChangeServer != null)
+        if (!widget.status.oidcOnly && !widget.status.oidcSetup)
+          TRButton(
+            appearance: AppAction.auxiliary,
+            onPressed: commandBusy ? null : () => _switchMode(!_reset),
+            child: Text(_reset ? context.l10n.commonBack : context.l10n.authReset),
+          ),
+        if (!_reset && widget.onChangeServer != null)
           TRButton(
             appearance: AppAction.auxiliary,
             onPressed: commandBusy ? null : widget.onChangeServer,
             child: Text(context.l10n.authChangeServer),
           ),
-        if (!widget.status.oidcOnly)
+        if (!widget.status.oidcOnly && !widget.status.oidcSetup)
           TRButton(
             intent: AppAction.commit,
             loading: commandBusy,
-            onPressed: commandBusy || _password.text.isEmpty ? null : _submit,
-            child: Text(context.l10n.authSignIn),
+            onPressed: _ready ? _submit : null,
+            child: Text(_reset ? context.l10n.authReset : context.l10n.authSignIn),
           ),
       ],
     );

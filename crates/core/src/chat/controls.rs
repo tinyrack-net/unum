@@ -162,8 +162,8 @@ impl Conversation {
         // The in-memory transcript can be a short suffix after a reconnect.
         if base > 0 && count < RECENT {
             use futures::TryStreamExt;
-            let mut saved = sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND stream='items' AND run_id IS NOT NULL AND position<$2 ORDER BY position DESC LIMIT $3")
-                .bind(self.id.to_string()).bind(base as i64).bind((RECENT-count) as i64).fetch(&self.db.pool);
+            let mut saved = sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$4 AND stream='items' AND run_id IS NOT NULL AND position<$2 ORDER BY position DESC LIMIT $3")
+                .bind(self.id.to_string()).bind(base as i64).bind((RECENT-count) as i64).bind(self.db.owner.to_string()).fetch(&self.db.pool);
             while let Some(payload) = saved.try_next().await? {
                 if let TranscriptItem::Subagent { run } = serde_json::from_str(&payload)?
                     && !run.status.active()

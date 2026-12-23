@@ -15,14 +15,15 @@ use unum_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, Secr
 use uuid::Uuid;
 #[derive(Clone)]
 pub struct Vault(Arc<App>);
+#[derive(Clone)]
 struct App {
     store: Store,
     http: reqwest::Client,
     llm: reqwest::Client,
-    flows: oauth::Flows,
-    providers: provider::Flows,
+    flows: Arc<oauth::Flows>,
+    providers: Arc<provider::Flows>,
     /// Serializes refreshes so two requests do not spend one refresh token.
-    refreshing: tokio::sync::Mutex<()>,
+    refreshing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -167,9 +168,28 @@ async fn proxied(
     builder.send().await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("request failed: {e}")))
 }
 
+impl App {
+    fn scoped(&self, owner: Uuid) -> Arc<Self> {
+        Arc::new(Self { store: self.store.scoped(owner), ..self.clone() })
+    }
+}
+
 impl Vault {
-    /// Install the server's single metadata invalidation hook before serving requests.
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self(self.0.scoped(owner))
+    }
+
     pub fn on_change(&self, notify: impl Fn() + Send + Sync + 'static) {
+        let owner = self.0.store.owner;
+        self.on_owner_change(move |changed| {
+            if changed == owner {
+                notify()
+            }
+        });
+    }
+
+    /// Install the server's single metadata invalidation hook before serving requests.
+    pub fn on_owner_change(&self, notify: impl Fn(Uuid) + Send + Sync + 'static) {
         assert!(self.0.store.on_change.set(Box::new(notify)).is_ok());
     }
 
@@ -195,9 +215,9 @@ impl Vault {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
             llm: llm_stream_client()?,
-            flows: oauth::Flows::default(),
-            providers: provider::Flows::default(),
-            refreshing: tokio::sync::Mutex::new(()),
+            flows: Arc::default(),
+            providers: Arc::default(),
+            refreshing: Arc::default(),
         });
         Ok((Self(app.clone()), BrowserVault(app)))
     }
@@ -253,11 +273,17 @@ impl Vault {
         Ok(info)
     }
     pub async fn oauth_start(&self, req: &oauth::StartRequest) -> Result<oauth::StartResponse, ApiError> {
-        self.0.flows.start(req.clone()).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))
+        if let Some(id) = req.replace {
+            self.info(id).await?;
+        }
+        self.0
+            .flows
+            .start(self.0.store.owner, req.clone())
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))
     }
     pub async fn oauth_finish(&self, f: &oauth::FinishRequest) -> Result<SecretInfo, ApiError> {
         let app = &self.0;
-        let flow = app.flows.take(&f.state).ok_or_else(|| {
+        let flow = app.flows.take(app.store.owner, &f.state).ok_or_else(|| {
             ApiError(StatusCode::BAD_REQUEST, "this sign-in expired or was already used".into())
         })?;
         let fields = oauth::finish(&app.http, &flow, f)

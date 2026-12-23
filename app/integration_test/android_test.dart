@@ -45,6 +45,7 @@ void main() {
       Uri.parse('$base/api/setup'),
       headers: {'content-type': 'application/json'},
       body: jsonEncode({
+        'email': 'admin@example.test',
         'setup_code': 'DEV-SETUP',
         'password': '00000000',
         'device_name': 'Test Phone',

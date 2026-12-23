@@ -75,10 +75,12 @@ pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<b
     }
     if let Some(id) = args["id"].as_str() {
         ask |= super::super::allowed(turn, "capsule_read").await? == crate::policy::Decision::Ask;
-        let rev: i64 = sqlx::query_scalar("SELECT revision FROM capsule_projects WHERE id=$1")
-            .bind(id)
-            .fetch_one(&turn.store.db.pool)
-            .await?;
+        let rev: i64 =
+            sqlx::query_scalar("SELECT revision FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+                .bind(turn.store.db.owner.to_string())
+                .bind(id)
+                .fetch_one(&turn.store.db.pool)
+                .await?;
         ensure!(Some(rev) == args["revision"].as_i64(), Changed);
     }
     Ok(ask)

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/local_scope.dart';
 import 'package:unum_app/src/device/this_computer.dart';
 import 'package:unum_app/src/device/wsl_discovery.dart';
 
@@ -23,16 +24,22 @@ void main() {
     expect(WslDistribution.parse('[]'), isEmpty);
   });
   test('new distributions default on and opt-outs are scoped to server and registration', () async {
+    const first = CoreConfig(baseUrl: 'https://first.test', token: 'one');
     SharedPreferences.setMockInitialValues({
-      'device.this_computer.full.https://first.test.wsl.$id': jsonEncode({'enabled': false}),
+      'device.this_computer.v2.${localScope(first, accountId: 'a')}.wsl.$id': jsonEncode({'enabled': false}),
     });
     final computer = ThisComputer();
     await computer.init();
-    computer.signedIn(const CoreConfig(baseUrl: 'https://first.test', token: 'one'));
+    computer.signedIn(first, accountId: 'a');
     expect(computer.wslEnabled(id), isFalse);
     expect(computer.wslEnabled('new'), isTrue);
+    computer.signedIn(first.withToken('other'), accountId: 'b');
+    expect(computer.wslEnabled(id), isTrue);
     await computer.signedOut();
-    computer.signedIn(const CoreConfig(baseUrl: 'https://second.test', token: 'two'));
+    computer.signedIn(
+      const CoreConfig(baseUrl: 'https://second.test', token: 'two'),
+      accountId: 'a',
+    );
     expect(computer.wslEnabled(id), isTrue);
     await computer.signedOut();
   });

@@ -24,7 +24,7 @@ async def main():
     with httpx.Client(base_url=BASE) as client:
         url = client.get('/api/status').json()['llm_defaults']['base_url']
         assert 'host.docker.internal' in url, 'requires the isolated mock test stack'
-        auth = client.post('/api/setup', json=dict(setup_code='DEV-SETUP', password='00000000',
+        auth = client.post('/api/setup', json=dict(email='admin@localhost.invalid', setup_code='DEV-SETUP', password='00000000',
             device_name='file-viewer', use_server_key=True,
             provider=dict(name='Server', preset='bifrost', base_url=url, model='mock-model')))
         token = auth.raise_for_status().json()['token']

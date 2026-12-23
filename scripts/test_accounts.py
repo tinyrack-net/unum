@@ -1,0 +1,315 @@
+# /// script
+# dependencies = ["websockets>=14", "argon2-cffi"]
+# ///
+"""Isolated multi-user regression. After cargo build -p unum-core: uv run scripts/test_accounts.py."""
+import contextlib
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@contextlib.contextmanager
+def child(command, **kwargs):
+    with subprocess.Popen(command, cwd=ROOT, **kwargs) as process:
+        try:
+            yield process
+        finally:
+            process.terminate()
+            process.wait(10)
+
+
+@contextlib.contextmanager
+def server(data, code, **settings):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        address = '127.0.0.1:%d' % sock.getsockname()[1]
+    cmd = [ROOT / 'target/debug/unum-server', '--listen', address, '--data-dir', data]
+    with child(cmd, env={'PATH': os.environ['PATH'], 'CORE_SETUP_CODE': code, **settings},
+               stdout=subprocess.DEVNULL) as proc:
+        for _ in range(200):
+            assert proc.poll() is None, 'server exited'
+            try:
+                with urllib.request.urlopen('http://' + address + '/healthz', timeout=1):
+                    break
+            except OSError:
+                time.sleep(.05)
+        else:
+            raise TimeoutError('server not ready')
+        yield address, proc.pid
+
+
+def client(addr):
+    def api(path, token=None, body=None, *, method=None, status=200):
+        headers = {'Content-Type': 'application/json'}
+        if token:
+            headers['Authorization'] = 'Bearer ' + token
+        req = urllib.request.Request('http://' + addr + '/api/' + path,
+                                     data=body if isinstance(body, bytes) else (
+                                         json.dumps(body).encode() if body is not None else None),
+                                     headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                assert response.status == status, (path, response.status, status)
+                if status != 204:
+                    if path.startswith('attachments/') and body is None:
+                        return response.read()
+                    return json.load(response)
+        except urllib.error.HTTPError as error:
+            assert error.code == status, (path, error.code, status)
+
+    return api
+
+
+def resources(data, pid):
+    # WAL and journal files are transient; everything else must stay fixed
+    # until an explicit object upload. Count open handles too (pool growth).
+    root = Path(data).resolve()
+    files = {p.relative_to(root) for p in root.rglob('*')
+             if not p.name.endswith(('-wal', '-shm', '-journal'))}
+    databases = {p for p in files if p.suffix == '.db'}
+    assert sorted(p.name for p in databases) == ['core.db', 'hub.db', 'vault.db'], databases
+    proc = Path('/proc') / str(pid)
+    if proc.exists():
+        handles = [p.resolve() for p in (proc / 'fd').iterdir()]
+        for db in databases:
+            assert handles.count(root / db) == 1, db
+        for children in proc.glob('task/*/children'):
+            try:
+                assert not children.read_text().strip(), 'unexpected server child'
+            except FileNotFoundError:  # short-lived worker thread
+                pass
+    return files
+
+
+class AccountResources(unittest.TestCase):
+    def test_shared_workers(self):
+        # /proc cannot see per-user Tokio loops. Check both startup sites
+        # and the account provisioning/request paths, not the shared worker.
+        src = ROOT / 'crates/core/src'
+        main = (src / 'main.rs').read_text()
+        self.assertEqual(main.count('scheduler::worker('), 1)
+        self.assertEqual(main.count('.start_maintenance('), 1)
+        scopes, marker, _ = (src / 'tenants.rs').read_text().partition('fn start_maintenance(')
+        self.assertTrue(marker)
+        accounts = (src / 'api/accounts.rs').read_text().split('#[cfg(test)]')[0]
+        for source in (scopes, accounts):
+            self.assertNotRegex(source, r'\b(?:tokio::spawn|scheduler::worker|AnyPoolOptions::new|'
+                                        r'Db::connect|start_maintenance)\s*\(')
+
+
+def upgrade(data):
+    # Build a genuine pre-account schema, including SQLx's migration ledger.
+    from argon2 import PasswordHasher
+    password, token = secrets.token_urlsafe(), secrets.token_hex(32)
+    chat, session = str(uuid4()), str(uuid4())
+    with contextlib.closing(sqlite3.connect(Path(data) / 'core.db')) as db:
+        db.execute("""CREATE TABLE _sqlx_migrations (
+            version BIGINT PRIMARY KEY, description TEXT NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            success BOOLEAN NOT NULL, checksum BLOB NOT NULL, execution_time BIGINT NOT NULL)""")
+        for path in sorted((ROOT / 'crates/core/migrations/sqlite').glob('*.sql')):
+            version, name = path.stem.split('_', 1)
+            if int(version) > 38:
+                break
+            sql = path.read_bytes()
+            db.executescript(sql.decode())
+            db.execute('INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) '
+                       'VALUES (?,?,1,?,0)', (int(version), name.replace('_', ' '), hashlib.sha384(sql).digest()))
+        db.executemany('INSERT INTO settings VALUES (?,?)', [
+            ('setup_completed', 'true'), ('llm', '{"providers":[],"default_id":null}'),
+            ('admin_password_hash', json.dumps(PasswordHasher().hash(password)))])
+        now = int(time.time())
+        db.execute("INSERT INTO sessions VALUES (?, 'legacy', ?, ?, ?, NULL)",
+                   (session, hashlib.sha256(token.encode()).hexdigest(), now, now))
+        db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES (?, 'legacy', ?, ?)",
+                   (chat, now, now))
+        db.commit()
+    email = 'legacy@example.test'
+    for initial in (email, 'ignored@example.test'):
+        with server(data, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial) as (addr, _):
+            api = client(addr)
+            me = api('me', token)
+            assert me['role'] == 'admin' and me['email'] == email
+            assert api('admin/users', token) == [me]
+            assert [c['id'] for c in api('conversations', token)] == [chat]
+            fresh = api('auth/login', body=dict(email=email, password=password, device_name='new'))
+            assert api('me', fresh['token']) == me
+    print('Legacy SQLite upgrade, password, session and conversation survived restart.')
+
+
+def check(data, mock):
+    from websockets.sync.client import connect
+    from websockets.exceptions import ConnectionClosed
+    code = secrets.token_hex(12)
+    password = secrets.token_urlsafe()
+    email = 'member@example.test'
+    admin = 'admin@example.test'
+
+    def login(status=200):
+        result = api('auth/login', body=dict(email=email.upper(), password=password,
+                                             device_name='second'), status=status)
+        return result and result['token']
+
+    with server(data, code) as (addr, pid):
+        api = client(addr)
+        a = api('setup', body=dict(setup_code=code, email=admin, password=password,
+                                   device_name='primary'))['token']
+        assert api('me', a)['role'] == 'admin'
+        baseline = resources(data, pid)
+        new = dict(email=email, display_name='Other', password=password, role='user')
+        account = api('admin/users', a, new)
+        user = 'admin/users/' + account['id']
+        api('admin/users', a, {**new, 'email': email.upper()}, status=409)
+        b = login()
+        api('admin/users', b, status=403)
+        assert a != b
+        for token in (a, b):
+            assert re.fullmatch('[0-9a-f]{64}', token), 'expected unprefixed random session token'
+            api('me', token[:-1], status=401)
+            api('me', account['id'].replace('-', '') + '.' + token, status=401)
+        for owner, other in ((a, b), (b, a)):
+            sessions = api('sessions', owner)
+            assert len(sessions) == 1 and sessions[0]['current']
+            api('sessions/' + sessions[0]['id'], other, method='DELETE', status=404)
+        for i in range(4):
+            credentials = dict(email=f'growth{i}@example.test', password=secrets.token_urlsafe())
+            added = api('admin/users', a, {**new, **credentials})
+            t = api('auth/login', body=dict(**credentials, device_name='growth'))['token']
+            assert api('me', t)['id'] == added['id']
+            assert api('envs', t) == api('vault/secrets', t) == []
+        assert api('me', b)['id'] == account['id']
+        assert api('envs', b) == []
+        api('envs', a, dict(name='same', provider='node'))
+        pair = api('envs', b, dict(name='same', provider='node'))['pairing_token']
+        assert re.fullmatch('[0-9a-f]{64}', pair)
+        api('me', pair, status=401)
+        api('auth/login', body=dict(password=password, device_name='legacy'), status=422)
+        secret = api('vault/secrets', b, dict(kind='api_token', name='private',
+                     origin='https://example.test', fields={'token': secrets.token_hex()}))
+        assert api('vault/secrets', a) == []
+        api('vault/secrets/' + secret['id'], a, method='DELETE', status=404)
+        api('settings/providers', b, dict(name='mock', preset='custom', model='mock-model',
+                                         base_url=f'http://127.0.0.1:{mock}/v1'))
+        assert not api('settings/providers', a)['providers']
+        provider = api('settings/providers', b)['providers'][0]
+        api('settings/providers/' + provider['id'], a, method='DELETE', status=404)
+        labels = ((a, b, 'primary'), (b, a, 'secondary'))
+        # Matching account must receive the change. Use the second account's
+        # own write as a barrier rather than waiting for a negative timeout.
+        with connect(f'ws://{addr}/api/events?token={a}') as left, connect(
+            f'ws://{addr}/api/events?token={b}'
+        ) as right, connect(f'ws://{addr}/devices/ws?token={b}') as device:
+            snapshots = [json.loads(ws.recv(timeout=5))['resources'] for ws in (left, right)]
+            assert snapshots[0]['instance_id'] != snapshots[1]['instance_id']
+            device.send(json.dumps(dict(type='hello', platform='linux', tools=[])))
+            update = json.loads(right.recv(timeout=5))['resources']
+            assert update['collections']['sessions'] > snapshots[1]['collections']['sessions']
+            assert not api('devices', a) and len(api('devices', b)) == 1
+            api('skills', a, dict(name='event-test', description='test', body='primary'))
+            changed = json.loads(left.recv(timeout=5))['resources']
+            assert changed['collections']['sessions'] == snapshots[0]['collections']['sessions']
+            assert changed['collections']['skills'] > snapshots[0]['collections']['skills']
+        for owner, other, label in labels:
+            skill = api('skills', owner, dict(name='same-skill', description='test', body=label))
+            api('skills/' + skill['id'], other, status=404)
+            assert api('skills/' + skill['id'], owner)['body'].strip() == label
+        assert resources(data, pid) == baseline
+        for owner, other, label in labels:
+            obj = api('attachments?name=same.txt', owner, label.encode())
+            path = 'attachments/' + obj['id']
+            api(path, other, status=404)
+            assert api(path, owner) == label.encode()
+        files = resources(data, pid)
+        with connect(f'ws://{addr}/ws?token={b}') as ws, connect(
+            f'ws://{addr}/envd/connect?name=same', additional_headers={'Authorization': 'Bearer ' + pair}
+        ) as env:
+            env.send(json.dumps(dict(type='hello', env_name='same', os='test',
+                                     hostname='private', envd_version='test')))
+            for _ in range(50):
+                if api('envs', b)[0]['state'] == 'connected':
+                    break
+                time.sleep(.02)
+            assert api('envs', b)[0]['hostname'] == 'private'
+            assert api('envs', a)[0]['state'] == 'disconnected'
+            ws.send(json.dumps({'type': 'open'}))
+            assert json.loads(ws.recv(timeout=5))['type'] == 'opened'
+            ws.send(json.dumps({'type': 'user_message', 'text': '@say isolated'}))
+            events = []
+            while not events or events[-1]['type'] != 'turn_done':
+                events.append(json.loads(ws.recv(timeout=10)))
+            assert 'isolated' in ''.join(e['text'] for e in events if e['type'] == 'assistant_delta')
+            chats = api('conversations', b)
+            assert len(chats) == 1 and not api('conversations', a)
+            api('conversations/' + chats[0]['id'] + '/items?before=5', a, status=404)
+            api('conversations/' + chats[0]['id'] + '/summary', a, status=404)
+            api('conversations/' + chats[0]['id'], a, method='DELETE', status=404)
+            assert api('conversations', b)[0]['id'] == chats[0]['id']
+            assert api('search?scope=chat&q=isolated', b)['items']
+            assert not api('search?scope=chat&q=isolated', a)['items']
+            # Keep an idle live forwarder open while an account is revoked.
+            api(user, a, {'status': 'disabled'}, method='PATCH')
+            for channel in [ws, env]:
+                try:
+                    while True:
+                        channel.recv(timeout=3)
+                except ConnectionClosed:
+                    pass
+        api('me', b, status=401)
+        login(401)
+        api(user, a, {'status': 'active'}, method='PATCH')
+        api('me', b, status=401)
+        b = login()
+        reset = api(user + '/password-reset', a, {})
+        password = secrets.token_urlsafe()
+        payload = dict(email=email, code=reset['code'], password=password)
+        api('auth/reset', body=payload, status=204)
+        api('auth/reset', body=payload, status=400)
+        api('me', b, status=401)
+        b = login()
+    with server(data, code) as (addr, pid):
+        api = client(addr)
+        assert api('me', b)['id'] == account['id']
+        assert len(api('conversations', b)) == 1 and not api('conversations', a)
+        assert api('vault/secrets', b)[0]['id'] == secret['id']
+        assert api('settings/providers', b)['providers'][0]['name'] == 'mock'
+        assert len(api('envs', b)) == 1
+        api(user, a, {'role': 'admin'}, method='PATCH')
+        api('me', b, status=401)
+        b = login()
+        assert len(api('admin/users', b)) == 6
+        assert resources(data, pid) == files
+        api(user, b, {'status': 'disabled'}, method='PATCH', status=403)
+        api(user + '/sessions', a, method='DELETE', status=204)
+        api('me', b, status=401)
+    print('Account isolation, mock chat, suspension, reset, restart and roles passed.')
+
+
+if __name__ == '__main__':
+    from mock_llm import Handler, Server
+
+    AccountResources().test_shared_workers()
+    with tempfile.TemporaryDirectory() as data:
+        upgrade(data)
+    with tempfile.TemporaryDirectory() as data, Server(('127.0.0.1', 0), Handler) as mock:
+        thread = threading.Thread(target=mock.serve_forever, daemon=True)
+        thread.start()
+        try:
+            check(data, mock.server_port)
+        finally:
+            mock.shutdown()
+            thread.join()

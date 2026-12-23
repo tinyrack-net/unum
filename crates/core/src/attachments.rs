@@ -45,12 +45,24 @@ pub(crate) fn browse_schema(search: bool) -> serde_json::Value {
 pub struct Attachments {
     db: Db,
     store: Arc<dyn ObjectStore>,
-    thumbnails: thumbnail::Cache,
-    pub(crate) media_cache: crate::media::Cache,
+    thumbnails: Arc<thumbnail::Cache>,
+    pub(crate) media_cache: Arc<crate::media::Cache>,
 }
 
-pub(crate) fn key(id: Uuid) -> Path {
-    Path::from(format!("unum/attachments/{id}"))
+struct Objects {
+    original: Path,
+    thumbnail: Path,
+}
+
+impl Objects {
+    fn new(owner: Uuid, id: Uuid, legacy: bool) -> Self {
+        let prefix =
+            if legacy && owner == crate::PRIMARY { String::new() } else { format!("users/{owner}/") };
+        Self {
+            original: Path::from(format!("{prefix}unum/attachments/{id}")),
+            thumbnail: Path::from(format!("{prefix}unum/thumbnails/{id}")),
+        }
+    }
 }
 
 /// Media type from the content, then the name. Never trusts a client header.
@@ -149,7 +161,36 @@ fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
 
 impl Attachments {
     pub fn new(db: Db, store: Arc<dyn ObjectStore>) -> Self {
-        Self { db, store, thumbnails: thumbnail::Cache::new(), media_cache: Default::default() }
+        Self { db, store, thumbnails: Arc::new(thumbnail::Cache::new()), media_cache: Default::default() }
+    }
+
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self {
+            db: self.db.scoped(owner),
+            store: self.store.clone(),
+            thumbnails: self.thumbnails.clone(),
+            media_cache: self.media_cache.clone(),
+        }
+    }
+
+    // Only migrated primary rows may address unprefixed keys. Never probe
+    // legacy storage as a fallback for a missing or unauthorized object.
+    async fn objects(&self, id: Uuid, purging: bool) -> Result<Objects> {
+        let sql = if purging {
+            "SELECT legacy_object FROM attachments WHERE owner_id=$1 AND id=$2 AND removal<>''"
+        } else {
+            "SELECT legacy_object FROM attachments WHERE owner_id=$1 AND id=$2 AND removal=''"
+        };
+        let legacy: i64 = sqlx::query_scalar(sql)
+            .bind(self.db.owner.to_string())
+            .bind(id.to_string())
+            .fetch_one(&self.db.pool)
+            .await?;
+        Ok(Objects::new(self.db.owner, id, legacy != 0))
+    }
+
+    pub(crate) async fn key(&self, id: Uuid) -> Result<Path> {
+        Ok(self.objects(id, false).await?.original)
     }
 
     pub async fn model_image(&self, id: Uuid) -> Result<(Vec<u8>, &'static str, u32, u32)> {
@@ -202,9 +243,10 @@ impl Attachments {
     ) -> Result<Attachment> {
         let a =
             Attachment { id: Uuid::new_v4(), name, mime: mime.into(), size: bytes.len() as u64, metadata };
-        self.store.put(&key(a.id), bytes.into()).await.context("could not store the file")?;
+        let path = Objects::new(self.db.owner, a.id, false).original;
+        self.store.put(&path, bytes.into()).await.context("could not store the file")?;
         let result = sqlx::query(
-            "INSERT INTO attachments (id, name, mime, size, metadata, origin, created_at, conversation_id) \
+            "INSERT INTO attachments (id, name, mime, size, metadata, origin, created_at, owner_id) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(a.id.to_string())
@@ -214,11 +256,11 @@ impl Attachments {
         .bind(serde_json::to_string(&a.metadata)?)
         .bind(origin)
         .bind(crate::chat::now() as i64)
-        .bind(None::<String>)
+        .bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await;
         if let Err(err) = result {
-            let _ = self.store.delete(&key(a.id)).await;
+            let _ = self.store.delete(&path).await;
             return Err(err.into());
         }
         Ok(a)
@@ -228,16 +270,19 @@ impl Attachments {
     /// Removed files retain their tombstone without becoming readable again.
     pub(crate) async fn inherit(
         conn: &mut sqlx::AnyConnection,
+        owner: Uuid,
         source: Uuid,
         target: Uuid,
         ids: &[Uuid],
     ) -> Result<()> {
         for batch in ids.chunks(500) {
-            let params = (3..batch.len() + 3).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
-            let sql = format!("INSERT INTO conversation_files (conversation_id,file_id)
-                SELECT $1,file_id FROM conversation_file_access WHERE conversation_id=$2 AND file_id IN ({params})");
-            let mut query =
-                sqlx::query(sqlx::AssertSqlSafe(sql)).bind(target.to_string()).bind(source.to_string());
+            let params = (4..batch.len() + 4).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
+            let sql = format!("INSERT INTO conversation_files (conversation_id,file_id,owner_id)
+                SELECT $1,file_id,owner_id FROM conversation_file_access WHERE conversation_id=$2 AND owner_id=$3 AND file_id IN ({params})");
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(target.to_string())
+                .bind(source.to_string())
+                .bind(owner.to_string());
             for id in batch {
                 query = query.bind(id.to_string());
             }
@@ -257,7 +302,7 @@ impl Attachments {
             return Ok(vec![]);
         }
         let mut tx = self.db.pool.begin().await?;
-        let out = Self::reserve(&mut tx, conversation, ids, &[], false).await?;
+        let out = Self::reserve(&mut tx, self.db.owner, conversation, ids, &[], false).await?;
         tx.commit().await?;
         self.db.changed("files");
         Ok(out)
@@ -265,6 +310,7 @@ impl Attachments {
 
     pub(crate) async fn reserve(
         conn: &mut sqlx::AnyConnection,
+        owner: Uuid,
         conversation: Uuid,
         ids: &[Uuid],
         refs: &[Uuid],
@@ -283,11 +329,11 @@ impl Attachments {
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             if refs.contains(id) {
-                out.push(Self::visible(conn, conversation, *id).await?);
+                out.push(Self::visible(conn, owner, conversation, *id).await?);
                 continue;
             }
-            let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3, queued_for = $4 WHERE id = $2 AND conversation_id IS NULL AND queued_for IS NULL AND origin='user' AND removal='' RETURNING *")
-                .bind((!queued).then(|| conversation.to_string())).bind(id.to_string()).bind(crate::chat::now() as i64).bind(queued.then(|| conversation.to_string())).fetch_optional(&mut *conn).await?
+            let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3, queued_for = $4 WHERE id = $2 AND owner_id=$5 AND conversation_id IS NULL AND queued_for IS NULL AND origin='user' AND removal='' RETURNING *")
+                .bind((!queued).then(|| conversation.to_string())).bind(id.to_string()).bind(crate::chat::now() as i64).bind(queued.then(|| conversation.to_string())).bind(owner.to_string()).fetch_optional(&mut *conn).await?
                 .context("An attachment is no longer available. Attach it again.")?;
             out.push(row_to(&row)?);
         }
@@ -298,11 +344,11 @@ impl Attachments {
     pub async fn release(&self, conversation: Uuid, ids: &[Uuid]) -> Result<()> {
         for id in ids {
             if sqlx::query(
-                "UPDATE attachments SET conversation_id = NULL WHERE id = $1 AND conversation_id = $2",
+                "UPDATE attachments SET conversation_id = NULL WHERE id = $1 AND conversation_id = $2 AND owner_id=$3",
             )
             .bind(id.to_string())
             .bind(conversation.to_string())
-            .execute(&self.db.pool)
+            .bind(self.db.owner.to_string()).execute(&self.db.pool)
             .await?
             .rows_affected()
                 > 0
@@ -314,19 +360,20 @@ impl Attachments {
     }
     /// Metadata of an attachment in `conversation`.
     pub async fn get(&self, conversation: Uuid, id: Uuid) -> Result<Attachment> {
-        Self::visible(&mut *self.db.pool.acquire().await?, conversation, id).await
+        Self::visible(&mut *self.db.pool.acquire().await?, self.db.owner, conversation, id).await
     }
 
     pub(crate) async fn visible(
         conn: &mut sqlx::AnyConnection,
+        owner: Uuid,
         conversation: Uuid,
         id: Uuid,
     ) -> Result<Attachment> {
         let row =
-            sqlx::query("SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE a.id=$1 AND f.conversation_id=$2 AND a.removal=''")
+            sqlx::query("SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id AND f.owner_id=a.owner_id WHERE a.owner_id=$3 AND a.id=$1 AND f.conversation_id=$2 AND a.removal=''")
                 .bind(id.to_string())
                 .bind(conversation.to_string())
-                .fetch_optional(conn)
+                .bind(owner.to_string()).fetch_optional(conn)
                 .await?
                 .context("no such attachment in this conversation")?;
         row_to(&row)
@@ -335,8 +382,9 @@ impl Attachments {
     /// Metadata of a pending upload or of an attachment of any conversation.
     /// Only for the signed-in user, who owns all of them.
     pub async fn find(&self, id: Uuid) -> Result<Option<Attachment>> {
-        let row = sqlx::query("SELECT * FROM attachments WHERE id = $1 AND removal = ''")
+        let row = sqlx::query("SELECT * FROM attachments WHERE owner_id=$2 AND id = $1 AND removal = ''")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .fetch_optional(&self.db.pool)
             .await?;
         row.as_ref().map(row_to).transpose()
@@ -348,19 +396,19 @@ impl Attachments {
         headers: &axum::http::HeaderMap,
     ) -> Result<axum::response::Response> {
         let mime = if file.is_image() { file.mime.as_str() } else { "application/octet-stream" };
-        crate::file_response::serve(&*self.store, &key(file.id), headers, mime).await
+        crate::file_response::serve(&*self.store, &self.key(file.id).await?, headers, mime).await
     }
 
     pub async fn bytes(&self, id: Uuid) -> Result<Vec<u8>> {
-        let data = self.store.get(&key(id)).await.context("attachment unavailable")?;
+        let data = self.store.get(&self.key(id).await?).await.context("attachment unavailable")?;
         Ok(data.bytes().await?.to_vec())
     }
 
     /// Removes a pending upload (the user took it off the message).
     pub async fn discard(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE id=$1 AND conversation_id IS NULL AND queued_for IS NULL AND removal=''")
+        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE owner_id=$2 AND id=$1 AND conversation_id IS NULL AND queued_for IS NULL AND removal=''")
             .bind(id.to_string())
-            .execute(&self.db.pool)
+            .bind(self.db.owner.to_string()).execute(&self.db.pool)
             .await?
             .rows_affected() > 0;
         if done {
@@ -377,9 +425,9 @@ impl Attachments {
     ) -> Result<()> {
         use unum_proto::client::TranscriptItem;
         let mut removed = std::collections::HashMap::new();
-        for row in sqlx::query("SELECT a.id,a.removal FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE f.conversation_id=$1 AND a.removal<>''")
+        for row in sqlx::query("SELECT a.id,a.removal FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id AND f.owner_id=a.owner_id WHERE a.owner_id=$2 AND f.conversation_id=$1 AND a.removal<>''")
             .bind(chat.to_string())
-            .fetch_all(&self.db.pool)
+            .bind(self.db.owner.to_string()).fetch_all(&self.db.pool)
             .await?
         {
             removed.insert(row.get::<String, _>("id").parse::<Uuid>()?, row.get::<String, _>("removal"));
@@ -400,16 +448,21 @@ impl Attachments {
     }
 
     pub async fn days(&self) -> Result<i64> {
-        Ok(sqlx::query_scalar("SELECT days FROM file_retention WHERE singleton=1")
-            .fetch_one(&self.db.pool)
-            .await?)
+        Ok(sqlx::query_scalar("SELECT days FROM file_retention WHERE owner_id=$1")
+            .bind(self.db.owner.to_string())
+            .fetch_optional(&self.db.pool)
+            .await?
+            .unwrap_or(0))
     }
 
     pub async fn set_days(&self, days: i64) -> Result<()> {
         ensure!(matches!(days, 0 | 7 | 30 | 90 | 180 | 365), "invalid retention period");
-        if sqlx::query("UPDATE file_retention SET days=$1 WHERE singleton=1 AND days<>$1")
+        if days == 0 && self.days().await? == 0 {
+            return Ok(());
+        }
+        if sqlx::query("INSERT INTO file_retention(days,owner_id) VALUES($1,$2) ON CONFLICT(owner_id) DO UPDATE SET days=excluded.days WHERE file_retention.days<>excluded.days")
             .bind(days)
-            .execute(&self.db.pool)
+            .bind(self.db.owner.to_string()).execute(&self.db.pool)
             .await?
             .rows_affected()
             > 0
@@ -420,8 +473,8 @@ impl Attachments {
     }
 
     pub async fn keep(&self, id: Uuid, kept: bool) -> Result<()> {
-        sqlx::query("UPDATE attachments SET kept=$1 WHERE id=$2 AND removal='' AND conversation_id IS NOT NULL RETURNING id")
-            .bind(i64::from(kept)).bind(id.to_string()).fetch_one(&self.db.pool).await?;
+        sqlx::query("UPDATE attachments SET kept=$1 WHERE owner_id=$3 AND id=$2 AND removal='' AND conversation_id IS NOT NULL RETURNING id")
+            .bind(i64::from(kept)).bind(id.to_string()).bind(self.db.owner.to_string()).fetch_one(&self.db.pool).await?;
         self.db.changed("files");
         Ok(())
     }
@@ -441,14 +494,16 @@ impl Attachments {
         // Legacy entries may use different JSON spacing or field order.
         // Filter in SQL rather than transferring tool results and inline images.
         let query = if self.db.sqlite {
-            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND stream='items'
+            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items'
              AND (turn_number IS NOT NULL OR json_extract(payload, '$.type')='assistant_attachment') ORDER BY position"
         } else {
-            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND stream='items'
+            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items'
              AND (turn_number IS NOT NULL OR payload::json->>'type'='assistant_attachment') ORDER BY position"
         };
-        let mut rows =
-            sqlx::query_scalar::<_, String>(query).bind(conversation.to_string()).fetch(&self.db.pool);
+        let mut rows = sqlx::query_scalar::<_, String>(query)
+            .bind(conversation.to_string())
+            .bind(self.db.owner.to_string())
+            .fetch(&self.db.pool);
         while !available.is_empty() {
             let Some(payload) = rows.try_next().await? else { break };
             let mut take = |id| {
@@ -467,10 +522,10 @@ impl Attachments {
 
     pub async fn list(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
         sqlx::query(
-            "SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE f.conversation_id=$1 AND a.removal='' ORDER BY a.created_at DESC",
+            "SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id AND f.owner_id=a.owner_id WHERE a.owner_id=$2 AND f.conversation_id=$1 AND a.removal='' ORDER BY a.created_at DESC",
         )
         .bind(conversation.to_string())
-        .fetch_all(&self.db.pool)
+        .bind(self.db.owner.to_string()).fetch_all(&self.db.pool)
         .await?
         .iter()
         .map(row_to)
@@ -479,20 +534,52 @@ impl Attachments {
 
     /// Publish the transfer in the same transaction as the transcript. Unpublished
     /// snapshots stay pending and are swept like abandoned uploads.
-    pub async fn publish(db: &mut sqlx::AnyConnection, conversation: Uuid, id: Uuid) -> Result<()> {
+    pub async fn publish(
+        db: &mut sqlx::AnyConnection,
+        owner: Uuid,
+        conversation: Uuid,
+        id: Uuid,
+    ) -> Result<()> {
         let now = crate::chat::now() as i64;
-        let fresh=sqlx::query("UPDATE attachments SET conversation_id=$1,created_at=$2 WHERE id=$3 AND conversation_id IS NULL AND queued_for IS NULL AND origin='assistant' AND removal=''")
-            .bind(conversation.to_string()).bind(now).bind(id.to_string()).execute(&mut *db).await?;
+        let fresh = sqlx::query(
+            "UPDATE attachments SET conversation_id=$1,created_at=$2 WHERE owner_id=$4 AND id=$3
+             AND conversation_id IS NULL AND queued_for IS NULL AND origin='assistant' AND removal=''",
+        )
+        .bind(conversation.to_string())
+        .bind(now)
+        .bind(id.to_string())
+        .bind(owner.to_string())
+        .execute(&mut *db)
+        .await?;
         if fresh.rows_affected() == 0 {
             // Re-share by reference. Only a previously published, live file can
             // acquire a new chat link; the transfer and link commit together.
-            sqlx::query("INSERT INTO conversation_files (conversation_id,file_id)
-                SELECT $1,id FROM attachments a WHERE id=$2 AND conversation_id IS NOT NULL AND removal=''
-                AND NOT EXISTS (SELECT 1 FROM conversation_file_access f WHERE f.file_id=a.id AND f.conversation_id=$1)
-                ON CONFLICT DO NOTHING")
-                .bind(conversation.to_string()).bind(id.to_string()).execute(&mut *db).await?;
-            sqlx::query("INSERT INTO file_resends (id,file_id,conversation_id,sent_at) SELECT $1,a.id,f.conversation_id,$2 FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE a.id=$3 AND f.conversation_id=$4 AND a.removal='' RETURNING id")
-                .bind(Uuid::new_v4().to_string()).bind(now).bind(id.to_string()).bind(conversation.to_string()).fetch_one(&mut *db).await?;
+            sqlx::query(
+                "INSERT INTO conversation_files (conversation_id,file_id,owner_id)
+                 SELECT $1,id,a.owner_id FROM attachments a
+                 WHERE owner_id=$3 AND id=$2 AND conversation_id IS NOT NULL AND removal=''
+                 AND NOT EXISTS (SELECT 1 FROM conversation_file_access f
+                     WHERE f.file_id=a.id AND f.owner_id=a.owner_id AND f.conversation_id=$1)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(conversation.to_string())
+            .bind(id.to_string())
+            .bind(owner.to_string())
+            .execute(&mut *db)
+            .await?;
+            sqlx::query(
+                "INSERT INTO file_resends (id,file_id,conversation_id,sent_at,owner_id)
+                 SELECT $1,a.id,f.conversation_id,$2,a.owner_id FROM attachments a
+                 JOIN conversation_file_access f ON f.file_id=a.id AND f.owner_id=a.owner_id
+                 WHERE a.owner_id=$5 AND a.id=$3 AND f.conversation_id=$4 AND a.removal='' RETURNING id",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(now)
+            .bind(id.to_string())
+            .bind(conversation.to_string())
+            .bind(owner.to_string())
+            .fetch_one(&mut *db)
+            .await?;
         }
         Ok(())
     }
@@ -500,23 +587,23 @@ impl Attachments {
     #[cfg(test)]
     async fn deliver(&self, chat: Uuid, name: &str, bytes: Vec<u8>) -> Result<Attachment> {
         let file = self.stage(name, bytes).await?;
-        Self::publish(&mut *self.db.pool.acquire().await?, chat, file.id).await?;
+        Self::publish(&mut *self.db.pool.acquire().await?, self.db.owner, chat, file.id).await?;
         Ok(file)
     }
 
     pub async fn timeline(&self) -> Result<unum_proto::client::FileTimeline> {
         use unum_proto::client::{FileTimeline, FileTransfer};
         let days = self.days().await?;
-        let totals = sqlx::query("SELECT COUNT(*) AS n, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM attachments WHERE conversation_id IS NOT NULL AND removal=''")
-            .fetch_one(&self.db.pool).await?;
+        let totals = sqlx::query("SELECT COUNT(*) AS n, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM attachments WHERE owner_id=$1 AND conversation_id IS NOT NULL AND removal=''")
+            .bind(self.db.owner.to_string()).fetch_one(&self.db.pool).await?;
         let rows = sqlx::query(
             "SELECT a.*, t.conversation_id AS transfer_chat, t.origin AS direction, t.sent_at, c.title AS chat_title,
             MAX(t.sent_at) OVER (PARTITION BY a.id) AS latest
-            FROM file_transfers t JOIN attachments a ON a.id=t.file_id
-            LEFT JOIN conversations c ON t.conversation_id=c.id
-            WHERE a.removal='' ORDER BY t.sent_at DESC,t.transfer_id DESC",
+            FROM file_transfers t JOIN attachments a ON a.id=t.file_id AND t.owner_id=a.owner_id
+            LEFT JOIN conversations c ON t.conversation_id=c.id AND c.owner_id=t.owner_id
+            WHERE a.owner_id=$1 AND a.removal='' ORDER BY t.sent_at DESC,t.transfer_id DESC",
         )
-        .fetch_all(&self.db.pool)
+        .bind(self.db.owner.to_string()).fetch_all(&self.db.pool)
         .await?;
         let mut transfers = Vec::with_capacity(rows.len());
         for row in rows {
@@ -536,8 +623,8 @@ impl Attachments {
 
     // Tombstone first: references in chat history survive, failed object deletes retry.
     pub async fn remove(&self, id: Uuid) -> Result<()> {
-        sqlx::query("UPDATE attachments SET removal='deleted' WHERE id=$1 AND conversation_id IS NOT NULL AND removal='' RETURNING id")
-            .bind(id.to_string()).fetch_one(&self.db.pool).await?;
+        sqlx::query("UPDATE attachments SET removal='deleted' WHERE owner_id=$2 AND id=$1 AND conversation_id IS NOT NULL AND removal='' RETURNING id")
+            .bind(id.to_string()).bind(self.db.owner.to_string()).fetch_one(&self.db.pool).await?;
         self.db.changed("files");
         self.purge(id).await
     }
@@ -547,20 +634,22 @@ impl Attachments {
         // deletion with publication, and retry both objects on any failure.
         self.media_cache.remove(id);
         let _guard = self.thumbnails.writer.lock().await;
-        for path in [key(id), thumbnail::key(id)] {
+        let objects = self.objects(id, true).await?;
+        for path in [objects.original, objects.thumbnail] {
             match self.store.delete(&path).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => (),
                 Err(e) => return Err(e.into()),
             }
         }
         // Pending and rolled-back files have no transcript references.
-        sqlx::query("DELETE FROM attachments WHERE id=$1 AND removal='discarded'")
+        sqlx::query("DELETE FROM attachments WHERE owner_id=$2 AND id=$1 AND removal='discarded'")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .execute(&self.db.pool)
             .await?;
-        sqlx::query("UPDATE attachments SET purged=1 WHERE id=$1 AND removal IN ('deleted','expired')")
+        sqlx::query("UPDATE attachments SET purged=1 WHERE owner_id=$2 AND id=$1 AND removal IN ('deleted','expired')")
             .bind(id.to_string())
-            .execute(&self.db.pool)
+            .bind(self.db.owner.to_string()).execute(&self.db.pool)
             .await?;
         Ok(())
     }
@@ -569,14 +658,14 @@ impl Attachments {
         let days = self.days().await?;
         if days > 0 {
             let expired = sqlx::query(
-                "UPDATE attachments SET removal='expired' WHERE conversation_id IS NOT NULL
+                "UPDATE attachments SET removal='expired' WHERE owner_id=$3 AND conversation_id IS NOT NULL
                 AND kept=0 AND removal='' AND created_at <= $1
-                AND NOT EXISTS (SELECT 1 FROM file_resends WHERE file_id=attachments.id AND sent_at > $1)
-                AND EXISTS (SELECT 1 FROM file_retention WHERE days=$2)",
+                AND NOT EXISTS (SELECT 1 FROM file_resends WHERE owner_id=attachments.owner_id AND file_id=attachments.id AND sent_at > $1)
+                AND EXISTS (SELECT 1 FROM file_retention WHERE owner_id=attachments.owner_id AND days=$2)",
             )
             .bind(crate::chat::now() as i64 - days * 86400)
             .bind(days)
-            .execute(&self.db.pool)
+            .bind(self.db.owner.to_string()).execute(&self.db.pool)
             .await?
             .rows_affected();
             if expired > 0 {
@@ -584,7 +673,8 @@ impl Attachments {
             }
         }
         let pending: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM attachments WHERE removal<>'' AND purged=0")
+            sqlx::query_scalar("SELECT id FROM attachments WHERE owner_id=$1 AND removal<>'' AND purged=0")
+                .bind(self.db.owner.to_string())
                 .fetch_all(&self.db.pool)
                 .await?;
         for id in pending {
@@ -600,10 +690,10 @@ impl Attachments {
         self.expire_sent().await?;
         let cutoff = crate::chat::now().saturating_sub(PENDING_TTL) as i64;
         let rows = sqlx::query(
-            "SELECT id FROM attachments WHERE conversation_id IS NULL AND queued_for IS NULL AND removal='' AND created_at < $1",
+            "SELECT id FROM attachments WHERE owner_id=$2 AND conversation_id IS NULL AND queued_for IS NULL AND removal='' AND created_at < $1",
         )
         .bind(cutoff)
-        .fetch_all(&self.db.pool)
+        .bind(self.db.owner.to_string()).fetch_all(&self.db.pool)
         .await?;
         for r in &rows {
             if let Ok(id) = r.get::<String, _>("id").parse::<Uuid>() {
@@ -678,6 +768,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migrated_objects_and_new_uploads_are_owner_bound() -> Result<()> {
+        let db = Db::connect_until("sqlite::memory:", 38).await?;
+        let old = Uuid::new_v4();
+        sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES($1,'deleted','old','text/plain',3,1)")
+            .bind(old.to_string()).execute(&db.pool).await?;
+        sqlx::query("UPDATE file_retention SET days=30").execute(&db.pool).await?;
+        db.migrate().await?;
+        let owner = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'other@example.test','Other','user','active')")
+            .bind(owner.to_string()).execute(&db.pool).await?;
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let legacy = Path::from(format!("unum/attachments/{old}"));
+        store.put(&legacy, "old".into()).await?;
+        let a = Attachments::new(db, store.clone());
+        let b = a.scoped(owner);
+        assert_eq!(a.bytes(old).await?, b"old");
+        assert_eq!(a.days().await?, 30);
+        assert_eq!(b.days().await?, 0);
+        b.set_days(7).await?;
+        b.expire().await?;
+        assert_eq!(a.days().await?, 30);
+        assert_eq!(a.published_text(old, 0).await?, "old");
+        assert!(b.bytes(old).await.is_err());
+        assert!(b.published(old).await.is_err());
+        assert!(b.timeline().await?.transfers.is_empty());
+        assert!(b.remove(old).await.is_err());
+        let chats = crate::chat::Conversations::load(a.db.clone()).await?;
+        let chat = chats.create("one", None).await?.id;
+        let other = chats.scoped(owner).create("two", None).await?.id;
+        for (files, foreign, own_chat, foreign_chat) in [(&a, &b, chat, other), (&b, &a, other, chat)] {
+            let id = files.upload("image.png", png(10, 10, true)).await?.id;
+            assert_eq!(
+                files.key(id).await?.as_ref(),
+                format!("users/{}/unum/attachments/{id}", files.db.owner)
+            );
+            files.thumbnail(id).await?;
+            assert!(foreign.find(id).await?.is_none());
+            assert!(foreign.thumbnail(id).await.is_err());
+            assert!(!foreign.discard(id).await?);
+            assert!(foreign.claim(foreign_chat, &[id]).await.is_err());
+            assert!(files.claim(foreign_chat, &[id]).await.is_err());
+            assert!(
+                Attachments::reserve(
+                    &mut *files.db.pool.acquire().await?,
+                    files.db.owner,
+                    foreign_chat,
+                    &[id],
+                    &[],
+                    true
+                )
+                .await
+                .is_err()
+            );
+            files.claim(own_chat, &[id]).await?;
+            assert!(foreign.list(own_chat).await?.is_empty());
+            assert!(foreign.keep(id, true).await.is_err());
+            let mut conn = files.db.pool.acquire().await?;
+            assert!(Attachments::publish(&mut conn, foreign.db.owner, foreign_chat, id).await.is_err());
+            assert!(
+                Attachments::inherit(&mut conn, files.db.owner, own_chat, foreign_chat, &[id]).await.is_err()
+            );
+        }
+        a.remove(old).await?;
+        assert!(store.head(&legacy).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn thumbnail_survives_reopen_but_never_outlives_access() -> Result<()> {
         let (a, dir) = store().await?;
         let original = png(640, 240, true);
@@ -689,9 +847,9 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (320, 120));
         assert_eq!(decoded.to_rgba8().get_pixel(0, 0)[3], 0);
         assert_eq!(a.bytes(id).await?, original);
-        assert_eq!(a.store.get(&thumbnail::key(id)).await?.bytes().await?, first);
+        assert_eq!(a.store.get(&Objects::new(a.db.owner, id, false).thumbnail).await?.bytes().await?, first);
         // Simulate a missing original to prove a freshly opened store hits the cache.
-        a.store.delete(&key(id)).await?;
+        a.store.delete(&Objects::new(a.db.owner, id, false).original).await?;
         a.db.pool.close().await;
         drop(a);
         let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
@@ -701,9 +859,9 @@ mod tests {
         );
         assert_eq!(a.thumbnail(id).await?, first);
         assert!(a.discard(id).await?);
-        assert!(a.store.head(&thumbnail::key(id)).await.is_err());
+        assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
         // An orphaned cache key alone never grants access.
-        a.store.put(&thumbnail::key(id), first.into()).await?;
+        a.store.put(&Objects::new(a.db.owner, id, false).thumbnail, first.into()).await?;
         assert!(a.thumbnail(id).await.is_err());
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
@@ -713,7 +871,7 @@ mod tests {
     async fn thumbnail_cleanup_covers_retention_and_removed_files() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
-        let chat = Uuid::new_v4();
+        let chat = crate::chat::Conversations::load(a.db.clone()).await?.create("chat", None).await?.id;
         let image = png(18, 12, false);
         let pending = a.upload("pending.png", image.clone()).await?.id;
         let sent = a.deliver(chat, "sent.png", image.clone()).await?.id;
@@ -724,14 +882,17 @@ mod tests {
         }
         a.keep(kept, true).await?;
         a.set_days(7).await?;
-        sqlx::query("UPDATE attachments SET created_at=0").execute(&a.db.pool).await?;
+        sqlx::query("UPDATE attachments SET created_at=0 WHERE owner_id=$1")
+            .bind(a.db.owner.to_string())
+            .execute(&a.db.pool)
+            .await?;
         assert_eq!(a.expire().await?, 1);
-        assert!(a.store.head(&thumbnail::key(kept)).await.is_ok());
+        assert!(a.store.head(&Objects::new(a.db.owner, kept, false).thumbnail).await.is_ok());
         a.remove(kept).await?;
         for id in [pending, sent, kept] {
             assert!(a.thumbnail(id).await.is_err());
-            assert!(a.store.head(&thumbnail::key(id)).await.is_err());
-            assert!(a.store.head(&key(id)).await.is_err());
+            assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
+            assert!(a.store.head(&Objects::new(a.db.owner, id, false).original).await.is_err());
         }
         Ok(())
     }
@@ -758,27 +919,28 @@ mod tests {
         assert!(a.thumbnail(id).await.is_err());
         assert!(a.claim(Uuid::new_v4(), &[id]).await.is_err());
         a.expire().await?;
-        assert!(a.store.head(&thumbnail::key(id)).await.is_err());
-        assert!(a.store.head(&key(id)).await.is_err());
+        assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
+        assert!(a.store.head(&Objects::new(a.db.owner, id, false).original).await.is_err());
         Ok(())
     }
 
     #[tokio::test]
     async fn timeline_counts_objects_and_expires_by_last_send() -> Result<()> {
         let (a, dir) = store().await?;
-        let chat = Uuid::new_v4();
         let chats = crate::chat::Conversations::load(a.db.clone()).await?;
+        let chat = chats.create("Files", None).await?.id;
         let (_, mut events) = chats.sidebar.subscribe(false).await?;
         let staged = a.stage("partial.txt", b"not sent".to_vec()).await?;
         assert!(a.claim(chat, &[staged.id]).await.is_err());
         let mut tx = a.db.pool.begin().await?;
-        Attachments::publish(&mut tx, chat, staged.id).await?;
+        Attachments::publish(&mut tx, a.db.owner, chat, staged.id).await?;
         tx.rollback().await?;
         assert!(a.timeline().await?.transfers.is_empty());
         let f = a.deliver(chat, "one.txt", b"abc".to_vec()).await?;
         let g = a.deliver(chat, "one.txt", b"def".to_vec()).await?;
         a.upload("draft.txt", b"draft".to_vec()).await?;
-        sqlx::query("UPDATE attachments SET created_at=0 WHERE conversation_id IS NOT NULL")
+        sqlx::query("UPDATE attachments SET created_at=0 WHERE owner_id=$1 AND conversation_id IS NOT NULL")
+            .bind(a.db.owner.to_string())
             .execute(&a.db.pool)
             .await?;
         a.expire().await?;
@@ -789,13 +951,13 @@ mod tests {
         a.set_days(7).await?;
         a.keep(g.id, true).await?;
         let mut db = a.db.pool.acquire().await?;
-        assert!(Attachments::publish(&mut db, Uuid::new_v4(), f.id).await.is_err());
-        Attachments::publish(&mut db, chat, f.id).await?;
+        assert!(Attachments::publish(&mut db, a.db.owner, Uuid::new_v4(), f.id).await.is_err());
+        Attachments::publish(&mut db, a.db.owner, chat, f.id).await?;
         drop(db);
         a.expire().await?;
         let t = a.timeline().await?;
         assert_eq!((t.count, t.bytes, t.transfers.len()), (2, 6, 3));
-        assert!(t.transfers.iter().all(|x| x.title.is_none() && x.received));
+        assert!(t.transfers.iter().all(|x| x.title.as_deref() == Some("Files") && x.received));
         a.keep(g.id, false).await?;
         a.expire().await?;
         assert!(a.bytes(g.id).await.is_err());
@@ -829,7 +991,8 @@ mod tests {
         );
         assert_eq!(big.name, "photo.png");
         let original = png(4096, 32, false);
-        let owner = Uuid::new_v4();
+        let chats = crate::chat::Conversations::load(a.db.clone()).await?;
+        let owner = chats.create("original", None).await?.id;
         let sent = a.deliver(owner, "original.png", original.clone()).await?;
         assert_eq!(sent.metadata.width, Some(4096));
         assert_eq!(a.get(owner, sent.id).await?, sent);
@@ -843,21 +1006,22 @@ mod tests {
         let text = a.upload("notes.md", "# 제목\n".repeat(10_000).into_bytes()).await?;
         assert_eq!((text.mime.as_str(), text.metadata.width), ("text/markdown", None));
 
-        let conv = Uuid::new_v4();
+        let conv = chats.create("images", None).await?.id;
         assert!(a.claim(conv, &[big.id, big.id]).await.is_err());
         let claimed = a.claim(conv, &[text.id, big.id]).await?;
         assert_eq!(claimed[0].id, text.id);
         assert_eq!(a.list(conv).await?.len(), 2);
         let pending = a.upload("draft.txt", b"draft".to_vec()).await?;
         assert!(a.claim(conv, &[pending.id, big.id]).await.is_err());
-        let (left, right) = (Uuid::new_v4(), Uuid::new_v4());
+        let (left, right) = (chats.create("left", None).await?.id, chats.create("right", None).await?.id);
         let ids = [pending.id];
         let (l, r) = tokio::join!(a.claim(left, &ids), a.claim(right, &ids));
         assert_ne!(l.is_ok(), r.is_ok());
         let owner = if l.is_ok() { left } else { right };
         a.release(owner, &ids).await?;
-        sqlx::query("UPDATE attachments SET created_at = 0 WHERE id = $1")
+        sqlx::query("UPDATE attachments SET created_at = 0 WHERE owner_id=$2 AND id = $1")
             .bind(pending.id.to_string())
+            .bind(a.db.owner.to_string())
             .execute(&a.db.pool)
             .await?;
         assert_eq!(a.expire().await?, 1);

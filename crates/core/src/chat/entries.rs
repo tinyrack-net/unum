@@ -188,29 +188,29 @@ impl Delta {
         Ok(())
     }
 
-    pub async fn write(&self, conn: &mut AnyConnection, id: Uuid) -> Result<()> {
+    pub async fn write(&self, conn: &mut AnyConnection, owner: Uuid, id: Uuid) -> Result<()> {
         // Commit the grants with exactly the transcript snapshot that supplied them.
         if let Some((source, ids)) = &self.inherited {
-            crate::attachments::Attachments::inherit(conn, *source, id, ids).await?;
+            crate::attachments::Attachments::inherit(conn, owner, *source, id, ids).await?;
         }
         // Bound parameters per statement even when branching a long chat.
         let id = id.to_string();
         // Remove stale tool, checkpoint and turn indexes in the same transaction.
         if self.replacing {
-            sqlx::query("DELETE FROM conversation_entries WHERE conversation_id=$1 AND ((stream='history' AND position >= $2) OR (stream='items' AND position >= $3))")
-                .bind(&id).bind(self.history as i64).bind(self.items as i64).execute(&mut *conn).await?;
+            sqlx::query("DELETE FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$4 AND ((stream='history' AND position >= $2) OR (stream='items' AND position >= $3))")
+                .bind(&id).bind(self.history as i64).bind(self.items as i64).bind(owner.to_string()).execute(&mut *conn).await?;
         }
         for batch in self.rows.chunks(112) {
             let mut sql = String::from(
-                "INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number,checkpoint_offset,run_id,search_text) VALUES ",
+                "INSERT INTO conversation_entries(conversation_id,owner_id,stream,position,payload,turn_number,checkpoint_offset,run_id,search_text) VALUES ",
             );
             for i in 0..batch.len() {
                 if i != 0 {
                     sql.push(',');
                 }
-                let n = 7 * i + 2;
+                let n = 7 * i + 3;
                 sql.push_str(&format!(
-                    "($1,${n},${},${},${},${},${},${})",
+                    "($1,$2,${n},${},${},${},${},${},${})",
                     n + 1,
                     n + 2,
                     n + 3,
@@ -220,10 +220,10 @@ impl Delta {
                 ));
             }
             sql.push_str(
-                " ON CONFLICT(conversation_id,stream,position) DO UPDATE SET payload=excluded.payload, checkpoint_offset=excluded.checkpoint_offset,run_id=excluded.run_id,turn_number=excluded.turn_number,search_text=excluded.search_text",
+                " ON CONFLICT(conversation_id,stream,position) DO UPDATE SET payload=excluded.payload, checkpoint_offset=excluded.checkpoint_offset,run_id=excluded.run_id,turn_number=excluded.turn_number,search_text=excluded.search_text WHERE conversation_entries.owner_id=excluded.owner_id",
             );
             // Only generated numeric placeholders enter the SQL; all data is bound.
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&id);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&id).bind(owner.to_string());
             for row in batch {
                 query = query
                     .bind(row.stream)
@@ -234,7 +234,10 @@ impl Delta {
                     .bind(&row.run)
                     .bind(&row.search);
             }
-            query.execute(&mut *conn).await?;
+            anyhow::ensure!(
+                query.execute(&mut *conn).await?.rows_affected() == batch.len() as u64,
+                "Conversation unavailable"
+            );
         }
         Ok(())
     }
@@ -242,13 +245,14 @@ impl Delta {
 
 pub(super) async fn range<T: serde::de::DeserializeOwned>(
     conn: &mut AnyConnection,
+    owner: Uuid,
     id: Uuid,
     stream: &str,
     start: usize,
     end: usize,
 ) -> Result<Vec<T>> {
-    let mut rows = sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND stream=$2 AND position >= $3 AND position < $4 ORDER BY position")
-        .bind(id.to_string()).bind(stream).bind(start as i64).bind(end as i64).fetch(conn);
+    let mut rows = sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$5 AND stream=$2 AND position >= $3 AND position < $4 ORDER BY position")
+        .bind(id.to_string()).bind(stream).bind(start as i64).bind(end as i64).bind(owner.to_string()).fetch(conn);
     let mut result = Vec::new();
     while let Some(data) = rows.try_next().await? {
         result.push(serde_json::from_str(&data)?);
@@ -257,7 +261,11 @@ pub(super) async fn range<T: serde::de::DeserializeOwned>(
     Ok(result)
 }
 
-pub(super) async fn decode(conn: &mut AnyConnection, row: &AnyRow) -> Result<(Stored, Progress)> {
+pub(super) async fn decode(
+    conn: &mut AnyConnection,
+    owner: Uuid,
+    row: &AnyRow,
+) -> Result<(Stored, Progress)> {
     let mut stored = stored_from(row)?;
     let mut progress = Progress::default();
     let history: i64 = row.try_get("history_count")?;
@@ -268,19 +276,19 @@ pub(super) async fn decode(conn: &mut AnyConnection, row: &AnyRow) -> Result<(St
     let (start, turn) = if row.try_get::<i64, _>("running")? & 2 != 0 {
         (0, 0)
     } else {
-        boundary(conn, id, progress.items.saturating_sub(PAGE)).await?
+        boundary(conn, owner, id, progress.items.saturating_sub(PAGE)).await?
     };
     progress.item_base = start;
     progress.turn_base = turn;
-    if let Some(row)=sqlx::query("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND checkpoint_offset IS NOT NULL AND checkpoint_offset <= $2 ORDER BY position DESC LIMIT 1")
-        .bind(id.to_string()).bind(history).fetch_optional(&mut *conn).await? {
+    if let Some(row)=sqlx::query("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$3 AND checkpoint_offset IS NOT NULL AND checkpoint_offset <= $2 ORDER BY position DESC LIMIT 1")
+        .bind(id.to_string()).bind(history).bind(owner.to_string()).fetch_optional(&mut *conn).await? {
         let TranscriptItem::Compacted{checkpoint}=serde_json::from_str(&row.try_get::<String,_>("payload")?)? else {bail!("invalid checkpoint")};
         anyhow::ensure!(checkpoint.covered_until<=progress.history,"invalid checkpoint offset");
         progress.history_base=checkpoint.covered_until;
         progress.handoff=Some((checkpoint.covered_until,checkpoint.summary));
     }
-    stored.history = range(conn, id, "history", progress.history_base, progress.history).await?;
-    stored.items = range(conn, id, "items", start, progress.items).await?;
+    stored.history = range(conn, owner, id, "history", progress.history_base, progress.history).await?;
+    stored.items = range(conn, owner, id, "items", start, progress.items).await?;
     progress.turns = turn + users(&stored.items);
     Ok((stored, progress))
 }
@@ -322,10 +330,10 @@ impl ConversationRepository {
         limit: usize,
     ) -> Result<Option<(usize, Vec<TranscriptItem>)>> {
         let mut tx = self.0.pool.begin().await?;
-        let Some(count) = sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations WHERE id=$1 AND (($2=0 AND archived_at IS NULL) OR ($2<>0 AND archived_at IS NOT NULL))")
-            .bind(id.to_string()).bind(i64::from(archived)).fetch_optional(&mut *tx).await? else { return Ok(None) };
+        let Some(count) = sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations WHERE id=$1 AND owner_id=$3 AND (($2=0 AND archived_at IS NULL) OR ($2<>0 AND archived_at IS NOT NULL))")
+            .bind(id.to_string()).bind(i64::from(archived)).bind(self.0.owner.to_string()).fetch_optional(&mut *tx).await? else { return Ok(None) };
         let window = bounds(count.try_into()?, before, limit);
-        let page = (window.start, range(&mut tx, id, "items", window.start, window.end).await?);
+        let page = (window.start, range(&mut tx, self.0.owner, id, "items", window.start, window.end).await?);
         tx.commit().await?;
         Ok(Some(page))
     }
@@ -343,9 +351,9 @@ pub(super) fn start(items: &[TranscriptItem], limit: usize) -> usize {
         .rposition(|i| matches!(i, TranscriptItem::User { .. }))
         .unwrap_or(0)
 }
-async fn boundary(conn: &mut AnyConnection, id: Uuid, target: usize) -> Result<(usize, usize)> {
-    let row=sqlx::query("SELECT position,turn_number FROM conversation_entries WHERE conversation_id=$1 AND turn_number IS NOT NULL AND position<=$2 ORDER BY position DESC LIMIT 1")
-        .bind(id.to_string()).bind(target as i64).fetch_optional(conn).await?;
+async fn boundary(conn: &mut AnyConnection, owner: Uuid, id: Uuid, target: usize) -> Result<(usize, usize)> {
+    let row=sqlx::query("SELECT position,turn_number FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$3 AND turn_number IS NOT NULL AND position<=$2 ORDER BY position DESC LIMIT 1")
+        .bind(id.to_string()).bind(target as i64).bind(owner.to_string()).fetch_optional(conn).await?;
     match row {
         Some(row) => Ok((
             row.try_get::<i64, _>("position")?.try_into()?,
@@ -366,9 +374,10 @@ impl Conversations {
         let _slot = self.runtimes.lock(id).await;
         let mut tx = self.db.pool.begin().await?;
         let Some(len) = sqlx::query_scalar::<_, i64>(
-            "SELECT item_count FROM conversations WHERE id=$1 AND archived_at IS NULL",
+            "SELECT item_count FROM conversations WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL",
         )
         .bind(id.to_string())
+        .bind(self.db.owner.to_string())
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -377,11 +386,12 @@ impl Conversations {
         if before > usize::try_from(len)? {
             return Ok(None);
         }
-        let (item_start, turn_start) = boundary(&mut tx, id, before.saturating_sub(limit)).await?;
+        let (item_start, turn_start) =
+            boundary(&mut tx, self.db.owner, id, before.saturating_sub(limit)).await?;
         let page = TranscriptPage {
             item_start,
             turn_start,
-            items: range(&mut tx, id, "items", item_start, before).await?,
+            items: range(&mut tx, self.db.owner, id, "items", item_start, before).await?,
         };
         tx.commit().await?;
         Ok(Some(page))

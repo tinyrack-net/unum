@@ -68,6 +68,14 @@ class _Api implements CoreApi {
   }
 
   @override
+  Future<AccountInfo> me() async => AccountInfo.fromJson({
+    'id': 'me',
+    'email': 'me@example.test',
+    'display_name': 'Me',
+    'role': 'user',
+    'status': 'active',
+  });
+  @override
   Future<List<SessionInfo>> sessions() async => [
     for (final current in [false, true])
       if (!revoked.contains('$current'))
@@ -490,10 +498,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     final rows = find.byType(TRNavigationRow);
-    final first = tester.getRect(rows.first);
-    final second = tester.getRect(rows.at(1));
+    final first = tester.getRect(rows.at(1));
+    final second = tester.getRect(rows.at(2));
     expect(first.height, 48);
-    final device = tester.getRect(rows.at(2));
+    final device = tester.getRect(rows.at(3));
     final name = tester.getRect(find.textContaining('Browser ·'));
     final activity = tester.getRect(find.textContaining('Active ').first);
     // Short rows stay at their minimum; wrapping preserves a small inset.
@@ -501,7 +509,7 @@ void main() {
     expect(device.height, closeTo((contentHeight + 2 * TRSpacing.small).clamp(56, double.infinity), 1));
     expect(name.top - device.top, closeTo(device.bottom - activity.bottom, 1));
     // Older activity labels must wrap rather than collapse the tap target.
-    expect(tester.getSize(rows.at(3)).height, greaterThanOrEqualTo(56));
+    expect(tester.getSize(rows.at(4)).height, greaterThanOrEqualTo(56));
     expect(second.height, closeTo(first.height, 1));
     expect(second.top - first.bottom, 1);
     expect(first.left, second.left);

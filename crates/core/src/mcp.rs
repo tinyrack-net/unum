@@ -98,6 +98,12 @@ impl HttpReply {
     }
 }
 
+type SharedMap<K, V> = Arc<Mutex<HashMap<K, V>>>;
+type ServerKey = (Uuid, Uuid); // owner, server
+type ToolSchemas = HashMap<String, Value>;
+/// Registered OAuth client id and optional secret.
+type Client = (String, Option<String>);
+
 #[derive(Clone)]
 pub struct Mcp {
     db: Db,
@@ -107,10 +113,15 @@ pub struct Mcp {
     /// a connect and read-idle limit.
     stream_http: reqwest::Client,
     /// Legacy session ids by server id.
-    sessions: Arc<Mutex<HashMap<Uuid, String>>>,
-    discovery: Arc<Mutex<HashMap<Uuid, std::time::Instant>>>,
+    sessions: SharedMap<ServerKey, String>,
+    discovery: SharedMap<ServerKey, std::time::Instant>,
+    schemas: SharedMap<ServerKey, ToolSchemas>,
+    /// OAuth state -> server id, scoped to the account that started the flow.
+    pending: SharedMap<String, ServerKey>,
+    /// OAuth registrations by issuer and redirect URI.
+    clients: SharedMap<(Uuid, String, String), Client>,
     /// Public base URL of this server (for OAuth redirects).
-    public_url: Arc<std::sync::RwLock<Option<String>>>,
+    public_url: Arc<std::sync::RwLock<HashMap<Uuid, String>>>,
 }
 
 fn now() -> i64 {
@@ -181,6 +192,10 @@ pub(crate) fn render_tool_result(r: &Value) -> Result<String> {
 }
 
 impl Mcp {
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self { db: self.db.scoped(owner), vault: self.vault.scoped(owner), ..self.clone() }
+    }
+
     pub fn new(db: Db, vault: Vault) -> Self {
         Self {
             db,
@@ -198,6 +213,9 @@ impl Mcp {
                 .expect("http client"),
             sessions: Arc::default(),
             discovery: Arc::default(),
+            schemas: Arc::default(),
+            pending: Arc::default(),
+            clients: Arc::default(),
             public_url: Arc::default(),
         }
     }
@@ -206,13 +224,17 @@ impl Mcp {
     /// redirect URIs.
     pub fn set_public_url(&self, url: &str) {
         let mut cur = self.public_url.write().unwrap();
-        if cur.as_deref() != Some(url) {
-            *cur = Some(url.trim_end_matches('/').to_string());
-        }
+        cur.insert(self.db.owner, url.trim_end_matches('/').to_string());
     }
 
     pub fn redirect_uri(&self) -> Result<String> {
-        let base = self.public_url.read().unwrap().clone().context("open Unum in a browser once first")?;
+        let base = self
+            .public_url
+            .read()
+            .unwrap()
+            .get(&self.db.owner)
+            .cloned()
+            .context("open Unum in a browser once first")?;
         Ok(format!("{base}/oauth/callback"))
     }
 
@@ -259,23 +281,29 @@ impl Mcp {
     }
 
     pub async fn list(&self) -> Result<Vec<McpServer>> {
-        let rows = sqlx::query("SELECT * FROM mcp_servers ORDER BY title").fetch_all(&self.db.pool).await?;
+        let rows = sqlx::query("SELECT * FROM mcp_servers WHERE owner_id = $1 ORDER BY title")
+            .bind(self.db.owner.to_string())
+            .fetch_all(&self.db.pool)
+            .await?;
         rows.iter().map(Self::from_row).collect()
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<McpServer>> {
-        let row = sqlx::query("SELECT * FROM mcp_servers WHERE id = $1")
+        let row = sqlx::query("SELECT * FROM mcp_servers WHERE owner_id = $2 AND id = $1")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .fetch_optional(&self.db.pool)
             .await?;
         row.as_ref().map(Self::from_row).transpose()
     }
 
     async fn header_of(&self, id: Uuid) -> Result<(String, String)> {
-        let row = sqlx::query("SELECT auth_header, auth_scheme FROM mcp_servers WHERE id = $1")
-            .bind(id.to_string())
-            .fetch_one(&self.db.pool)
-            .await?;
+        let row =
+            sqlx::query("SELECT auth_header, auth_scheme FROM mcp_servers WHERE owner_id = $2 AND id = $1")
+                .bind(id.to_string())
+                .bind(self.db.owner.to_string())
+                .fetch_one(&self.db.pool)
+                .await?;
         Ok((
             row.get::<Option<String>, _>("auth_header").unwrap_or_else(|| "Authorization".into()),
             row.get::<Option<String>, _>("auth_scheme").unwrap_or_else(|| "Bearer {token}".into()),
@@ -286,13 +314,14 @@ impl Mcp {
         let tools_json = tools.map(|t| serde_json::to_string(t).unwrap_or_default());
         let updated = sqlx::query(
             "UPDATE mcp_servers SET tools = COALESCE($2, tools), tools_at = CASE WHEN $2 IS NULL THEN tools_at ELSE $3 END, \
-             era = COALESCE($4, era), last_error = $5, updated_at = $3 WHERE id = $1",
+             era = COALESCE($4, era), last_error = $5, updated_at = $3 WHERE owner_id = $6 AND id = $1",
         )
         .bind(id.to_string())
         .bind(tools_json)
         .bind(now())
         .bind(era)
         .bind(error)
+        .bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await;
         if updated.is_ok_and(|r| r.rows_affected() > 0) {
@@ -309,7 +338,8 @@ impl Mcp {
         }
         let mut name = slug(req.name.as_deref().unwrap_or(title));
         // Unique names: add a number when taken.
-        let taken: Vec<String> = sqlx::query("SELECT name FROM mcp_servers")
+        let taken: Vec<String> = sqlx::query("SELECT name FROM mcp_servers WHERE owner_id = $1")
+            .bind(self.db.owner.to_string())
             .fetch_all(&self.db.pool)
             .await?
             .iter()
@@ -340,7 +370,7 @@ impl Mcp {
         };
         sqlx::query(
             "INSERT INTO mcp_servers (id, name, title, url, auth, secret_id, auth_header, auth_scheme, enabled, source, \
-             created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)",
+             created_at, updated_at, owner_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12)",
         )
         .bind(id.to_string())
         .bind(&name)
@@ -353,6 +383,7 @@ impl Mcp {
         .bind(req.enabled as i32)
         .bind(source)
         .bind(now())
+        .bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await?;
         self.db.changed("mcp");
@@ -361,13 +392,16 @@ impl Mcp {
     }
 
     pub async fn set_enabled(&self, id: Uuid, enabled: bool) -> Result<bool> {
-        let n = sqlx::query("UPDATE mcp_servers SET enabled = $2, updated_at = $3 WHERE id = $1")
-            .bind(id.to_string())
-            .bind(enabled as i32)
-            .bind(now())
-            .execute(&self.db.pool)
-            .await?
-            .rows_affected();
+        let n = sqlx::query(
+            "UPDATE mcp_servers SET enabled = $2, updated_at = $3 WHERE owner_id = $4 AND id = $1",
+        )
+        .bind(id.to_string())
+        .bind(enabled as i32)
+        .bind(now())
+        .bind(self.db.owner.to_string())
+        .execute(&self.db.pool)
+        .await?
+        .rows_affected();
         if n > 0 {
             self.db.changed("mcp");
         }
@@ -396,15 +430,17 @@ impl Mcp {
         Ok(())
     }
 
-    pub async fn attach_secret(&self, id: Uuid, secret: Uuid) -> Result<()> {
-        sqlx::query(
-            "UPDATE mcp_servers SET secret_id = $2, last_error = NULL, updated_at = $3 WHERE id = $1",
+    async fn attach_secret(&self, id: Uuid, secret: Uuid) -> Result<()> {
+        let updated = sqlx::query(
+            "UPDATE mcp_servers SET secret_id = $2, last_error = NULL, updated_at = $3 WHERE owner_id = $4 AND id = $1",
         )
         .bind(id.to_string())
         .bind(secret.to_string())
         .bind(now())
+        .bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await?;
+        anyhow::ensure!(updated.rows_affected() == 1, "no such server");
         self.db.changed("mcp");
         Ok(())
     }
@@ -415,14 +451,15 @@ impl Mcp {
         if let Some(secret) = s.secret_id {
             let _ = self.vault.delete(secret).await;
         }
-        sqlx::query("DELETE FROM mcp_servers WHERE id = $1")
+        sqlx::query("DELETE FROM mcp_servers WHERE owner_id = $2 AND id = $1")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .execute(&self.db.pool)
             .await?;
         self.db.changed("mcp");
-        self.sessions.lock().await.remove(&id);
-        self.discovery.lock().await.remove(&id);
-        SCHEMAS.lock().await.remove(&id);
+        self.sessions.lock().await.remove(&(self.db.owner, id));
+        self.discovery.lock().await.remove(&(self.db.owner, id));
+        self.schemas.lock().await.remove(&(self.db.owner, id));
         Ok(true)
     }
 
@@ -535,8 +572,9 @@ impl Mcp {
     }
 
     async fn era(&self, id: Uuid) -> Option<String> {
-        sqlx::query("SELECT era FROM mcp_servers WHERE id = $1")
+        sqlx::query("SELECT era FROM mcp_servers WHERE owner_id = $2 AND id = $1")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .fetch_one(&self.db.pool)
             .await
             .ok()
@@ -565,9 +603,10 @@ impl Mcp {
     }
 
     async fn set_era(&self, id: Uuid, era: &str) {
-        let _ = sqlx::query("UPDATE mcp_servers SET era = $2 WHERE id = $1")
+        let _ = sqlx::query("UPDATE mcp_servers SET era = $2 WHERE owner_id = $3 AND id = $1")
             .bind(id.to_string())
             .bind(era)
+            .bind(self.db.owner.to_string())
             .execute(&self.db.pool)
             .await;
     }
@@ -674,7 +713,7 @@ impl Mcp {
             }
             // An expired session: start a new one once.
             if r.status == 404 && attempt == 0 && session.is_some() {
-                self.sessions.lock().await.remove(&s.id);
+                self.sessions.lock().await.remove(&(self.db.owner, s.id));
                 continue;
             }
             let v = self.read_reply(s, &mut r, &id, conv, session.as_deref()).await?;
@@ -687,7 +726,7 @@ impl Mcp {
     }
 
     async fn legacy_session(&self, s: &McpServer) -> Result<Option<String>> {
-        if let Some(sid) = self.sessions.lock().await.get(&s.id) {
+        if let Some(sid) = self.sessions.lock().await.get(&(self.db.owner, s.id)) {
             return Ok(Some(sid.clone()));
         }
         let id = json!(0);
@@ -716,7 +755,7 @@ impl Mcp {
             let _ = ack.text().await;
         }
         if let Some(sid) = &sid {
-            self.sessions.lock().await.insert(s.id, sid.clone());
+            self.sessions.lock().await.insert((self.db.owner, s.id), sid.clone());
         }
         Ok(sid)
     }
@@ -734,10 +773,12 @@ impl Mcp {
         )
         .for_each_concurrent(8, |s| async move {
             let mut recent = self.discovery.lock().await;
-            if !new_turn && recent.get(&s.id).is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            if !new_turn
+                && recent.get(&(self.db.owner, s.id)).is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+            {
                 return;
             }
-            recent.insert(s.id, std::time::Instant::now());
+            recent.insert((self.db.owner, s.id), std::time::Instant::now());
             drop(recent);
             if let Ok(Ok(tools)) = tokio::time::timeout(Duration::from_secs(3), self.list_tools(&s)).await
                 && (s.status != McpStatus::Connected || s.tools != tools)
@@ -797,21 +838,20 @@ impl Mcp {
                 break;
             }
         }
-        // Schemas are kept in memory per process for the tool specs.
-        SCHEMAS
-            .lock()
-            .await
-            .insert(s.id, tools.iter().map(|(t, schema)| (t.name.clone(), schema.clone())).collect());
+        self.schemas.lock().await.insert(
+            (self.db.owner, s.id),
+            tools.iter().map(|(t, schema)| (t.name.clone(), schema.clone())).collect(),
+        );
         Ok(tools.into_iter().map(|(t, _)| t).filter(|t| !t.name.is_empty()).collect())
     }
 
     /// Input schemas of a server's tools, loading them when not cached.
     pub async fn schemas(&self, s: &McpServer) -> HashMap<String, Value> {
-        if let Some(m) = SCHEMAS.lock().await.get(&s.id) {
+        if let Some(m) = self.schemas.lock().await.get(&(self.db.owner, s.id)) {
             return m.clone();
         }
         let _ = tokio::time::timeout(Duration::from_secs(3), self.list_tools(s)).await;
-        SCHEMAS.lock().await.get(&s.id).cloned().unwrap_or_default()
+        self.schemas.lock().await.get(&(self.db.owner, s.id)).cloned().unwrap_or_default()
     }
 
     /// Calls a tool. Questions the server asks on the way are shown in
@@ -888,13 +928,26 @@ impl Mcp {
                 replace: s.secret_id,
             })
             .await?;
-        PENDING.lock().await.insert(started.state.clone(), id);
+        self.pending.lock().await.insert(started.state.clone(), (self.db.owner, id));
         Ok(started.authorize_url)
+    }
+
+    /// Route a callback without consuming its state. Only finish_oauth claims it.
+    pub async fn pending_owner(&self, state: &str) -> Option<Uuid> {
+        self.pending.lock().await.get(state).map(|&(owner, _)| owner)
     }
 
     /// Finishes a sign-in from the browser redirect and loads the tools.
     pub async fn finish_oauth(&self, query: unum_proto::vault::OAuthFinish) -> Result<McpServer> {
-        let id = PENDING.lock().await.remove(&query.state).context("this sign-in expired; start it again")?;
+        let id = {
+            let mut pending = self.pending.lock().await;
+            let Some(&(_, id)) = pending.get(&query.state).filter(|(owner, _)| *owner == self.db.owner)
+            else {
+                bail!("this sign-in expired; start it again");
+            };
+            pending.remove(&query.state);
+            id
+        };
         let info = self.vault.oauth_finish(&query).await?;
         self.attach_secret(id, info.id).await?;
         self.refresh_tools(id).await;
@@ -978,8 +1031,8 @@ impl Mcp {
         asm: &Value,
         redirect_uri: &str,
     ) -> Result<(String, Option<String>)> {
-        let key = format!("{issuer}|{redirect_uri}");
-        if let Some(c) = CLIENTS.lock().await.get(&key) {
+        let key = (self.db.owner, issuer.to_owned(), redirect_uri.to_owned());
+        if let Some(c) = self.clients.lock().await.get(&key) {
             return Ok(c.clone());
         }
         let ep = asm
@@ -1007,7 +1060,7 @@ impl Mcp {
         let v: Value = resp.json().await?;
         let c =
             (str_field(&v, "client_id")?, v.get("client_secret").and_then(Value::as_str).map(str::to_string));
-        CLIENTS.lock().await.insert(key, c.clone());
+        self.clients.lock().await.insert(key, c.clone());
         Ok(c)
     }
 
@@ -1019,16 +1072,6 @@ impl Mcp {
         Ok(r.json().await?)
     }
 }
-
-static SCHEMAS: std::sync::LazyLock<Mutex<HashMap<Uuid, HashMap<String, Value>>>> =
-    std::sync::LazyLock::new(Mutex::default);
-/// OAuth state -> server id, for the callback.
-static PENDING: std::sync::LazyLock<Mutex<HashMap<String, Uuid>>> = std::sync::LazyLock::new(Mutex::default);
-/// Registered OAuth clients by issuer and redirect URI.
-/// client id and optional secret.
-type Client = (String, Option<String>);
-static CLIENTS: std::sync::LazyLock<Mutex<HashMap<String, Client>>> =
-    std::sync::LazyLock::new(Mutex::default);
 
 fn str_field(v: &Value, k: &str) -> Result<String> {
     v.get(k).and_then(Value::as_str).map(str::to_string).with_context(|| format!("metadata has no {k}"))
@@ -1108,6 +1151,58 @@ fn parse_challenge(h: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oauth_and_schema_caches_are_account_local() -> Result<()> {
+        async fn account(dir: &std::path::Path) -> Result<Mcp> {
+            let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
+            let (vault, _) = Vault::open(dir.into(), None, None).await?;
+            Ok(Mcp::new(db, vault))
+        }
+
+        let a = tempfile::tempdir()?;
+        let owner = account(a.path()).await?;
+        let other = owner.scoped(Uuid::new_v4());
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO mcp_servers(owner_id,id,name,title,url,auth,enabled,source,created_at,updated_at) \
+                     VALUES ($1,$2,'test','test','https://example.org','none',1,'user',1,1)",
+        )
+        .bind(owner.db.owner.to_string())
+        .bind(id.to_string())
+        .execute(&owner.db.pool)
+        .await?;
+        assert!(other.list().await?.is_empty());
+        assert!(other.get(id).await?.is_none());
+        assert!(!other.set_enabled(id, false).await?);
+        assert!(other.attach_secret(id, Uuid::new_v4()).await.is_err());
+        assert!(!other.delete(id).await?);
+        assert!(owner.get(id).await?.unwrap().enabled);
+        owner.pending.lock().await.insert("state".into(), (owner.db.owner, id));
+        owner.schemas.lock().await.insert((owner.db.owner, id), HashMap::new());
+        owner
+            .clients
+            .lock()
+            .await
+            .insert((owner.db.owner, "issuer".into(), "uri".into()), ("client".into(), None));
+        owner.set_public_url("https://example.org");
+        assert!(other.redirect_uri().is_err());
+        assert_eq!(other.pending_owner("state").await, Some(owner.db.owner));
+        assert!(!other.schemas.lock().await.contains_key(&(other.db.owner, id)));
+        assert!(!other.clients.lock().await.contains_key(&(other.db.owner, "issuer".into(), "uri".into())));
+        let callback = || unum_proto::vault::OAuthFinish {
+            state: "state".into(),
+            code: None,
+            iss: None,
+            error: Some("access_denied".into()),
+            error_description: None,
+        };
+        assert!(other.finish_oauth(callback()).await.is_err());
+        assert_eq!(owner.pending_owner("state").await, Some(owner.db.owner));
+        assert!(owner.finish_oauth(callback()).await.is_err());
+        assert_eq!(other.pending_owner("state").await, None);
+        Ok(())
+    }
 
     #[test]
     fn parses_www_authenticate() {

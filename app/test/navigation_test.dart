@@ -43,6 +43,13 @@ class _Session extends AppSession {
         savedNotes.add(jsonDecode(r.body) as Map<String, dynamic>);
       }
       final Object data = switch (r.url.path) {
+        '/api/me' => {
+          'id': 'member',
+          'email': 'member@example.test',
+          'display_name': 'Member',
+          'role': 'user',
+          'status': 'active',
+        },
         '/api/schedules/unread' => 0,
         '/api/conversations/example/summary' => {
           'id': 'example',
@@ -444,8 +451,8 @@ void main() {
       addTearDown(t.view.resetDevicePixelRatio);
       final session = _Session()
         ..stage = AppStage.ready
-        ..developer = true
         ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+        ..developer = true
         ..projects = []
         ..conversations = [];
       final router = buildRouter(session)..go('/settings');

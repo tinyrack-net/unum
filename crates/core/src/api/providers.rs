@@ -259,12 +259,12 @@ fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
     LlmProviders { presets: presets(), providers, default_id: c.default_id }
 }
 
-pub(super) async fn list(State(app): State<AppState>, _: Authed) -> ApiResult<LlmProviders> {
+pub(super) async fn list(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<LlmProviders> {
     Ok(Json(view(&app.store.llm().await?, &app.models)))
 }
 
 pub(super) async fn create(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(input): Json<PutLlmProvider>,
 ) -> ApiResult<LlmProviders> {
@@ -272,7 +272,7 @@ pub(super) async fn create(
 }
 
 pub(super) async fn replace(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(input): Json<PutLlmProvider>,
@@ -280,7 +280,7 @@ pub(super) async fn replace(
     save(&app, Some(id), input).await
 }
 
-pub(super) async fn discard(app: &App, id: Option<Uuid>) {
+pub(super) async fn discard(app: &UserScope, id: Option<Uuid>) {
     if let Some(id) = id
         && app.vault.delete(id).await.is_err()
     {
@@ -288,7 +288,7 @@ pub(super) async fn discard(app: &App, id: Option<Uuid>) {
     }
 }
 
-async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<LlmProviders> {
+async fn save(app: &UserScope, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<LlmProviders> {
     let keep = input.keep_credentials;
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
@@ -323,7 +323,7 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
 }
 
 pub(super) async fn remove(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<LlmProviders> {
@@ -343,7 +343,7 @@ pub(super) async fn remove(
 }
 
 pub(super) async fn select(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(input): Json<DefaultModel>,
@@ -362,7 +362,7 @@ pub(super) async fn select(
 }
 
 pub(super) async fn models(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Vec<String>> {
@@ -378,7 +378,7 @@ pub(super) struct OptionsQuery {
 }
 
 pub(super) async fn options(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     axum::extract::Query(query): axum::extract::Query<OptionsQuery>,

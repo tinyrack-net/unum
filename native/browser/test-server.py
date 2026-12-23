@@ -163,7 +163,7 @@ def run(exe, data, mock, site, screenshot):
             "/api/setup",
             json.dumps(
                 dict(
-                    setup_code=ready.split()[1],
+                    email='admin@localhost.invalid', setup_code=ready.split()[1],
                     password=secrets.token_urlsafe(24),
                     device_name="test",
                     permission_mode="smart",

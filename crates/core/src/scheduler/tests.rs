@@ -74,3 +74,57 @@ fn edits_preserve_stored_limits_unless_explicitly_changed() -> Result<()> {
     assert_eq!(edit.timeout_minutes, Some(0));
     Ok(())
 }
+
+#[tokio::test]
+async fn global_poll_respects_owner_settings_and_suspension() -> Result<()> {
+    let db = Db::connect("sqlite::memory:").await?;
+    let other = db.scoped(Uuid::new_v4());
+    let owner = other.owner.to_string();
+    sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'other@example.invalid','Other','user','disabled')")
+        .bind(&owner).execute(&db.pool).await?;
+    let mut d: Definition = serde_json::from_value(json!({
+        "name":"test", "action":{"type":"reminder","message":"Hi"}, "notify":"always",
+        "trigger":{"frequency":"daily","date":"2026-01-01","time":"09:00","timezone":"UTC"}
+    }))?;
+    let t = Calendar::parse(&d.trigger)?.next(0)?.unwrap();
+    let first = create(&db, &d, t).await?;
+    let second = create(&other, &d, t).await?;
+    assert_eq!(list(&other).await?.len(), 1);
+    assert_eq!(list(&db).await?[0].id, first);
+    collect(&db, t).await?;
+    assert_eq!(history(&db, first, 0).await?.len(), 1);
+    assert!(history(&other, first, 0).await?.is_empty());
+    assert_eq!(list(&other).await?[0].occurrences, 0);
+    let mut config = settings(&db).await?;
+    config.enabled = false;
+    configure(&db, &config).await?;
+    assert!(settings(&other).await?.enabled);
+    assert!(queued(&db).await?.is_none());
+    sqlx::query("UPDATE accounts SET status='active' WHERE id=$1").bind(&owner).execute(&db.pool).await?;
+    collect(&db, t).await?;
+    assert_eq!(queued(&db).await?.unwrap().try_get::<String, _>("task_id")?, second.to_string());
+    assert!(history(&db, second, 0).await?.is_empty());
+    let run = history(&other, second, 0).await?[0].id.to_string();
+    assert!(!claim(&db, &run, false).await?);
+    sqlx::query("UPDATE accounts SET status='disabled' WHERE id=$1").bind(&owner).execute(&db.pool).await?;
+    assert!(queued(&db).await?.is_none());
+    assert!(!claim(&other, &run, false).await?);
+    sqlx::query("UPDATE accounts SET status='active' WHERE id=$1").bind(&owner).execute(&db.pool).await?;
+    assert!(claim(&other, &run, false).await?);
+    assert!(!claim(&other, &run, false).await?);
+    assert!(
+        sqlx::query("UPDATE scheduled_runs SET owner_id=$1 WHERE task_id=$2")
+            .bind(&owner)
+            .bind(first.to_string())
+            .execute(&db.pool)
+            .await
+            .is_err()
+    );
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,env,path,created_at,updated_at,owner_id) VALUES($1,'test','test','/',0,0,$2)")
+        .bind(project.to_string()).bind(&owner).execute(&db.pool).await?;
+    d.project_id = Some(project);
+    assert!(create(&db, &d, t).await.is_err());
+    create(&other, &d, t).await?;
+    Ok(())
+}

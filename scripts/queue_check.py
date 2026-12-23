@@ -493,7 +493,7 @@ async def main():
         if defaults['base_url'] != mock or defaults['model'] != 'mock-model':
             raise RuntimeError('queue tests require the isolated mock LLM fixture')
         setup = await client.post('/api/setup', json={
-            'setup_code': CODE, 'password': PASSWORD, 'device_name': 'queue', 'use_server_key': True,
+            'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': PASSWORD, 'device_name': 'queue', 'use_server_key': True,
             'provider': dict(name='Mock', preset='bifrost', base_url=mock, model='mock-model'),
         })
         token = setup.raise_for_status().json()['token']

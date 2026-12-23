@@ -56,6 +56,7 @@ fn vendor(name: &str) -> Result<&'static Vendor> {
 }
 
 struct Flow {
+    account: Uuid,
     owner: Uuid,
     vendor: &'static Vendor,
     verifier: Zeroizing<String>,
@@ -96,7 +97,10 @@ impl Vault {
         let mut pending = self.0.providers.pending.lock().unwrap();
         pending.retain(|_, f| f.started.elapsed() < oauth::FLOW_TTL);
         ensure!(pending.len() < 256, "too many pending sign-ins");
-        pending.insert(state, Flow { owner, vendor: v, verifier, started: Instant::now() });
+        pending.insert(
+            state,
+            Flow { account: self.0.store.owner, owner, vendor: v, verifier, started: Instant::now() },
+        );
         Ok(url.into())
     }
 
@@ -105,7 +109,10 @@ impl Vault {
         let (code, state) = v.callback(callback).context("invalid sign-in response")?;
         let flow = {
             let mut pending = self.0.providers.pending.lock().unwrap();
-            if pending.get(&state).is_some_and(|f| f.owner == owner && f.vendor == v) {
+            if pending
+                .get(&state)
+                .is_some_and(|f| f.account == self.0.store.owner && f.owner == owner && f.vendor == v)
+            {
                 pending.remove(&state).filter(|f| f.started.elapsed() < oauth::FLOW_TTL)
             } else {
                 None
@@ -381,7 +388,7 @@ mod tests {
             http: http.clone(),
             llm: http,
             flows: Default::default(),
-            providers: Flows { mock_endpoint: Some(endpoint), ..Default::default() },
+            providers: Arc::new(Flows { mock_endpoint: Some(endpoint), ..Default::default() }),
             refreshing: Default::default(),
         }));
         Ok((vault, rx))
@@ -398,7 +405,7 @@ mod tests {
             assert_eq!(q["code_challenge_method"], "S256");
             assert!(!q.contains_key("code_verifier"));
             let state = &q["state"];
-            assert!(vault.0.flows.take(state).is_none());
+            assert!(vault.0.flows.take(vault.0.store.owner, state).is_none());
             let compact = format!("test#{state}");
             let callback =
                 if v == &CODEX { format!("{}?code=test&state={state}", v.redirect) } else { compact.clone() };
@@ -409,7 +416,10 @@ mod tests {
                     .await
                     .is_err()
             );
+            let other = vault.scoped(Uuid::new_v4());
+            assert!(other.provider_finish(v.name, owner, &callback).await.is_err());
             let id = vault.provider_finish(v.name, owner, &callback).await?;
+            assert!(other.info(id).await.is_err());
             assert!(vault.provider_finish(v.name, owner, &callback).await.is_err());
             let params = rx.try_recv()?;
             assert_eq!(params["client_id"], v.client);

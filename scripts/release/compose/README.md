@@ -1,5 +1,7 @@
 # Unum on Linux (AMD64 or ARM64)
 
+**Private deployments for trusted users only. Do not expose as a public service.**
+
 Use Docker Compose v2.24.4+ and OpenSSL. Chromium requires unprivileged user namespaces and a compatible seccomp profile (bundled `./security/seccomp.json`). If needed, set `BROWSER_SECCOMP_PROFILE` in `.env`. Do not disable Chromium sandboxing.
 
 From the extracted `unum-compose` directory, on first install only:

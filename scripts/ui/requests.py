@@ -83,7 +83,7 @@ async def main():
     c = httpx.Client(timeout=60)
     st = c.get(f"{BASE}/api/status").json()
     r = c.post(f"{BASE}/api/setup", json={
-        "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "requests",
+        "email":"admin@localhost.invalid", "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "requests",
         "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     })
     token = r.json()["token"]

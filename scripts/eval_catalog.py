@@ -206,7 +206,7 @@ def seed(db):
     with sqlite3.connect(db) as conn:
         # Synthetic project with no envd: global tools must not depend on its shell.
         conn.execute(
-            "insert into projects(id,name,env,path,created_at,updated_at) values (?, 'Example','offline','/demo',1,1)",
+            "insert into projects(owner_id,id,name,env,path,created_at,updated_at) values ('00000000-0000-4000-8000-000000000001',?, 'Example','offline','/demo',1,1)",
             (PROJECT,),
         )
         files = {
@@ -215,7 +215,7 @@ def seed(db):
             'lookup.js': "export default ({city}) => /부산|busan/i.test(city) ? 'PORT-594' : 'unknown';",
         }
         conn.execute(
-            "insert into capsule_projects(id,title,code,files,epoch,has_view) values ('atlas','atlas','',?,?,0)",
+            "insert into capsule_projects(owner_id,id,title,code,files,epoch,has_view) values ('00000000-0000-4000-8000-000000000001','atlas','atlas','',?,?,0)",
             (json.dumps(files), secrets.token_hex()),
         )
 
@@ -240,7 +240,7 @@ async def evaluate(base, code, db, repeat):
             raise RuntimeError("local server did not start")
         assert defaults["model"] == MODEL and defaults["has_key"]
         data = {
-            "setup_code": code,
+            "email":"admin@localhost.invalid", "setup_code": code,
             "password": secrets.token_hex(),
             "device_name": "catalog-eval",
             "permission_mode": "smart",

@@ -21,6 +21,10 @@ fn site_origin(site: &str) -> Result<String, ApiError> {
 }
 
 impl BrowserVault {
+    pub fn scoped(&self, owner: uuid::Uuid) -> Self {
+        Self(self.0.scoped(owner))
+    }
+
     pub async fn reset(&self) -> Result<(), ApiError> {
         Ok(self.0.store.reset_browser().await?)
     }

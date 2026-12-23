@@ -36,7 +36,7 @@ fn account(vendor: &str) -> Result<Provider, ApiError> {
 }
 
 pub(super) async fn start(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     session: Authed,
     Path(vendor): Path<String>,
 ) -> ApiResult<ProviderAccountLogin> {
@@ -46,7 +46,7 @@ pub(super) async fn start(
 }
 
 pub(super) async fn save(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     session: Authed,
     Path(vendor): Path<String>,
     Json(input): Json<ProviderAccountSave>,
@@ -100,7 +100,7 @@ pub(super) async fn save(
         providers::discard(&app, if result.is_ok() { previous } else { fresh }).await;
     }
     result?;
-    providers::list(State(app), session).await
+    providers::list(Extension(app), session).await
 }
 
 #[cfg(test)]

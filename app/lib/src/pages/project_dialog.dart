@@ -53,7 +53,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   bool get _busy => _closing || commandBusy;
   int _request = 0;
 
-  String get _key => 'picker.${widget.session.api.config.baseUrl}';
+  late final _key = 'picker.${widget.session.preferenceScope}';
   String get _recentKey => '$_key.recent.${_env!.name}';
   bool get _windows => _env?.os == 'windows';
   String get _sep => _windows ? '\\' : '/';

@@ -194,7 +194,9 @@ void main() {
     addTearDown(session.dispose);
     expect(session.device.isEmpty, isTrue);
     await session.connect('https://example.org', () => true);
-    await session.signedIn(await CoreApi(session.config!).login(password: 'fake', deviceName: 'demo'));
+    await session.signedIn(
+      await CoreApi(session.config!).login(email: 'demo@example.test', password: 'fake', deviceName: 'demo'),
+    );
     expect(session.stage, AppStage.ready);
     expect(() => session.config!.ws('/ws'), throwsStateError);
     await expectLater(

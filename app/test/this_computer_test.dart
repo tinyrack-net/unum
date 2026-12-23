@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/local_scope.dart';
 import 'package:unum_app/src/device/this_computer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,7 +28,7 @@ void main() {
     expect(c.enabled, isFalse);
     expect(c.state, EnvdState.off);
     final prefs = await SharedPreferences.getInstance();
-    const key = 'device.this_computer.full.https://first.test';
+    final key = 'device.this_computer.v2.${localScope(first)}';
     expect(prefs.containsKey(key), isFalse);
     await c.setEnabled(false);
     expect(jsonDecode(prefs.getString(key)!)['enabled'], isFalse);
@@ -35,12 +36,51 @@ void main() {
     c.signedIn(second);
     expect(c.name, isNull);
     expect(c.enabled, isFalse);
-    expect(prefs.containsKey('device.this_computer.full.https://second.test'), isFalse);
+    expect(prefs.containsKey('device.this_computer.v2.${localScope(second)}'), isFalse);
     await c.signedOut();
     c.signedIn(first.withToken('next-login'));
     expect(c.name, isNull);
     expect(c.enabled, isFalse);
     expect(c.needsConsent, isFalse);
+  });
+
+  test('pairings and opt-in never cross accounts, servers or hosting mode', () async {
+    const local = CoreConfig(baseUrl: 'https://first.test', local: true, token: 'first');
+    final legacy = jsonEncode({'enabled': true, 'env': 'old'});
+    SharedPreferences.setMockInitialValues({
+      'device.this_computer.local': legacy,
+      'device.this_computer.full.https://first.test': legacy,
+      'device.this_computer.v2.${localScope(first, accountId: 'a')}': jsonEncode({
+        'enabled': true,
+        'env': 'a-pc',
+      }),
+    });
+    final computer = ThisComputer();
+    await computer.init();
+    computer.signedIn(first, accountId: 'a');
+    expect(computer.enabled, isTrue);
+    expect(computer.name, 'a-pc');
+    computer.signedIn(first.withToken('new'), accountId: 'b');
+    expect(computer.enabled, isFalse);
+    expect(computer.name, isNull);
+    await computer.setEnabled(false);
+    computer.signedIn(local, accountId: 'a');
+    expect(computer.enabled, isFalse);
+    expect(computer.name, isNull);
+    computer.signedIn(second, accountId: 'a');
+    expect(computer.enabled, isFalse);
+    computer.signedIn(first.withToken('another'), accountId: 'a');
+    expect(computer.enabled, isTrue);
+    await computer.signedOut();
+  });
+
+  test('missing identity isolates logins and never uses raw token keys', () {
+    final config = first.withToken('session-placeholder');
+    expect(localScope(config), isNot(contains(config.token!)));
+    expect(localScope(config), isNot(localScope(first)));
+    expect(localScope(config, accountId: ''), localScope(config));
+    expect(localScope(config, accountId: config.token), isNot(localScope(config)));
+    expect(() => localScope(first.withToken(null)), throwsStateError);
   });
 
   test('computer names are valid, bounded and do not replace another environment', () {

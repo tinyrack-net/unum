@@ -7,7 +7,7 @@
 //! and never sees its values.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -67,29 +67,31 @@ async fn ask_while_open(session: &Session, conv: &Conversation, request: Request
 
 #[derive(Default)]
 struct Sessions {
-    active: HashMap<Uuid, Arc<Session>>,
-    // Close, idle eviction and replacement detach a session before its last
-    // save. Include every outstanding handle in reset, without extending its life.
-    live: Vec<Weak<Session>>,
+    suspended: HashSet<Uuid>,
+    active: HashMap<(Uuid, Uuid), Arc<Session>>,
+    // Keep detached writers visible to reset until the last close finishes.
+    live: Vec<(Uuid, Weak<Session>)>,
+    // At most one open under the reset barrier. A fast suspend + resume
+    // must invalidate an in-flight open without retaining owner generations.
+    opening: Option<Uuid>,
 }
 
 #[derive(Clone)]
 pub struct Browsers {
-    services: Option<Arc<Services>>,
+    owner: Uuid,
+    backend: Option<Arc<Backend>>,
     vault: ::vault::BrowserVault,
-    sessions: Arc<Mutex<Sessions>>,
+    sessions: Arc<std::sync::Mutex<Sessions>>,
+    barrier: Arc<Mutex<()>>,
 }
 impl Browsers {
     fn new(backend: Option<Backend>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
         let this = Self {
-            services: backend.map(|backend| {
-                Arc::new(match backend {
-                    Backend::Cdp(url) => Services::new(url, vault.clone()),
-                    Backend::Embedded(host) => Services::embedded(host, vault.clone()),
-                })
-            }),
+            owner: crate::PRIMARY,
+            backend: backend.map(Arc::new),
             vault,
             sessions: Default::default(),
+            barrier: Default::default(),
         };
         if this.configured() {
             let sessions = this.sessions.clone();
@@ -98,7 +100,7 @@ impl Browsers {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     let stale: Vec<_> = sessions
                         .lock()
-                        .await
+                        .unwrap()
                         .active
                         .extract_if(|_, s| s.idle_for() > idle || s.disconnected())
                         .map(|(_, s)| s)
@@ -106,40 +108,86 @@ impl Browsers {
                     for s in stale {
                         s.close().await;
                     }
+                    sessions.lock().unwrap().live.retain(|(_, s)| s.strong_count() > 0);
                 }
             });
         }
         this
     }
-    pub(crate) fn capture_service(&self) -> Result<&Services> {
-        self.services.as_deref().context("Capsule capture needs an isolated renderer")
+    pub(crate) fn scoped(&self, owner: Uuid) -> Self {
+        Self { owner, vault: self.vault.scoped(owner), ..self.clone() }
+    }
+    fn services(&self) -> Option<Services> {
+        Some(match self.backend.as_deref()? {
+            Backend::Cdp(url) => Services::new(url.clone(), self.vault.clone()),
+            Backend::Embedded(host) => Services::embedded(host.clone(), self.vault.clone()),
+        })
+    }
+    fn detach(&self, sessions: &mut Sessions) -> Vec<Arc<Session>> {
+        if sessions.opening == Some(self.owner) {
+            sessions.opening = None;
+        }
+        let live = sessions
+            .live
+            .iter()
+            .filter(|(owner, _)| *owner == self.owner)
+            .filter_map(|(_, s)| s.upgrade())
+            .collect();
+        sessions.active.retain(|(owner, _), _| *owner != self.owner);
+        live
+    }
+    pub(crate) fn suspend(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.suspended.insert(self.owner);
+        for session in self.detach(&mut sessions) {
+            tokio::spawn(async move { session.discard().await });
+        }
+    }
+    pub(crate) fn resume(&self) {
+        self.sessions.lock().unwrap().suspended.remove(&self.owner);
+    }
+    pub(crate) fn capture_service(&self) -> Result<Services> {
+        anyhow::ensure!(!self.sessions.lock().unwrap().suspended.contains(&self.owner), "Account disabled");
+        self.services().context("Capsule capture needs an isolated renderer")
     }
     pub fn configured(&self) -> bool {
-        self.services.is_some()
+        self.backend.is_some()
     }
     async fn existing(&self, conv: Uuid) -> Result<Arc<Session>> {
-        self.sessions
-            .lock()
-            .await
+        let sessions = self.sessions.lock().unwrap();
+        anyhow::ensure!(!sessions.suspended.contains(&self.owner), "Account disabled");
+        sessions
             .active
-            .get(&conv)
+            .get(&(self.owner, conv))
             .filter(|s| !s.disconnected())
             .cloned()
             .context("browser closed")
     }
     async fn session(&self, conv: Uuid) -> Result<(Arc<Session>, bool)> {
-        let mut sessions = self.sessions.lock().await;
-        if let Some(s) = sessions.active.get(&conv)
-            && !s.disconnected()
+        let _barrier = self.barrier.lock().await;
+        let key = (self.owner, conv);
+        let services = self.services().context("browser not configured")?;
         {
-            return Ok((s.clone(), false));
+            let mut sessions = self.sessions.lock().unwrap();
+            anyhow::ensure!(!sessions.suspended.contains(&self.owner), "Account disabled");
+            if let Some(s) = sessions.active.get(&key)
+                && !s.disconnected()
+            {
+                return Ok((s.clone(), false));
+            }
+            sessions.opening = Some(self.owner);
         }
-        let services = self.services.clone().context("browser not configured")?;
-        let session =
-            Arc::new(tokio::time::timeout(Duration::from_secs(120), Session::open(services)).await??);
-        sessions.live.retain(|s| s.strong_count() > 0);
-        sessions.live.push(Arc::downgrade(&session));
-        let replaced = sessions.active.insert(conv, session.clone()).is_some();
+        let opened = tokio::time::timeout(Duration::from_secs(120), Session::open(Arc::new(services))).await;
+        let mut sessions = self.sessions.lock().unwrap();
+        let valid = sessions.opening.take() == Some(self.owner);
+        let session = Arc::new(opened??);
+        if !valid {
+            tokio::spawn(async move { session.discard().await });
+            bail!("Account disabled");
+        }
+        sessions.live.retain(|(_, s)| s.strong_count() > 0);
+        sessions.live.push((self.owner, Arc::downgrade(&session)));
+        let replaced = sessions.active.insert(key, session.clone()).is_some();
         Ok((session, replaced))
     }
     pub async fn act(&self, conv: Uuid, action: &Action) -> Result<(PageView, bool)> {
@@ -165,10 +213,16 @@ impl Browsers {
         let result = self.run_handoff(conv, &session).await;
         if result.is_err() {
             // The idle reaper may already have removed or replaced this session.
-            let mut sessions = self.sessions.lock().await;
-            if sessions.active.get(&conv.id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
-                sessions.active.remove(&conv.id);
-                drop(sessions);
+            let key = (self.owner, conv.id);
+            let removed = {
+                let mut sessions = self.sessions.lock().unwrap();
+                if sessions.active.get(&key).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                    sessions.active.remove(&key)
+                } else {
+                    None
+                }
+            };
+            if removed.is_some() {
                 // Finish disposal even if the turn is stopped during close.
                 let _ = tokio::spawn(async move { session.close().await }).await;
             }
@@ -195,18 +249,16 @@ impl Browsers {
     }
 
     pub async fn reset(&self) -> Result<(), ::vault::ApiError> {
-        // Session::open uses the same lock. No new context can restore state
-        // between revoking old writers and committing the Vault deletion.
-        let mut sessions = self.sessions.lock().await;
-        let live: Vec<_> = sessions.live.iter().filter_map(Weak::upgrade).collect();
+        // Block new opens until every old writer has stopped and Vault is reset.
+        let _barrier = self.barrier.lock().await;
+        let live = self.detach(&mut self.sessions.lock().unwrap());
         futures::future::join_all(live.iter().map(|s| s.discard())).await;
-        sessions.active.clear();
-        sessions.live.clear();
+        self.sessions.lock().unwrap().live.retain(|(owner, _)| *owner != self.owner);
         self.vault.reset().await
     }
 
     pub async fn close(&self, conv: Uuid) {
-        let session = self.sessions.lock().await.active.remove(&conv);
+        let session = self.sessions.lock().unwrap().active.remove(&(self.owner, conv));
         if let Some(s) = session {
             s.close().await;
         }
@@ -489,7 +541,17 @@ mod tests {
             })
             .await?;
         assert_eq!(vault.get_state(site).await?.cookies.len(), 1);
+        let other = browsers.scoped(Uuid::new_v4());
+        assert!(other.vault.get_state(site).await?.cookies.is_empty());
+        other
+            .vault
+            .put_state(SiteState {
+                site: site.into(),
+                state: BrowserState { cookies: vec![json!({"name":"other"})], ..Default::default() },
+            })
+            .await?;
         browsers.reset().await?;
+        assert_eq!(other.vault.get_state(site).await?.cookies[0]["name"], "other");
         assert!(vault.get_state(site).await?.cookies.is_empty());
         browsers.reset().await?;
         Ok(())
@@ -547,8 +609,12 @@ mod tests {
         let browsers = Browsers::new(Some(Backend::Cdp(url)), vault, Duration::from_secs(600));
         let id = Uuid::new_v4();
         let (old, _) = browsers.session(id).await?;
+        let sibling = browsers.scoped(Uuid::new_v4());
+        assert!(sibling.existing(id).await.is_err());
+        let (independent, _) = sibling.session(id).await?;
+        assert_ne!(old.id, independent.id);
         // Same window as the idle reaper between extraction and close.
-        browsers.sessions.lock().await.active.remove(&id);
+        browsers.sessions.lock().unwrap().active.remove(&(crate::PRIMARY, id));
         let (current, _) = browsers.session(id).await?;
         let other = browsers.clone();
         let reset = tokio::spawn(async move { other.reset().await });
@@ -556,7 +622,7 @@ mod tests {
         let opening = browsers.session(id);
         tokio::pin!(opening);
         assert!(futures::poll!(&mut opening).is_pending());
-        assert!(browsers.sessions.try_lock().is_err());
+        assert!(browsers.barrier.try_lock().is_err());
         resume.add_permits(2);
         reset.await??;
         tokio::time::timeout(Duration::from_secs(1), old.wait_closed()).await?;
@@ -565,6 +631,23 @@ mod tests {
         assert!(!replaced);
         assert_ne!(fresh.id, old.id);
         assert_ne!(fresh.id, current.id);
+
+        // Suspension must detach the old context even if resume wins the
+        // race against the asynchronous disposal task.
+        browsers.suspend();
+        browsers.resume();
+        let (replacement, _) = browsers.session(id).await?;
+        assert_ne!(replacement.id, fresh.id);
+        tokio::time::timeout(Duration::from_secs(5), disposing.acquire()).await??.forget();
+        resume.add_permits(1);
+        assert_eq!(browsers.existing(id).await?.id, replacement.id);
+        browsers.suspend();
+        assert!(browsers.session(id).await.is_err());
+        resume.add_permits(1);
+        tokio::time::timeout(Duration::from_secs(5), replacement.wait_closed()).await?;
+        assert_eq!(sibling.existing(id).await?.id, independent.id);
+        resume.add_permits(1);
+        sibling.close(id).await;
         server.abort();
         Ok(())
     }

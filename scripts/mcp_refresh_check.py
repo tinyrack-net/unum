@@ -23,7 +23,7 @@ H = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
 c = httpx.Client(timeout=60)
 st = c.get(f"{B}/api/status").json()
 tok = c.post(f"{B}/api/setup", json={
-    "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "refresh",
+    "email":"admin@localhost.invalid", "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "refresh",
     "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
 }).json()["token"]
 h = {"authorization": f"Bearer {tok}"}

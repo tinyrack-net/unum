@@ -47,10 +47,11 @@ impl Attachments {
     /// Unlike find(), never grants access to a draft, queue reservation or staged output.
     pub async fn published(&self, id: Uuid) -> Result<Attachment> {
         let row = sqlx::query(
-            "SELECT a.* FROM attachments a JOIN file_transfers t ON t.file_id=a.id
-            WHERE a.id=$1 AND a.removal='' LIMIT 1",
+            "SELECT a.* FROM attachments a JOIN file_transfers t ON t.file_id=a.id AND t.owner_id=a.owner_id
+            WHERE a.owner_id=$2 AND a.id=$1 AND a.removal='' LIMIT 1",
         )
         .bind(id.to_string())
+        .bind(self.db.owner.to_string())
         .fetch_optional(&self.db.pool)
         .await?
         .context("no such file in Files")?;
@@ -79,13 +80,13 @@ impl Attachments {
         let mut rows = sqlx::query(
             "SELECT a.*, t.conversation_id AS transfer_chat, t.origin AS direction,
             t.sent_at, c.title AS chat_title,
-            (SELECT MAX(x.sent_at) FROM file_transfers x WHERE x.file_id=a.id) AS latest
-            FROM file_transfers t JOIN attachments a ON a.id=t.file_id
-            LEFT JOIN conversations c ON t.conversation_id=c.id
-            WHERE a.removal='' AND ($1='' OR t.conversation_id=$1)
+            (SELECT MAX(x.sent_at) FROM file_transfers x WHERE x.owner_id=a.owner_id AND x.file_id=a.id) AS latest
+            FROM file_transfers t JOIN attachments a ON a.id=t.file_id AND a.owner_id=t.owner_id
+            LEFT JOIN conversations c ON t.conversation_id=c.id AND t.owner_id=c.owner_id
+            WHERE a.owner_id=$2 AND a.removal='' AND ($1='' OR t.conversation_id=$1)
             ORDER BY t.sent_at DESC,t.transfer_id DESC",
         )
-        .bind(chat)
+        .bind(chat).bind(self.db.owner.to_string())
         .fetch(&self.db.pool);
         let mut files = Vec::new();
         let mut skip = offset;
@@ -153,14 +154,16 @@ mod tests {
         let other = chats.create("Other", None).await?.id;
         let draft = a.upload("draft.txt", vec![1]).await?;
         let queued = a.upload("queue.txt", vec![2]).await?;
-        Attachments::reserve(&mut *a.db.pool.acquire().await?, other, &[queued.id], &[], true).await?;
+        Attachments::reserve(&mut *a.db.pool.acquire().await?, a.db.owner, other, &[queued.id], &[], true)
+            .await?;
         let staged = a.stage("stage.txt", vec![3]).await?;
         let deleted = a.deliver(other, "deleted.txt", vec![4]).await?;
         a.remove(deleted.id).await?;
         let expired = a.deliver(other, "expired.txt", vec![5]).await?;
         a.set_days(7).await?;
-        sqlx::query("UPDATE attachments SET created_at=0 WHERE id=$1")
+        sqlx::query("UPDATE attachments SET created_at=0 WHERE id=$1 AND owner_id=$2")
             .bind(expired.id.to_string())
+            .bind(a.db.owner.to_string())
             .execute(&a.db.pool)
             .await?;
         a.expire().await?;
@@ -183,9 +186,9 @@ mod tests {
         assert_eq!(item["conversation_id"], json!(other));
         assert_eq!(item["origin"], "user");
         assert_eq!(item["expires_at"], json!(visible[0].expires_at));
-        Attachments::publish(&mut *a.db.pool.acquire().await?, current, file.id).await?;
+        Attachments::publish(&mut *a.db.pool.acquire().await?, a.db.owner, current, file.id).await?;
         assert_eq!(a.published_text(file.id, 0).await?, "한글");
-        Attachments::publish(&mut *a.db.pool.acquire().await?, current, file.id).await?;
+        Attachments::publish(&mut *a.db.pool.acquire().await?, a.db.owner, current, file.id).await?;
         let page: Value =
             serde_json::from_str(&a.browse(current, &json!({"conversation_id":"current"}), false).await?)?;
         assert_eq!(page["files"].as_array().unwrap().len(), 2);
@@ -198,16 +201,19 @@ mod tests {
     #[tokio::test]
     async fn filters_precede_stable_pagination() -> Result<()> {
         let a = setup().await?;
-        let current = Uuid::new_v4();
-        let other = Uuid::new_v4();
         let chats = crate::chat::Conversations::load(a.db.clone()).await?;
+        let current = chats.create("Current", None).await?.id;
+        let other = chats.create("Other", None).await?.id;
         let chat = chats.create("Trip", None).await?;
         let first = a.deliver(current, "Été.txt", b"secret".to_vec()).await?;
         let second = a.deliver(current, "été.md", vec![1]).await?;
         a.deliver(current, "ÉTÉ.pdf", b"%PDF-".to_vec()).await?;
         a.deliver(other, "été.txt", vec![1]).await?;
         let audio = a.deliver(chat.id, "recording.MP3", vec![0, 1]).await?;
-        sqlx::query("UPDATE attachments SET created_at=42").execute(&a.db.pool).await?;
+        sqlx::query("UPDATE attachments SET created_at=42 WHERE owner_id=$1")
+            .bind(a.db.owner.to_string())
+            .execute(&a.db.pool)
+            .await?;
         let mut args = json!({"type":"text","query":" ÉTÉ ","conversation_id":"current","limit":1});
         let one: Value = serde_json::from_str(&a.browse(current, &args, true).await?)?;
         assert_eq!(one["next_offset"], 1);

@@ -259,7 +259,7 @@ async def retry_failed_turn(browser, token, device, width, height):
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     assert url.startswith('http://host.docker.internal:')
-    token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
+    token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
         'device_name': 'history-test', 'use_server_key': True, 'provider': {'name': 'Server',
         'preset': 'bifrost', 'base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
     cid = await seed(token)

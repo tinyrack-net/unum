@@ -234,6 +234,8 @@ def select(files):
                 tasks.add("queue")
             if crate == "proto":
                 tasks.update(["dart", "flutter:core_client", "e2e"])
+            if p.name in ("accounts.rs", "tenants.rs", "suspension.rs", "oidc.rs"):
+                tasks.add("accounts")
             if "migration" in f or p.name in ("db.rs", "store.rs"):
                 tasks.update(["e2e", "external"])
             if "vault" in f:
@@ -250,6 +252,8 @@ def select(files):
             tasks.update(["compose", "e2e"])
         elif f.startswith("scripts/"):
             tasks.add("scripts")
+            if f in ("scripts/test_accounts.py", "scripts/mock_oidc.py"):
+                tasks.add("accounts")
             if f == "scripts/ui/file_viewer.py":
                 tasks.add("ui-files")
             if f in ("scripts/module_check.py", "scripts/test.sh"):
@@ -394,10 +398,14 @@ def commands(tasks, check):
             captures.append(arg)
         elif t.split("*")[0] in SUITES and re.fullmatch(r"[\w-]+(?:\*[1-9]\d*)?", t):
             suites.append(t)
-        elif t not in ("scripts", "dart", "compose", "l10n", "workflows"):
+        elif t not in ("scripts", "dart", "compose", "l10n", "workflows", "accounts"):
             raise SystemExit("Unknown target: " + t)
     if check:
         return
+    if "accounts" in tasks:
+        yield ".", ["cargo", "build", "-p", "unum-core"]
+        yield ".", ["uv", "run", "-q", "scripts/test_accounts.py"]
+        yield ".", ["uv", "run", "-q", "scripts/mock_oidc.py"]
     if "flutter:all" in tasks:
         tests = []
     if tests or "flutter:all" in tasks:

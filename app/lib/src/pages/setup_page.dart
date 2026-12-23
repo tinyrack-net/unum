@@ -12,7 +12,7 @@ import '../widgets.dart';
 import '../chat/chat_markdown.dart';
 import 'llm_fields.dart';
 
-/// First-run setup: proof of ownership, password and optional model.
+/// First-run setup: proof of ownership, local credentials only without OIDC, and optional model.
 class SetupPage extends StatefulWidget {
   const SetupPage({
     required this.config,
@@ -36,9 +36,9 @@ class SetupPage extends StatefulWidget {
 }
 
 class _SetupPageState extends State<SetupPage> with CommandLane {
-  late final int _first = widget.localCode == null ? 0 : 1;
+  bool get _oidc => widget.status.oidcSetup;
   late int _step = _steps.first;
-  late final _steps = [if (_first == 0) 0, if (!widget.status.oidcOnly) 1, 2];
+  late final _steps = [if (widget.localCode == null) 0, if (!_oidc) 1, 2];
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
   late final _code = TextEditingController(
@@ -51,6 +51,8 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
   late final _password = TextEditingController(
     text: widget.config.backend == null ? Uri.base.queryParameters['password'] ?? '' : '',
   );
+  // Preserve local preview links for the server's bootstrap account only.
+  late final _email = TextEditingController(text: _password.text.isEmpty ? '' : 'admin@localhost.invalid');
   late final _confirm = TextEditingController(text: _password.text);
   late final _llm = LlmFieldsController(
     baseUrl: widget.status.llmDefaults.baseUrl,
@@ -74,11 +76,14 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
   @override
   void dispose() {
     _code.dispose();
+    _email.dispose();
     _password.dispose();
     _confirm.dispose();
     _llm.dispose();
     super.dispose();
   }
+
+  bool get _validEmail => RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_email.text.trim());
 
   Future<void> _next() async {
     if (commandBusy || _llm.loading) return;
@@ -101,7 +106,11 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
           }
         });
       case 1:
-        if (_password.text.length < 8) {
+        if (!_validEmail) {
+          setState(() => _error = context.l10n.authInvalidEmail);
+          return;
+        }
+        if (_password.text.runes.length < 8) {
           setState(() => _error = context.l10n.setupShort);
           return;
         }
@@ -129,7 +138,8 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
       try {
         final token = await _api.setup(
           setupCode: _code.text,
-          password: widget.status.oidcOnly ? '' : _password.text,
+          email: _oidc ? '' : _email.text.trim(),
+          password: _oidc ? '' : _password.text,
           useServerKey: !skip && _llm.useServerKey,
           deviceName: defaultDeviceName(context.l10n),
           provider: skip ? null : _llm.provider,
@@ -225,21 +235,29 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     ],
     1 => [
       TRTextField(
+        label: context.l10n.authEmail,
+        controller: _email,
+        keyboardType: TextInputType.emailAddress,
+        onChanged: _clearError,
+        errorText: !_validEmail ? _error : null,
+        autofocus: true,
+        textInputAction: TextInputAction.next,
+      ),
+      TRTextField(
         label: context.l10n.authPassword,
         helperText: context.l10n.setupLength,
-        errorText: _password.text.length < 8 ? _error : null,
+        errorText: _validEmail && _password.text.runes.length < 8 ? _error : null,
         onChanged: _clearError,
         textInputAction: TextInputAction.next,
         controller: _password,
         obscureText: true,
-        autofocus: true,
       ),
       TRTextField(
         label: context.l10n.setupConfirm,
         controller: _confirm,
         onEditingComplete: _confirm.clearComposing,
         helperText: context.l10n.setupRepeat,
-        errorText: _password.text.length >= 8 ? _error : null,
+        errorText: _validEmail && _password.text.runes.length >= 8 ? _error : null,
         onChanged: _clearError,
         obscureText: true,
         onSubmitted: (_) => _next(),

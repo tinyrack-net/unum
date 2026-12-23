@@ -15,10 +15,6 @@ const EDGE: u32 = 320;
 const MAX_PNG: usize = 512 * 1024;
 const MAX_DECODED: u64 = 64 * 1024 * 1024;
 
-pub(super) fn key(id: Uuid) -> Path {
-    Path::from(format!("unum/thumbnails/{id}"))
-}
-
 pub(super) struct Cache {
     requests: Semaphore,
     generator: Arc<Mutex<()>>,
@@ -55,8 +51,8 @@ async fn bounded_bytes(object: GetResult, len: u64) -> Result<Bytes> {
 }
 
 impl Attachments {
-    async fn cached_thumbnail(&self, id: Uuid) -> Result<Option<Bytes>> {
-        let object = match self.store.get(&key(id)).await {
+    async fn cached_thumbnail(&self, path: &Path) -> Result<Option<Bytes>> {
+        let object = match self.store.get(path).await {
             Ok(object) => object,
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -73,6 +69,7 @@ impl Attachments {
     pub async fn thumbnail(&self, id: Uuid) -> Result<Bytes> {
         let _request = self.thumbnails.requests.try_acquire()?;
         let file = self.find(id).await?.context("no such attachment")?;
+        let objects = self.objects(id, false).await?;
         let audio = !file.is_image() && waveform::supported(&file);
         ensure!(audio || (file.is_image() && file.size <= MAX_IMAGE_BYTES as u64), "unsupported attachment");
         // Hits need not wait on an unrelated decode. If we have to queue a
@@ -80,7 +77,7 @@ impl Attachments {
         let guard = match self.thumbnails.generator.clone().try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => {
-                if let Some(bytes) = self.cached_thumbnail(id).await? {
+                if let Some(bytes) = self.cached_thumbnail(&objects.thumbnail).await? {
                     return Ok(bytes);
                 }
                 let guard = self.thumbnails.generator.clone().lock_owned().await;
@@ -88,12 +85,12 @@ impl Attachments {
                 guard
             }
         };
-        if let Some(bytes) = self.cached_thumbnail(id).await? {
+        if let Some(bytes) = self.cached_thumbnail(&objects.thumbnail).await? {
             return Ok(bytes);
         }
         let len = if audio { file.size.min(waveform::MAX_INPUT) } else { file.size };
         let options = GetOptions { range: (len < file.size).then(|| (0..len).into()), ..Default::default() };
-        let object = self.store.get_opts(&super::key(id), options).await?;
+        let object = self.store.get_opts(&objects.original, options).await?;
         ensure!(object.meta.size == file.size, "unexpected attachment size");
         let data = bounded_bytes(object, len).await?;
         // Neither blocking decode nor object-store publication can be reliably
@@ -109,7 +106,7 @@ impl Attachments {
         let store = self.store.clone();
         tokio::spawn(async move {
             let _guards = (guard, writer);
-            store.put(&key(id), png.clone().into()).await?;
+            store.put(&objects.thumbnail, png.clone().into()).await?;
             Ok(png)
         })
         .await?

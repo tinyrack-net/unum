@@ -215,15 +215,22 @@ pub(crate) fn normalize_path(path: &str) -> Result<String> {
 }
 
 impl Skills {
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self::new(self.db.scoped(owner))
+    }
+
     pub fn new(db: Db) -> Self {
         Self { db }
     }
 
     async fn files_of(&self, id: &str) -> Result<(Vec<SkillFile>, Vec<String>)> {
-        let rows = sqlx::query("SELECT path, content FROM skill_files WHERE skill_id = $1 ORDER BY path")
-            .bind(id)
-            .fetch_all(&self.db.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT path, content FROM skill_files WHERE owner_id = $2 AND skill_id = $1 ORDER BY path",
+        )
+        .bind(id)
+        .bind(self.db.owner.to_string())
+        .fetch_all(&self.db.pool)
+        .await?;
         // Only storage uses a trailing slash: normalized document paths never have one.
         let mut files = Vec::new();
         let mut directories = Vec::new();
@@ -257,14 +264,17 @@ impl Skills {
 
     pub async fn list(&self) -> Result<Vec<SkillSummary>> {
         let rows = sqlx::query(
-            "SELECT id, name, description, enabled, source, updated_at, revision FROM skills ORDER BY name",
+            "SELECT id, name, description, enabled, source, updated_at, revision FROM skills WHERE owner_id = $1 ORDER BY name",
         )
+        .bind(self.db.owner.to_string())
         .fetch_all(&self.db.pool)
         .await?;
-        let paths =
-            sqlx::query("SELECT skill_id, path FROM skill_files WHERE path NOT LIKE '%/' ORDER BY path")
-                .fetch_all(&self.db.pool)
-                .await?;
+        let paths = sqlx::query(
+            "SELECT skill_id, path FROM skill_files WHERE owner_id = $1 AND path NOT LIKE '%/' ORDER BY path",
+        )
+        .bind(self.db.owner.to_string())
+        .fetch_all(&self.db.pool)
+        .await?;
         let mut list = rows
             .iter()
             .map(|r| {
@@ -286,13 +296,18 @@ impl Skills {
     async fn find(&self, column: &'static str, value: &str) -> Result<Option<Skill>> {
         let sql = match column {
             "id" => {
-                "SELECT id, name, description, body, enabled, source, updated_at, revision, metadata FROM skills WHERE id = $1"
+                "SELECT id, name, description, body, enabled, source, updated_at, revision, metadata FROM skills WHERE owner_id = $2 AND id = $1"
             }
             _ => {
-                "SELECT id, name, description, body, enabled, source, updated_at, revision, metadata FROM skills WHERE name = $1"
+                "SELECT id, name, description, body, enabled, source, updated_at, revision, metadata FROM skills WHERE owner_id = $2 AND name = $1"
             }
         };
-        let Some(row) = sqlx::query(sql).bind(value).fetch_optional(&self.db.pool).await? else {
+        let Some(row) = sqlx::query(sql)
+            .bind(value)
+            .bind(self.db.owner.to_string())
+            .fetch_optional(&self.db.pool)
+            .await?
+        else {
             return Ok(None);
         };
         let id: String = row.get("id");
@@ -319,10 +334,13 @@ impl Skills {
     pub async fn put(&self, id: Option<Uuid>, mut req: PutSkill, source: SkillSource) -> Result<Skill> {
         let mut tx = self.db.pool.begin().await?;
         if let Some(id) = id.filter(|_| req.directories.is_none()) {
-            let rows = sqlx::query("SELECT path FROM skill_files WHERE skill_id = $1 AND path LIKE '%/'")
-                .bind(id.to_string())
-                .fetch_all(&mut *tx)
-                .await?;
+            let rows = sqlx::query(
+                "SELECT path FROM skill_files WHERE owner_id = $2 AND skill_id = $1 AND path LIKE '%/'",
+            )
+            .bind(id.to_string())
+            .bind(self.db.owner.to_string())
+            .fetch_all(&mut *tx)
+            .await?;
             req.directories = Some(
                 rows.iter()
                     .map(|row| row.get::<String, _>("path").trim_end_matches('/').to_owned())
@@ -337,8 +355,9 @@ impl Skills {
         }
         let now = now();
         let revision = Uuid::new_v4().to_string();
-        let taken = sqlx::query("SELECT id FROM skills WHERE name = $1")
+        let taken = sqlx::query("SELECT id FROM skills WHERE owner_id = $2 AND name = $1")
             .bind(&req.name)
+            .bind(self.db.owner.to_string())
             .fetch_optional(&mut *tx)
             .await?
             .map(|r| r.get::<String, _>("id"));
@@ -349,7 +368,7 @@ impl Skills {
                 }
                 let n = sqlx::query(
                     "UPDATE skills SET name = $2, description = $3, body = $4, enabled = $5, updated_at = $6, revision=$7, metadata=COALESCE($8,metadata) \
-                     WHERE id = $1 AND revision=$9",
+                     WHERE owner_id = $10 AND id = $1 AND revision=$9",
                 )
                 .bind(id.to_string())
                 .bind(&req.name)
@@ -357,6 +376,7 @@ impl Skills {
                 .bind(&req.body)
                 .bind(req.enabled as i32)
                 .bind(now).bind(&revision).bind(req.metadata.as_deref()).bind(req.revision.as_deref().context("read skill revision before updating")?)
+                .bind(self.db.owner.to_string())
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
@@ -371,8 +391,8 @@ impl Skills {
                 }
                 let id = Uuid::new_v4();
                 sqlx::query(
-                    "INSERT INTO skills (id, name, description, body, enabled, source, created_at, updated_at, revision, metadata) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
+                    "INSERT INTO skills (id, name, description, body, enabled, source, created_at, updated_at, revision, metadata, owner_id) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10)",
                 )
                 .bind(id.to_string())
                 .bind(&req.name)
@@ -381,24 +401,29 @@ impl Skills {
                 .bind(req.enabled as i32)
                 .bind(source_str(source))
                 .bind(now).bind(&revision).bind(req.metadata.as_deref().unwrap_or_default())
+                .bind(self.db.owner.to_string())
                 .execute(&mut *tx)
                 .await?;
                 id
             }
         };
-        sqlx::query("DELETE FROM skill_files WHERE skill_id = $1")
+        sqlx::query("DELETE FROM skill_files WHERE owner_id = $2 AND skill_id = $1")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .execute(&mut *tx)
             .await?;
         let documents = req.files.iter().map(|f| (f.path.clone(), f.content.as_str()));
         let markers = req.directories.into_iter().flatten().map(|dir| (format!("{dir}/"), ""));
         for (path, content) in documents.chain(markers) {
-            sqlx::query("INSERT INTO skill_files (skill_id, path, content) VALUES ($1, $2, $3)")
-                .bind(id.to_string())
-                .bind(path)
-                .bind(content)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "INSERT INTO skill_files (skill_id, path, content, owner_id) VALUES ($1, $2, $3, $4)",
+            )
+            .bind(id.to_string())
+            .bind(path)
+            .bind(content)
+            .bind(self.db.owner.to_string())
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         self.db.changed("skills");
@@ -409,14 +434,17 @@ impl Skills {
         if builtins().any(|s| s.summary.id == id) {
             return Ok(false);
         }
-        let n = sqlx::query("UPDATE skills SET enabled = $2, updated_at = $3, revision=$4 WHERE id = $1")
-            .bind(id.to_string())
-            .bind(enabled as i32)
-            .bind(now())
-            .bind(Uuid::new_v4().to_string())
-            .execute(&self.db.pool)
-            .await?
-            .rows_affected();
+        let n = sqlx::query(
+            "UPDATE skills SET enabled = $2, updated_at = $3, revision=$4 WHERE owner_id = $5 AND id = $1",
+        )
+        .bind(id.to_string())
+        .bind(enabled as i32)
+        .bind(now())
+        .bind(Uuid::new_v4().to_string())
+        .bind(self.db.owner.to_string())
+        .execute(&self.db.pool)
+        .await?
+        .rows_affected();
         if n > 0 {
             self.db.changed("skills");
         }
@@ -428,15 +456,19 @@ impl Skills {
             return Ok(false);
         }
         let mut tx = self.db.pool.begin().await?;
-        let n = sqlx::query("DELETE FROM skills WHERE id=$1 AND revision=COALESCE($2,revision)")
-            .bind(id.to_string())
-            .bind(revision)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        let n = sqlx::query(
+            "DELETE FROM skills WHERE owner_id = $3 AND id=$1 AND revision=COALESCE($2,revision)",
+        )
+        .bind(id.to_string())
+        .bind(revision)
+        .bind(self.db.owner.to_string())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
         if n > 0 {
-            sqlx::query("DELETE FROM skill_files WHERE skill_id=$1")
+            sqlx::query("DELETE FROM skill_files WHERE owner_id = $2 AND skill_id=$1")
                 .bind(id.to_string())
+                .bind(self.db.owner.to_string())
                 .execute(&mut *tx)
                 .await?;
         }
@@ -591,6 +623,27 @@ mod tests {
             enabled: true,
             files: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn same_name_and_files_are_private_to_each_owner() -> Result<()> {
+        let a = Skills::new(Db::connect("sqlite::memory:").await?);
+        let b = a.scoped(Uuid::new_v4());
+        sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
+            .bind(b.db.owner.to_string()).execute(&b.db.pool).await?;
+        let mut input = req("guide");
+        input.files.push(SkillFile { path: "a.md".into(), content: "private".into() });
+        let first = a.put(None, input, SkillSource::User).await?;
+        let id = first.summary.id;
+        assert!(b.get(id).await?.is_none());
+        assert!(b.by_name("guide").await?.is_none());
+        assert!(b.files_of(&id.to_string()).await?.0.is_empty());
+        assert!(!b.set_enabled(id, false).await?);
+        assert!(!b.delete(id, None).await?);
+        let second = b.put(None, req("guide"), SkillSource::User).await?;
+        assert_eq!(b.by_name("guide").await?.unwrap().summary.id, second.summary.id);
+        assert_eq!(a.by_name("guide").await?.unwrap().summary.id, id);
+        Ok(())
     }
 
     #[tokio::test]

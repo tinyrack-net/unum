@@ -50,11 +50,11 @@ impl Sidebar {
     ) -> Result<(ActivityEvent, broadcast::Receiver<ActivityEvent>)> {
         let _snapshot = self.publication.write().await;
         let sql = if sparse {
-            "SELECT id, project_id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0 AND (running<>0 OR unread<>0)"
+            "SELECT id, project_id, activity FROM conversations WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0 AND (running<>0 OR unread<>0)"
         } else {
-            "SELECT id, project_id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0"
+            "SELECT id, project_id, activity FROM conversations WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0"
         };
-        let rows = sqlx::query(sql).fetch_all(&self.db.pool).await?;
+        let rows = sqlx::query(sql).bind(self.db.owner.to_string()).fetch_all(&self.db.pool).await?;
         let (resources, rx) = {
             let versions = self.resources.lock().unwrap();
             (versions.clone(), self.events.subscribe())
@@ -185,10 +185,11 @@ impl Conversation {
         status.read_seq = seq;
         status.revision += 1;
         let _publication = self.sidebar.publication.read().await;
-        sqlx::query("UPDATE conversations SET activity=$1, unread=$3 WHERE id=$2")
+        sqlx::query("UPDATE conversations SET activity=$1, unread=$3 WHERE id=$2 AND owner_id=$4")
             .bind(serde_json::to_string(&status)?)
             .bind(self.id.to_string())
             .bind(i64::from(status.result_seq > status.read_seq))
+            .bind(self.db.owner.to_string())
             .execute(&self.db.pool)
             .await?;
         let previous = self.with(|st| {
@@ -295,6 +296,7 @@ mod tests {
         let hidden = chats.create_run("scheduled", None, true).await?;
         assert!(!hidden.mark_read(1).await?);
         let project = Uuid::new_v4();
+        seed_project(&chats.db, project).await?;
         let c = chats.create("test", Some(project)).await?;
         assert_eq!(changed(&mut rx, Phase::Idle, None).id, c.id);
         start(&c).await?;
@@ -396,10 +398,7 @@ mod tests {
         let chats = Conversations::load(db.clone()).await?;
         let projects = crate::projects::Projects::new(db.clone(), chats.sidebar.clone());
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects VALUES($1,'test','env','/',0,0)")
-            .bind(id.to_string())
-            .execute(&db.pool)
-            .await?;
+        seed_project(&db, id).await?;
         let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
         projects.rename(id, "test").await?;
@@ -520,6 +519,7 @@ mod tests {
     async fn reconnect_snapshots_only_active_or_unread_without_replaying_alerts() -> Result<()> {
         let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
         let project = Uuid::new_v4();
+        seed_project(&chats.db, project).await?;
         let c = chats.create("test", Some(project)).await?;
         let (empty, _) = chats.sidebar.subscribe(true).await?;
         assert!(matches!(empty, ActivityEvent::Snapshot{activities,..} if activities.is_empty()));

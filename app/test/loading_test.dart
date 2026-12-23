@@ -32,6 +32,8 @@ class _Session extends ChangeNotifier implements AppSession {
   @override
   bool get isDemo => false;
   @override
+  String get preferenceScope => 'test-account';
+  @override
   final _Api api = _Api();
   @override
   List<Project> get projects => [];

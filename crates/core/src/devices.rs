@@ -5,7 +5,7 @@
 //! of a turn; a call goes to the named device and waits for its answer.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -40,9 +40,40 @@ struct Conn {
     pending: HashMap<Uuid, oneshot::Sender<(bool, String)>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
+struct Registry {
+    suspended: HashSet<Uuid>,
+    conns: BTreeMap<(Uuid, Uuid), Conn>,
+}
+
+#[derive(Clone)]
 pub struct Devices {
-    conns: Arc<Mutex<BTreeMap<Uuid, Conn>>>,
+    owner: Uuid,
+    registry: Arc<Mutex<Registry>>,
+}
+impl Default for Devices {
+    fn default() -> Self {
+        Self { owner: crate::PRIMARY, registry: Default::default() }
+    }
+}
+
+impl Registry {
+    fn owned(&self, owner: Uuid) -> impl Iterator<Item = (&Uuid, &Conn)> + Clone {
+        self.conns.range((owner, Uuid::nil())..=(owner, Uuid::max())).map(|((_, id), c)| (id, c))
+    }
+    fn sorted(&self, owner: Uuid) -> Vec<(&Uuid, &Conn)> {
+        let mut rows: Vec<_> = self.owned(owner).collect();
+        rows.sort_unstable_by_key(|(_, c)| &c.name);
+        rows
+    }
+    fn disconnect(&mut self, owner: Uuid, id: Uuid) {
+        if let Some(mut c) = self.conns.remove(&(owner, id)) {
+            c.cancel_capture();
+            for (_, tx) in c.pending {
+                let _ = tx.send((false, "the device went offline".into()));
+            }
+        }
+    }
 }
 
 // `device_list` is server-owned, never a remotely supplied capability.
@@ -57,17 +88,18 @@ fn capabilities(mut tools: Vec<DeviceTool>) -> Vec<DeviceTool> {
     tools
 }
 
-fn sorted(conns: &BTreeMap<Uuid, Conn>) -> Vec<(&Uuid, &Conn)> {
-    let mut rows: Vec<_> = conns.iter().collect();
-    rows.sort_unstable_by_key(|(_, c)| &c.name);
-    rows
-}
-
 fn allowed(policy: &Policy, name: &str) -> bool {
     policy::rule(policy, name) != Some(Decision::Deny)
 }
 
 impl Devices {
+    pub(crate) fn scoped(&self, owner: Uuid) -> Self {
+        Self { owner, registry: self.registry.clone() }
+    }
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.registry.lock().unwrap()
+    }
+
     pub fn connect(
         &self,
         (session, session_name): (Uuid, &str),
@@ -78,19 +110,23 @@ impl Devices {
         tx: mpsc::Sender<CoreToDevice>,
     ) -> Uuid {
         let id = Uuid::new_v4();
-        let mut conns = self.conns.lock().unwrap();
+        let mut registry = self.registry();
+        if registry.suspended.contains(&self.owner) {
+            // Drop tx to close a socket racing suspension.
+            return id;
+        }
         // Names must be unique for the agent: a second "Pixel" becomes "Pixel 2".
         let base = session_name.trim();
         let base = if base.is_empty() { "device" } else { base };
         let mut name = base.to_string();
         let mut n = 2;
-        while conns.values().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+        while registry.owned(self.owner).any(|(_, c)| c.name.eq_ignore_ascii_case(&name)) {
             name = format!("{base} {n}");
             n += 1;
         }
         let tools = capabilities(tools);
-        conns.insert(
-            id,
+        registry.conns.insert(
+            (self.owner, id),
             Conn {
                 session,
                 name,
@@ -108,21 +144,21 @@ impl Devices {
     }
 
     pub fn set_update_host(&self, id: Uuid, environment: Option<String>) {
-        if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
+        if let Some(c) = self.registry().conns.get_mut(&(self.owner, id)) {
             c.update_host = environment;
         }
     }
 
     pub fn set_update_state(&self, id: Uuid, state: String) {
-        if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
+        if let Some(c) = self.registry().conns.get_mut(&(self.owner, id)) {
             c.update_state = Some(state);
         }
     }
 
     /// Queue only; never wait for an updater or expose it as an agent tool.
     pub fn request_update(&self, id: Uuid) -> Result<()> {
-        let conns = self.conns.lock().unwrap();
-        let c = conns.get(&id).context("device is not online")?;
+        let registry = self.registry();
+        let c = registry.conns.get(&(self.owner, id)).context("device is not online")?;
         if c.update_state.is_none() {
             bail!("device does not offer updates");
         }
@@ -130,44 +166,53 @@ impl Devices {
     }
 
     pub fn set_tools(&self, id: Uuid, tools: Vec<DeviceTool>) {
-        if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
+        if let Some(c) = self.registry().conns.get_mut(&(self.owner, id)) {
             c.tools = capabilities(tools);
         }
     }
 
     /// Removes a connection; calls waiting on it fail.
     pub fn disconnect(&self, id: Uuid) {
-        if let Some(mut c) = self.conns.lock().unwrap().remove(&id) {
-            c.cancel_capture();
-            for (_, tx) in c.pending {
-                let _ = tx.send((false, "the device went offline".into()));
-            }
-        }
+        self.registry().disconnect(self.owner, id);
     }
 
-    /// Drops every connection of a revoked session.
+    pub(crate) fn suspend(&self) {
+        let mut registry = self.registry();
+        registry.suspended.insert(self.owner);
+        self.drop_matching(&mut registry, |_| true);
+    }
+
+    pub(crate) fn resume(&self) {
+        self.registry().suspended.remove(&self.owner);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.drop_matching(&mut self.registry(), |_| true);
+    }
+
     pub fn drop_session(&self, session: Uuid) {
-        let ids: Vec<Uuid> = self
-            .conns
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, c)| c.session == session)
-            .map(|(k, _)| *k)
-            .collect();
+        self.drop_matching(&mut self.registry(), |c| c.session == session);
+    }
+
+    fn drop_matching(&self, registry: &mut Registry, matches: impl Fn(&Conn) -> bool) {
+        let ids: Vec<_> =
+            registry.owned(self.owner).filter_map(|(id, c)| matches(c).then_some(*id)).collect();
         for id in ids {
-            self.disconnect(id);
+            registry.disconnect(self.owner, id);
         }
     }
 
     pub fn result(&self, id: Uuid, call: Uuid, ok: bool, output: String) {
-        if let Some(tx) = self.conns.lock().unwrap().get_mut(&id).and_then(|c| c.pending.remove(&call)) {
+        if let Some(tx) =
+            self.registry().conns.get_mut(&(self.owner, id)).and_then(|c| c.pending.remove(&call))
+        {
             let _ = tx.send((ok, output));
         }
     }
 
     pub fn online(&self) -> Vec<OnlineDevice> {
-        sorted(&self.conns.lock().unwrap())
+        self.registry()
+            .sorted(self.owner)
             .into_iter()
             .map(|(id, c)| OnlineDevice {
                 id: *id,
@@ -184,9 +229,9 @@ impl Devices {
 
     /// One `device_<tool>` spec per capability, with the devices offering it.
     pub fn prepare(&self, policy: &Policy) -> Vec<ToolSpec> {
-        let conns = self.conns.lock().unwrap();
+        let registry = self.registry();
         let mut by_tool: BTreeMap<String, (DeviceTool, Vec<String>)> = BTreeMap::new();
-        for (_, c) in sorted(&conns) {
+        for (_, c) in registry.sorted(self.owner) {
             for t in &c.tools {
                 if !allowed(policy, &format!("device_{}", t.name)) {
                     continue;
@@ -236,9 +281,10 @@ impl Devices {
 
     // Do not serialize OnlineDevice: session, connection and updater details are private.
     fn list(&self, policy: &Policy) -> Value {
-        let conns = self.conns.lock().unwrap();
+        let registry = self.registry();
         Value::Array(
-            sorted(&conns)
+            registry
+                .sorted(self.owner)
                 .into_iter()
                 .map(|(_, c)| {
                     let tools: Vec<_> = c
@@ -274,8 +320,12 @@ impl Devices {
         let call = Uuid::new_v4();
         let (tx_done, rx_done) = oneshot::channel();
         let (conn, tx) = {
-            let mut conns = self.conns.lock().unwrap();
-            let Some((id, c)) = conns.iter_mut().find(|(_, c)| c.name == device) else {
+            let mut registry = self.registry();
+            let Some(((_, id), c)) = registry
+                .conns
+                .range_mut((self.owner, Uuid::nil())..=(self.owner, Uuid::max()))
+                .find(|(_, c)| c.name == device)
+            else {
                 bail!("{device} is not online");
             };
             if !c.tools.iter().any(|t| t.name == tool) {
@@ -318,7 +368,7 @@ impl Drop for CancelOnDrop<'_> {
         if self.done {
             return;
         }
-        if let Some(c) = self.devices.conns.lock().unwrap().get_mut(&self.conn) {
+        if let Some(c) = self.devices.registry().conns.get_mut(&(self.devices.owner, self.conn)) {
             c.pending.remove(&self.call);
         }
         let _ = self.tx.try_send(CoreToDevice::Cancel { id: self.call });
@@ -331,6 +381,22 @@ mod tests {
 
     fn tool(name: &str) -> DeviceTool {
         DeviceTool { name: name.into(), description: "d".into(), parameters: json!({"type": "object"}) }
+    }
+
+    #[test]
+    fn suspension_drops_devices_and_rejects_late_connections() {
+        let d = Devices::default();
+        let connect = || {
+            let (tx, rx) = mpsc::channel(1);
+            d.connect((Uuid::new_v4(), "PC"), "web".into(), String::new(), None, vec![], tx);
+            rx
+        };
+        let (a, b) = (connect(), connect());
+        d.suspend();
+        assert!(a.is_closed() && b.is_closed() && connect().is_closed());
+        assert!(d.online().is_empty());
+        d.resume();
+        assert!(!connect().is_closed());
     }
 
     #[test]

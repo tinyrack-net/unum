@@ -1,4 +1,4 @@
-//! Persistent server settings: admin password, LLM settings and signed-in
+//! Persistent account settings: local password, LLM settings and signed-in
 //! devices, stored in the database.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,7 +20,6 @@ use crate::db::Db;
 mod agents;
 pub(crate) use agents::AgentRevisionConflict;
 
-const ADMIN_PASSWORD: &str = "admin_password_hash";
 const LLM: &str = "llm";
 const CHAT_SETTINGS: &str = "chat_settings";
 const POLICY: &str = "policy";
@@ -30,7 +29,7 @@ const MCP_ACCESS: &str = "mcp_access";
 mod providers;
 pub(crate) use providers::{Provider, presets};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Connections {
     pub providers: Vec<Provider>,
@@ -56,6 +55,7 @@ impl Connections {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
+    pub owner: Uuid,
     pub id: Uuid,
     pub name: String,
     token_hash: String,
@@ -67,6 +67,7 @@ pub struct Session {
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) revocations: tokio::sync::watch::Sender<()>,
     pub(crate) db: Db,
     pub llm_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) subagents: std::sync::Arc<crate::subagents::Coordinator>,
@@ -75,8 +76,12 @@ pub struct Store {
 }
 
 impl Db {
+    pub(crate) async fn policy(&self) -> Result<crate::policy::Policy> {
+        Ok(self.get_setting(POLICY).await?.unwrap_or_default())
+    }
     async fn get_setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
+        let row = sqlx::query("SELECT value FROM settings WHERE owner_id=$1 AND key=$2")
+            .bind(self.owner.to_string())
             .bind(key)
             .fetch_optional(&self.pool)
             .await?;
@@ -85,9 +90,10 @@ impl Db {
 
     async fn put_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         let result = sqlx::query(
-            "INSERT INTO settings (key, value) VALUES ($1, $2) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value <> excluded.value",
+            "INSERT INTO settings (owner_id, key, value) VALUES ($1, $2, $3) \
+             ON CONFLICT (owner_id, key) DO UPDATE SET value = excluded.value WHERE settings.value <> excluded.value",
         )
+        .bind(self.owner.to_string())
         .bind(key)
         .bind(serde_json::to_string(value)?)
         .execute(&self.pool)
@@ -131,11 +137,27 @@ impl Store {
     pub fn new(db: Db) -> Self {
         Self {
             db,
+            revocations: tokio::sync::watch::channel(()).0,
             subagents: Default::default(),
             features_lock: Default::default(),
             llm_lock: Default::default(),
             policy_lock: Default::default(),
         }
+    }
+
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self {
+            db: self.db.scoped(owner),
+            subagents: std::sync::Arc::new(self.subagents.scoped(owner)),
+            ..self.clone()
+        }
+    }
+
+    async fn password_hash(&self) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id=$1")
+            .bind(self.db.owner.to_string())
+            .fetch_one(&self.db.pool)
+            .await?)
     }
 
     async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
@@ -147,32 +169,38 @@ impl Store {
     }
 
     pub async fn is_configured(&self) -> Result<bool> {
-        Ok(self.get::<bool>("setup_completed").await? == Some(true))
+        Ok(self.db.owner != crate::PRIMARY || self.get::<bool>("setup_completed").await? == Some(true))
     }
 
     pub async fn apply_auth_policy(&self, password: bool, identity: Option<&str>) -> Result<()> {
         if password
-            && self.get::<bool>("setup_completed").await? == Some(true)
-            && self.get::<String>(ADMIN_PASSWORD).await?.is_none()
+            && self.db.owner == crate::PRIMARY
+            && self.is_configured().await?
+            && identity.is_none()
+            && self.password_hash().await?.is_none()
         {
             let path = std::env::var("CORE_INITIAL_PASSWORD_FILE")
                 .context("No local password: provide CORE_INITIAL_PASSWORD_FILE to enable password login")?;
             let password = std::fs::read_to_string(path)?;
             self.change_password(password.trim_end_matches(['\r', '\n'])).await?;
         }
-        sqlx::query(
-            "DELETE FROM sessions WHERE (identity_hash IS NULL AND $1 = 0) \
-                     OR (identity_hash IS NOT NULL AND identity_hash <> $2)",
+        let deleted = sqlx::query(
+            "DELETE FROM sessions WHERE owner_id=$1 AND ((identity_hash IS NULL AND $2 = 0) \
+                     OR (identity_hash IS NOT NULL AND identity_hash <> $3))",
         )
+        .bind(self.db.owner.to_string())
         .bind(i32::from(password))
         .bind(identity.unwrap_or(""))
         .execute(&self.db.pool)
         .await?;
+        if deleted.rows_affected() > 0 {
+            self.sessions_revoked();
+        }
         Ok(())
     }
 
     pub async fn llm(&self) -> Result<Connections> {
-        let settings = self.get::<Connections>(LLM).await?.context("LLM not configured")?;
+        let settings = self.get::<Connections>(LLM).await?.unwrap_or_default();
         anyhow::ensure!(
             (settings.providers.is_empty() && settings.default_id.is_none()) || settings.selected().is_some(),
             "missing default provider"
@@ -185,7 +213,7 @@ impl Store {
     }
 
     pub async fn policy(&self) -> Result<crate::policy::Policy> {
-        Ok(self.get(POLICY).await?.unwrap_or_default())
+        self.db.policy().await
     }
 
     pub async fn features(&self) -> Result<unum_proto::features::FeatureSettings> {
@@ -226,19 +254,41 @@ impl Store {
     }
 
     /// Completes first-run setup. Fails if setup already happened.
-    pub async fn setup(
+    pub(crate) async fn setup(
         &self,
+        email: &str,
+        identity: Option<&crate::api::oidc::SetupIdentity>,
         password: Option<&str>,
         llm: &Connections,
         mode: Option<crate::policy::Mode>,
     ) -> Result<()> {
+        anyhow::ensure!(self.db.owner == crate::PRIMARY, "only the primary account can run setup");
         let hash = password.map(hash_password).transpose()?;
         let mut tx = self.db.pool.begin().await?;
+        sqlx::query("UPDATE accounts SET email=$1 WHERE id=$2 AND is_primary=1")
+            .bind(email.to_ascii_lowercase())
+            .bind(self.db.owner.to_string())
+            .execute(&mut *tx)
+            .await?;
+        if let Some(profile) = identity {
+            sqlx::query("INSERT INTO oidc_identities(identity_hash,issuer,owner_id) VALUES($1,$2,$3)")
+                .bind(&profile.key)
+                .bind(&profile.issuer)
+                .bind(self.db.owner.to_string())
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE accounts SET display_name=$1 WHERE id=$2")
+                .bind(&profile.display_name)
+                .bind(self.db.owner.to_string())
+                .execute(&mut *tx)
+                .await?;
+            audit(&mut tx, self.db.owner, self.db.owner, "oidc_setup").await?;
+        }
         // The insert fails on an existing key, so two concurrent setups cannot
         // both win.
         let inserted =
-            sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING")
-                .bind("setup_completed")
+            sqlx::query("INSERT INTO settings (owner_id, key, value) VALUES ($1, $2, $3) ON CONFLICT (owner_id, key) DO NOTHING")
+                .bind(self.db.owner.to_string()).bind("setup_completed")
                 .bind("true")
                 .execute(&mut *tx)
                 .await?
@@ -247,22 +297,23 @@ impl Store {
             bail!("this server is already set up");
         }
         sqlx::query(
-            "INSERT INTO settings (key, value) VALUES ($1, $2) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            "INSERT INTO settings (owner_id, key, value) VALUES ($1, $2, $3) \
+             ON CONFLICT (owner_id, key) DO UPDATE SET value = excluded.value",
         )
+        .bind(self.db.owner.to_string())
         .bind(LLM)
         .bind(serde_json::to_string(&llm)?)
         .execute(&mut *tx)
         .await?;
         let policy =
             crate::policy::Policy { mode: mode.unwrap_or(crate::policy::Mode::Auto), ..Default::default() };
-        sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO NOTHING")
-            .bind(POLICY)
+        sqlx::query("INSERT INTO settings (owner_id,key,value) VALUES ($1,$2,$3) ON CONFLICT (owner_id, key) DO NOTHING")
+            .bind(self.db.owner.to_string()).bind(POLICY)
             .bind(serde_json::to_string(&policy)?)
             .execute(&mut *tx)
             .await?;
         if let Some(hash) = hash {
-            sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(ADMIN_PASSWORD).bind(serde_json::to_string(&hash)?).execute(&mut *tx).await?;
+            write_password(&mut tx, self.db.owner, &hash).await?;
         }
         tx.commit().await?;
         for key in ["policy", "providers", "settings"] {
@@ -272,25 +323,92 @@ impl Store {
     }
 
     pub async fn verify_password(&self, password: &str) -> bool {
-        let Ok(Some(hash)) = self.get::<String>(ADMIN_PASSWORD).await else { return false };
+        let Ok(Some(hash)) = self.password_hash().await else { return false };
         let Ok(parsed) = PasswordHash::new(&hash) else { return false };
         Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
     }
 
     pub async fn change_password(&self, password: &str) -> Result<()> {
-        self.put(ADMIN_PASSWORD, &hash_password(password)?).await
+        let hash = hash_password(password)?;
+        let mut tx = self.db.pool.begin().await?;
+        self.cancel_reset(&mut tx).await?;
+        write_password(&mut tx, self.db.owner, &hash).await?;
+        audit(&mut tx, self.db.owner, self.db.owner, "change_password").await?;
+        tx.commit().await?;
+        self.db.changed("settings");
+        Ok(())
+    }
+
+    pub(crate) async fn cancel_reset(&self, tx: &mut sqlx::AnyConnection) -> Result<()> {
+        sqlx::query("DELETE FROM password_reset WHERE owner_id=$1")
+            .bind(self.db.owner.to_string())
+            .execute(tx)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn issue_reset(&self, actor: Uuid) -> Result<String> {
+        let code = hex::encode(rand::thread_rng().r#gen::<[u8; 32]>());
+        let mut tx = self.db.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO password_reset(owner_id, code_hash, expires_at) VALUES ($1, $2, $3) \
+             ON CONFLICT (owner_id) DO UPDATE SET code_hash=excluded.code_hash, expires_at=excluded.expires_at",
+        )
+        .bind(self.db.owner.to_string())
+        .bind(sha256(&code))
+        .bind(now() as i64 + 15 * 60)
+        .execute(&mut *tx)
+        .await?;
+        audit(&mut tx, actor, self.db.owner, "issue_reset").await?;
+        tx.commit().await?;
+        Ok(code)
+    }
+
+    /// A wrong or expired code never triggers expensive password hashing.
+    pub(crate) async fn redeem_reset(&self, code: &str, password: &str) -> Result<Option<Vec<Uuid>>> {
+        let mut tx = self.db.pool.begin().await?;
+        let consumed =
+            sqlx::query("DELETE FROM password_reset WHERE code_hash=$1 AND expires_at > $2 AND owner_id=$3")
+                .bind(sha256(code))
+                .bind(now() as i64)
+                .bind(self.db.owner.to_string())
+                .execute(&mut *tx)
+                .await?;
+        if consumed.rows_affected() == 0 {
+            return Ok(None);
+        }
+        write_password(&mut tx, self.db.owner, &hash_password(password)?).await?;
+        let sessions = self.delete_sessions(&mut tx).await?;
+        audit(&mut tx, self.db.owner, self.db.owner, "reset_password").await?;
+        tx.commit().await?;
+        self.db.changed("settings");
+        self.sessions_revoked();
+        Ok(Some(sessions))
+    }
+
+    pub(crate) fn sessions_revoked(&self) {
+        self.revocations.send_replace(());
+        self.db.changed("sessions");
+    }
+
+    pub(crate) async fn delete_sessions(&self, tx: &mut sqlx::AnyConnection) -> Result<Vec<Uuid>> {
+        let ids: Vec<String> = sqlx::query_scalar("DELETE FROM sessions WHERE owner_id=$1 RETURNING id")
+            .bind(self.db.owner.to_string())
+            .fetch_all(tx)
+            .await?;
+        ids.into_iter().map(|id| Ok(Uuid::parse_str(&id)?)).collect()
     }
 
     async fn insert_session(&self, s: &Session) -> Result<()> {
         sqlx::query(
-            "INSERT INTO sessions (id, name, token_hash, created_at, last_seen, identity_hash) VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO sessions (id, name, token_hash, created_at, last_seen, identity_hash, owner_id) VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(s.id.to_string())
         .bind(&s.name)
         .bind(&s.token_hash)
         .bind(s.created_at as i64)
         .bind(s.last_seen as i64)
-        .bind(&s.identity_hash)
+        .bind(&s.identity_hash).bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await?;
         self.db.changed("sessions");
@@ -306,6 +424,7 @@ impl Store {
         let token = hex::encode(rand::thread_rng().r#gen::<[u8; 32]>());
         let now = now();
         let session = Session {
+            owner: self.db.owner,
             id: Uuid::new_v4(),
             name: name.chars().take(80).collect(),
             token_hash: sha256(&token),
@@ -318,13 +437,24 @@ impl Store {
     }
 
     pub async fn authenticate(&self, token: &str) -> Result<Option<Session>> {
+        self.lookup_session(token, Some(self.db.owner)).await
+    }
+
+    pub async fn resolve(&self, token: &str) -> Result<Option<Session>> {
+        self.lookup_session(token, None).await
+    }
+
+    async fn lookup_session(&self, token: &str, owner: Option<Uuid>) -> Result<Option<Session>> {
         let hash = sha256(token);
         let Some(row) = sqlx::query(
-            "SELECT id, name, token_hash, created_at, last_seen, identity_hash FROM sessions WHERE token_hash = $1",
+            "SELECT s.* FROM sessions s JOIN accounts a ON s.owner_id=a.id \
+             WHERE s.token_hash=$1 AND a.status='active' AND s.owner_id=COALESCE($2,s.owner_id)",
         )
         .bind(&hash)
+        .bind(owner.map(|id| id.to_string()))
         .fetch_optional(&self.db.pool)
-        .await? else {
+        .await?
+        else {
             return Ok(None);
         };
         let mut session = session_from(&row)?;
@@ -332,9 +462,10 @@ impl Store {
         let now = now();
         if now.saturating_sub(session.last_seen) > 300 {
             session.last_seen = now;
-            let _ = sqlx::query("UPDATE sessions SET last_seen = $1 WHERE id = $2")
+            let _ = sqlx::query("UPDATE sessions SET last_seen = $1 WHERE id = $2 AND owner_id=$3")
                 .bind(now as i64)
                 .bind(session.id.to_string())
+                .bind(session.owner.to_string())
                 .execute(&self.db.pool)
                 .await;
         }
@@ -342,23 +473,23 @@ impl Store {
     }
 
     pub async fn sessions(&self) -> Vec<Session> {
-        let rows = sqlx::query(
-            "SELECT id, name, token_hash, created_at, last_seen, identity_hash FROM sessions ORDER BY created_at",
-        )
-        .fetch_all(&self.db.pool)
-        .await
-        .unwrap_or_default();
+        let rows = sqlx::query("SELECT * FROM sessions WHERE owner_id=$1 ORDER BY created_at")
+            .bind(self.db.owner.to_string())
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap_or_default();
         rows.iter().filter_map(|r| session_from(r).ok()).collect()
     }
 
     pub async fn delete_session(&self, id: Uuid) -> Result<bool> {
-        let n = sqlx::query("DELETE FROM sessions WHERE id = $1")
+        let n = sqlx::query("DELETE FROM sessions WHERE id = $1 AND owner_id=$2")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .execute(&self.db.pool)
             .await?
             .rows_affected();
         if n > 0 {
-            self.db.changed("sessions");
+            self.sessions_revoked();
         }
         Ok(n > 0)
     }
@@ -366,6 +497,7 @@ impl Store {
 
 fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
     Ok(Session {
+        owner: row.try_get::<String, _>("owner_id")?.parse()?,
         id: row.try_get::<String, _>("id")?.parse()?,
         name: row.try_get("name")?,
         token_hash: row.try_get("token_hash")?,
@@ -375,7 +507,36 @@ fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
     })
 }
 
-fn hash_password(password: &str) -> Result<String> {
+async fn write_password(tx: &mut sqlx::AnyConnection, owner: Uuid, hash: &str) -> Result<()> {
+    let result = sqlx::query("UPDATE accounts SET password_hash=$1 WHERE id=$2")
+        .bind(hash)
+        .bind(owner.to_string())
+        .execute(tx)
+        .await?;
+    anyhow::ensure!(result.rows_affected() == 1, "missing account");
+    Ok(())
+}
+
+pub(crate) async fn audit(
+    conn: &mut sqlx::AnyConnection,
+    actor: Uuid,
+    target: Uuid,
+    action: &str,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO account_audit(id,occurred_at,actor_id,target_id,action) VALUES ($1,$2,$3,$4,$5)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(now() as i64)
+    .bind(actor.to_string())
+    .bind(target.to_string())
+    .bind(action)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(crate) fn hash_password(password: &str) -> Result<String> {
     if password.chars().count() < 8 {
         bail!("password must be at least 8 characters");
     }
@@ -390,7 +551,7 @@ fn sha256(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -443,5 +604,58 @@ async fn chat_modes_survive_concurrent_device_changes_and_restart() -> Result<()
             follow_up_mode: All
         }
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn password_reset_is_single_use_and_revokes_sessions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Db::connect(&format!("sqlite://{}", dir.path().join("reset.db").display())).await?;
+    let store = Store::new(db);
+    let (session, token) = store.create_session("test", None).await?;
+    let expired = store.issue_reset(crate::PRIMARY).await?;
+    sqlx::query("UPDATE password_reset SET expires_at=0").execute(&store.db.pool).await?;
+    assert!(store.redeem_reset(&expired, "new password").await?.is_none());
+    let old = store.issue_reset(crate::PRIMARY).await?;
+    let code = store.issue_reset(crate::PRIMARY).await?;
+    assert!(store.redeem_reset(&old, "new password").await?.is_none());
+    assert!(store.redeem_reset(&code, "short").await.is_err());
+    assert!(store.authenticate(&token).await?.is_some());
+    assert_eq!(store.redeem_reset(&code, "new password").await?, Some(vec![session.id]));
+    assert!(store.authenticate(&token).await?.is_none());
+    assert!(store.verify_password("new password").await);
+    assert!(store.redeem_reset(&code, "another password").await?.is_none());
+    let code = store.issue_reset(crate::PRIMARY).await?;
+    store.change_password("other password").await?;
+    assert!(store.redeem_reset(&code, "another password").await?.is_none());
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn legacy_credentials_and_settings_move_to_primary() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Db::connect_until(&format!("sqlite://{}", dir.path().join("legacy.db").display()), 38).await?;
+    let hash = hash_password("legacy password")?;
+    sqlx::query(
+        "INSERT INTO settings(key,value) VALUES ('admin_password_hash',$1),('setup_completed','true')",
+    )
+    .bind(serde_json::to_string(&hash)?)
+    .execute(&db.pool)
+    .await?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO sessions(id,name,token_hash,created_at,last_seen) VALUES ($1,'old',$2,1,1)")
+        .bind(id.to_string())
+        .bind(sha256("legacy token"))
+        .execute(&db.pool)
+        .await?;
+    db.migrate().await?;
+    let store = Store::new(db);
+    assert!(store.is_configured().await?);
+    assert!(store.get::<String>("admin_password_hash").await?.is_none());
+    assert!(store.verify_password("legacy password").await);
+    let session = store.resolve("legacy token").await?.unwrap();
+    assert_eq!((session.owner, session.id), (crate::PRIMARY, id));
     Ok(())
 }

@@ -122,9 +122,9 @@ async fn instruction_edits_compare_revisions() -> Result<()> {
 async fn scopes_and_revisions() -> Result<()> {
     let db = Db::connect("sqlite::memory:").await?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects VALUES($1,'test','env','/',0,0)")
+    sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES($2,$1,'test','env','/',0,0)")
         .bind(id.to_string())
-        .execute(&db.pool)
+        .bind(db.owner.to_string()).execute(&db.pool)
         .await?;
     let global = Notes { db: &db, project: None };
     let local = Notes { db: &db, project: Some(id) };
@@ -139,6 +139,13 @@ async fn scopes_and_revisions() -> Result<()> {
     let (_, mut events) = chats.sidebar.subscribe(false).await?;
     let g = global.write(write(None)).await?.unwrap();
     let n = local.write(write(None)).await?.unwrap();
+    let foreign_db = db.scoped(Uuid::new_v4());
+    let foreign = Notes { db: &foreign_db, project: Some(id) };
+    assert!(foreign.read_any(n.id).await?.is_none());
+    assert!(foreign.search_all(SearchNotes::default()).await?.results.is_empty());
+    assert!(foreign.write(write(None)).await?.is_none());
+    assert!(foreign.write(write(Some(n.id))).await?.is_none());
+    assert!(!foreign.delete(n.id, 1).await?);
     assert!(local.read(g.id).await?.is_some());
     assert!(local.write(write(Some(g.id))).await?.is_none());
     assert!(global.read(n.id).await?.is_none());

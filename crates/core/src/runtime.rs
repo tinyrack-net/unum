@@ -41,6 +41,7 @@ fn key(area: &str, name: &str) -> Result<Path> {
 }
 impl Resources {
     pub async fn new(data: &std::path::Path, db: crate::db::Db) -> Result<Self> {
+        ensure!(db.owner == crate::PRIMARY, "expected primary database");
         let store: Arc<dyn ObjectStore> = if let Ok(bucket) = std::env::var("CORE_FILES_S3_BUCKET") {
             Arc::new(AmazonS3Builder::from_env().with_bucket_name(bucket).build()?)
         } else {
@@ -52,14 +53,49 @@ impl Resources {
         r.import_capsules().await?;
         Ok(r)
     }
-    pub async fn list(&self, area: &str) -> Result<Vec<String>> {
-        let mut stream = self.store.list(Some(&Path::from(format!("unum/{area}"))));
+
+    pub fn scoped(&self, owner: uuid::Uuid) -> Self {
+        Self { store: self.store.clone(), db: self.db.scoped(owner) }
+    }
+
+    // Legacy capsule objects predate accounts. Only the primary account may
+    // address unprefixed paths. Attachments resolve their own keys via SQL.
+    fn object_path(&self, path: Path) -> Path {
+        if self.db.owner == crate::PRIMARY {
+            path
+        } else {
+            Path::from(format!("users/{}/{path}", self.db.owner))
+        }
+    }
+
+    #[cfg(test)]
+    async fn memory() -> Result<Self> {
+        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        Ok(Self { store, db })
+    }
+
+    #[cfg(test)]
+    async fn test_user(&self) -> Result<Self> {
+        let id = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,$2,'User','user','active')",
+        )
+        .bind(id.to_string())
+        .bind(format!("{id}@example.test"))
+        .execute(&self.db.pool)
+        .await?;
+        Ok(self.scoped(id))
+    }
+
+    async fn list(&self, area: &str) -> Result<Vec<String>> {
+        let mut stream = self.store.list(Some(&self.object_path(Path::from(format!("unum/{area}")))));
         let mut names = vec![];
         while let Some(item) = stream.try_next().await? {
             if let Some(s) = item.location.filename()
                 && let Ok(bytes) = hex::decode(s)
                 && let Ok(name) = String::from_utf8(bytes)
-                && key(area, &name).ok().as_ref() == Some(&item.location)
+                && key(area, &name).ok().map(|p| self.object_path(p)).as_ref() == Some(&item.location)
             {
                 names.push(name)
             }
@@ -67,9 +103,12 @@ impl Resources {
         names.sort();
         Ok(names)
     }
-    pub async fn read(&self, area: &str, name: &str) -> Result<Vec<u8>> {
-        let result =
-            self.store.get(&key(area, name)?).await.map_err(|_| anyhow::anyhow!("object unavailable"))?;
+    async fn read(&self, area: &str, name: &str) -> Result<Vec<u8>> {
+        let result = self
+            .store
+            .get(&self.object_path(key(area, name)?))
+            .await
+            .map_err(|_| anyhow::anyhow!("object unavailable"))?;
         ensure!(result.meta.size <= 1024 * 1024, "object too large");
         Ok(result.bytes().await?.to_vec())
     }
@@ -354,12 +393,23 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
 fn field<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
     args[k].as_str().context("missing string argument")
 }
+fn check_turn(turn: &Turn<'_>) -> Result<()> {
+    ensure!(
+        turn.server.is_active()
+            && turn.server.owner == turn.runtime.db.owner
+            && turn.server.owner == turn.store.db.owner,
+        "runtime scope unavailable"
+    );
+    Ok(())
+}
+
 pub(crate) async fn call(
     host: &mut CodeHost<'_>,
     turn: &Turn<'_>,
     name: &str,
     args: &Value,
 ) -> Result<String> {
+    check_turn(turn)?;
     if let Some((capsule, tool)) = name.strip_prefix("capsule__").and_then(|s| s.split_once("__")) {
         let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
         return run(host, turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None)
@@ -594,7 +644,7 @@ fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
 }
 async fn input_path(turn: &Turn<'_>, name: &str) -> Result<Path> {
     let file = turn.server.attachments.get(turn.conv.id, name.parse()?).await?;
-    Ok(crate::attachments::key(file.id))
+    turn.server.attachments.key(file.id).await
 }
 
 async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
@@ -608,6 +658,7 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
             WorkerMessage::Done(out) => return Ok(*out),
             WorkerMessage::Call(frame) => frame,
         };
+        check_turn(turn)?;
         // Search and Tool share CodeHost's budget across nested capsules.
         if matches!(frame, Frame::Read { .. } | Frame::Fetch(_)) {
             other_calls += 1;
@@ -691,6 +742,7 @@ pub(crate) async fn scheduled(
     args: Value,
     digest: &str,
 ) -> Result<String> {
+    check_turn(turn)?;
     let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
     run(host, turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), ask, Some(digest)).await
 }

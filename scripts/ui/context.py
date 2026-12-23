@@ -501,7 +501,7 @@ async def reattach(browser, token, size, width, height, cid, files):
 
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
-    token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
+    token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
     compact_id = await exercise(token)
     cid, data, chats = await attachments(token)

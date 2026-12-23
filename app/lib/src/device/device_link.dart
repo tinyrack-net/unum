@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../core_client.dart';
+import '../local_scope.dart';
 import 'capture.dart';
 import 'feature.dart';
 import 'local_server.dart';
@@ -28,6 +29,8 @@ class DeviceLink extends ChangeNotifier {
   final Map<String, bool> _enabled = {};
   final Map<String, bool> _supported = {};
   CoreConfig? _config;
+  String? _scope;
+  SharedPreferences? _prefs;
   WebSocketChannel? _channel;
   bool online = false;
   String _version = '';
@@ -57,7 +60,8 @@ class DeviceLink extends ChangeNotifier {
   /// Calls being answered, so a cancel can be ignored when it comes late.
   final Set<String> _running = {};
 
-  static String _key(String id) => 'device.feature.$id';
+  String _key(PlatformFeature f) =>
+      f.tool == null ? 'device.feature.${f.id}' : 'device.grant.$_scope.${f.id}';
 
   // Only the locally launched child qualifies. A loopback URL alone is not ownership.
   LocalServer? _localServer;
@@ -78,7 +82,7 @@ class DeviceLink extends ChangeNotifier {
     } catch (_) {
       // Missing platform metadata must not block sign-in.
     }
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = _prefs = await SharedPreferences.getInstance();
     for (final f in features) {
       bool ok;
       try {
@@ -88,9 +92,9 @@ class DeviceLink extends ChangeNotifier {
       }
       _supported[f.id] = ok;
       // Capture consent belongs to the current login, never preferences.
-      if (f is CaptureFeature) continue;
+      if (f is CaptureFeature || f.tool != null) continue;
       try {
-        final on = ok && await f.initialEnabled(prefs.getBool(_key(f.id)) ?? f.defaultEnabled);
+        final on = ok && await f.initialEnabled(prefs.getBool(_key(f)) ?? f.defaultEnabled);
         await f.apply(on);
         _enabled[f.id] = on;
       } catch (e) {
@@ -103,7 +107,7 @@ class DeviceLink extends ChangeNotifier {
   }
 
   Future<void> refreshSystemSetting(PlatformFeature feature) async {
-    if (!supported(feature)) return;
+    if (feature.tool != null || !supported(feature)) return;
     try {
       final on = await feature.initialEnabled(enabled(feature));
       if (!_closed && enabled(feature) != on) {
@@ -133,9 +137,16 @@ class DeviceLink extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final grant = f.tool != null;
+    if (_closed || (grant && (_scope == null || !supported(f)))) return;
+    final epoch = _sessionEpoch;
+    final key = _key(f);
+    bool stale() => _closed || (grant && epoch != _sessionEpoch);
     final took = await f.setEnabled(on);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_key(f.id), took);
+    // An OS permission dialog may have outlived the login that opened it.
+    if (stale()) return;
+    await _prefs!.setBool(key, took);
+    if (stale()) return;
     _enabled[f.id] = took;
     notifyListeners();
     _announce();
@@ -156,8 +167,11 @@ class DeviceLink extends ChangeNotifier {
   }
 
   /// Connects (or reconnects) for a signed-in server; null disconnects.
-  void connectTo(CoreConfig? config, {LocalServer? host}) {
-    if (config?.baseUrl == _config?.baseUrl &&
+  void connectTo(CoreConfig? config, {LocalServer? host, String? accountId}) {
+    if (_closed) return;
+    final scope = config?.token == null ? null : localScope(config!, accountId: accountId);
+    if (scope == _scope &&
+        config?.baseUrl == _config?.baseUrl &&
         config?.token == _config?.token &&
         config?.local == _config?.local &&
         identical(_localServer, host)) {
@@ -167,7 +181,13 @@ class DeviceLink extends ChangeNotifier {
     _disconnect();
     _config = config;
     _localServer = host;
-    if (config?.token != null) {
+    _scope = scope;
+    if (scope != null) {
+      // Restore only explicit grants, before the first hello. Never consult
+      // device-wide feature preferences for tools such as location.
+      for (final f in features) {
+        if (f.tool != null && supported(f)) _enabled[f.id] = _prefs?.getBool(_key(f)) == true;
+      }
       _monitor = ConnectionMonitor(
         keepAliveWhenHidden: !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS),
         reconnect: _connect,
@@ -188,6 +208,12 @@ class DeviceLink extends ChangeNotifier {
 
   void _disconnect() {
     _localServer = null;
+    _scope = null;
+    _host = null;
+    _running.clear();
+    for (final f in features) {
+      if (f.tool != null) _enabled.remove(f.id);
+    }
     final capture = _capture;
     if (capture != null) {
       capture.cancel();
@@ -207,6 +233,7 @@ class DeviceLink extends ChangeNotifier {
     final config = _config;
     if (config == null || _closed) return;
     _channel?.sink.close();
+    _running.clear();
     final channel = WebSocketChannel.connect(config.ws('/devices/ws'));
     _channel = channel;
     try {
@@ -285,7 +312,7 @@ class DeviceLink extends ChangeNotifier {
             output = '$e';
           }
         }
-        if (_running.remove(id) && _channel == channel) {
+        if (_channel == channel && _running.remove(id)) {
           channel.sink.add(jsonEncode({'type': 'result', 'id': id, 'ok': ok, 'output': output}));
         }
       case 'cancel':

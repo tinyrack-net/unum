@@ -38,11 +38,12 @@ impl MessageText {
 }
 
 /// SQL predicate on `conversation_entries e` selecting candidate rows for the
-/// lowercase `terms`, with placeholders numbered from `first`. Candidates
+/// lowercase `terms`. The first bind (`first`) is always the owner UUID;
+/// callers may reuse it for the conversation/title filter. Candidates
 /// include rows not yet backfilled; callers verify each with
 /// [`MessageText::matching`].
 pub(crate) fn candidates(db: &Db, terms: &[&str], first: usize) -> (String, Vec<String>) {
-    let mut binds: Vec<String> = vec![];
+    let mut binds = vec![db.owner.to_string()];
     let next = |binds: &Vec<String>| format!("${}", first + binds.len());
     let mut parts = vec![];
     if db.sqlite {
@@ -71,7 +72,13 @@ pub(crate) fn candidates(db: &Db, terms: &[&str], first: usize) -> (String, Vec<
             binds.push(format!("%{}%", t.replace('!', "!!").replace('%', "!%").replace('_', "!_")));
         }
     }
-    (format!("((e.stream='items' AND e.search_text IS NULL) OR ({}))", parts.join(" AND ")), binds)
+    (
+        format!(
+            "(e.owner_id=${first} AND ((e.stream='items' AND e.search_text IS NULL) OR ({})))",
+            parts.join(" AND ")
+        ),
+        binds,
+    )
 }
 
 /// Extract text for entries saved before the search column existed. Resumable:
@@ -83,8 +90,9 @@ pub(crate) async fn backfill(db: &Db) -> Result<u64> {
         let rows: Vec<(String, i64, String)> = {
             let mut stream = sqlx::query(
                 "SELECT conversation_id,position,payload FROM conversation_entries \
-                 WHERE stream='items' AND search_text IS NULL LIMIT 500",
+                 WHERE owner_id=$1 AND stream='items' AND search_text IS NULL LIMIT 500",
             )
+            .bind(db.owner.to_string())
             .fetch(&mut *tx);
             let mut rows = vec![];
             while let Some(row) = stream.try_next().await? {
@@ -101,11 +109,11 @@ pub(crate) async fn backfill(db: &Db) -> Result<u64> {
                 .unwrap_or_default();
             sqlx::query(
                 "UPDATE conversation_entries SET search_text=$1 \
-                 WHERE conversation_id=$2 AND stream='items' AND position=$3 AND search_text IS NULL",
+                 WHERE owner_id=$4 AND conversation_id=$2 AND stream='items' AND position=$3 AND search_text IS NULL",
             )
             .bind(text)
             .bind(id)
-            .bind(position)
+            .bind(position).bind(db.owner.to_string())
             .execute(&mut *tx)
             .await?;
             total += 1;
@@ -204,6 +212,9 @@ mod tests {
             st.stored.items.push(TranscriptItem::Summary { id: uuid::Uuid::new_v4(), text: "볼트".into() });
         });
         c.persist().await?;
+        let other = db.scoped(uuid::Uuid::new_v4());
+        assert!(found(&other, &["볼트"]).await?.is_empty());
+        assert!(found(&other, &["capsule"]).await?.is_empty());
         assert_eq!(found(&db, &["볼트"]).await?, [0]);
         assert_eq!(found(&db, &["capsule", "배포"]).await?, [1]);
         assert_eq!(found(&db, &["설정을"]).await?, [0]);
@@ -213,6 +224,8 @@ mod tests {
         // Old rows without extracted text are candidates until the backfill runs.
         sqlx::query("UPDATE conversation_entries SET search_text=NULL").execute(&db.pool).await?;
         assert_eq!(found(&db, &["capsule"]).await?, [1]);
+        assert!(found(&other, &["capsule"]).await?.is_empty());
+        assert_eq!(backfill(&other).await?, 0);
         assert_eq!(backfill(&db).await?, 5);
         assert_eq!(backfill(&db).await?, 0);
         assert_eq!(found(&db, &["capsule"]).await?, [1]);

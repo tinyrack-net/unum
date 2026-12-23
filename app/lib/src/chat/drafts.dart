@@ -44,6 +44,7 @@ class ChatDraftStore {
   List<String> _history = const [];
   List<String> get recentSearches => _history;
   void saveSearches(Iterable<String> values) {
+    if (_closed) return;
     _history = List.unmodifiable(values.take(5));
     _write(_historyKey, _history.isEmpty ? null : {'key': _historyKey, 'values': _history}, _next);
   }
@@ -149,7 +150,7 @@ class ChatDraftStore {
 
   void created(ChatDraft source, String id) => _move(source, _key(id, null));
   void _move(ChatDraft source, String key) {
-    if (_closed || source._removed || source._key == key) return;
+    if (_closed || source._store != this || source._removed || source._key == key) return;
     final old = source._key;
     _live.remove(old);
     _live[key] = source.._key = key;
@@ -193,6 +194,7 @@ class ChatDraftStore {
     _live.clear();
     _panels.clear();
     _saved.clear();
+    _history = const [];
     try {
       if (clear) await _db?.clear(through: _next);
     } catch (_) {

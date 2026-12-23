@@ -3,7 +3,7 @@ mod executor;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
-use crate::{App, db::Db};
+use crate::{UserScope, db::Db};
 use anyhow::{Context, Result, bail, ensure};
 use calendar::Calendar;
 use serde_json::json;
@@ -18,9 +18,13 @@ fn decode(row: &sqlx::any::AnyRow) -> Result<Definition> {
     Ok(serde_json::from_str(&row.try_get::<String, _>("definition")?)?)
 }
 pub async fn settings(db: &Db) -> Result<Settings> {
-    let r = sqlx::query("SELECT enabled,access_mode FROM scheduler_settings WHERE id=1")
-        .fetch_one(&db.pool)
-        .await?;
+    let r = sqlx::query(
+        "SELECT COALESCE(s.enabled,1),COALESCE(s.access_mode,'read_write') \
+        FROM accounts a LEFT JOIN scheduler_settings s ON s.owner_id=a.id WHERE a.id=$1",
+    )
+    .bind(db.owner.to_string())
+    .fetch_one(&db.pool)
+    .await?;
     Ok(Settings {
         enabled: r.try_get::<i64, _>(0)? != 0,
         access: serde_json::from_value(json!(r.try_get::<String, _>(1)?))?,
@@ -28,11 +32,13 @@ pub async fn settings(db: &Db) -> Result<Settings> {
 }
 pub async fn configure(db: &Db, s: &Settings) -> Result<()> {
     let result = sqlx::query(
-        "UPDATE scheduler_settings SET enabled=$1,access_mode=$2 \
-            WHERE id=1 AND (enabled<>$1 OR access_mode<>$2)",
+        "INSERT INTO scheduler_settings(enabled,access_mode,owner_id) VALUES($1,$2,$3) \
+         ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled,access_mode=excluded.access_mode \
+         WHERE scheduler_settings.enabled<>excluded.enabled OR scheduler_settings.access_mode<>excluded.access_mode",
     )
     .bind(i64::from(s.enabled))
     .bind(serde_json::to_value(s.access)?.as_str().unwrap())
+    .bind(db.owner.to_string())
     .execute(&db.pool)
     .await?;
     if result.rows_affected() > 0 {
@@ -45,7 +51,7 @@ pub async fn list(db: &Db) -> Result<Vec<Task>> {
         "SELECT t.*,  \
                  (SELECT state \
                  FROM scheduled_runs \
-                 WHERE task_id=t.id \
+                 WHERE owner_id=t.owner_id AND task_id=t.id \
                  ORDER BY CASE \
                  WHEN state IN ('queued', 'running') \
                  THEN 0 \
@@ -53,10 +59,11 @@ pub async fn list(db: &Db) -> Result<Vec<Task>> {
                  LIMIT 1) AS last_state,  \
                  (SELECT count(*) \
                  FROM scheduled_runs \
-                 WHERE task_id=t.id AND unread=1) AS unread \
-                 FROM scheduled_tasks t \
+                 WHERE owner_id=t.owner_id AND task_id=t.id AND unread=1) AS unread \
+                 FROM scheduled_tasks t WHERE t.owner_id=$1 \
                  ORDER BY created_at DESC",
     )
+    .bind(db.owner.to_string())
     .fetch_all(&db.pool)
     .await?;
     rows.iter()
@@ -76,9 +83,10 @@ pub async fn list(db: &Db) -> Result<Vec<Task>> {
 }
 pub async fn history(db: &Db, id: Uuid, offset: i64) -> Result<Vec<Run>> {
     let rows = sqlx::query(
-        "SELECT * FROM scheduled_runs WHERE task_id=$1 ORDER BY sequence DESC LIMIT 30 OFFSET $2",
+        "SELECT * FROM scheduled_runs WHERE task_id=$1 AND owner_id=$2 ORDER BY sequence DESC LIMIT 30 OFFSET $3",
     )
     .bind(id.to_string())
+    .bind(db.owner.to_string())
     .bind(offset.max(0))
     .fetch_all(&db.pool)
     .await?;
@@ -124,7 +132,7 @@ fn default_timeout(d: &mut Definition, previous: Option<&Definition>) {
     }
 }
 
-pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
+pub async fn validate(app: &UserScope, d: &mut Definition) -> Result<i64> {
     ensure!(!d.name.trim().is_empty() && d.name.len() <= 256, "Enter a task name");
     timeout(d.timeout_minutes)?;
     ensure!((0..=525600).contains(&d.grace_minutes.unwrap_or(60)), "Invalid grace period");
@@ -158,46 +166,51 @@ pub async fn create(db: &Db, d: &Definition, next: i64) -> Result<Uuid> {
     let mut d = d.clone();
     default_timeout(&mut d, None);
     let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO scheduled_tasks(id, definition, state, revision, next_at, created_at, updated_at) \
-                 VALUES($1, $2, 'active', 1, $3, $4, $5)",
+    let inserted = sqlx::query(
+        "INSERT INTO scheduled_tasks(id, definition, state, revision, next_at, created_at, updated_at, owner_id) \
+                 SELECT $1, $2, 'active', 1, $3, $4, $5, $6 \
+                 WHERE CAST($7 AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM projects WHERE id=$7 AND owner_id=$6)",
     )
     .bind(id.to_string())
     .bind(serde_json::to_string(&d)?)
     .bind(next)
     .bind(now())
     .bind(now())
+    .bind(db.owner.to_string())
+    .bind(d.project_id.map(|id|id.to_string()))
     .execute(&db.pool)
     .await?;
+    ensure!(inserted.rows_affected() == 1, "Project unavailable");
     db.changed("schedules");
     Ok(id)
 }
 async fn enqueue(
     tx: &mut Transaction<'_, Any>,
-    id: &str,
-    revision: i64,
+    task: (&str, i64),
     d: &Definition,
     at: i64,
     manual: bool,
+    owner: Uuid,
     skip: Option<&str>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO scheduled_runs(id, task_id, revision, definition, scheduled_at, slot, state, result, finished_at) \
-                     VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO scheduled_runs(id, task_id, revision, definition, scheduled_at, slot, state, result, finished_at, owner_id) \
+                     VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(Uuid::new_v4().to_string())
-    .bind(id)
-    .bind(revision)
+    .bind(task.0)
+    .bind(task.1)
     .bind(serde_json::to_string(d)?)
     .bind(at)
     .bind((!manual).then_some(at))
     .bind(if skip.is_some() { "skipped" } else { "queued" })
     .bind(skip.unwrap_or(""))
     .bind(skip.map(|_|now()))
+    .bind(owner.to_string())
     .execute(&mut **tx).await?;
     Ok(())
 }
-pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
+pub async fn change(app: &UserScope, id: Uuid, mut req: Change) -> Result<()> {
     let db = &app.store.db;
     let key = id.to_string();
     let op = req.operation.as_str();
@@ -218,9 +231,10 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
         None
     };
     let mut tx = db.pool.begin().await?;
-    let r = sqlx::query("SELECT * FROM scheduled_tasks WHERE id=$1 AND revision=$2")
+    let r = sqlx::query("SELECT * FROM scheduled_tasks WHERE id=$1 AND revision=$2 AND owner_id=$3")
         .bind(&key)
         .bind(req.revision)
+        .bind(db.owner.to_string())
         .fetch_optional(&mut *tx)
         .await?
         .context("Task changed. Refresh and try again.")?;
@@ -230,9 +244,10 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
     }
     let state = r.try_get::<String, _>("state")?;
     let busy = sqlx::query(
-        "SELECT state,conversation FROM scheduled_runs WHERE task_id=$1 AND state IN ('running','queued')",
+        "SELECT state,conversation FROM scheduled_runs WHERE task_id=$1 AND owner_id=$2 AND state IN ('running','queued')",
     )
     .bind(&key)
+    .bind(db.owner.to_string())
     .fetch_optional(&mut *tx)
     .await?;
     let mut cleanup = vec![];
@@ -240,11 +255,12 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
         cleanup = sqlx::query_scalar::<_, String>(
             "SELECT c.id \
                  FROM conversations c \
-                 JOIN scheduled_runs r ON c.id=r.conversation \
-                 WHERE r.task_id=$1 \
+                 JOIN scheduled_runs r ON c.id=r.conversation AND c.owner_id=r.owner_id \
+                 WHERE r.task_id=$1 AND r.owner_id=$2 \
                  AND c.scheduled=1",
         )
         .bind(&key)
+        .bind(db.owner.to_string())
         .fetch_all(&mut *tx)
         .await?;
     }
@@ -259,11 +275,12 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
             sqlx::query(
                 "UPDATE scheduled_runs \
                  SET state='cancelled', finished_at=$1 \
-                 WHERE task_id=$2 \
+                 WHERE task_id=$2 AND owner_id=$3 \
                  AND state='queued'"
             )
             .bind(now())
             .bind(&key)
+            .bind(db.owner.to_string())
             .execute(&mut *tx)
             .await?
             .rows_affected()
@@ -271,8 +288,9 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
             "Starting, try again"
         );
     } else if op == "read" {
-        if sqlx::query("UPDATE scheduled_runs SET unread=0 WHERE task_id=$1 AND unread<>0")
+        if sqlx::query("UPDATE scheduled_runs SET unread=0 WHERE task_id=$1 AND owner_id=$2 AND unread<>0")
             .bind(&key)
+            .bind(db.owner.to_string())
             .execute(&mut *tx)
             .await?
             .rows_affected()
@@ -285,21 +303,26 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
         let changed = match op {
             "run" => {
                 ensure!(
-                    sqlx::query_scalar::<_, i64>("SELECT enabled FROM scheduler_settings WHERE id=1")
+                    sqlx::query_scalar::<_, i64>("SELECT COALESCE(s.enabled,1) FROM accounts a LEFT JOIN scheduler_settings s ON s.owner_id=a.id WHERE a.id=$1 AND a.status='active'")
+                        .bind(db.owner.to_string())
                         .fetch_one(&mut *tx)
                         .await?
                         == 1,
                     "Scheduled tasks are disabled"
                 );
-                enqueue(&mut tx, &key, req.revision, &d, now(), true, None).await?;
+                ensure!(app.is_active(), "Account disabled");
+                enqueue(&mut tx, (&key, req.revision), &d, now(), true, db.owner, None).await?;
                 1
             }
-            "delete" => sqlx::query("DELETE FROM scheduled_tasks WHERE id=$1 AND revision=$2")
-                .bind(&key)
-                .bind(req.revision)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
+            "delete" => {
+                sqlx::query("DELETE FROM scheduled_tasks WHERE id=$1 AND revision=$2 AND owner_id=$3")
+                    .bind(&key)
+                    .bind(req.revision)
+                    .bind(db.owner.to_string())
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+            }
             "edit" => {
                 let next = edited.unwrap();
                 let edit = req.definition.as_mut().unwrap();
@@ -309,7 +332,7 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
                     "UPDATE scheduled_tasks \
                                  SET definition=$1, next_at=$2, state=$3, occurrences=0, failures=0, revision=revision+1, updated_at=$4 \
                                  WHERE id=$5 \
-                                 AND revision=$6",
+                                 AND revision=$6 AND owner_id=$7",
                 )
                 .bind(data)
                 .bind(next)
@@ -317,6 +340,7 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
                 .bind(now())
                 .bind(&key)
                 .bind(req.revision)
+                .bind(db.owner.to_string())
                 .execute(&mut *tx).await?.rows_affected()
             }
             "pause" | "resume" => {
@@ -327,13 +351,14 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
                     "UPDATE scheduled_tasks \
                  SET state=$1, next_at=$2, revision=revision+1, failures=0, updated_at=$3 \
                  WHERE id=$4 \
-                 AND revision=$5",
+                 AND revision=$5 AND owner_id=$6",
                 )
                 .bind(if pause { "paused" } else { "active" })
                 .bind(next)
                 .bind(now())
                 .bind(&key)
                 .bind(req.revision)
+                .bind(db.owner.to_string())
                 .execute(&mut *tx)
                 .await?
                 .rows_affected()
@@ -360,12 +385,16 @@ fn expired(d: &Definition, at: i64, time: i64) -> bool {
 }
 async fn collect(db: &Db, time: i64) -> Result<()> {
     let rows = sqlx::query(
-        "SELECT * FROM scheduled_tasks WHERE state='active' AND next_at<=$1 ORDER BY next_at LIMIT 100",
+        "SELECT t.* FROM scheduled_tasks t JOIN accounts a ON a.id=t.owner_id \
+         LEFT JOIN scheduler_settings s ON s.owner_id=t.owner_id \
+         WHERE a.status='active' AND COALESCE(s.enabled,1)=1 AND t.state='active' \
+         AND t.next_at<=$1 ORDER BY t.next_at LIMIT 100",
     )
     .bind(time)
     .fetch_all(&db.pool)
     .await?;
     for r in rows {
+        let db = db.scoped(r.try_get::<String, _>("owner_id")?.parse()?);
         let d = decode(&r)?;
         let id = r.try_get::<String, _>("id")?;
         let revision = r.try_get("revision")?;
@@ -376,7 +405,9 @@ async fn collect(db: &Db, time: i64) -> Result<()> {
             "UPDATE scheduled_tasks \
                  SET next_at=$1, state=$2, occurrences=occurrences+$3 \
                  WHERE id=$4 \
-                 AND revision=$5 AND next_at=$6 \
+                 AND revision=$5 AND next_at=$6 AND owner_id=$7 \
+                 AND EXISTS (SELECT 1 FROM accounts a LEFT JOIN scheduler_settings s ON s.owner_id=a.id \
+                     WHERE a.id=$7 AND a.status='active' AND COALESCE(s.enabled,1)=1) \
                  AND state='active'",
         )
         .bind(next.unwrap_or(0))
@@ -385,6 +416,7 @@ async fn collect(db: &Db, time: i64) -> Result<()> {
         .bind(&id)
         .bind(revision)
         .bind(first)
+        .bind(db.owner.to_string())
         .execute(&mut *tx)
         .await?
         .rows_affected()
@@ -393,8 +425,9 @@ async fn collect(db: &Db, time: i64) -> Result<()> {
             continue;
         }
         let busy =
-            sqlx::query("SELECT id FROM scheduled_runs WHERE task_id=$1 AND state IN ('running','queued')")
+            sqlx::query("SELECT id FROM scheduled_runs WHERE task_id=$1 AND owner_id=$2 AND state IN ('running','queued')")
                 .bind(&id)
+                .bind(db.owner.to_string())
                 .fetch_optional(&mut *tx)
                 .await?
                 .is_some();
@@ -405,27 +438,59 @@ async fn collect(db: &Db, time: i64) -> Result<()> {
         } else {
             None
         };
-        enqueue(&mut tx, &id, revision, &d, at, false, skip).await?;
+        enqueue(&mut tx, (&id, revision), &d, at, false, db.owner, skip).await?;
         tx.commit().await?;
         db.changed("schedules");
     }
     Ok(())
 }
+// Recovery is global, but resource events must go only to affected owners.
 async fn recover(db: &Db) -> Result<()> {
-    let result = sqlx::query(
+    let owners = sqlx::query_scalar::<_,String>(
         "UPDATE scheduled_runs \
-                     SET state='interrupted', finished_at=$1, unread=1, result='Server restarted. Check for partial effects before retrying.' \
-                     WHERE state='running'",
-    )
-    .bind(now())
-    .execute(&db.pool).await?;
-    if result.rows_affected() > 0 {
-        db.changed("schedules");
+         SET state='interrupted', finished_at=$1, unread=1, result='Server restarted. Check for partial effects before retrying.' \
+         WHERE state='running' RETURNING owner_id",
+    ).bind(now()).fetch_all(&db.pool).await?;
+    for owner in owners.into_iter().collect::<std::collections::HashSet<_>>() {
+        db.scoped(owner.parse()?).changed("schedules");
     }
     Ok(())
 }
-pub async fn worker(app: Arc<App>) {
-    let db = &app.store.db;
+async fn queued(db: &Db) -> Result<Option<sqlx::any::AnyRow>> {
+    Ok(sqlx::query(
+        "SELECT r.* FROM scheduled_runs r JOIN accounts a ON a.id=r.owner_id \
+         LEFT JOIN scheduler_settings s ON s.owner_id=r.owner_id \
+         WHERE a.status='active' AND COALESCE(s.enabled,1)=1 AND r.state='queued' \
+         ORDER BY r.scheduled_at,r.sequence LIMIT 1",
+    )
+    .fetch_optional(&db.pool)
+    .await?)
+}
+// The account or scheduler may have been disabled after polling the queue.
+async fn claim(db: &Db, id: &str, missed: bool) -> Result<bool> {
+    let time = now();
+    let result = sqlx::query(
+        "UPDATE scheduled_runs SET state=$1, started_at=$2, finished_at=$3, result=$4 \
+         WHERE id=$5 AND owner_id=$6 AND state='queued' \
+         AND EXISTS (SELECT 1 FROM accounts a LEFT JOIN scheduler_settings s ON s.owner_id=a.id \
+                     WHERE a.id=$6 AND a.status='active' AND COALESCE(s.enabled,1)=1)",
+    )
+    .bind(if missed { "skipped" } else { "running" })
+    .bind((!missed).then_some(time))
+    .bind(missed.then_some(time))
+    .bind(if missed { "Missed execution window" } else { "" })
+    .bind(id)
+    .bind(db.owner.to_string())
+    .execute(&db.pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+    db.changed("schedules");
+    Ok(true)
+}
+pub async fn worker(app: Arc<crate::App>) {
+    let db = &app.accounts.db;
     let mut jobs = tokio::task::JoinSet::new();
     let mut started = false;
     loop {
@@ -437,50 +502,21 @@ pub async fn worker(app: Arc<App>) {
             while let Some(r) = jobs.try_join_next() {
                 r??;
             }
-            if !settings(db).await?.enabled {
-                return Ok(());
-            }
             collect(db, now()).await?;
             while jobs.len() < 3 {
-                let Some(row) = sqlx::query(
-                    "SELECT * FROM scheduled_runs WHERE state='queued' ORDER BY scheduled_at LIMIT 1",
-                )
-                .fetch_optional(&db.pool)
-                .await?
-                else {
+                let Some(row) = queued(db).await? else { break };
+                let scope = app.for_owner(row.try_get::<String, _>("owner_id")?.parse()?);
+                let db = &scope.store.db;
+                let active = scope.active.subscribe();
+                if !scope.is_active() || active.has_changed()? {
                     break;
-                };
+                }
                 let id = row.try_get::<String, _>("id")?;
                 let task = row.try_get::<String, _>("task_id")?;
                 let d = decode(&row)?;
-                if let Some(at) = row.try_get::<Option<i64>, _>("slot")?
-                    && expired(&d, at, now())
-                {
-                    let result = sqlx::query(
-                        "UPDATE scheduled_runs SET state='skipped', result='Missed execution window', \
-                         finished_at=$1 WHERE id=$2 AND state='queued'",
-                    )
-                    .bind(now())
-                    .bind(&id)
-                    .execute(&db.pool)
-                    .await?;
-                    if result.rows_affected() > 0 {
-                        db.changed("schedules");
-                    }
-                    continue;
-                }
-                if sqlx::query(
-                    "UPDATE scheduled_runs SET state='running',started_at=$1 WHERE id=$2 AND state='queued'",
-                )
-                .bind(now())
-                .bind(&id)
-                .execute(&db.pool)
-                .await?
-                .rows_affected()
-                    == 1
-                {
-                    db.changed("schedules");
-                    jobs.spawn(executor::run(app.clone(), id, task, d));
+                let missed = row.try_get::<Option<i64>, _>("slot")?.is_some_and(|at| expired(&d, at, now()));
+                if claim(db, &id, missed).await? && !missed {
+                    jobs.spawn(executor::run(scope, id, task, d, active));
                 }
             }
             Ok(())

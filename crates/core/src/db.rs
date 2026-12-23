@@ -8,7 +8,13 @@
 //!
 //! Queries use `$1`-style placeholders, which both backends accept.
 
-use std::str::FromStr;
+use std::{
+    collections::HashMap,
+    str::FromStr,
+    sync::{Arc, RwLock, Weak},
+};
+use uuid::Uuid;
+type Sidebars = Arc<RwLock<HashMap<Uuid, Weak<crate::chat::Sidebar>>>>;
 
 use anyhow::{Context, Result};
 use sqlx::{
@@ -23,22 +29,30 @@ static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
 
 #[derive(Clone)]
 pub struct Db {
+    pub owner: Uuid,
     pub pool: AnyPool,
     /// Selects dialect-specific SQL, e.g. the transcript search index.
     pub sqlite: bool,
     pub(crate) chat_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     // Shared by HTTP, agent and background writers. Never retain conversations via the database.
-    sidebar: std::sync::Arc<std::sync::RwLock<std::sync::Weak<crate::chat::Sidebar>>>,
+    sidebar: Sidebars,
 }
 
 impl Db {
+    /// A cheap handle to the same pool; never open another connection here.
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self { owner, ..self.clone() }
+    }
     pub fn observe(&self, sidebar: &std::sync::Arc<crate::chat::Sidebar>) {
-        *self.sidebar.write().unwrap() = std::sync::Arc::downgrade(sidebar);
+        let mut live = self.sidebar.write().unwrap();
+        live.retain(|_, v| v.strong_count() != 0);
+        live.insert(self.owner, Arc::downgrade(sidebar));
     }
 
     /// Call after the transaction commits, never for reads or polling ticks.
     pub fn changed(&self, collection: &'static str) {
-        if let Some(sidebar) = self.sidebar.read().unwrap().upgrade() {
+        let current = self.sidebar.read().unwrap().get(&self.owner).and_then(Weak::upgrade);
+        if let Some(sidebar) = current {
             sidebar.collection_changed(collection);
         }
     }
@@ -87,7 +101,13 @@ impl Db {
         }
         migrate_pool(&pool, sqlite, target).await.context("database migration failed")?;
         info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
-        Ok(Self { pool, sqlite, chat_settings_lock: Default::default(), sidebar: Default::default() })
+        Ok(Self {
+            owner: crate::PRIMARY,
+            pool,
+            sqlite,
+            chat_settings_lock: Default::default(),
+            sidebar: Default::default(),
+        })
     }
 }
 

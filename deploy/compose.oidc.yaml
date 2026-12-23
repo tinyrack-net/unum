@@ -6,7 +6,7 @@ services:
       CORE_PUBLIC_URL: ${CORE_PUBLIC_URL:?set external origin}
       CORE_OIDC_CLIENT_ID: ${CORE_OIDC_CLIENT_ID:?set client ID}
       CORE_OIDC_ISSUER: ${CORE_OIDC_ISSUER:?set issuer}
-      CORE_OIDC_ALLOWED_SUBJECT: ${CORE_OIDC_ALLOWED_SUBJECT:?set one subject}
+      CORE_OIDC_AUTO_SIGNUP: ${CORE_OIDC_AUTO_SIGNUP:-false}
       CORE_OIDC_DISPLAY_NAME: ${CORE_OIDC_DISPLAY_NAME:-SSO}
       CORE_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc-client-secret
     secrets: [oidc-client-secret]

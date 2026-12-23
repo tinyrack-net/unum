@@ -71,29 +71,32 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def call(path, data=None, expected=200, token=None):
+def call(path, data=None, expected=200, token=None, method=None):
     headers = {'Content-Type': 'application/json'}
     if token:
         headers['Authorization'] = 'Bearer '+token
-    req = Request(origin+'/api/'+path, None if data is None else json.dumps(data).encode(), headers)
+    req = Request(origin+'/api/'+path, None if data is None else json.dumps(data).encode(), headers, method=method)
     try:
         res = urlopen(req, timeout=4)
     except HTTPError as e:
         res = e
-    assert res.status == expected, (path, res.status, res.read())
+    assert res.status == expected, (path, res.status, expected)
     return json.loads(res.read() or 'null')
 
 
-def login(native=False):
+def login(native=False, bound=False, decline=False):
     verifier = secrets.token_hex(32)
     start = call('auth/oidc/start', dict(native=native, device_name='mock', challenge=hashlib.sha256(verifier.encode()).hexdigest()))
+    if signup_enabled or not call('status')['configured']:
+        scopes = parse_qs(urlsplit(start['authorization_url']).query)['scope'][0].split()
+        assert {'openid', 'email', 'profile'} <= set(scopes)
     req = dict(transaction_id=start['transaction_id'], verifier=verifier)
     assert call('auth/oidc/exchange', req)['status'] == 'pending'
     if native:
         html = urlopen(start['authorization_url']).read().decode()
         assert start['confirmation'] in html
         approval = re.search("value='([a-f0-9]+)'", html)[1]
-        urlopen(origin+'/api/auth/oidc/approve', urlencode(dict(approval=approval)).encode()).read()
+        urlopen(origin+'/api/auth/oidc/'+('decline' if decline else 'approve'), urlencode(dict(approval=approval)).encode()).read()
     else:
         try:
             build_opener(NoRedirect).open(urlopen_redirect(start['authorization_url']))
@@ -101,7 +104,7 @@ def login(native=False):
             assert e.code == 303, e.code
             req['code'] = e.headers['Location'].split('#oidc=')[1]
     call('auth/oidc/exchange', dict(req, verifier='wrong'), 403)
-    result = call('auth/oidc/exchange', req, 403 if overrides else 200)
+    result = call('auth/oidc/exchange', req, 403 if overrides and not bound else 200)
     call('auth/oidc/exchange', req, 403)
     return result
 
@@ -114,10 +117,15 @@ def urlopen_redirect(url):
         return e.headers['Location']
 
 
-def run(mode, subject='owner'):
+def run(mode, signup=False):
+    global signup_enabled
+    signup_enabled = signup
     env = dict(os.environ, CORE_LISTEN=origin.split('//')[1], CORE_PUBLIC_URL=origin, CORE_AUTH_MODE=mode,
-               CORE_OIDC_CLIENT_ID='unum', CORE_OIDC_ALLOWED_SUBJECT=subject, CORE_OIDC_ISSUER=issuer,
+               CORE_OIDC_CLIENT_ID='unum', CORE_OIDC_ISSUER=issuer,
                CORE_OIDC_CLIENT_SECRET_FILE=secret, CORE_SETUP_CODE='MOCK-CODE', CORE_WEB_DIR='app/build/web', CORE_DATA_DIR=tmp, DATABASE_URL=os.getenv('OIDC_TEST_DATABASE_URL', 'sqlite://'+tmp+'/test.db'))
+    env.pop("CORE_OIDC_AUTO_SIGNUP", None)
+    if signup:
+        env["CORE_OIDC_AUTO_SIGNUP"] = "true"
     proc = subprocess.Popen(['target/debug/unum-server'], env=env, stdout=subprocess.DEVNULL)
     for _ in range(100):
         assert proc.poll() is None, 'core exited'
@@ -133,6 +141,7 @@ def run(mode, subject='owner'):
 if __name__ == '__main__':
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     codes, overrides = {}, {}
+    owner_claims = dict(sub='first-admin', email='Owner@Example.test', email_verified=True, name='First Admin')
     server = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
     issuer = 'http://127.0.0.1:'+str(server.server_port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -142,17 +151,14 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         secret = tmp+'/secret'
         Path(secret).write_text('mock')
-        setup = dict(setup_code='MOCK-CODE', password='', device_name='mock', provider=dict(name='Mock', preset='custom',base_url=issuer, model='mock'))
+        setup = dict(email='admin@localhost.invalid', setup_code='MOCK-CODE', password='', device_name='mock', provider=dict(name='Mock', preset='custom',base_url=issuer, model='mock'))
         if '--preview' in sys.argv:
             with socket.socket() as check:
                 check.bind(('127.0.0.1', int(sys.argv[2])))
             origin = 'http://127.0.0.1:'+sys.argv[2]
-            proc = run('mixed')
+            overrides = owner_claims
+            proc = run(sys.argv[3])
             try:
-                call('setup', dict(setup, password='00000000'))
-                if sys.argv[3] == 'oidc':
-                    proc.terminate(); proc.wait()
-                    proc = run('oidc')
                 proc.wait()
             finally:
                 proc.terminate(); proc.wait()
@@ -166,35 +172,99 @@ if __name__ == '__main__':
                     proc.terminate(); proc.wait()
                     proc = run('mixed')
                     call('sessions', token=local)
-                    call('auth/login', dict(password='mock-password', device_name='test'))
-                    sso = login()['token']
+                    call('auth/login', dict(email='admin@localhost.invalid', password='mock-password', device_name='test'))
+                    overrides = owner_claims
+                    login()  # Enabling OIDC on an existing server cannot take over a password account.
+                    overrides = {}
+                finally:
                     proc.terminate(); proc.wait()
-                    proc = run('oidc')
-                    call('sessions', token=local, expected=401)
-                    assert len(call('sessions', token=sso)) == 1
-                    call('auth/login', dict(password='mock-password', device_name='test'), 403)
+            with tempfile.TemporaryDirectory() as tmp:
+                proc = run('mixed')
+                try:
+                    call('setup', dict(setup, password='mock-password'), 403)
+                    overrides = owner_claims
+                    ticket = login(bound=True)['setup_ticket']
+                    admin = call('setup', dict(setup, password='mock-password', setup_ticket=ticket))['token']
+                    assert call('me', token=admin)['role'] == 'admin'
+                    call('auth/login', dict(email='owner@example.test', password='mock-password', device_name='test'), 401)
                     proc.terminate(); proc.wait()
-                    proc = run('password')
-                    call('sessions', token=sso, expected=401)
-                    call('auth/login', dict(password='mock-password', device_name='test'))
+                    proc = run('mixed')
+                    assert call('me', token=login(bound=True)['token'])['email'] == 'owner@example.test'
                 finally:
                     proc.terminate(); proc.wait()
             tmp = original
-        proc = run('oidc')
+        proc = run('oidc', signup=True)
         try:
-            call('auth/login', dict(password='test',device_name='mock'), 403)
+            member_claims = dict(sub='second', email='Member@Example.Test', email_verified=True,
+                                 name='Member', role='admin')
+            overrides = member_claims
+            earlier = login(bound=True)['setup_ticket']
+            call('setup', dict(setup, setup_ticket=earlier, setup_code='WRONG'), 403)
+            assert not call('status')['configured']
+            overrides = {}
+            call('auth/login', dict(email='admin@localhost.invalid', password='test',device_name='mock'), 403)
             call('setup', setup, 403)
             for overrides in [dict(sub='not-owner'),dict(aud='other'),dict(iss='other'),dict(exp=1),dict(nonce='other')]:
                 login()
             overrides = {}
-            ticket = login()['setup_ticket']
+            overrides = dict(owner_claims, email_verified=False)
+            login()
+            overrides = owner_claims
+            ticket = login(bound=True)['setup_ticket']
+            call('setup/check', dict(setup_code='MOCK-CODE', setup_ticket=ticket))
             session = call('setup', dict(setup, setup_ticket=ticket))
             assert session['session']['auth_method'] == 'oidc'
-            token = login(True)['token']
+            call('setup', dict(setup, setup_ticket=earlier), 409)
+            profile = call('me', token=session['token'])
+            assert profile['role'] == 'admin' and profile['email'] == 'owner@example.test'
+            assert profile['display_name'] == 'First Admin'
+            token = login(True, bound=True)['token']
             assert len(call('sessions', token=token)) == 2
             proc.terminate(); proc.wait()
-            proc = run('oidc', 'new-owner')
-            call('sessions', token=token, expected=401)
-            print('OIDC setup, identity checks, native approval, replay prevention and session invalidation passed')
+            proc = run('oidc')
+            overrides = member_claims
+            login()  # Off by default, even with verified claims.
+            call('admin/users', dict(email='local@example.test', role='user',
+                 display_name='Local', password=secrets.token_hex()), token=token)
+            proc.terminate(); proc.wait()
+            proc = run('oidc', signup=True)
+            for overrides in [dict(sub='second'), dict(sub='second', email='member@example.test'),
+                              dict(member_claims, email_verified=False), dict(member_claims, email='invalid'),
+                              dict(member_claims, email='LOCAL@example.test'),
+                              dict(member_claims, email='Owner@example.test')]:
+                login()
+            overrides = member_claims
+            login(native=True, decline=True)
+            assert len(call('admin/users', token=token)) == 2
+            other = login(native=True, bound=True)['token']
+            member = call('me', token=other)
+            assert member['role'] == 'user' and member['email'] == 'member@example.test'
+            assert member['display_name'] == 'Member'
+            assert not call('settings/providers', token=other)['providers']
+            call('admin/users', token=other, expected=403)
+            overrides = dict(member_claims, sub='different')
+            login()  # A second subject must not take over the same email.
+            overrides = dict(member_claims, email='local@example.test', name='Changed')
+            assert call('me', token=login(bound=True)['token']) == member
+            assert len(call('admin/users', token=token)) == 3
+            path = 'admin/users/'+member['id']
+            call(path, dict(status='disabled'), token=token, method='PATCH')
+            call('sessions', token=other, expected=401)
+            login()
+            call(path, dict(status='active'), token=token, method='PATCH')
+            other = login(bound=True)['token']
+            proc.terminate(); proc.wait()
+            proc = run('oidc')
+            assert call('me', token=other) == member
+            overrides = dict(sub='second')
+            assert call('me', token=login(bound=True)['token']) == member
+            overrides = dict(member_claims, sub='new', email='new@example.test')
+            login()
+            overrides = {}
+            proc.terminate(); proc.wait()
+            proc = run('oidc')
+            assert call('me', token=token) == profile
+            assert call('me', token=other) == member
+            print('First verified setup-code holder wins, mixed setup, OIDC setup, opt-in JIT, verified email, collisions, native approval, role, suspension, restart and replay checks passed')
         finally:
             proc.terminate(); proc.wait()

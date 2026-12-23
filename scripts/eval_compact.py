@@ -69,7 +69,7 @@ async def evaluate(base, code, model, args):
                 await asyncio.sleep(.1)
         else:
             raise RuntimeError('local server did not start')
-        data = dict(setup_code=code, password=secrets.token_hex(), device_name='compact-eval',
+        data = dict(email='admin@localhost.invalid', setup_code=code, password=secrets.token_hex(), device_name='compact-eval',
                     use_server_key=True, provider=dict(name='Bifrost', preset='bifrost',
                     base_url=defaults['base_url'], model=model))
         token = (await c.post('setup', json=data)).raise_for_status().json()['token']

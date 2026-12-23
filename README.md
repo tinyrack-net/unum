@@ -6,6 +6,61 @@ A personal AI assistant. Unum runs JavaScript in disposable child processes; she
 
 Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
+## Private accounts for trusted users only
+
+**Do not offer this as a public service.** Use a private network and HTTPS.
+All users must be trusted. Processes, network access, computing resources and
+browser infrastructure are shared. No per-user quotas or hostile-tenant
+security boundary are provided. An administrator can issue a reset code and
+therefore must be trusted with account recovery. Never give users shell access
+to the server host, its databases, or other users' environment directories.
+
+* Setup creates the first administrator. Password sign-in requires an email
+  address (ASCII, case-insensitive) and password. Email is an identifier, not
+  proof of mailbox ownership. No public signup or outbound mail is required.
+* Existing installations retain their original data, credentials and sessions.
+  Set `CORE_INITIAL_EMAIL` before the first upgrade to identify the original
+  account; otherwise sign in as `admin@localhost.invalid` with the old password
+  and edit the email under Settings → Account. Update clients together with the
+  server. Account IDs are stable across email changes. Previously unscoped
+  local device permissions require fresh local consent.
+* Settings → Account → Users is available only to administrators. They can
+  create, rename, change roles, disable or reactivate other accounts, sign out
+  sessions, or issue a single-use password reset code (expires in 15 minutes).
+  Share codes privately. Role/status changes revoke sessions. No account
+  deletion, impersonation endpoint, shared projects or shared API providers.
+* Each account configures its own model/API connections, Vault, projects,
+  files, environments, MCP servers, browser state, notes, skills, capsules and
+  schedules. Global means within the signed-in account. New users have no
+  environment; install and pair envd yourself if you want shell access.
+* On a fresh server with OIDC enabled (`mixed` or `oidc`), sign in with OIDC
+  and enter the server setup code. The first person to finish both steps gets
+  the administrator account. The verified email and optional name come from
+  the ID token; no subject configuration, email entry or password is required.
+  A login alone does not claim the server. In password mode, enter the setup
+  code and register directly with email and password. Existing servers never
+  reopen signup for administrators. Legacy OIDC deployments should retain a
+  valid administrator OIDC session during upgrade so the binding can migrate.
+  Never switch a password-only installation to OIDC-only without a linked admin.
+  In mixed or OIDC mode, `CORE_OIDC_AUTO_SIGNUP=true` allows a new subject
+  to create a **User** at first sign-in after setup. Default: `false`.
+  Restrict application access at the IdP to trusted users before enabling it.
+  The provider must return `email` and boolean `email_verified: true` in the
+  signed ID token. Unum requests `email` and `profile`; `name` is optional.
+  Existing emails never link accounts. Later sign-ins use issuer + subject,
+  not the email claim, and do not overwrite local profiles or roles. Turning
+  signup off does not revoke existing accounts. Disable a user in Unum for
+  immediate session revocation; IdP changes alone do not end active sessions.
+  OIDC-only mode rejects password sign-in and recovery.
+* The server has one API router, one scheduler, and one connection pool for
+  each of Core, Vault and Env Hub. Creating an account writes directory and
+  audit records, not databases, PostgreSQL schemas, workers or directories.
+  An opaque session token resolves to an active account. Requests and jobs use
+  owner-scoped handles to the same managers. A deployment keeps the existing
+  three databases and object store. Preserve legacy file paths as well as new
+  owner-prefixed objects on restore. Upgrade with all three stores available;
+  SQLx applies each store's migrations before the API starts.
+
 ## Server release workflow
 
 A successful push to `main` publishes commit-specific GHCR images and attaches
@@ -62,7 +117,7 @@ Settings → About offers a manual check and, on [key-provisioned desktop builds
 automatic installation and restart. Automatic installation defaults **off**. Windows
 Setup can opt in on first install; a saved app preference takes precedence.
 
-On those desktops, signed-in sessions on the same server can always request the
+On those desktops, signed-in sessions on the same account can always request the
 latest stable update from Settings → Account → Signed-in devices. This is independent
 of automatic installation and does not require shell access. There is no remote
 permission toggle. Only online apps are addressable. Connected environments can also offer a shortcut
@@ -99,7 +154,7 @@ With Flutter and Rust installed, run `scripts/desktop-build.sh` on Linux or
 Desktop packages include unum-server, its web client, envd and an optional-use
 CEF browser. Browser updates ship with Unum. Choose **Run a server on
 this computer** or connect to a remote URL. First-run setup receives the
-one-time code directly from the child. Set an admin password. You can add a model later.
+one-time code directly from the child. Set the admin email and password. You can add a model later.
 The app stores server data in the application support directory under
 `server`. Back up that directory while the app is stopped, including the Vault key.
 
@@ -363,12 +418,12 @@ To build from source instead:
    ```
 
 2. Open `http://<host>:7000` in a browser. core serves the Flutter web
-   client. Enter the setup code from the logs and create an admin password.
+   client. Enter the setup code from the logs and create an admin email and password.
    Connect a model now or choose **Set up later**. To start chatting, add
    your first provider under **Settings → Language model**. It becomes the default.
 
 3. Install the mobile or desktop app (the same Flutter app), enter the same
-   server address on first launch and sign in with the admin password. Each
+   server address on first launch and sign in with your email and password. Each
    device gets its own session, revocable in Settings → Devices.
 
 Local Compose stores SQLite databases, objects and the Vault key in server-data
@@ -974,6 +1029,11 @@ The disposable server receives synthetic records only. The report separates
 protocol checks from exact-string recall and obsolete-value mentions.
 
 ## Tests
+
+Run `scripts/test accounts` for mock OIDC, the pre-account SQLite upgrade,
+opaque session and envd tokens, live cross-owner isolation and idle resource
+regressions. `scripts/test external` checks the three PostgreSQL pool budgets
+and schema lists before/after adding users and after restoration with Moto S3.
 
 Run from a Linux/WSL2 worktree with Python 3.11+, uv, Flutter and Cargo.
 Only integration suites need Docker. Check the selection before running:

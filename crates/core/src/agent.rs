@@ -50,7 +50,7 @@ pub struct Turn<'a> {
     pub agent_id: Uuid,
     pub session: Option<Uuid>,
     pub instructions: &'a unum_proto::instructions::Instructions,
-    pub server: &'a std::sync::Arc<crate::App>,
+    pub server: &'a std::sync::Arc<crate::UserScope>,
     pub conv: &'a Conversation,
     pub hub: &'a Environments,
     pub llm: &'a LlmClient,
@@ -356,8 +356,11 @@ pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> 
 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
     let mut stop = turn.conv.stop_signal();
-    tokio::select! {_=stopped(&mut stop)=>return Ok(true),_=turn.mcp.rediscover(true)=>{}}
-    let (system, Registry { catalog, mut specs, mcp, features, .. }) = prepare(turn).await?;
+    let (system, Registry { catalog, mut specs, mcp, features, .. }) = tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => return Ok(true),
+        result = async { turn.mcp.rediscover(true).await; prepare(turn).await } => result?,
+    };
     let resume = matches!(command, Some(unum_proto::client::ChatCommand::Resume));
     if resume {
         // Continuing a saved task is not a new request for persistent execution.
@@ -664,6 +667,8 @@ impl Runner<'_> {
                 let mut authorized = false;
                 let mut delivered = Vec::new();
                 let result = tokio::select! {
+                    biased;
+                    _ = stopped(&mut stop) => None,
                     r = async {
                         if let Some(e)=&problem {bail!("{e}");}
                         if call.function.name == "tool_execute" {
@@ -706,7 +711,6 @@ impl Runner<'_> {
                         tool_media.append(&mut host.tool_media);
                         result
                     } => Some(r),
-                    _ = stopped(&mut stop) => None,
                 };
                 // A cancelled handoff must not run later tool calls in the same
                 // model response, even when the model requested them in advance.

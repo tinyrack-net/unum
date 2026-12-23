@@ -74,13 +74,13 @@ def test(browser, base, client, token, db, mode, w, h, theme):
     key = mode + "-" + theme
     title = f"모아 · 지출 노트 {len(client.get('/api/capsules/-/library').json()) + 1}"
     with sqlite3.connect(db) as con:
-        con.execute("INSERT INTO capsule_ids(id) VALUES (?)", (key,))
+        con.execute("INSERT INTO capsule_ids(owner_id,id) VALUES ('00000000-0000-4000-8000-000000000001',?)", (key,))
         con.execute(
-            "INSERT INTO capsule_projects(id,title,code,files) VALUES (?,?,?,?)",
+            "INSERT INTO capsule_projects(owner_id,id,title,code,files) VALUES ('00000000-0000-4000-8000-000000000001',?,?,?,?)",
             (key, title, "", json.dumps(FILES)),
         )
         con.execute(
-            "INSERT INTO capsule_history(id,revision,title,code,files) VALUES(?,1,?,?,'{}')",
+            "INSERT INTO capsule_history(owner_id,id,revision,title,code,files) VALUES('00000000-0000-4000-8000-000000000001',?,1,?,?,'{}')",
             (key, "모아 · 이전 버전", "export default async () => '<p>이전 버전</p>'"),
         )
         con.execute("UPDATE capsule_projects SET revision=2 WHERE id=?", (key,))
@@ -372,7 +372,7 @@ def run():
                     client.post(
                         "/api/setup",
                         json={
-                            "setup_code": "TEST-ONLY",
+                            "email":"admin@localhost.invalid", "setup_code": "TEST-ONLY",
                             "password": "00000000",
                             "device_name": "pod-test",
                             "provider": {

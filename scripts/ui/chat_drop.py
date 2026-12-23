@@ -22,7 +22,7 @@ async def main():
         defaults = status['llm_defaults']
         assert defaults['model'] == 'mock-model', 'requires the isolated mock test stack'
         setup = await page.request.post(BASE + '/api/setup', data={
-            'setup_code': CODE, 'password': PASSWORD, 'device_name': 'drop-test',
+            'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': PASSWORD, 'device_name': 'drop-test',
             'use_server_key': True, 'provider': {'name': 'Server', 'preset': 'bifrost',
                 'base_url': defaults['base_url'], 'model': defaults['model']}})
         assert setup.ok, setup.status
