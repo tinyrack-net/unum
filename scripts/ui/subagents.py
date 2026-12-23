@@ -160,7 +160,7 @@ async def main():
                 [default] = profiles['agents']
                 assert default['allow_subagent'] and default['description'].strip()
                 await open_page('/settings/agents/' + default['id'])
-                toggle = host.get_by_role('switch', name='Allow use as a subagent')
+                toggle = host.get_by_role('switch', name='Let other agents assign work to this agent')
                 save = host.get_by_role('button', name='Save', exact=True)
                 await expect(toggle).to_be_checked()
                 for allowed in (False, True):

@@ -1304,7 +1304,20 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               ],
                             ),
                           )
-                        : _EmptyState(onPick: _pickSuggestion, project: project)
+                        : ValueListenableBuilder(
+                            valueListenable: _input,
+                            builder: (context, value, _) => _EmptyState(
+                              project: project,
+                              onPick: value.text.isNotEmpty
+                                  ? null
+                                  : (prompt) {
+                                      // A pending tap must never replace an IME draft or a restored message.
+                                      if (mounted && _input.text.isEmpty && !_input.value.composing.isValid) {
+                                        _pickSuggestion(prompt);
+                                      }
+                                    },
+                            ),
+                          )
                   : // Evicting a focused SelectionArea must not restore focus to the composer.
                     NotificationListener<ScrollMetricsNotification>(
                       onNotification: (notification) {
@@ -2042,13 +2055,13 @@ class _EmptyState extends StatelessWidget {
   const _EmptyState({required this.onPick, this.project, this.loading = false});
   final bool loading;
 
-  final ValueChanged<String> onPick;
+  final ValueChanged<String>? onPick;
   final Project? project;
 
   List<(IconData, String, String)> _suggestions(AppLocalizations l) => [
-    (LucideIcons.server, l.chatListEnvironments, l.chatWhatEnvironmentsCanYouUseRightNow),
-    (LucideIcons.squareTerminal, l.chatCheckSystem, l.chatCheckTheOSAndInstalledToolsIn),
-    (LucideIcons.fileCode, l.chatWriteAScript, l.chatWriteAPythonScriptThatPrintsThe),
+    (LucideIcons.pencil, l.chatPolish, l.chatPolishPrompt),
+    (LucideIcons.listChecks, l.chatPlan, l.chatPlanPrompt),
+    (LucideIcons.sparkles, l.chatIdeas, l.chatIdeasPrompt),
   ];
 
   List<(IconData, String, String)> _projectSuggestions(AppLocalizations l) => [
@@ -2087,30 +2100,31 @@ class _EmptyState extends StatelessWidget {
                       context.l10n.chatProjectScope(project.name.toString()),
                       align: TRTextAlign.center,
                     ),
-                  TRActionGroup(
-                    alignment: WrapAlignment.center,
-                    children: [
-                      for (final (icon, label, prompt) in suggestions)
-                        if (loading)
-                          LoadingSlot(
+                  if (onPick != null)
+                    TRActionGroup(
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (final (icon, label, prompt) in suggestions)
+                          if (loading)
+                            LoadingSlot(
+                              TRButton(
+                                appearance: AppAction.suggestion,
+                                multiline: true,
+                                leading: Icon(icon),
+                                onPressed: null,
+                                child: Text(label),
+                              ),
+                            )
+                          else
                             TRButton(
                               appearance: AppAction.suggestion,
                               multiline: true,
                               leading: Icon(icon),
-                              onPressed: null,
+                              onPressed: () => onPick!(prompt),
                               child: Text(label),
                             ),
-                          )
-                        else
-                          TRButton(
-                            appearance: AppAction.suggestion,
-                            multiline: true,
-                            leading: Icon(icon),
-                            onPressed: () => onPick(prompt),
-                            child: Text(label),
-                          ),
-                    ],
-                  ),
+                      ],
+                    ),
                 ],
               ),
             ),

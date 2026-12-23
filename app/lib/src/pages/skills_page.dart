@@ -253,6 +253,13 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
   late final CoreApi _api = widget.session.api;
   final _name = TextEditingController();
   final _description = TextEditingController();
+  final _nameFocus = FocusNode(), _whenFocus = FocusNode();
+  bool _nameEdited = false, _validateFields = false;
+  bool get _validWhen {
+    final when = _description.text.trim();
+    return when.isNotEmpty && when.runes.length <= 1024;
+  }
+
   AssetDocuments _draft = AssetDocuments({'': ''}, selected: '', fixed: {''});
   String? _revision;
   (String, String, bool) _initial = ('', '', true);
@@ -295,6 +302,8 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
   void dispose() {
     _draft.dispose();
     _body.dispose();
+    _nameFocus.dispose();
+    _whenFocus.dispose();
     _name.dispose();
     _description.dispose();
     super.dispose();
@@ -398,6 +407,14 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
 
   Future<void> _save() async {
     if (_loading || _loadFailed || _system) return;
+    if (!_validSkillName(_name.text.trim()) || !_validWhen) {
+      setState(() {
+        _validateFields = true;
+        _error = null;
+      });
+      (_validSkillName(_name.text.trim()) ? _whenFocus : _nameFocus).requestFocus();
+      return;
+    }
     String? created;
     await runCommand(
       () => _guard(context, widget.session, _fail, () async {
@@ -628,14 +645,25 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
           label: l.commonName,
           controller: _name,
           placeholder: 'pdf-report',
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          validator: (value) => value == null || value.isEmpty || _validSkillName(value.trim())
-              ? null
-              : l.skillsLowercaseLettersDigitsAndDashes,
+          focusNode: _nameFocus,
+          textInputAction: TextInputAction.next,
+          onChanged: (_) => setState(() => _nameEdited = true),
+          errorText:
+              (_validateFields || (_nameEdited && _name.text.isNotEmpty)) &&
+                  !_validSkillName(_name.text.trim())
+              ? l.skillsLowercaseLettersDigitsAndDashes
+              : null,
+          helperText: _isNew ? l.skillsLowercaseLettersDigitsAndDashes : null,
         ),
         TRTextField(
           label: l.skillsWhenToUseIt,
           controller: _description,
+          focusNode: _whenFocus,
+          onChanged: (_) {
+            if (_validateFields) setState(() {});
+          },
+          errorText: _validateFields && !_validWhen ? l.skillsWhenRequired : null,
+          helperText: l.skillsSelectionHint,
           maxLines: null,
           placeholder: l.skillsUseWhenTheUserAsksForA,
         ),

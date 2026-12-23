@@ -242,6 +242,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                         [
                           if (a.description.isNotEmpty) a.description,
                           a.model?.model ?? l.scheduleDefaultModel,
+                          if (a.permissions.isNotEmpty) l.policyExceptionCount(a.permissions.length),
                         ].join(' · '),
                       ),
                       trailing: a.id == data?.defaultId ? Text(l.commonDefault) : null,
@@ -275,7 +276,8 @@ class _InstructionsPageState extends State<InstructionsPage>
             child: TRSettingsForm(
               children: [
                 LoadingField(label: l.commonName),
-                LoadingField(label: l.capsuleDescription),
+                LoadingField(label: l.profileRole),
+                TRNavigationRow.staticContent(label: Text(l.profileDelegate), trailing: loadingSwitch),
               ],
             ),
           ),
@@ -307,17 +309,24 @@ class _InstructionsPageState extends State<InstructionsPage>
               TRTextField(
                 label: l.commonName,
                 controller: name,
+                placeholder: l.profileNameExample,
                 textInputAction: TextInputAction.next,
                 enabled: !saving,
                 onChanged: (_) => setState(() {}),
               ),
               TRTextField(
-                label: l.capsuleDescription,
+                label: l.profileRole,
                 controller: description,
+                placeholder: l.profileRoleExample,
                 errorText: needsDescription ? l.profileNeedsDescription : null,
                 enabled: !saving,
                 maxLines: null,
                 onChanged: (_) => setState(() {}),
+              ),
+              TRNavigationRow.toggle(
+                label: Text(l.profileDelegate),
+                checked: allowSubagent,
+                onChanged: saving ? null : (v) => setState(() => allowSubagent = v),
               ),
             ],
           ),
@@ -374,11 +383,6 @@ class _InstructionsPageState extends State<InstructionsPage>
                 label: Text(l.profileDefault),
                 checked: makeDefault,
                 onChanged: saving || isDefault ? null : (v) => setState(() => makeDefault = v),
-              ),
-              TRNavigationRow.toggle(
-                label: Text(l.profileDelegate),
-                checked: allowSubagent,
-                onChanged: saving ? null : (v) => setState(() => allowSubagent = v),
               ),
             ],
           ),

@@ -197,8 +197,14 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     if (_cwd.text.isNotEmpty) _advanced = true;
   }
 
-  /// Fill the structured form from whatever was pasted.
-  void _pasted(String text) {
+  // The remote URL is the actual destination, not a second copy of a paste
+  // buffer. Editing it must invalidate the previous destination's token.
+  void _remoteChanged(String text) {
+    _token.clear();
+    _pasted(text, fromAddress: true);
+  }
+
+  void _pasted(String text, {bool fromAddress = false}) {
     final result = parseMcpPaste(text);
     // Typing an address passes through words that look like commands. Only a
     // paste or a replacement, not one typed or deleted character, may move the
@@ -214,6 +220,34 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
       _name.text = _suggested = name;
     }
 
+    if (fromAddress) {
+      // Keep partial URLs in the address field while typing. A pasted local
+      // setup must not be treated as a remote URL when no host is available.
+      final localConfig =
+          result is PastedServers &&
+          (result.servers.length != 1 || result.servers.values.single['url'] == null);
+      final command =
+          result is PastedCommand &&
+          pasted &&
+          text.trim().contains(RegExp(r'\s')) &&
+          !text.contains('://') &&
+          !text.trimLeft().toLowerCase().startsWith('http');
+      if ((result is PastedCommand && !command) ||
+          result == null ||
+          ((command || localConfig) && _firstEnv == _remote)) {
+        setState(() {
+          _clearError();
+          _batch = null;
+          _pasteInvalid = false;
+          if (_name.text == _suggested) _name.clear();
+        });
+        return;
+      }
+      if (command || localConfig) {
+        _paste.text = text;
+        _url.clear();
+      }
+    }
     setState(() {
       _clearError();
       _batch = null;
@@ -222,7 +256,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
         case PastedUrl(:final url):
           if (pasted && !_isRemote && _target?.wsl != null) _location = _remote;
           _localUrl = !_isRemote;
-          _url.text = url;
+          if (!fromAddress) _url.text = url;
           _command.clear();
           _args = [];
           _env = [];
@@ -241,7 +275,13 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
           suggest(suggestMcpName(command: command, args: args));
         case PastedServers(:final servers) when servers.length == 1:
           final MapEntry(key: name, value: raw) = servers.entries.single;
-          if (raw['url'] == null && _isRemote) _location = _firstEnv;
+          if (raw['url'] == null && _isRemote) {
+            _location = _firstEnv;
+            if (_isRemote) {
+              _pasteInvalid = true;
+              return;
+            }
+          }
           if (_isRemote) {
             _url.text = raw['url'] as String;
           } else {
@@ -286,11 +326,6 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
       }
       return true;
     }
-    if (_name.text.trim().isEmpty) {
-      _error = l.mcpNameNeeded;
-      _errorField = McpField.name;
-      return false;
-    }
     if (_isRemote || _localUrl) {
       final uri = Uri.tryParse(_url.text.trim());
       if (uri == null || !(uri.scheme == 'https' || uri.scheme == 'http') || uri.host.isEmpty) {
@@ -298,8 +333,13 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
         _errorField = McpField.url;
         return false;
       }
-      return true;
     }
+    if (_name.text.trim().isEmpty) {
+      _error = l.mcpNameNeeded;
+      _errorField = McpField.name;
+      return false;
+    }
+    if (_isRemote || _localUrl) return true;
     if (_command.text.trim().isEmpty) {
       _error = l.mcpCommandNeeded;
       _errorField = McpField.command;
@@ -457,13 +497,19 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
 
   TRStepsItem _where() {
     final l = context.l10n;
-    return _step(l.mcpStepWhere, l.mcpStepWhereHint, [
+    return _step(l.mcpStepWhere, l.mcpSharedScope, [
       TRSettingsForm(
         children: [
           TRRadioGroup(
             value: _location,
             disabled: commandBusy,
             onValueChange: (v) => setState(() {
+              if (v != _location) {
+                _token.clear();
+                _pastedText = '';
+                _pasteInvalid = false;
+                if (v == _remote) _batch = null;
+              }
               _location = v;
               _clearError();
               if (v == _remote) _localUrl = false;
@@ -489,20 +535,24 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   TRStepsItem _what() {
     final l = context.l10n;
     final editing = _editing != null;
-    return _step(l.mcpStepWhat, editing ? null : l.mcpStepWhatHint, [
+    return _step(l.mcpStepWhat, editing || _isRemote ? null : l.mcpStepWhatHint, [
       if (!editing)
-        TRField(
-          label: l.mcpPaste,
-          errorText: _pasteInvalid ? l.mcpPasteUnknown : null,
-          description: _pasteInvalid ? null : l.mcpPasteHint,
-          control: TRTextarea(
-            controller: _paste,
-            minLines: 2,
-            placeholder: _isRemote
-                ? 'https://mcp.example.com/mcp'
-                : 'npx -y @modelcontextprotocol/server-filesystem ~/Documents',
-            onChanged: _pasted,
-          ),
+        TRTextField(
+          key: ValueKey(_isRemote),
+          label: _isRemote ? l.mcpServerURL : l.mcpPaste,
+          controller: _isRemote ? _url : _paste,
+          minLines: _isRemote ? 1 : 2,
+          maxLines: 6,
+          placeholder: _isRemote
+              ? 'https://mcp.example.com/mcp'
+              : 'npx -y @modelcontextprotocol/server-filesystem ~/Documents',
+          onChanged: _isRemote ? _remoteChanged : _pasted,
+          errorText: _isRemote
+              ? _fieldError(McpField.url)
+              : _pasteInvalid
+              ? l.mcpPasteUnknown
+              : null,
+          help: TRDisclosureButton(label: Text(l.mcpPasteHelp), content: AppText.detail(l.mcpPasteHint)),
         ),
       if (_batch case final batch?) ...[
         TRSettingsGroup(
@@ -545,7 +595,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               errorText: _fieldError(McpField.name),
               textInputAction: TextInputAction.next,
             ),
-            if (_isRemote || _localUrl)
+            if (!_isRemote && _localUrl)
               TRTextField(
                 label: l.mcpServerURL,
                 controller: _url,
@@ -554,7 +604,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                 errorText: _fieldError(McpField.url),
                 onChanged: (_) => _token.clear(),
               )
-            else
+            else if (!_isRemote)
               TRTextField(
                 label: l.mcpCommand,
                 controller: _command,
