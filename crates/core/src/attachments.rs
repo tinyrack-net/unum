@@ -194,21 +194,29 @@ impl Attachments {
         Ok(a)
     }
 
-    /// Independent object and ownership so deleting either chat is safe.
-    pub async fn duplicate(&self, source: Uuid, target: Uuid, id: Uuid) -> Result<Attachment> {
-        let mut file = self.get(source, id).await?;
-        file.id = Uuid::new_v4();
-        self.store.copy(&key(id), &key(file.id)).await?;
-        let result = sqlx::query("INSERT INTO attachments (id,conversation_id,name,mime,size,metadata,origin,created_at) \
-            SELECT $1,$2,name,mime,size,metadata,origin,$3 FROM attachments WHERE id = $4 AND conversation_id = $5 AND removal='' RETURNING id")
-            .bind(file.id.to_string()).bind(target.to_string()).bind(crate::chat::now() as i64)
-            .bind(id.to_string()).bind(source.to_string()).fetch_one(&self.db.pool).await;
-        if let Err(error) = result {
-            let _ = self.store.delete(&key(file.id)).await;
-            return Err(error.into());
+    /// Inherit only files visible at the fork point, never another chat's files.
+    /// Removed files retain their tombstone without becoming readable again.
+    pub(crate) async fn inherit(
+        conn: &mut sqlx::AnyConnection,
+        source: Uuid,
+        target: Uuid,
+        ids: &[Uuid],
+    ) -> Result<()> {
+        for batch in ids.chunks(500) {
+            let params = (3..batch.len() + 3).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
+            let sql = format!("INSERT INTO conversation_files (conversation_id,file_id)
+                SELECT $1,file_id FROM conversation_file_access WHERE conversation_id=$2 AND file_id IN ({params})");
+            let mut query =
+                sqlx::query(sqlx::AssertSqlSafe(sql)).bind(target.to_string()).bind(source.to_string());
+            for id in batch {
+                query = query.bind(id.to_string());
+            }
+            ensure!(
+                query.execute(&mut *conn).await?.rows_affected() == batch.len() as u64,
+                "Missing source attachment"
+            );
         }
-        self.db.changed("files");
-        Ok(file)
+        Ok(())
     }
 
     /// Binds pending uploads to `conversation`, in the order given. Fails
@@ -265,7 +273,7 @@ impl Attachments {
     /// Metadata of an attachment in `conversation`.
     pub async fn get(&self, conversation: Uuid, id: Uuid) -> Result<Attachment> {
         let row =
-            sqlx::query("SELECT * FROM attachments WHERE id = $1 AND conversation_id = $2 AND removal = ''")
+            sqlx::query("SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE a.id=$1 AND f.conversation_id=$2 AND a.removal=''")
                 .bind(id.to_string())
                 .bind(conversation.to_string())
                 .fetch_optional(&self.db.pool)
@@ -312,22 +320,6 @@ impl Attachments {
     }
 
     /// Roll back copies made for a failed branch, never normal chat deletion.
-    pub async fn delete_conversation(&self, conversation: Uuid) -> Result<()> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "UPDATE attachments SET removal='discarded',purged=0 WHERE conversation_id=$1 RETURNING id",
-        )
-        .bind(conversation.to_string())
-        .fetch_all(&self.db.pool)
-        .await?;
-        if !ids.is_empty() {
-            self.db.changed("files");
-        }
-        for id in ids {
-            self.purge(id.parse()?).await?;
-        }
-        Ok(())
-    }
-
     pub async fn mark_removed(
         &self,
         chat: Uuid,
@@ -335,7 +327,7 @@ impl Attachments {
     ) -> Result<()> {
         use unum_proto::client::TranscriptItem;
         let mut removed = std::collections::HashMap::new();
-        for row in sqlx::query("SELECT id, removal FROM attachments WHERE conversation_id=$1 AND removal<>''")
+        for row in sqlx::query("SELECT a.id,a.removal FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE f.conversation_id=$1 AND a.removal<>''")
             .bind(chat.to_string())
             .fetch_all(&self.db.pool)
             .await?
@@ -386,7 +378,7 @@ impl Attachments {
 
     pub async fn list(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
         sqlx::query(
-            "SELECT * FROM attachments WHERE conversation_id=$1 AND removal='' ORDER BY created_at DESC",
+            "SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE f.conversation_id=$1 AND a.removal='' ORDER BY a.created_at DESC",
         )
         .bind(conversation.to_string())
         .fetch_all(&self.db.pool)
@@ -403,7 +395,7 @@ impl Attachments {
         let fresh=sqlx::query("UPDATE attachments SET conversation_id=$1,created_at=$2 WHERE id=$3 AND conversation_id IS NULL AND queued_for IS NULL AND origin='assistant' AND removal=''")
             .bind(conversation.to_string()).bind(now).bind(id.to_string()).execute(&mut *db).await?;
         if fresh.rows_affected() == 0 {
-            sqlx::query("INSERT INTO file_resends (id,file_id,conversation_id,sent_at) SELECT $1,id,conversation_id,$2 FROM attachments WHERE id=$3 AND conversation_id=$4 AND removal='' RETURNING id")
+            sqlx::query("INSERT INTO file_resends (id,file_id,conversation_id,sent_at) SELECT $1,a.id,f.conversation_id,$2 FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE a.id=$3 AND f.conversation_id=$4 AND a.removal='' RETURNING id")
                 .bind(Uuid::new_v4().to_string()).bind(now).bind(id.to_string()).bind(conversation.to_string()).fetch_one(&mut *db).await?;
         }
         Ok(())
@@ -422,7 +414,7 @@ impl Attachments {
         let totals = sqlx::query("SELECT COUNT(*) AS n, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM attachments WHERE conversation_id IS NOT NULL AND removal=''")
             .fetch_one(&self.db.pool).await?;
         let rows = sqlx::query(
-            "SELECT a.*, t.origin AS direction, t.sent_at, c.title AS chat_title,
+            "SELECT a.*, t.conversation_id AS transfer_chat, t.origin AS direction, t.sent_at, c.title AS chat_title,
             MAX(t.sent_at) OVER (PARTITION BY a.id) AS latest
             FROM file_transfers t JOIN attachments a ON a.id=t.file_id
             LEFT JOIN conversations c ON t.conversation_id=c.id
@@ -435,7 +427,7 @@ impl Attachments {
             let kept = row.get::<i64, _>("kept") != 0;
             transfers.push(FileTransfer {
                 file: row_to(&row)?,
-                conversation: row.get("conversation_id"),
+                conversation: row.get("transfer_chat"),
                 title: row.try_get("chat_title")?,
                 received: row.get::<String, _>("direction") == "assistant",
                 sent_at: row.get("sent_at"),
@@ -615,29 +607,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn thumbnail_cleanup_covers_retention_branch_and_removed_files() -> Result<()> {
+    async fn thumbnail_cleanup_covers_retention_and_removed_files() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let chat = Uuid::new_v4();
-        let branch = Uuid::new_v4();
         let image = png(18, 12, false);
         let pending = a.upload("pending.png", image.clone()).await?.id;
         let sent = a.deliver(chat, "sent.png", image.clone()).await?.id;
         let kept = a.deliver(chat, "kept.png", image).await?.id;
-        let copy = a.duplicate(chat, branch, sent).await?.id;
-        for id in [pending, sent, kept, copy] {
+        for id in [pending, sent, kept] {
             let png = a.thumbnail(id).await?;
             assert_eq!(image::load_from_memory(&png)?.width(), 18);
         }
-        a.delete_conversation(branch).await?;
-        assert!(a.store.head(&thumbnail::key(copy)).await.is_err());
         a.keep(kept, true).await?;
         a.set_days(7).await?;
         sqlx::query("UPDATE attachments SET created_at=0").execute(&a.db.pool).await?;
         assert_eq!(a.expire().await?, 1);
         assert!(a.store.head(&thumbnail::key(kept)).await.is_ok());
         a.remove(kept).await?;
-        for id in [pending, sent, kept, copy] {
+        for id in [pending, sent, kept] {
             assert!(a.thumbnail(id).await.is_err());
             assert!(a.store.head(&thumbnail::key(id)).await.is_err());
             assert!(a.store.head(&key(id)).await.is_err());
@@ -744,7 +732,7 @@ mod tests {
         assert_eq!(a.get(owner, sent.id).await?, sent);
         assert_eq!(a.bytes(sent.id).await?, original);
         assert!(a.claim(Uuid::new_v4(), &[sent.id]).await.is_err());
-        a.delete_conversation(owner).await?;
+        a.remove(sent.id).await?;
         assert!(a.bytes(sent.id).await.is_err());
         let clear = a.upload("icon.png", png(16, 16, true)).await?;
         assert_eq!(clear.mime, "image/png");
@@ -779,13 +767,7 @@ mod tests {
 
         assert!(a.discard(clear.id).await?);
         assert!(!a.discard(big.id).await?);
-        let branch = Uuid::new_v4();
-        let copy = a.duplicate(conv, branch, text.id).await?;
-        assert_ne!(copy.id, text.id);
-        assert!(a.get(conv, copy.id).await.is_err());
-        a.delete_conversation(conv).await?;
-        assert_eq!(a.read_text(branch, copy.id, 0).await?, first);
-        a.delete_conversation(branch).await?;
+        a.remove(big.id).await?;
         assert!(a.find(big.id).await?.is_none());
         assert!(a.bytes(big.id).await.is_err());
         let _ = std::fs::remove_dir_all(dir);

@@ -743,6 +743,11 @@ or copied to a project. Model inputs and gallery thumbnails are separate
 oriented, scaled and re-encoded derivatives.
 Old uploads remain available as stored; discarded originals cannot be restored.
 
+Branching a chat shares the files referenced up to the branch point. It does
+not copy bytes, create transfers or extend retention. Sending the same file
+again records a transfer in the sending chat. Files outlive their chats;
+keeping, deleting or expiring a file applies to all chats that reference it.
+
 Chat attachments and the date-grouped Files gallery share a preview pipeline.
 Pinch the grid or use its size menu; long-press to select files. Bulk actions
 apply once per underlying file even when it appears in several transfers.

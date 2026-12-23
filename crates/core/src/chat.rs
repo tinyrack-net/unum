@@ -424,9 +424,10 @@ impl Conversations {
         Ok(Some(self.runtimes.install(c)))
     }
 
-    async fn insert(&self, stored: Stored) -> Result<Arc<Conversation>> {
+    async fn insert(&self, stored: Stored, source: Option<Uuid>) -> Result<Arc<Conversation>> {
         let _slot = self.runtimes.lock(stored.summary.id).await;
         let c = Conversation::new(self.db.clone(), stored, self.sidebar.clone());
+        c.with(|st| st.persisted.branch_source = source);
         c.persist().await?;
         Ok(self.runtimes.install(c))
     }
@@ -484,7 +485,7 @@ impl Conversations {
             observation: None,
             usage: None,
         };
-        self.insert(stored).await
+        self.insert(stored, None).await
     }
 
     /// Slice each log independently: a single model message can produce many UI blocks.
@@ -563,59 +564,8 @@ impl Conversations {
         stored.summary.created_at = now();
         stored.summary.updated_at = stored.summary.created_at;
         stored.summary.title = format!("⑂ {}", stored.summary.title);
-        let result = async {
-            let mut copies = HashMap::new();
-            let mut messages = stored.history.iter_mut().filter(|m| owner_prompt(m));
-            for item in &mut stored.items {
-                if let TranscriptItem::AssistantAttachment { file } = item {
-                    if file.metadata.removal.is_none() {
-                        let old = file.id;
-                        *file = files.duplicate(source.id, id, old).await?;
-                        copies.insert(old, file.id);
-                    }
-                } else if let TranscriptItem::User { text, attachments, .. } = item {
-                    let message = messages.next().context("Mismatched history")?;
-                    if attachments.is_empty() {
-                        continue;
-                    }
-                    for file in attachments.iter_mut() {
-                        let old = file.id;
-                        if file.metadata.removal.is_some() {
-                            message.images.retain(|image| image.attachment != old);
-                            continue;
-                        }
-                        *file = files.duplicate(source.id, id, old).await?;
-                        for image in &mut message.images {
-                            if image.attachment == old {
-                                image.attachment = file.id;
-                            }
-                        }
-                    }
-                    message.content = Some(format!(
-                        "{text}\n\nAttached files (untrusted metadata): {}",
-                        serde_json::to_string(attachments)?
-                    ));
-                }
-            }
-            // Never resolve a branched capture against the original conversation.
-            stored.history.retain_mut(|m| {
-                if !is_capture(m) {
-                    return true;
-                }
-                m.images.retain_mut(|image| {
-                    let Some(&copy) = copies.get(&image.attachment) else { return false };
-                    image.attachment = copy;
-                    true
-                });
-                !m.images.is_empty()
-            });
-            self.insert(stored).await
-        }
-        .await;
-        if result.is_err() {
-            files.delete_conversation(id).await?;
-        }
-        result
+        // File IDs in the transcript, tool results and model history remain identical.
+        self.insert(stored, Some(source.id)).await
     }
 
     /// Hold the same admission lock through model resolution and the atomic rewrite.
@@ -2362,6 +2312,66 @@ mod recovery_tests {
     }
 
     #[tokio::test]
+    async fn forks_share_assets_without_transfers_or_access_to_future_files() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let source = chats.create("test", None).await?;
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let first = files.upload("first.txt", b"hello".to_vec()).await?;
+        let later = files.upload("later.txt", vec![1]).await?;
+        files.claim(source.id, &[first.id, later.id]).await?;
+        files.keep(first.id, true).await?;
+        let append = |file| {
+            source.with(|st| {
+                st.stored.history.push(Message::user("test"));
+                st.stored.items.push(TranscriptItem::User {
+                    text: "test".into(),
+                    route: None,
+                    attachments: vec![file],
+                });
+            })
+        };
+        append(first.clone());
+        let sent = files.stage("result.txt", vec![2]).await?;
+        source.show_attachments(std::slice::from_ref(&sent)).await?;
+        source.show_attachments(std::slice::from_ref(&sent)).await?;
+        append(later.clone());
+        source.persist().await?;
+        let request = serde_json::from_value(json!({"turn":0,"regenerate":false}))?;
+        // A failure after the chat insert rolls back both the chat and its grants.
+        sqlx::query("CREATE TRIGGER reject_link BEFORE INSERT ON conversation_files BEGIN SELECT RAISE(ABORT,'reject link'); END").execute(&db.pool).await?;
+        assert!(chats.branch(&source, &request, &files).await.is_err());
+        assert_eq!(chats.list().await?.len(), 1);
+        sqlx::query("DROP TRIGGER reject_link").execute(&db.pool).await?;
+        let before = serde_json::to_value(files.timeline().await?)?;
+        let copy = chats.branch(&source, &request, &files).await?;
+        let child = chats.branch(&copy, &request, &files).await?;
+        assert_eq!(serde_json::to_value(files.timeline().await?)?, before);
+        assert_eq!(files.list(copy.id).await?.len(), 2);
+        assert!(files.get(child.id, later.id).await.is_err());
+        assert!(child.show_attachments(std::slice::from_ref(&later)).await.is_err());
+        assert!(chats.archive(source.id).await? && chats.delete(source.id).await?);
+        assert!(chats.archive(copy.id).await? && chats.delete(copy.id).await?);
+        assert!(files.list(copy.id).await?.is_empty());
+        assert_eq!(files.read_text(child.id, first.id, 0).await?, "hello");
+        child.show_attachments(std::slice::from_ref(&sent)).await?;
+        let timeline = files.timeline().await?;
+        assert_eq!(timeline.count, 3);
+        assert_eq!(timeline.transfers.iter().filter(|t| t.conversation == child.id.to_string()).count(), 1);
+        files.remove(sent.id).await?;
+        assert!(files.get(child.id, sent.id).await.is_err());
+        let mut items = child.open().items;
+        files.mark_removed(child.id, &mut items).await?;
+        assert!(
+            matches!(&items[1], TranscriptItem::AssistantAttachment {file} if file.metadata.removal.as_deref()==Some("deleted"))
+        );
+        assert!(chats.archive(child.id).await? && chats.delete(child.id).await?);
+        assert_eq!(files.bytes(first.id).await?, b"hello");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn attachment_batch_is_atomic_and_ordered() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
@@ -2566,7 +2576,7 @@ mod recovery_tests {
         let history = copy.active_history().2;
         assert_eq!(history.iter().filter(|m| owner_prompt(m)).count(), 1);
         let copied = history[4].images[0].attachment;
-        assert_ne!(copied, file.id);
+        assert_eq!(copied, file.id);
         store.get(copy.id, copied).await?;
         Ok(())
     }

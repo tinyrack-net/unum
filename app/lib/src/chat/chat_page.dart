@@ -1561,6 +1561,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   bool _branching = false;
+  (String, int)? _pendingBranch;
 
   Future<void> _branch(int turn, bool regenerate, {_UserItem? edit}) async {
     final id = _open;
@@ -1607,7 +1608,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         return;
       }
     }
-    setState(() => _branching = true);
+    setState(() {
+      _branching = true;
+      if (!regenerate) _pendingBranch = (id, turn);
+    });
     try {
       final chat = await widget.session.api.branch(
         id,
@@ -1622,7 +1626,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     } on ApiException catch (e) {
       if (mounted && id == _open) setState(() => _items.add(_ErrorItem(e.message)));
     } finally {
-      if (mounted) setState(() => _branching = false);
+      if (mounted) {
+        setState(() {
+          _branching = false;
+          _pendingBranch = null;
+        });
+      }
     }
   }
 
@@ -1683,6 +1692,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final enabled = !_branching && !_running && _open != null && _synced;
     final actions = _messageActions([
       if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+      if (_pendingBranch == (_open, turn)) ...[
+        const TRSpinner(),
+        Flexible(child: Semantics(liveRegion: true, child: TRText(context.l10n.chatBranching))),
+      ],
       if (enabled) ...[
         _messageAction(
           label: context.l10n.chatBranch,

@@ -63,6 +63,29 @@ impl std::fmt::Display for Overflow {
 }
 impl std::error::Error for Overflow {}
 
+#[derive(Debug)]
+struct ModelRefusal;
+impl std::fmt::Display for ModelRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The model declined to respond for safety reasons. Review your request and the conversation context.")
+    }
+}
+impl std::error::Error for ModelRefusal {}
+
+// Inspect only the provider's error fields, never arbitrary text echoed from a prompt.
+fn check_refusal(error: &Value) -> anyhow::Result<()> {
+    let message = error["message"].as_str().or_else(|| error.as_str()).unwrap_or_default().trim();
+    if message.eq_ignore_ascii_case("claude refusal")
+        || message.to_ascii_lowercase().starts_with("claude refusal (")
+        || [&error["type"], &error["code"]]
+            .iter()
+            .any(|v| matches!(v.as_str(), Some("content_filter" | "content_policy_violation" | "refusal")))
+    {
+        return Err(ModelRefusal.into());
+    }
+    Ok(())
+}
+
 // Never forward gateway response bodies to clients or logs.
 async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Response> {
     let status = resp.status();
@@ -78,6 +101,11 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
         return Err(retry::Transient { status, after }.into());
     }
     let body = resp.text().await.unwrap_or_default().to_ascii_lowercase();
+    if status.is_client_error()
+        && let Ok(value) = serde_json::from_str::<Value>(&body)
+    {
+        check_refusal(value.get("error").unwrap_or(&value))?;
+    }
     if status.as_u16() == 413
         || [
             "context_length_exceeded",

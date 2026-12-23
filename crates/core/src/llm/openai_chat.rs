@@ -117,6 +117,7 @@ struct FunctionDelta {
 struct ChatResponse {
     error: Option<serde_json::Value>,
     usage: Option<serde_json::Value>,
+    #[serde(default)]
     choices: Vec<Choice>,
 }
 
@@ -152,7 +153,7 @@ fn check_reason(reason: &str, has_calls: bool) -> Result<()> {
         "stop" | "end_turn" | "stop_sequence" => Ok(()),
         "tool_calls" | "function_call" | "tool_use" if has_calls => Ok(()),
         "length" | "max_tokens" => bail!("LLM response was truncated"),
-        "content_filter" => bail!("LLM response was filtered"),
+        "content_filter" | "refusal" => Err(super::ModelRefusal.into()),
         _ => bail!("LLM generation did not finish normally"),
     }
 }
@@ -239,7 +240,10 @@ impl LlmClient {
         let mut tokens = ProviderUsage::default();
         if !is_sse {
             let body: ChatResponse = resp.json().await.context("invalid LLM response")?;
-            ensure!(body.error.is_none(), "LLM returned an error");
+            if let Some(error) = body.error {
+                super::check_refusal(&error)?;
+                bail!("LLM returned an error");
+            }
             let choice = body.choices.into_iter().next().context("LLM returned no choices")?;
             let mut msg = choice.message;
             if let Some(reason) = choice.finish_reason {
@@ -256,6 +260,7 @@ impl LlmClient {
             return Ok((msg, tokens.finish(self)));
         }
 
+        let mut error_event = false;
         let mut finished = false;
         let mut content = String::new();
         let mut reasoning = String::new();
@@ -279,8 +284,21 @@ impl LlmClient {
             while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = buf.drain(..=pos).collect();
                 let line = std::str::from_utf8(&line)?;
-                if line.trim().strip_prefix("event:").is_some_and(|s| s.trim() == "error") {
+                // An explicit error stays terminal even without usable data or a final newline.
+                if error_event {
+                    if line.starts_with(':') {
+                        continue;
+                    }
+                    if let Some(data) = line.trim().strip_prefix("data:")
+                        && let Ok(value) = serde_json::from_str::<serde_json::Value>(data)
+                    {
+                        super::check_refusal(value.get("error").unwrap_or(&value))?;
+                    }
                     bail!("LLM stream returned an error");
+                }
+                if line.trim().strip_prefix("event:").is_some_and(|s| s.trim() == "error") {
+                    error_event = true;
+                    continue;
                 }
                 let Some(data) = line.trim().strip_prefix("data:") else { continue };
                 let data = data.trim();
@@ -295,7 +313,10 @@ impl LlmClient {
                     Err(err) if eof && err.is_eof() => return Err(unexpected_eof()),
                     result => result.context("invalid LLM stream event")?,
                 };
-                ensure!(chunk.error.is_none(), "LLM stream returned an error");
+                if let Some(error) = chunk.error {
+                    super::check_refusal(&error)?;
+                    bail!("LLM stream returned an error");
+                }
                 if let Some(u) = chunk.usage {
                     tokens.update(Protocol::Chat, &u);
                 }
@@ -355,6 +376,7 @@ impl LlmClient {
                 break;
             }
         }
+        ensure!(!error_event, "LLM stream returned an error");
         // Some servers close after finish_reason (and optional usage), others
         // send only [DONE]. A bare transport EOF is not a completion signal.
         if !finished {
@@ -438,6 +460,39 @@ data: {"choices":[],"usage":{"completion_tokens":7}}
 "#;
         let (_, usage) = decode(format!("{TEXT}{snapshot}{snapshot}data: [DONE]\n\n")).await.unwrap();
         assert_eq!((usage.input, usage.output), (Some(100), Some(7)));
+    }
+
+    #[tokio::test]
+    async fn refusal_is_consistent_and_does_not_echo_provider_details() {
+        let body = r#"{"error":{"type":"invalid_request_error","message":"claude refusal (general_harms)","details":"private"}}"#;
+        let response = axum::http::Response::builder().status(400).body(body).unwrap();
+        let http = crate::llm::check_response(response.into()).await.unwrap_err();
+        assert!(http.is::<crate::llm::ModelRefusal>());
+        assert!(!format!("{http:#}").contains("private"));
+        for data in [
+            body.to_string(),
+            format!("{CALL}data: {body}\n\ndata: [DONE]\n\n"),
+            format!("event: error\r\ndata: {body}\r\n\r\n"),
+            "event: error\ndata: {\"code\":\"content_policy_violation\"}".into(),
+            "data: {\"choices\":[{\"finish_reason\":\"content_filter\"}]}\n\n".into(),
+        ] {
+            let error = decode(data).await.unwrap_err();
+            assert!(error.is::<crate::llm::ModelRefusal>(), "{error}");
+            assert_eq!(format!("{error:#}"), http.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_errors_remain_terminal_and_redacted() {
+        for data in [
+            "event: error",
+            "event: error\ndata: [DONE]\n\n",
+            "event: error\ndata: private\n\n",
+            r#"data: {"error":{"type":"invalid_request_error","message":"private","input":"claude refusal (general_harms)"}}"#,
+        ] {
+            let error = decode(format!("{TEXT}{data}")).await.unwrap_err();
+            assert_eq!(format!("{error:#}"), "LLM stream returned an error");
+        }
     }
 
     #[tokio::test]

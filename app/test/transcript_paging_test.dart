@@ -64,6 +64,7 @@ class _Backend implements LocalBackend {
   ChatConnection chat(CoreConfig config, void Function()? onReceive) => socket = _Socket(config);
   final requests = <int>[];
   final responses = <Completer<http.Response>>[];
+  final branchReply = Completer<http.Response>();
   final branches = <Object?>[];
   final branchPaths = <String>[];
   @override
@@ -85,7 +86,7 @@ class _Backend implements LocalBackend {
           200,
         );
       }
-      return http.Response('{}', 400);
+      return branchReply.future;
     }
     return http.Response.fromStream(await demo.client.send(http.Request(req.method, req.url)));
   });
@@ -334,7 +335,12 @@ void main() {
         .widgetList<TRIconButton>(find.byType(TRIconButton))
         .lastWhere((w) => w.label == 'Branch from here');
     branch.onPressed!();
+    await t.pump();
+    expect(find.text('Creating a new chat…'), findsOneWidget);
+    branch.onPressed!();
+    b.branchReply.complete(http.Response('{}', 400));
     await t.pumpAndSettle();
+    expect(find.text('Creating a new chat…'), findsNothing);
     expect(b.branches, [
       {'turn': 26, 'regenerate': false},
     ]);

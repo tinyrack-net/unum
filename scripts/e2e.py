@@ -418,8 +418,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
                           json={"turn": turn, "regenerate": False})).raise_for_status().json()
     async with Chat(token) as ch:
         copied = next(i['file'] for i in (await ch.open(branch['id']))['items'] if i['type'] == 'assistant_attachment')
-    check(copied['id'] != sent['id'] and (await c.get(f"{BASE}/api/attachments/{copied['id']}", headers=h)).content == b"deep\n",
-          "branch has an independent copy of a delivered file")
+    check(copied['id'] == sent['id'] and (await c.get(f"{BASE}/api/attachments/{copied['id']}", headers=h)).content == b"deep\n",
+          "branch references the original delivered file")
     archived_branch = f"{BASE}/api/conversations/{branch['id']}/archive"
     (await c.post(archived_branch, headers=h)).raise_for_status()
     url = f"{BASE}/api/attachments/{sent['id']}"

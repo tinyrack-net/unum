@@ -7,6 +7,7 @@ use sqlx::{AnyConnection, any::AnyRow};
 
 #[derive(Default)]
 pub(super) struct Progress {
+    pub(super) branch_source: Option<Uuid>,
     pub(super) replacing: bool,
     pub(super) history_base: usize,
     pub(super) item_base: usize,
@@ -20,6 +21,7 @@ pub(super) struct Progress {
 }
 
 pub(super) struct Delta {
+    inherited: Option<(Uuid, Vec<Uuid>)>,
     replacing: bool,
     pub history: usize,
     pub items: usize,
@@ -109,6 +111,21 @@ impl Progress {
             rows.push(Entry::item(self.items + i, item, &mut turns)?);
         }
         Ok(Delta {
+            inherited: self.branch_source.map(|source| {
+                let mut ids = Vec::new();
+                for item in &stored.items {
+                    match item {
+                        TranscriptItem::User { attachments, .. } => {
+                            ids.extend(attachments.iter().map(|a| a.id))
+                        }
+                        TranscriptItem::AssistantAttachment { file } => ids.push(file.id),
+                        _ => {}
+                    }
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                (source, ids)
+            }),
             replacing: self.replacing,
             turns,
             history: self.history_base + stored.history.len(),
@@ -119,6 +136,7 @@ impl Progress {
     }
 
     pub fn committed(&mut self, delta: &Delta) {
+        self.branch_source = None;
         self.replacing = false;
         self.turns = delta.turns;
         self.history = delta.history;
@@ -165,6 +183,10 @@ impl Delta {
     }
 
     pub async fn write(&self, conn: &mut AnyConnection, id: Uuid) -> Result<()> {
+        // Commit the grants with exactly the transcript snapshot that supplied them.
+        if let Some((source, ids)) = &self.inherited {
+            crate::attachments::Attachments::inherit(conn, *source, id, ids).await?;
+        }
         // Bound parameters per statement even when branching a long chat.
         let id = id.to_string();
         // Remove stale tool, checkpoint and turn indexes in the same transaction.

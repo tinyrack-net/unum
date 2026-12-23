@@ -10,6 +10,32 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 
 void main() {
+  testWidgets('transcript localizes the server model refusal in each language', (t) async {
+    const refusal =
+        'The model declined to respond for safety reasons. Review your request and the conversation context.';
+    final session = AppSession.demo();
+    addTearDown(session.dispose);
+    for (final (tag, expected) in [
+      ('en', refusal),
+      ('ko', '모델이 안전 정책에 따라 응답을 거부했습니다. 요청 내용과 대화 맥락을 확인해 주세요.'),
+      ('ja', 'モデルは安全上の理由から応答を拒否しました。リクエストの内容と会話の文脈を確認してください。'),
+    ]) {
+      await t.pumpWidget(
+        MaterialApp(
+          locale: Locale(tag),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: ReadOnlyTranscript(session: session, items: const [UserItem('Start'), ErrorItem(refusal)]),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.descendant(of: find.byType(TRAlert), matching: find.text(expected)), findsOneWidget);
+    }
+  });
+
   for (final width in [390.0, 1024.0]) {
     testWidgets('truncated code actions share a rail at $width', (t) async {
       t.view.devicePixelRatio = 1;

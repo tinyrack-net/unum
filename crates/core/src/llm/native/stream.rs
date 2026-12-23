@@ -12,6 +12,7 @@ struct Reply {
     parts: Vec<Value>,
     finished: bool,
     abnormal_stop: bool,
+    refused: bool,
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -79,6 +80,7 @@ impl Reply {
     }
     fn check_stop(&mut self, reason: &Value) {
         if !reason.is_null() {
+            self.refused |= reason == "refusal";
             self.abnormal_stop |= match reason.as_str() {
                 Some("end_turn" | "stop_sequence") => false,
                 Some("tool_use") => self.calls.is_empty(),
@@ -157,7 +159,10 @@ impl Reply {
         progress: &mut impl FnMut(Option<&str>),
         summary: &mut impl FnMut(&str),
     ) -> Result<()> {
-        ensure!(v["error"].is_null(), "LLM stream returned an error");
+        if !v["error"].is_null() {
+            crate::llm::check_refusal(&v["error"])?;
+            bail!("LLM stream returned an error");
+        }
         let before = self.text.len();
         let count = self.calls.len();
         match protocol {
@@ -187,6 +192,9 @@ impl Reply {
         Ok(())
     }
     fn finish(self, client: &LlmClient) -> Result<Message> {
+        if self.refused {
+            return Err(crate::llm::ModelRefusal.into());
+        }
         ensure!(!self.abnormal_stop, "Messages generation did not finish normally");
         if !self.finished {
             return Err(anyhow::Error::new(std::io::Error::new(
@@ -312,7 +320,9 @@ mod tests {
             r.messages(&json!({"type":"message_delta","delta":{}})).unwrap();
             r.messages(&json!({"type":"message_stop"})).unwrap();
             r.text = "partial".into();
-            assert!(r.finish(&c).unwrap_err().downcast_ref::<std::io::Error>().is_none());
+            let error = r.finish(&c).unwrap_err();
+            assert!(!error.is::<std::io::Error>());
+            assert_eq!(error.is::<crate::llm::ModelRefusal>(), reason == "refusal");
         }
     }
 

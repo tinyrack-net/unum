@@ -102,6 +102,8 @@ extension LocalizedMessages on AppLocalizations {
     'this server is already set up' => errorConfigured,
     'this server is not set up yet' || 'not set up' || 'the server is not set up' => errorNotConfigured,
     'choose a model' => setupNoModel,
+    'The model declined to respond for safety reasons. Review your request and the conversation context.' =>
+      errorModelRefusal,
     'the LLM server did not answer' => errorModelTimeout,
     'current password is wrong' || 'wrong password' => authWrongPassword,
     'password must be at least 8 characters' => setupShort,

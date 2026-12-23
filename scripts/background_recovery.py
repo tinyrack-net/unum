@@ -59,6 +59,32 @@ class Probe:
             await send(ws, 'open', id=cid)
             return await until(ws, 'opened')
 
+    async def fork_file(self):
+        upload = await self.client.post('/api/attachments?name=shared.txt', content=b'shared')
+        fid = upload.raise_for_status().json()['id']
+        async with self.socket() as ws:
+            await send(ws, 'open')
+            await until(ws, 'opened')
+            await send(ws, 'user_message', text='@say hello', attachments=[fid])
+            cid = (await until(ws, 'created'))['conversation']['id']
+            await until(ws, 'turn_done')
+        result = await self.client.post(f'/api/conversations/{cid}/branch', json={'turn': 0, 'regenerate': False})
+        fork = result.raise_for_status().json()['id']
+        assert (await self.snapshot(fork))['items'][0]['attachments'][0]['id'] == fid
+        (await self.client.post(f'/api/conversations/{cid}/archive')).raise_for_status()
+        (await self.client.delete(f'/api/conversations/{cid}')).raise_for_status()
+        return fork, fid
+
+    async def verify_fork(self, fork, fid):
+        async with self.socket() as ws:
+            await send(ws, 'open', id=fork)
+            await until(ws, 'opened')
+            await send(ws, 'user_message', text='@call file_read ' + json.dumps({'id': fid}) + '\n@say done')
+            assert 'shared' in (await until(ws, 'tool_result', ok=True))['output']
+            await until(ws, 'turn_done')
+        timeline = (await self.client.get('/api/files')).raise_for_status().json()
+        assert len([t for t in timeline['transfers'] if t['file']['id'] == fid]) == 1
+
     async def spawn(self, tasks, foreground='@say parent'):
         batch = {'tasks': [{'title': k, 'task': v} for k, v in tasks.items()]}
         async with self.socket() as ws:
@@ -201,10 +227,12 @@ async def main():
             policy = (await client.get(url)).raise_for_status().json()
             policy.update(mode='smart', rules={'notes_write': 'ask', 'subagent_run': 'auto'})
             (await client.put(url, json=policy)).raise_for_status()
-            path.write_text(json.dumps([await probe.stop(), await probe.failure(), await probe.crash()]))
+            path.write_text(json.dumps([await probe.fork_file(), await probe.stop(), await probe.failure(), await probe.crash()]))
         else:
             assert phase == 'after'
-            await probe.restore(*json.loads(path.read_text()))
+            fork, *runs = json.loads(path.read_text())
+            await probe.restore(*runs)
+            await probe.verify_fork(*fork)
 
 
 if __name__ == '__main__':

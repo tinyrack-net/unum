@@ -657,7 +657,8 @@ pub struct FileTimeline {
 // Files the user sends with a message. The client uploads each one first
 // (`POST /api/attachments?name=...`, raw body), shows it as pending, and
 // names the returned ids in `UserMessage::attachments`. Sending binds them
-// to the conversation; they are deleted with it. Uploads never sent expire.
+// to the conversation. Forks share the same files; deleting a conversation
+// does not delete files. Uploads never sent expire.
 // Images go to the model as images (resized to fit the model); other files
 // are listed to the agent, which reads them with `file_read`.
 
