@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use unum_proto::{
-    client::{Attachment, CredentialField, MAX_ATTACHMENTS, RequestKind},
+    client::{Attachment, CredentialField, RequestKind},
     vault::SecretKind,
 };
 use uuid::Uuid;
@@ -252,7 +252,7 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
         "file_send",
         "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or existing id from this chat. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG, no scripts or external resources). Returns an array.",
         json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
-            "files":{"type":"array","minItems":1,"maxItems":MAX_ATTACHMENTS,"items":{
+            "files":{"type":"array","minItems":1,"items":{
                 "type":"object","additionalProperties":false,"properties":{
                     "env":{"type":"string"},"path":{"type":"string"},"name":{"type":"string"},
                     "text":{"type":"string"},"id":{"type":"string"}
@@ -891,7 +891,7 @@ async fn authorize(
 async fn send_files(turn: &Turn<'_>, args: &Value) -> Result<String> {
     let batch = args["files"].as_array().context("files must be an array")?;
     anyhow::ensure!(args.as_object().is_some_and(|o| o.len() == 1), "use files alone");
-    anyhow::ensure!((1..=MAX_ATTACHMENTS).contains(&batch.len()), "send 1 to {MAX_ATTACHMENTS} files");
+    anyhow::ensure!(!batch.is_empty(), "send at least one file");
     let mut files = Vec::with_capacity(batch.len());
     let result = async {
         // Stage one payload at a time; only metadata accumulates in memory.

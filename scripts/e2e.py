@@ -410,7 +410,12 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
           "one batch mixes text, project paths and resends in order")
     _, ev = await chat(token, script(call("file_send", {"files": [batch[2]]}), "@say done"), cid)
     check(json.loads(outputs(ev)) == [sent], "one attachment also returns an array")
-    invalid = [*batch, {"files": []}, {"files": [batch[0]] * 11}, {"files": batch, "id": sent["id"]},
+    many = [{"name": f"{i}.txt", "text": str(i)} for i in range(11)]
+    _, ev = await chat(token, script(call("file_send", {"files": many}), "@say done"), cid)
+    delivered = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
+    check([f["name"] for f in delivered] == [f["name"] for f in many] and json.loads(outputs(ev)) == delivered,
+          "file_send delivers more than ten files in order")
+    invalid = [*batch, {"files": []}, {"files": batch, "id": sent["id"]},
                {"files": [batch[0], {"path": "sub/deep/file.txt", "env": "other-env"}]}]
     _, ev = await chat(token, script(*(call("file_send", args) for args in invalid), "@say done"), cid)
     check([e["ok"] for e in ev if e["type"] == "tool_result"] == [False] * len(invalid)
