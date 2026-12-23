@@ -39,6 +39,7 @@ WorkspacePanel _restoreInspector(
 
 class _AgentTasks extends StatelessWidget {
   const _AgentTasks({
+    this.dismissList,
     required this.session,
     required this.conversation,
     required this.approval,
@@ -46,6 +47,7 @@ class _AgentTasks extends StatelessWidget {
     required this.live,
     required this.onStopError,
   });
+  final VoidCallback? dismissList;
   final AppSession session;
   final String? conversation;
   final ValueNotifier<bool>? approval;
@@ -56,11 +58,13 @@ class _AgentTasks extends StatelessWidget {
   @override
   Widget build(BuildContext host) {
     return SubagentList(
+      live: live,
       key: ValueKey(runs.first.batch),
       runs: runs,
       onSelect: (run) {
         if (conversation == null && live) return;
         FocusScope.of(host).unfocus();
+        dismissList?.call();
         final choices = <_RunChoice>[for (final r in runs) (id: r.id, title: r.title, snapshot: r)];
         showWorkspacePanel(
           host,

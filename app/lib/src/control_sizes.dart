@@ -18,6 +18,10 @@ abstract final class UnumSize {
 
   /// The queue, location menu and composer must step down together.
   static TRUiSize composer(BuildContext context) => TRUiDensityScope.resolveSize(context, null).compactStep;
+  // Queue commands share the compact desktop rail, but a standalone sheet
+  // has no composer hit expansion and must retain full-size touch controls.
+  static TRUiSize queueAction(BuildContext context) =>
+      TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width) ? touch : composer(context);
   static TRUiSize searchTabs({required bool mobile}) => mobile ? touch.compactStep : desktopChrome;
   static double get previewGlyph => TRControlMetrics.heightOf(touch);
 }

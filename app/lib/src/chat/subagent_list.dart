@@ -12,8 +12,15 @@ import 'chat_layout.dart';
 
 /// A batch in submission order. Selection opens the inspector outside the list.
 class SubagentList extends StatelessWidget {
-  const SubagentList({super.key, required this.runs, required this.onSelect, required this.onStopAll});
+  const SubagentList({
+    super.key,
+    this.live = false,
+    required this.runs,
+    required this.onSelect,
+    required this.onStopAll,
+  });
 
+  final bool live;
   final List<SubagentRun> runs;
   final ValueChanged<SubagentRun> onSelect;
   final VoidCallback? onStopAll;
@@ -27,7 +34,9 @@ class SubagentList extends StatelessWidget {
     return TRFlowColumn.related(
       children: [
         TRSectionHeader(
-          title: l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
+          title: live
+              ? l.agentsActive('${runs.length}')
+              : l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
           trailing: Visibility(
             maintainState: true,
             maintainAnimation: true,
@@ -66,6 +75,7 @@ class SubagentList extends StatelessWidget {
                   excludeSemantics: true,
                   child: TRText.inherit(run.title, truncate: true),
                 ),
+                description: live ? Text(l.statusLabel(run.status)) : null,
                 trailing: SizedBox(width: ChatLayout.elapsedColumnWidth, child: _Elapsed(run)),
               ),
           ],
