@@ -411,7 +411,9 @@ cancelled. Inspect side effects before resubmitting; no action is replayed.
 ## Language models
 
 Choose a preset in setup or **Settings → Language model → Add provider**.
-The preset selects the protocol even when you override the API base URL.
+A preset fills in the URL, protocol, authentication and public headers. For
+other vendors choose Custom and select Chat Completions, Responses, Messages
+or Gemini independently of authentication (none, Bearer or a named API key header).
 Use a URL reachable from the server, not the address of
 an app on the phone. For local servers, localhost refers to the container.
 
@@ -423,8 +425,16 @@ an app on the phone. For local servers, localhost refers to the container.
 | OpenCode Go | Chat Completions models only | Bearer; session header automatic |
 | OpenAI · Chat Completions, OpenRouter, Bifrost and OpenAI compatible | Chat Completions | Bearer |
 
-Connections store keys and custom header values in Vault. Leave the key blank
-for unauthenticated servers. Editing the name or model keeps credentials;
+API keys and secret header values go to Vault and are never interpolated.
+Public headers and extra JSON are visible in settings. Never put credentials
+there. Public header values accept `$SESSION_ID` (conversation), `$RUN_ID`
+(agent execution), `$MESSAGE_ID` (input batch), `$REQUEST_ID` (HTTP attempt)
+and `$MODEL_ID`. Use `${SESSION_ID}` before a suffix or `$$` for a literal `$`.
+For example, OpenCode Go supplies `x-opencode-session: $SESSION_ID`. Discovery
+outside a conversation uses temporary IDs. Extra JSON adds top-level inference
+options only; Unum owns messages, tools, model selection and streaming.
+
+Choose None for unauthenticated servers. Editing the name or model keeps credentials;
 replacing credentials replaces the entire set. The server preset can use the
 environment key at setup only for the configured endpoint. Bifrost requests an
 empty gateway MCP selection so Unum owns its tools.
@@ -472,8 +482,15 @@ Changing providers sends the existing conversation history, including tool
 results, to the new provider. A provider whose endpoint cannot list models
 offers the model ID configured for it.
 
-Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
-subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
+Prefer provider API keys. **Settings → Language model → Account sign-in**
+offers experimental, unofficial Codex and Claude connections. Use only when
+permitted by the provider. Anthropic prohibits third-party Claude.ai login.
+For local or remote servers, open the vendor page and paste the complete
+sign-in result into the masked field in that same editor, never in chat.
+For Codex use the localhost redirect URL even if no page loads. No inbound
+port or tunnel is required. The server exchanges the result in Vault. Use
+Sign in again if refresh fails. Removing a connection deletes its local
+credential, not the vendor grant. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
 and [Codex authentication](https://developers.openai.com/codex/auth/).
 
 ## Capsules: views and tools

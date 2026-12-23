@@ -2,6 +2,7 @@
 mod browser;
 mod fetch;
 mod oauth;
+mod provider;
 mod seal;
 mod store;
 use crate::{seal::Sealer, store::Store};
@@ -19,6 +20,7 @@ struct App {
     http: reqwest::Client,
     llm: reqwest::Client,
     flows: oauth::Flows,
+    providers: provider::Flows,
     /// Serializes refreshes so two requests do not spend one refresh token.
     refreshing: tokio::sync::Mutex<()>,
 }
@@ -42,6 +44,9 @@ fn validate(req: &PutSecret) -> Result<String, ApiError> {
     let bad = |m: &str| ApiError(StatusCode::BAD_REQUEST, m.into());
     if req.kind == SecretKind::BrowserState {
         return Err(bad("browser data is not a credential"));
+    }
+    if req.kind == SecretKind::OAuth && req.fields.contains_key(provider::MARKER) {
+        return Err(bad("reserved provider field"));
     }
     if req.name.trim().is_empty() {
         return Err(bad("name is required"));
@@ -113,22 +118,36 @@ async fn proxied(
     }
     let mut secret_headers = req.secret_headers.clone();
     if secret.kind == SecretKind::OAuth {
-        // Tokens are bound to the MCP server URL, not just its origin.
-        if secret.fields.get("resource").is_some_and(|r| !req.url.starts_with(r.trim_end_matches('/'))) {
-            return Err(ApiError(StatusCode::FORBIDDEN, "this token is for another server".into()));
-        }
+        let provider = provider::validate(&secret, &req)?;
         if oauth::needs_refresh(&secret.fields) {
             let _guard = app.refreshing.lock().await;
-            // Another request may have refreshed while this one waited.
-            if let Some(fresh) = app.store.open(req.secret).await? {
-                secret = fresh;
+            secret = app.store.open(req.secret).await?.ok_or_else(not_found)?;
+            if secret.kind != SecretKind::OAuth
+                || secret.origin != target
+                || provider::validate(&secret, &req)? != provider
+            {
+                return Err(not_found());
             }
             if oauth::needs_refresh(&secret.fields) {
-                oauth::refresh(&app.http, &mut secret.fields)
-                    .await
-                    .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
+                if let Some(vendor) = provider {
+                    vendor.refresh(app, &mut secret.fields).await.map_err(|_| {
+                        ApiError(StatusCode::UNAUTHORIZED, "provider refresh failed; reconnect".into())
+                    })?;
+                } else {
+                    oauth::refresh(&app.http, &mut secret.fields)
+                        .await
+                        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
+                }
                 app.store.update_fields(req.secret, secret.kind, &secret.fields).await?;
             }
+        }
+        if let Some(vendor) = provider {
+            let request = vendor.request(http, &req, &secret.fields)?;
+            app.store.record_use(req.secret, "proxy", vendor.resource).await?;
+            return http
+                .execute(request)
+                .await
+                .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "provider request failed".into()));
         }
         secret_headers.entry("Authorization".into()).or_insert_with(|| "Bearer {access_token}".into());
     }
@@ -177,6 +196,7 @@ impl Vault {
                 .build()?,
             llm: llm_stream_client()?,
             flows: oauth::Flows::default(),
+            providers: provider::Flows::default(),
             refreshing: tokio::sync::Mutex::new(()),
         });
         Ok((Self(app.clone()), BrowserVault(app)))
@@ -193,6 +213,7 @@ impl Vault {
     }
     pub async fn replace(&self, id: Uuid, req: &PutSecret) -> Result<SecretInfo, ApiError> {
         let origin = validate(req)?;
+        let _guard = self.guard_replace(id).await?;
         self.0.store.replace(id, req.kind, req.name.trim(), &origin, &req.fields).await?.ok_or_else(not_found)
     }
     pub async fn delete(&self, id: Uuid) -> Result<(), ApiError> {
@@ -245,11 +266,13 @@ impl Vault {
         let origin = origin_of(&flow.req.resource)
             .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "bad resource".into()))?;
         let info = match flow.req.replace {
-            Some(id) => app
-                .store
-                .replace(id, SecretKind::OAuth, &flow.req.name, &origin, &fields)
-                .await?
-                .ok_or_else(not_found)?,
+            Some(id) => {
+                let _guard = self.guard_replace(id).await?;
+                app.store
+                    .replace(id, SecretKind::OAuth, &flow.req.name, &origin, &fields)
+                    .await?
+                    .ok_or_else(not_found)?
+            }
             None => app.store.create(SecretKind::OAuth, &flow.req.name, &origin, &fields).await?,
         };
         app.store.record_use(info.id, "oauth", &flow.req.resource).await?;

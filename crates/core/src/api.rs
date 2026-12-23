@@ -43,6 +43,7 @@ use crate::{
 
 mod instructions;
 pub(crate) mod oidc;
+mod provider_accounts;
 mod providers;
 type AppState = Arc<App>;
 // Per-router: every authenticated chat socket belongs to the same owner.
@@ -104,6 +105,8 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .merge(instructions::routes())
+        .route("/settings/providers/accounts/{vendor}/start", post(provider_accounts::start))
+        .route("/settings/providers/accounts/{vendor}/save", post(provider_accounts::save))
         .route("/settings/providers", get(providers::list).post(providers::create))
         .route("/settings/providers/{id}", delete(providers::remove).put(providers::replace))
         .route("/settings/providers/{id}/default", post(providers::select))
@@ -351,6 +354,7 @@ fn setup_provider(
     }
     if use_server_key {
         if input.preset != "bifrost"
+            || input.auth.as_deref().is_some_and(|auth| auth != "bearer")
             || !input.headers.is_empty()
             || input.api_key.is_some()
             || !same_endpoint(input.base_url.as_deref().unwrap_or_default(), &app.args.llm_base_url)

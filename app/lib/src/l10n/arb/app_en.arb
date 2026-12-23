@@ -1,4 +1,10 @@
 {
+  "accountProviderTitle": "Account sign-in · Unofficial",
+  "accountProviderNotice": "Unofficial integration. Your provider may restrict subscription use in third-party apps or suspend access. Only continue if permitted. Tokens are stored in Vault on your Unum server.",
+  "accountProviderCallback": "Sign-in result",
+  "accountProviderCodexHint": "After signing in, paste the entire localhost callback URL here, even if the page cannot load. Never share it in chat.",
+  "accountProviderClaudeHint": "Paste the full sign-in result shown by Claude here. Never share it in chat.",
+  "accountProviderError": "Could not connect. Check the model ID and start sign-in again.",
   "requestExecuteOnce": "Run once",
   "factNoEnd": "No end date or run limit",
   "approvalAskServiceAction": "Run “{action}”?",
@@ -1627,7 +1633,6 @@
   "projectCreateProject": "Create project",
   "settingsBackToSkills": "Back to skills",
   "settingsBackToSettings": "Back to settings",
-  "settingsOpenAICompatibleProvider": "OpenAI-compatible provider",
   "settingsSaveChanges": "Save changes",
   "settingsSignedOutDevice": "Signed out {name}.",
   "@settingsSignedOutDevice": {
@@ -2166,12 +2171,25 @@
   "providerRequired": "Enter a connection name and API base URL, then choose a model or enter its ID.",
   "providerAdd": "Add provider",
   "providerEdit": "Edit provider",
+  "providerCustom": "Custom provider",
+  "providerProtocol": "API protocol",
+  "providerAuth": "Authentication",
+  "providerNone": "None",
+  "providerHeaderAuth": "API key in header",
+  "providerAuthHeader": "API key header name",
+  "providerAuthHeaderRequired": "Enter a header name for the API key.",
+  "providerPublic": "Public headers",
+  "providerTemplateHint": "Use plain text or these variables. Never enter secrets here:",
+  "providerSecret": "Secret headers (Vault)",
+  "providerBody": "Extra request body (JSON)",
+  "providerBodyHint": "Enter a JSON object without secrets.",
+  "providerBodyInvalid": "The extra request body must be a valid JSON object.",
+  "providerRemoveCredentials": "Remove saved credentials on save",
+  "providerCredentialsRequired": "Re-enter credentials or remove them to change the URL or authentication.",
+  "providerSecretsWarning": "Saved: {credentials}. Changing the key or secret headers replaces both. Re-enter anything you want to keep.",
   "providerPreset": "Preset",
-  "providerSessionHeader": "Use a Chat Completions model. Unum supplies the session header.",
   "providerName": "Connection name",
   "providerKeeping": "Leave blank to keep the saved API key, or enter a new key to replace it.",
-  "providerCredentialsRequired": "Re-enter saved credentials to change the URL or headers.",
-  "providerSecretsWarning": "Saved: {credentials}. Changing the key or headers replaces both. Re-enter anything you want to keep.",
   "@providerSecretsWarning": {
     "placeholders": {
       "credentials": {
@@ -2179,8 +2197,6 @@
       }
     }
   },
-  "providerAnthropicKey": "Anthropic API key",
-  "providerGoogleKey": "Google API key",
   "providerBearer": "Optional bearer token",
   "providerListSaved": "List saved provider models",
   "providerHeaderName": "Header name",

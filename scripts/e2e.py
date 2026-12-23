@@ -227,6 +227,15 @@ async def provider_checks(c, token, h, llm):
     root = f"{BASE}/api/settings/providers"
     check((await c.get(root)).status_code == 401, "provider list requires authentication")
     config = (await c.get(root, headers=h)).json()
+    for vendor in ("codex", "claude"):
+        start = f"{root}/accounts/{vendor}/start"
+        check((await c.post(start)).status_code == 401, "account flow requires authentication")
+        result = await c.post(start, headers=h)
+        check(result.status_code == 200 and set(result.json()) == {"url"} and
+              "code_challenge_method=S256" in result.json()["url"], "account flow keeps PKCE verifier private")
+        invalid = await c.post(f"{root}/accounts/{vendor}/save", headers=h,
+                               json={"name": vendor, "model": "mock", "callback": "fixture#invalid"})
+        check(invalid.status_code == 400 and "fixture" not in invalid.text, "invalid callbacks fail privately")
     initial = config["default_id"]
     check(config["providers"][0]["id"] == initial and len(config["providers"]) == 1,
           "setup creates one regular provider")
@@ -236,6 +245,10 @@ async def provider_checks(c, token, h, llm):
     for headers in ({"X-A": "one", "x-a": "two"}, {"Host": "other"}, {"Authorization": "other"}):
         check((await c.post(root, headers=h, json={**data, "headers": headers})).status_code == 400,
               "invalid provider headers rejected")
+    custom = {**data, "preset": "custom", "protocol": "chat", "auth": "bearer",
+              "header_templates": {"x-opencode-session": "$SESSION_ID"}}
+    preview = await c.post(f"{BASE}/api/llm/models", headers=h, json={"provider": custom})
+    check(preview.json() == ["mock-model", "mock-other"], "custom templates replace vendor-specific logic")
     r = await c.post(root, headers=h, json=data)
     check(r.status_code == 200 and "mock-go-key" not in r.text and "mock-go-header" not in r.text,
           "provider creation never echoes credentials")

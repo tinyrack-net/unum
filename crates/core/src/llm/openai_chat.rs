@@ -234,16 +234,19 @@ impl LlmClient {
             .rsplit('/')
             .next()
             .is_some_and(|m| ["gpt-5", "gpt-6", "o1", "o3", "o4"].iter().any(|s| m.starts_with(s)));
-        let req = self.transport.post("chat/completions").json(&ChatRequest {
-            model: &self.model,
-            messages: messages.iter().map(wire).collect(),
-            tools,
-            stream: true,
-            max_tokens: if modern { None } else { max_tokens },
-            max_completion_tokens: if modern { max_tokens } else { None },
-            reasoning_effort: self.effort.as_deref(),
-            stream_options: Some(StreamOptions { include_usage: true }),
-        });
+        let req = self.transport.inference_request(
+            "chat/completions",
+            &ChatRequest {
+                model: &self.model,
+                messages: messages.iter().map(wire).collect(),
+                tools,
+                stream: true,
+                max_tokens: if modern { None } else { max_tokens },
+                max_completion_tokens: if modern { max_tokens } else { None },
+                reasoning_effort: self.effort.as_deref(),
+                stream_options: Some(StreamOptions { include_usage: true }),
+            },
+        )?;
         let resp = self.transport.send_stream(req).await.context("LLM request failed")?;
         let resp = super::check_response(resp).await?;
         self.decode_chat(resp, on_text, on_progress, on_summary).await

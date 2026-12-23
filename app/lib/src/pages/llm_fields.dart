@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import 'provider_headers.dart';
+import 'provider_options.dart';
 import '../loading.dart';
 import '../text_roles.dart';
 
@@ -24,6 +25,7 @@ class LlmFieldsController extends ChangeNotifier {
   /// The server already has a key in its environment.
   final bool serverHasKey;
   LlmPreset? preset;
+  ProviderOptions options = ProviderOptions(null);
   final headers = <ProviderHeader>[];
   bool manual = true;
   int _revision = 0;
@@ -33,15 +35,13 @@ class LlmFieldsController extends ChangeNotifier {
   final String _serverUrl;
   PutLlmProvider get provider {
     final p = preset;
-    final values = headerValues(headers);
-    if (values == null) throw ApiException(400, currentMessages.providerHeaderInvalid);
-    return PutLlmProvider(
+    return options.input(
       name: p?.name ?? 'Server',
       preset: p?.id ?? 'bifrost',
       baseUrl: baseUrl.text.trim(),
       apiKey: apiKeyOrNull,
       model: model.text.trim(),
-      headers: values,
+      headers: headers,
     );
   }
 
@@ -55,6 +55,8 @@ class LlmFieldsController extends ChangeNotifier {
 
   void select(LlmPreset? next, LlmDefaults defaults) {
     preset = next;
+    options.dispose();
+    options = ProviderOptions(next);
     apiKey.clear();
     for (final h in headers) {
       h.dispose();
@@ -100,6 +102,7 @@ class LlmFieldsController extends ChangeNotifier {
     baseUrl.dispose();
     model.dispose();
     apiKey.dispose();
+    options.dispose();
     for (final h in headers) {
       h.dispose();
     }
@@ -142,6 +145,14 @@ class _LlmFieldsState extends State<LlmFields> {
 
   void _changed() => setState(() {});
 
+  void _destinationChanged() {
+    c.apiKey.clear();
+    for (final h in c.headers) {
+      h.value.clear();
+    }
+    _invalidate();
+  }
+
   void _invalidate() {
     c.invalidate();
     widget.onChanged();
@@ -176,26 +187,33 @@ class _LlmFieldsState extends State<LlmFields> {
                 label: context.l10n.modelUrl,
                 controller: c.baseUrl,
                 keyboardType: TextInputType.url,
-                onChanged: (_) {
-                  c.apiKey.clear();
-                  for (final h in c.headers) {
-                    h.value.clear();
-                  }
-                  _invalidate();
-                },
+                onChanged: (_) => _destinationChanged(),
               ),
-
-              if (c.preset != null) ProviderHeaders(headers: c.headers, busy: false, onChanged: _invalidate),
+              if (c.preset != null) ...[
+                ProviderConnection(
+                  options: c.options,
+                  busy: false,
+                  onChanged: _invalidate,
+                  onAuthChanged: _destinationChanged,
+                ),
+                ProviderRequestFields(
+                  options: c.options,
+                  headers: c.headers,
+                  busy: false,
+                  onChanged: _invalidate,
+                ),
+              ],
             ],
           ),
         ),
-        TRTextField(
-          label: context.l10n.modelKey,
-          controller: c.apiKey,
-          obscureText: true,
-          onChanged: (_) => _invalidate(),
-          placeholder: c.useServerKey ? context.l10n.modelServerKey : context.l10n.modelEnterKey,
-        ),
+        if (c.options.auth != 'none')
+          TRTextField(
+            label: context.l10n.modelKey,
+            controller: c.apiKey,
+            obscureText: true,
+            onChanged: (_) => _invalidate(),
+            placeholder: c.useServerKey ? context.l10n.modelServerKey : context.l10n.modelEnterKey,
+          ),
 
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,

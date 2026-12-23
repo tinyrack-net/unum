@@ -25,7 +25,14 @@ Map<String, String>? headerValues(List<ProviderHeader> headers) {
 }
 
 class ProviderHeaders extends StatefulWidget {
-  const ProviderHeaders({super.key, required this.headers, required this.busy, this.onChanged});
+  const ProviderHeaders({
+    super.key,
+    required this.headers,
+    required this.busy,
+    this.onChanged,
+    this.public = false,
+  });
+  final bool public;
   final List<ProviderHeader> headers;
   final bool busy;
   final VoidCallback? onChanged;
@@ -66,7 +73,7 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
                   controller: h.value,
                   onChanged: (_) => widget.onChanged?.call(),
                   enabled: !busy,
-                  obscureText: true,
+                  obscureText: !widget.public,
                   maxLines: 1,
                 ),
               ),
