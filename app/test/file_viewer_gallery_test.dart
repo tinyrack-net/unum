@@ -414,6 +414,27 @@ void main() {
     expect(find.byType(FileThumbnail), findsNothing);
   });
 
+  testWidgets('tapping hidden header, toolbar or filmstrip restores controls without activating them', (
+    t,
+  ) async {
+    final files = [photo('one.png'), photo('two.png')];
+    await open(t, files.first, files);
+    await t.tap(strip);
+    await t.pumpAndSettle();
+    final shown = t.getRect(canvas);
+    for (final target in [rail, find.byType(TRPaneHeader), thumbnail(files.last)]) {
+      final point = t.getCenter(target);
+      await t.tap(canvas);
+      await t.pumpAndSettle(const Duration(milliseconds: 400));
+      expect(rail.hitTestable(), findsNothing);
+      await t.tapAt(point);
+      await t.pumpAndSettle(const Duration(milliseconds: 400));
+      expect(rail.hitTestable(), findsOneWidget);
+      expect(find.text('one.png'), findsOneWidget);
+      expect(t.getRect(canvas), shown);
+    }
+  });
+
   testWidgets('strip toggle preserves zoom; canvas tap hides and restores the strip', (t) async {
     final files = [photo('one.png'), photo('two.png')];
     await open(t, files.first, files, width: 320);

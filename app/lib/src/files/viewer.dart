@@ -379,25 +379,31 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
       },
       child: Focus(
         focusNode: focus,
-        child: Column(
-          children: [
-            Expanded(
-              child: FutureBuilder<Preview>(
-                // A new snapshot must not retain the previous file's bytes or player.
-                key: ObjectKey(future),
-                future: future,
-                builder: (context, snapshot) => panel(context, snapshot, gallery),
+        // Hidden bars keep their layout but ignore pointers. Catch taps in
+        // those gaps while leaving image gestures to the canvas.
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: controlsVisible ? null : () => setState(() => controlsVisible = true),
+          child: Column(
+            children: [
+              Expanded(
+                child: FutureBuilder<Preview>(
+                  // A new snapshot must not retain the previous file's bytes or player.
+                  key: ObjectKey(future),
+                  future: future,
+                  builder: (context, snapshot) => panel(context, snapshot, gallery),
+                ),
               ),
-            ),
-            // Outside the per-file frame, so the strip keeps its scroll
-            // position and thumbnails while files change. Hidden chrome
-            // fades it without giving up its space.
-            if (gallery != null && filmstrip)
-              TRViewerChrome(
-                visible: controlsVisible,
-                child: ViewerFilmstrip(files: files, gallery: gallery),
-              ),
-          ],
+              // Outside the per-file frame, so the strip keeps its scroll
+              // position and thumbnails while files change. Hidden chrome
+              // fades it without giving up its space.
+              if (gallery != null && filmstrip)
+                TRViewerChrome(
+                  visible: controlsVisible,
+                  child: ViewerFilmstrip(files: files, gallery: gallery),
+                ),
+            ],
+          ),
         ),
       ),
     );
