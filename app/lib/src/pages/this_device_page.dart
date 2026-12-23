@@ -219,8 +219,7 @@ class _ComputerSwitch extends StatelessWidget {
       EnvdState.failed => l.thisNotRunning,
       EnvdState.off => l.mcpOff,
     };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return TRFlowColumn.group(
       children: [
         TRSettingsGroup(
           children: [

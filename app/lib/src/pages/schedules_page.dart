@@ -332,27 +332,25 @@ class _SchedulesState extends State<_SchedulesView>
             children: [
               TRNavigationRow.toggle(
                 label: Text(context.l10n.schedulesEnable),
-                description: Text(context.l10n.schedulesExecutionHint),
                 checked: data?.enabled ?? false,
                 onChanged: data == null || busy
                     ? null
                     : (v) => _change(() => api.scheduleSettings(v, data.access)),
               ),
-              if (data == null)
-                TRSelect<String>.loading(label: l.schedulesAccess, loadingLabel: l.demoLoading)
-              else
-                _select(
-                  context,
-                  context.l10n.schedulesAccess,
-                  data.access,
-                  {
-                    'off': context.l10n.mcpOff,
-                    'read': context.l10n.commonReadOnly,
-                    'read_write': context.l10n.environmentsReadWrite,
-                  },
-                  (v) => _change(() => api.scheduleSettings(data.enabled, v)),
-                  enabled: !busy,
+              accessChoice(
+                context,
+                label: l.schedulesAccess,
+                access: data?.access,
+                enabled: data != null && !busy,
+                descriptions: (
+                  off: l.scheduleOffChoice,
+                  read: l.scheduleReadChoice,
+                  write: l.scheduleWriteChoice,
                 ),
+                onChanged: (v) {
+                  if (data != null) _change(() => api.scheduleSettings(data.enabled, v));
+                },
+              ),
             ],
           ),
         ] else if (widget.page.viewer && selected == null && (data != null || busy)) ...[

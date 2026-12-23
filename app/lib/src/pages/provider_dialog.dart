@@ -248,6 +248,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     }
   }
 
+  bool _removing = false;
   Future<void> _mutate(Future<void> Function() task, {Future<bool> Function()? confirm}) async {
     if (_closing) return;
     await runCommand(
@@ -255,6 +256,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       key: _mutation,
       confirm: confirm,
       onStart: () {
+        _removing = confirm != null;
         _modelGeneration++;
       },
     );
@@ -370,7 +372,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                   enabled: !busy,
                   obscureText: true,
                   maxLines: 1,
-                  placeholder: options.auth == 'bearer' ? l.providerBearer : l.modelEnterKey,
+                  placeholder: options.auth == 'bearer' ? l.providerBearer : null,
                 ),
               if (hasSecrets &&
                   (options.authChanged || urlChanged || headers.isNotEmpty || removeCredentials))
@@ -386,7 +388,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                         _credentialsChanged();
                       }),
                     ),
-                    Expanded(child: Text(l.providerRemoveCredentials)),
+                    Expanded(child: ExcludeSemantics(child: Text(l.providerRemoveCredentials))),
                   ],
                 ),
               if (hasSecrets && (saved!.headerNames.isNotEmpty || headers.isNotEmpty))
@@ -511,6 +513,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
             TRButton(
               intent: AppAction.destructive,
               appearance: AppAction.editorRemoval,
+              loading: commandRunning(_mutation) && _removing,
               onPressed: busy ? null : remove,
               child: Text(context.l10n.commonRemove),
             ),
@@ -536,7 +539,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       },
       primaryAction: TRButton(
         intent: AppAction.commit,
-        loading: commandRunning(_mutation),
+        loading: commandRunning(_mutation) && !_removing,
         onPressed: busy ? null : save,
         child: Text(saved == null ? context.l10n.environmentsAdd : context.l10n.settingsSaveChanges),
       ),

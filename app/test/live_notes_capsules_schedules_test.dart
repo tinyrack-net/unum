@@ -10,6 +10,7 @@ import 'package:unum_app/src/pages/capsules_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/schedules_page.dart';
+import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/widgets.dart' show AppDensity;
 
@@ -52,7 +53,35 @@ class _Api implements CoreApi {
   Future<String> noteAccess() async => 'read';
   @override
   Future<Note> readNote(String id, String? project) async =>
-      Note.fromJson({'id': id, 'title': title, 'content': 'Note body', 'revision': 1});
+      Note.fromJson({'id': id, 'project_id': project, 'title': title, 'content': 'Note body', 'revision': 1});
+
+  final deletedNotes = <Note>[];
+  final deletedSkills = <String>[];
+  @override
+  Future<void> deleteNote(Note note) async {
+    deletedNotes.add(note);
+    throw const ApiException(503, 'Delete failed');
+  }
+
+  @override
+  Future<SkillDetail> skill(String id) async => SkillDetail.fromJson({
+    'id': id,
+    'name': 'saved-name',
+    'description': 'Example',
+    'source': 'user',
+    'enabled': true,
+    'updated_at': 0,
+    'files': [],
+    'body': 'Body',
+    'revision': 'one',
+  });
+
+  @override
+  Future<void> deleteSkill(String id) async {
+    deletedSkills.add(id);
+    throw const ApiException(503, 'Delete failed');
+  }
+
   @override
   Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async {
     offsets.add(offset);
@@ -133,6 +162,44 @@ Future<void> sync(WidgetTester t) async {
 }
 
 void main() {
+  for (final schedule in [true, false]) {
+    testWidgets('access picker keeps explanations in the sheet: schedule=$schedule', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 844);
+      addTearDown(t.view.reset);
+      await _mount(
+        t,
+        (s) => AppDensity(
+          child: schedule ? SchedulesPage(session: s) : NotesPage(session: s),
+        ),
+      );
+      final field = find.byType(TRSelect<String>);
+      final l = t.element(field).l10n;
+      final select = t.widget<TRSelect<String>>(field);
+      expect(select.value, 'read');
+      expect(select.inlineValue, isTrue);
+      expect(select.helperText, isNull);
+      expect(select.items.map((i) => i.value), ['off', 'read', 'read_write']);
+      final details = schedule
+          ? [l.scheduleOffChoice, l.scheduleReadChoice, l.scheduleWriteChoice]
+          : [l.notesAccessHint, l.notesReadChoice, l.notesWriteChoice];
+      expect(select.items.map((i) => i.description), details);
+      for (final d in details) {
+        expect(find.text(d), findsNothing);
+      }
+      await t.tap(field);
+      await t.pumpAndSettle();
+      expect(find.byType(TRDrawer), findsOneWidget);
+      for (final d in details) {
+        expect(find.text(d), findsOneWidget);
+      }
+      await t.tap(find.text(details[1]));
+      await t.pumpAndSettle();
+      expect(find.byType(TRDrawer), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('preview cards reflow and search keeps a single aligned toolbar', (t) async {
     await _mount(t, (s) {
       s.api.folders.add(Project.fromJson({'id': 'p', 'name': 'Work', 'env': 'desktop', 'path': '/work'}));
@@ -305,6 +372,55 @@ void main() {
     expect(session.api.terms, ['', '', 'draft', 'newest']);
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('skill deletion confirms the saved name even with renamed or blank drafts', (t) async {
+    final session = await _mount(t, (s) => SkillEditor(session: s, id: 'original-id'));
+    for (final draft in ['changed', '', 'another']) {
+      await t.enterText(find.byType(EditableText).first, draft);
+      await t.pumpAndSettle();
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Show more').first);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Delete skill'));
+      await t.pumpAndSettle();
+      expect(find.text('Delete saved-name?'), findsOneWidget);
+      expect(find.textContaining('Discard changes?'), findsOneWidget);
+      expect(session.api.deletedSkills, isEmpty);
+      await t.tap(find.text(draft == 'another' ? 'Delete' : 'Cancel'));
+      await t.pumpAndSettle();
+      expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, draft);
+    }
+    expect(session.api.deletedSkills, ['original-id']);
+    expect(find.text('Delete failed'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final scope in <String?>[null, 'p', 'q']) {
+    testWidgets('note deletion uses stored title and scope $scope, preserving failed draft', (t) async {
+      final session = await _mount(t, (s) {
+        for (final id in ['p', 'q']) {
+          s.api.folders.add(Project.fromJson({'id': id, 'name': 'Folder $id', 'env': 'box', 'path': '/$id'}));
+        }
+        return NotesPage(session: s, id: 'n', project: scope);
+      });
+      await t.enterText(find.byType(EditableText).first, 'Draft');
+      for (final action in ['Cancel', 'Delete']) {
+        await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Delete'));
+        await t.pumpAndSettle();
+        final description = t.widget<TRAlertDialog>(find.byType(TRAlertDialog)).description! as Text;
+        expect(description.data, contains('Original\nScope: ${scope == null ? 'Global' : 'Folder $scope'}'));
+        expect(description.data, isNot(contains('Draft')));
+        expect(description.data, contains('Discard changes?'));
+        expect(session.api.deletedNotes, isEmpty);
+        await t.tap(find.text(action));
+        await t.pumpAndSettle();
+        expect(find.text('Draft'), findsOneWidget);
+      }
+      final note = session.api.deletedNotes.single;
+      expect((note.id, note.project, note.revision), ('n', scope, 1));
+      expect(find.text('Delete failed'), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('new note lets the author change its initial project', (t) async {
     await _mount(t, (s) {

@@ -1,7 +1,6 @@
 import '../action_roles.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -11,9 +10,12 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../code_highlighter.dart';
 import '../control_sizes.dart';
+import '../copy_feedback.dart';
 import '../text_roles.dart';
 import 'chat_layout.dart';
 import 'reply_fade.dart';
+
+export '../copy_feedback.dart' show copyWithFeedback;
 
 /// Markdown for assistant messages, styled entirely from Tinyrack tokens.
 ///
@@ -341,25 +343,18 @@ class CopyIconButton extends StatefulWidget implements TRGhostIconSlot {
   State<CopyIconButton> createState() => _CopyIconButtonState();
 }
 
-class _CopyIconButtonState extends State<CopyIconButton> {
-  bool _copied = false;
-
-  Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: widget.text));
-    if (!mounted) return;
-    setState(() => _copied = true);
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
-    if (mounted) setState(() => _copied = false);
-  }
+class _CopyIconButtonState extends State<CopyIconButton> with CopyFeedback<CopyIconButton> {
+  @override
+  String copyIdentity(CopyIconButton widget) => widget.text;
 
   @override
   Widget build(BuildContext context) {
     return TRIconButton(
       appearance: AppAction.auxiliary,
       uiSize: widget.ghostIconSize(context),
-      label: _copied ? context.l10n.chatCopied : widget.label ?? context.l10n.commonCopy,
-      icon: Icon(_copied ? LucideIcons.check : LucideIcons.copy),
-      onPressed: _copy,
+      label: copied ? context.l10n.chatCopied : widget.label ?? context.l10n.commonCopy,
+      icon: Icon(copied ? LucideIcons.check : LucideIcons.copy),
+      onPressed: () => copyText(widget.text),
     );
   }
 }

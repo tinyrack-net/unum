@@ -43,6 +43,28 @@ Future<void> _frequency(WidgetTester t, String frequency) async {
 }
 
 void main() {
+  testWidgets('weekly selection exposes state and requires a day before preview or save', (t) async {
+    await _open(
+      t,
+      limits: {
+        'frequency': 'weekly',
+        'weekdays': [1],
+      },
+    );
+    final mon = find.text('Mon');
+    expect(t.getSemantics(mon), isSemantics(isSelected: true));
+    await t.tap(mon);
+    await t.pumpAndSettle();
+    expect(t.getSemantics(mon), isSemantics(isSelected: false));
+    expect(find.text(currentMessages.errorWeekdays), findsOneWidget);
+    TRButton preview() => t.widget<TRButton>(find.widgetWithText(TRButton, 'Preview schedule'));
+    expect(preview().onPressed, isNull);
+    await t.tap(find.text('Tue'));
+    await t.pumpAndSettle();
+    expect(preview().onPressed, isNotNull);
+    expect(find.text(currentMessages.errorWeekdays), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('empty limits start collapsed and summarize edits in either order', (t) async {
     await _open(t);
     expect(find.text('No end date or run limit'), findsOneWidget);

@@ -256,7 +256,6 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
         label: context.l10n.setupConfirm,
         controller: _confirm,
         onEditingComplete: _confirm.clearComposing,
-        helperText: context.l10n.setupRepeat,
         errorText: _validEmail && _password.text.runes.length >= 8 ? _error : null,
         onChanged: _clearError,
         obscureText: true,

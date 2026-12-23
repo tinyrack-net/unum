@@ -1,4 +1,5 @@
 import '../action_roles.dart';
+import '../widgets.dart' show ErrorAlert;
 
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -161,7 +162,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
                         mainAxisSize: MainAxisSize.min,
                         spacing: TRLayoutGap.inline,
                         children: [
-                          TRText(error),
+                          ErrorAlert(error),
                           TRButton(
                             onPressed: () => _send('frame'),
                             child: Text(context.l10n.browserRefreshPage),

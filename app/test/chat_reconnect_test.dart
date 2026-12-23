@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:unum_app/src/chat/chat_setup.dart';
@@ -774,6 +775,7 @@ void main() {
       final field = find.descendant(of: find.byType(QueueEditor), matching: find.byType(EditableText));
       await tester.enterText(field, 'Revised');
       await tester.pump();
+      expect(find.descendant(of: action('Cancel'), matching: find.byIcon(LucideIcons.x)), findsOneWidget);
       await tester.tap(action(save ? 'Save' : 'Cancel'));
       await tester.pump();
       expect(socket.changes.last.toJson(), {
@@ -1100,18 +1102,30 @@ void main() {
     await tester.tap(_queuePill);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    for (final (revision, id) in [(2, 'second'), (3, 'first')]) {
+    Finder inRow(String id, String label) =>
+        find.descendant(of: find.byKey(ValueKey(id)), matching: action(label));
+    expect(inRow('second', 'Message options 2'), findsOneWidget);
+    expect(inRow('second', 'Delete 2'), findsOneWidget);
+    socket.frames.add(const QueueChanged(3, true, [second, first]));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(inRow('second', 'Message options 1'), findsOneWidget);
+    expect(inRow('first', 'Delete 2'), findsOneWidget);
+    for (final (revision, id) in [(3, 'second'), (4, 'first')]) {
       final row = find.byKey(ValueKey(id));
       expect(tester.getBottomRight(row).dy, lessThan(editor.top));
       expect(tester.getRect(find.byType(TRChatComposer)), editor);
-      await tester.tap(find.descendant(of: row, matching: action('Delete')));
+      final remove = inRow(id, 'Delete 1');
+      expect(tester.widget<TRIconButton>(remove).intent, TRIntent.danger);
+      expect(find.descendant(of: remove, matching: find.byIcon(LucideIcons.trash2)), findsOneWidget);
+      await tester.tap(remove);
       expect(socket.changes.last.toJson(), {
         'type': 'queue_change',
         'revision': revision,
         'action': 'remove',
         'id': id,
       });
-      socket.frames.add(QueueChanged(revision + 1, revision == 2, [if (revision == 2) first]));
+      socket.frames.add(QueueChanged(revision + 1, revision == 3, [if (revision == 3) first]));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(row, findsNothing);
@@ -1158,7 +1172,7 @@ void main() {
     expect(first.left - anchor.left, closeTo(anchor.right - first.right, 0.5));
     expect(second.top, first.bottom);
     final remove = tester.getRect(
-      find.descendant(of: find.byKey(const ValueKey('0')), matching: action('Delete')),
+      find.descendant(of: find.byKey(const ValueKey('0')), matching: action('Delete 1')),
     );
     expect(remove.right, first.right);
     expect(remove.center.dy, first.center.dy);

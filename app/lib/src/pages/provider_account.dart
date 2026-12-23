@@ -28,6 +28,8 @@ class ProviderAccountEditor extends StatefulWidget {
   State<ProviderAccountEditor> createState() => _ProviderAccountState();
 }
 
+enum _AccountAction { start, open, save, remove }
+
 class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLane {
   String get brand => widget.vendor == 'codex' ? 'OpenAI Codex' : 'Claude';
   late final name = TextEditingController(text: widget.saved?.name ?? brand);
@@ -44,34 +46,47 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
     super.dispose();
   }
 
-  Future<void> perform(Future<void> Function() task) => runCommand(() async {
-    try {
-      await task();
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => error = context.l10n.accountProviderError);
+  _AccountAction? _active;
+  Future<void> perform(
+    _AccountAction action,
+    Future<void> Function() task, {
+    Future<bool> Function()? confirm,
+  }) => runCommand(
+    () async {
+      try {
+        await task();
+      } on ApiException catch (e) {
+        if (e.unauthorized) {
+          await widget.session.unauthorized();
+        } else if (mounted) {
+          setState(() => error = context.l10n.accountProviderError);
+        }
+      } on Exception {
+        if (mounted) setState(() => error = context.l10n.accountProviderError);
       }
-    } on Exception {
-      if (mounted) setState(() => error = context.l10n.accountProviderError);
-    }
-  }, onStart: () => error = null);
+    },
+    confirm: confirm,
+    onStart: () {
+      error = null;
+      _active = action;
+    },
+    onFinish: () => _active = null,
+  );
 
-  Future<void> start() => perform(() async {
+  Future<void> start() => perform(_AccountAction.start, () async {
     callback.clear();
     login = null;
     final url = await api.startProviderAccount(widget.vendor);
     if (!mounted) return;
     setState(() => login = url);
   });
-  Future<void> open() => perform(() async {
+  Future<void> open() => perform(_AccountAction.open, () async {
     if (!await launchUrl(login!, mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank') &&
         mounted) {
       setState(() => error = context.l10n.mcpCouldNotOpenTheSignInPage);
     }
   });
-  Future<void> save() => perform(() async {
+  Future<void> save() => perform(_AccountAction.save, () async {
     if (name.text.trim().isEmpty ||
         model.text.trim().isEmpty ||
         (login != null && callback.text.trim().isEmpty)) {
@@ -90,20 +105,19 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
     );
     if (mounted) Navigator.pop(context, result);
   });
-  Future<void> remove() => perform(() async {
-    final l = context.l10n;
-    if (!await confirmSettingsDanger(
+  Future<void> remove() => perform(
+    _AccountAction.remove,
+    () async {
+      final result = await api.deleteProvider(widget.saved!.id);
+      if (mounted) Navigator.pop(context, result);
+    },
+    confirm: () => confirmSettingsDanger(
       context,
-      title: l.mcpRemovePrompt(widget.saved!.name),
-      action: l.commonRemove,
-      description: l.providerRemoveHint,
-    )) {
-      return;
-    }
-    if (!mounted) return;
-    final result = await api.deleteProvider(widget.saved!.id);
-    if (mounted) Navigator.pop(context, result);
-  });
+      title: context.l10n.mcpRemovePrompt(widget.saved!.name),
+      action: context.l10n.commonRemove,
+      description: context.l10n.providerRemoveHint,
+    ),
+  );
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -122,6 +136,7 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
               if (login != null) ...[
                 TRButton(
                   appearance: AppAction.alternative,
+                  loading: _active == _AccountAction.open,
                   onPressed: commandBusy ? null : open,
                   child: Text(l.authSignInTitle(brand)),
                 ),
@@ -137,6 +152,7 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
               ] else if (widget.saved != null)
                 TRButton(
                   appearance: AppAction.alternative,
+                  loading: _active == _AccountAction.start,
                   onPressed: commandBusy ? null : start,
                   child: Text(l.mcpSignInAgain),
                 ),
@@ -146,6 +162,7 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
             TRButton(
               intent: AppAction.destructive,
               appearance: AppAction.editorRemoval,
+              loading: _active == _AccountAction.remove,
               onPressed: commandBusy ? null : remove,
               child: Text(l.commonRemove),
             ),
@@ -154,7 +171,7 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
       ),
       primaryAction: TRButton(
         intent: AppAction.commit,
-        loading: commandBusy,
+        loading: _active == (initial ? _AccountAction.start : _AccountAction.save),
         onPressed: commandBusy
             ? null
             : initial

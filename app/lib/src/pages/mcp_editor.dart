@@ -463,6 +463,10 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
 
   String? _fieldError(McpField f) => _errorField == f ? _error : null;
 
+  void _edited(McpField field) {
+    if (_errorField == field) setState(_clearError);
+  }
+
   // Steps -----------------------------------------------------------------------
 
   TRStepsItem _step(String title, String? description, List<Widget> children) => TRStepsItem(
@@ -535,7 +539,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   TRStepsItem _what() {
     final l = context.l10n;
     final editing = _editing != null;
-    return _step(l.mcpStepWhat, editing || _isRemote ? null : l.mcpStepWhatHint, [
+    return _step(l.mcpStepWhat, null, [
       if (!editing)
         TRTextField(
           key: ValueKey(_isRemote),
@@ -593,6 +597,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               placeholder: _isRemote ? 'Notion' : 'filesystem',
               helperText: l.mcpNameHint,
               errorText: _fieldError(McpField.name),
+              onChanged: (_) => _edited(McpField.name),
               textInputAction: TextInputAction.next,
             ),
             if (!_isRemote && _localUrl)
@@ -602,7 +607,10 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                 placeholder: 'https://mcp.example.com/mcp',
                 keyboardType: TextInputType.url,
                 errorText: _fieldError(McpField.url),
-                onChanged: (_) => _token.clear(),
+                onChanged: (_) {
+                  _token.clear();
+                  _edited(McpField.url);
+                },
               )
             else if (!_isRemote)
               TRTextField(
@@ -611,6 +619,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                 placeholder: 'npx',
                 helperText: l.mcpCommandHint,
                 errorText: _fieldError(McpField.command),
+                onChanged: (_) => _edited(McpField.command),
               ),
           ],
         ),
@@ -635,7 +644,10 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
             errorText: _fieldError(McpField.variables),
             invalidRows: _badVariables,
             disabled: commandBusy,
-            onChanged: (v) => setState(() => _env = v),
+            onChanged: (v) => setState(() {
+              _env = v;
+              if (_errorField == McpField.variables) _clearError();
+            }),
           ),
           TRSettingsForm(
             children: [
@@ -651,6 +663,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                       placeholder: '~/projects',
                       helperText: l.mcpFolderHint,
                       errorText: _fieldError(McpField.folder),
+                      onChanged: (_) => _edited(McpField.folder),
                     ),
                   ],
                 ),
@@ -720,15 +733,17 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
           variant: TRStatusVariant.danger,
           icon: const Icon(LucideIcons.circleAlert),
           title: Text(_failedTest ? l.mcpCouldNotConnect : l.mcpCheckFields),
-          description: TRFlowColumn.related(
-            mainAxisSize: MainAxisSize.max,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(message),
-              if (_errorDetail case final raw? when raw != message)
-                TRDisclosureButton(label: Text(l.mcpShowDetails), content: AppText.selectableCode(raw)),
-            ],
-          ),
+          description: _errorField != null && _errorDetail == null
+              ? null
+              : TRFlowColumn.related(
+                  mainAxisSize: MainAxisSize.max,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(message),
+                    if (_errorDetail case final raw? when raw != message)
+                      TRDisclosureButton(label: Text(l.mcpShowDetails), content: AppText.selectableCode(raw)),
+                  ],
+                ),
           actions: [
             if (_failedTest)
               TRButton(

@@ -188,6 +188,7 @@ class _SkillsSettingsState extends State<SkillsSettings>
           error: error,
           skeleton: const LoadingRows(
             settings: true,
+            disclosure: false,
             widths: [.56, .42, .64],
             description: true,
             trailing: loadingSwitch,
@@ -455,21 +456,28 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
     if (mounted && created != null) context.go(Routes.skill(created!));
   }
 
+  bool _removing = false;
   Future<void> _delete() async {
+    final id = widget.id;
+    final savedName = _initial.$1;
+    final l = context.l10n;
     await runCommand(
       () async {
         await _guard(context, widget.session, _fail, () async {
-          await _api.deleteSkill(widget.id);
+          if (widget.id != id || _initial.$1 != savedName) return;
+          await _api.deleteSkill(id);
           if (!mounted) return;
           releaseDraft();
           if (ModalRoute.of(context)!.isCurrent) context.pop();
         });
       },
+      onStart: () => _removing = true,
+      onFinish: () => _removing = false,
       confirm: () => confirmSettingsDanger(
         context,
-        title: context.l10n.commonDeletePrompt(_name.text.toString()),
-        action: context.l10n.commonDelete,
-        description: context.l10n.skillsTheSkillAndItsFilesAreDeleted,
+        title: l.commonDeletePrompt(savedName),
+        action: l.commonDelete,
+        description: [l.skillsTheSkillAndItsFilesAreDeleted, if (dirty) l.discardChanges].join('\n\n'),
       ),
     );
   }
@@ -490,8 +498,13 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
         title: Text(l.skillsSkill),
         content: TRNavigationGroup(
           children: [
-            TRNavigationRow(label: Text(l.skillsExportZip), onPressed: () => Navigator.pop(c, _downloadZip)),
             TRNavigationRow(
+              disclosure: false,
+              label: Text(l.skillsExportZip),
+              onPressed: () => Navigator.pop(c, _downloadZip),
+            ),
+            TRNavigationRow(
+              disclosure: false,
               label: AppText.destructive(l.requestDeleteSkill),
               onPressed: () => Navigator.pop(c, _delete),
             ),
@@ -681,6 +694,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
       pattern: Editing(
         label: l.commonSave,
         busy: commandRunning(),
+        showSaveProgress: !_removing,
         save: commandBusy || _loading || _loadFailed ? null : _save,
         remove: _isNew
             ? null
@@ -688,6 +702,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
                 iconOnly: true,
                 label: l.filesMore,
                 icon: LucideIcons.ellipsis,
+                loading: _removing,
                 onPressed: _loading || _loadFailed || commandBusy ? null : _options,
               ),
       ),

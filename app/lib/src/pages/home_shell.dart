@@ -108,7 +108,8 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> with LiveResources {
+class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
+  int _navigation = 0;
   final _chats = <ChatCommands>{};
   WindowMenuController? _windowMenu;
   late final WindowCommands _readMenu = _windowCommands;
@@ -138,6 +139,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
   @override
   void didUpdateWidget(HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.location != widget.location || oldWidget.session != widget.session) _navigation++;
     if (oldWidget.location != widget.location) _leavingRemovedChat = false;
     if (oldWidget.session != widget.session) {
       oldWidget.session.removeListener(_checkOpenChat);
@@ -191,9 +193,11 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
     try {
       await session.archiveConversation(c.id);
       if (!mounted || !identical(session.config, config)) return;
+      final title = c.title.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final short = title.characters.length > 36 ? '${title.characters.take(36)}…' : title;
       TRSnackbar.show(
         context,
-        message: context.l10n.conversationArchived,
+        message: [context.l10n.conversationArchived, if (short.isNotEmpty) short].join(' · '),
         actionLabel: context.l10n.undoArchive,
         onAction: () async {
           if (!mounted || !identical(session.config, config)) return;
@@ -280,6 +284,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
             builder: (controller) => ListenableBuilder(
               listenable: Listenable.merge([widget.session, widget.session.activity]),
               builder: (context, _) => _Sidebar(
+                shell: this,
                 scrollController: controller,
                 onSearch: _searchFromSidebar,
                 onArchive: _archive,
@@ -376,7 +381,9 @@ class _Sidebar extends StatelessWidget {
   final int unread;
   final ValueChanged<ConversationSummary> onArchive;
   final ScrollController scrollController;
+  final _HomeShellState shell;
   const _Sidebar({
+    required this.shell,
     required this.scrollController,
     required this.onSearch,
     required this.onArchive,
@@ -418,10 +425,15 @@ class _Sidebar extends StatelessWidget {
         content: TRTextField(label: context.l10n.commonName, controller: name, autofocus: true),
 
         fields: {name: p.name},
-        primaryAction: TRButton(
-          intent: AppAction.commit,
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(context.l10n.homeRename),
+        primaryAction: ValueListenableBuilder(
+          valueListenable: name,
+          builder: (context, value, _) => TRButton(
+            intent: AppAction.commit,
+            onPressed: value.text.trim().isEmpty || value.text.trim() == p.name
+                ? null
+                : () => Navigator.pop(context, true),
+            child: Text(context.l10n.homeRename),
+          ),
         ),
       ),
     );
@@ -437,86 +449,87 @@ class _Sidebar extends StatelessWidget {
     name.dispose();
   }
 
-  Future<void> _deleteProject(BuildContext context, Project p) async {
-    final ArchiveList archive;
-    final int count;
-    try {
-      archive = await session.api.archiveList();
-      count = await session.freshProjectCount(p.id);
-    } on ApiException catch (e) {
-      if (context.mounted) {
-        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+  // The drawer and its rows can disappear and reopen during either read or write.
+  Future<void> _deleteTarget(
+    BuildContext context, {
+    required (String, String) key,
+    required bool Function() exists,
+    required Future<void> Function(bool Function() current) perform,
+  }) async {
+    final config = session.config;
+    final navigation = shell._navigation;
+    bool current() =>
+        context.mounted &&
+        shell.mounted &&
+        shell._navigation == navigation &&
+        shell.widget.session == session &&
+        shell.widget.location == location &&
+        identical(config, session.config) &&
+        ModalRoute.isCurrentOf(context) != false;
+    bool valid() => current() && exists();
+    await shell.runCommand(() async {
+      try {
+        if (valid()) await perform(valid);
+      } on ApiException catch (e) {
+        if (context.mounted && current()) {
+          TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+        }
       }
-      return;
-    }
-    if (!context.mounted) return;
-    final archived = archive.conversations.where((row) => row.conversation.project == p.id).length;
+    }, key: (session, key));
+  }
 
-    final confirmed = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.commonDeletePrompt(p.name.toString())),
-        description: Text(
-          [
-            context.l10n.projectDeleteConsequences(count, p.path.toString()),
-            if (archived > 0) context.l10n.deleteProjectArchived(archived),
-          ].join('\n\n'),
-        ),
-        actions: [
-          TRButton(
-            appearance: AppAction.cancel,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: AppAction.destructive,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    final open = _openProject == p.id;
-    try {
+  Future<void> _deleteProject(BuildContext context, Project p) => _deleteTarget(
+    context,
+    key: ('project', p.id),
+    exists: () =>
+        session.projects?.any(
+          (row) => row.id == p.id && row.name == p.name && row.env == p.env && row.path == p.path,
+        ) ==
+        true,
+    perform: (valid) async {
+      final archive = await session.api.archiveList();
+      if (!valid()) return;
+      final count = await session.freshProjectCount(p.id);
+      if (!context.mounted || !valid()) return;
+      final archived = archive.conversations.where((row) => row.conversation.project == p.id).length;
+      final l = context.l10n;
+      final confirmed = await confirmDanger(
+        context,
+        title: l.commonDeletePrompt(p.name),
+        action: l.commonDelete,
+        description: [
+          l.projectDeleteConsequences(count, p.path),
+          if (archived > 0) l.deleteProjectArchived(archived),
+        ].join('\n\n'),
+      );
+      if (!confirmed || !valid()) return;
+      final navigation = shell._navigation;
       await session.deleteProject(p.id);
-      if (open && context.mounted) onGo(Routes.chat);
-    } on ApiException catch (e) {
-      if (context.mounted) {
-        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+      if (_openProject == p.id && context.mounted && shell.mounted && shell._navigation == navigation) {
+        onGo(Routes.chat);
       }
-    }
-  }
+    },
+  );
 
-  Future<void> _delete(BuildContext context, ConversationSummary c) async {
-    final confirmed = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.homeDeleteThisConversation),
-        description: Text(context.l10n.chatDeleteConsequences(c.title.toString())),
-        actions: [
-          TRButton(
-            appearance: AppAction.cancel,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: AppAction.destructive,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    try {
-      await session.deleteConversation(c.id);
-    } on ApiException catch (e) {
-      if (context.mounted) {
-        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
-      }
-    }
-  }
+  Future<void> _delete(BuildContext context, ConversationSummary c) => _deleteTarget(
+    context,
+    key: ('conversation', c.id),
+    exists: () =>
+        session.conversations?.any(
+          (row) => row.id == c.id && row.title == c.title && row.project == c.project,
+        ) ==
+        true,
+    perform: (valid) async {
+      final l = context.l10n;
+      final confirmed = await confirmDanger(
+        context,
+        title: l.homeDeleteThisConversation,
+        action: l.commonDelete,
+        description: l.chatDeleteConsequences(c.title),
+      );
+      if (confirmed && valid()) await session.deleteConversation(c.id);
+    },
+  );
 
   @override
   Widget build(BuildContext context) {

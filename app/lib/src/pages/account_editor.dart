@@ -104,6 +104,7 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
                 ),
               if (!widget.profile)
                 TRSelect<AccountRole>.controlled(
+                  inlineValue: true,
                   presentation: TRSelectPresentation.adaptive(context),
                   label: l.accountRole,
                   width: double.infinity,
@@ -118,6 +119,7 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
                 ),
               if (!widget.profile && _original != null)
                 TRSelect<AccountStatus>.controlled(
+                  inlineValue: true,
                   presentation: TRSelectPresentation.adaptive(context),
                   label: l.accountStatus,
                   width: double.infinity,

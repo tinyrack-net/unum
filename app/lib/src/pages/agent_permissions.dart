@@ -58,6 +58,7 @@ class _AgentPermissionsState extends State<AgentPermissions> with CommandLane, S
     final l = context.l10n;
     return TRSelect<String>.controlled(
       key: ValueKey(key),
+      inlineValue: true,
       presentation: TRSelectPresentation.adaptive(context),
       enabled: !widget.disabled,
       label: label,

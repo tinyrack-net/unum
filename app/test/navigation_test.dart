@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
@@ -137,7 +138,101 @@ class _Session extends AppSession {
   );
 }
 
+class _DeletionSession extends _Session {
+  var count = Completer<int>();
+  var reads = 0;
+  final pending = Completer<void>();
+  final writes = <String>[];
+
+  @override
+  Future<int> freshProjectCount(String id) {
+    reads++;
+    return count.future;
+  }
+
+  @override
+  Future<void> deleteProject(String id) {
+    writes.add('project:$id');
+    return pending.future;
+  }
+
+  @override
+  Future<void> deleteConversation(String id) {
+    writes.add('chat:$id');
+    return pending.future;
+  }
+}
+
 void main() {
+  for (final project in [true, false]) {
+    testWidgets('home deletion holds one lane through confirmation and write: project=$project', (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final session = _DeletionSession()
+        ..stage = AppStage.ready
+        ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+        ..projects = [
+          Project.fromJson({'id': 'p', 'name': 'Workspace', 'env': 'box', 'path': '/project'}),
+        ]
+        ..conversations = [
+          ConversationSummary.fromJson({'id': 'c', 'title': 'Sample chat', 'created_at': 1, 'updated_at': 1}),
+        ];
+      Future<void> show(String location) async {
+        await t.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: appDelegates,
+            theme: TinyrackTheme.light(),
+            home: HomeShell(session: session, location: location, child: const Text('Owner')),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      Future<void> request() async {
+        await t.tap(
+          find.text(project ? 'Workspace' : 'Sample chat'),
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text(project ? 'Delete project' : 'Delete'));
+        await t.pumpAndSettle();
+      }
+
+      await show(Routes.chat);
+      await request();
+      if (project) {
+        await request();
+        expect(session.reads, 1);
+        await show(Routes.settings);
+        session.count.complete(2);
+        await t.pumpAndSettle();
+        expect(find.byType(TRAlertDialog), findsNothing);
+        await show(Routes.chat);
+        await request();
+        expect(find.textContaining('2 conversations'), findsOneWidget);
+        expect(find.textContaining('/project'), findsOneWidget);
+      }
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(session.writes, isEmpty);
+      await request();
+      expect(find.byType(TRAlertDialog, skipOffstage: false), findsOneWidget);
+      final approve = t.widget<TRButton>(find.widgetWithText(TRButton, 'Delete')).onPressed!;
+      approve();
+      approve();
+      await t.pumpAndSettle();
+      expect(find.text('Owner'), findsOneWidget);
+      await request();
+      expect(find.byType(TRAlertDialog), findsNothing);
+      expect(session.writes, [project ? 'project:p' : 'chat:c']);
+      if (project) expect(session.reads, 3);
+      session.pending.complete();
+      await t.pumpAndSettle();
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('sidebar knows its full range before scrolling past a tall project group', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1280, 480);

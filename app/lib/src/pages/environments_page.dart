@@ -215,6 +215,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
           error: _error,
           skeleton: const LoadingRows(
             settings: true,
+            disclosure: false,
+            alignToControl: true,
             widths: [.42, .56],
             description: true,
             wrapMetadata: true,

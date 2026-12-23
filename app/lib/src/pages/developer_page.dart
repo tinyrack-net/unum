@@ -135,7 +135,7 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
           child: TRSettingsForm(
             children: [
               if (error != null) SettingsErrorState(error!, retry: retryRead),
-              if (busy && text == null) const Center(child: TRSpinner()),
+              if (busy && text == null) Center(child: TRSpinner(label: l.homeLoadingPage)),
               if (text != null) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),

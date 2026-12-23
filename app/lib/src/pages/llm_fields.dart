@@ -212,7 +212,7 @@ class _LlmFieldsState extends State<LlmFields> {
             controller: c.apiKey,
             obscureText: true,
             onChanged: (_) => _invalidate(),
-            placeholder: c.useServerKey ? context.l10n.modelServerKey : context.l10n.modelEnterKey,
+            placeholder: c.useServerKey ? context.l10n.modelServerKey : null,
           ),
 
         Row(
