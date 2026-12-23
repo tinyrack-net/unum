@@ -174,13 +174,14 @@ async def main():
         toggle = sem(page).get_by_role("button", name="Toggle sidebar")
         # Flutter drops the placeholder from semantics once the field has text.
         field = sem(page).get_by_role("textbox").last
-        await sem(page).get_by_role("button", name="Make a plan").click()
+        await field.click()
+        await page.keyboard.insert_text("Draft before toggling the sidebar")
         await toggle.click()
         await sem(page).get_by_role("button", name="Add project").wait_for(state="hidden", timeout=3000)
         await toggle.click()
         await sem(page).get_by_role("button", name="Add project").wait_for(timeout=3000)
         send_button = sem(page).get_by_role("button", name="Send", exact=True)
-        check(await send_button.is_enabled(), "sidebar toggle preserves the suggested draft")
+        check(await send_button.is_enabled(), "sidebar toggle preserves the typed draft")
         await field.click()
         await page.keyboard.press("Control+a")
         await page.keyboard.press("Backspace")

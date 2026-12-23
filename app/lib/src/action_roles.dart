@@ -10,7 +10,6 @@ abstract final class AppAction {
   static const submit = TRAppearance.solid;
   static const cancel = TRAppearance.ghost;
   static const retry = TRAppearance.outline;
-  static const suggestion = TRAppearance.outline;
   static const inlineRemoval = TRAppearance.ghost;
   static const editorRemoval = TRAppearance.outline;
 

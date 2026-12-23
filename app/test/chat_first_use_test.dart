@@ -8,55 +8,35 @@ import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 void main() {
-  for (final lang in ['ko', 'en', 'ja']) {
-    testWidgets('$lang: starter edits a draft, never sends or overwrites it', (t) async {
+  for (final size in [const Size(390, 844), const Size(1280, 800)]) {
+    testWidgets('typing and clearing keep the welcome title stationary at $size', (t) async {
       t.view.devicePixelRatio = 1;
-      t.view.physicalSize = const Size(320, 640);
+      t.view.physicalSize = size;
       addTearDown(t.view.reset);
       final s = Scenario.find('chat.new')!.create();
       addTearDown(s.dispose);
       await t.pumpWidget(
         LocaleScope(
-          notifier: LocaleController.preview(Locale(lang)),
+          notifier: LocaleController.preview(const Locale('en')),
           child: UnumApp(session: s),
         ),
       );
       await t.pumpAndSettle();
       final composer = find.byType(TRChatComposer);
       final l = t.element(composer).l10n;
-      final controller = t.widget<TRChatComposer>(composer).controller!;
-      final before = s.conversations!.length;
-      for (final (label, prompt) in [
-        (l.chatPlan, l.chatPlanPrompt),
-        (l.chatPolish, l.chatPolishPrompt),
-        (l.chatIdeas, l.chatIdeasPrompt),
-      ]) {
-        final button = find.widgetWithText(TRButton, label);
-        final stale = t.widget<TRButton>(button).onPressed!;
-        await t.tap(button);
+      final title = find.text(l.chatHowCanIHelp, findRichText: true);
+      final initial = t.getRect(title);
+      expect(find.byType(TRActionGroup), findsNothing);
+      for (final text in ['H', '']) {
+        await t.enterText(find.descendant(of: composer, matching: find.byType(EditableText)), text);
         await t.pumpAndSettle();
-        expect(controller.text, prompt);
-        expect(controller.selection.extentOffset, prompt.length);
-        expect(t.widget<TRChatComposer>(composer).focusNode!.hasFocus, isTrue);
-        expect(button, findsNothing);
-        const composing = TextEditingValue(
-          text: '내가 쓰던 글',
-          composing: TextRange(start: 6, end: 7),
-          selection: TextSelection.collapsed(offset: 7),
-        );
-        controller.value = composing;
-        stale();
-        await t.pump();
-        expect(controller.value, composing);
-        controller.clear();
-        await t.pumpAndSettle();
-        expect(button, findsOneWidget);
-        expect(s.conversations!.length, before);
+        expect(t.getRect(title), initial);
+        expect(find.byType(TRActionGroup), findsNothing);
       }
       await t.pumpWidget(const SizedBox());
     });
   }
-  testWidgets('project keeps folder-specific prompts and names the scope', (t) async {
+  testWidgets('project names the scope without starter buttons', (t) async {
     final s = DemoSession('chat.activity', '/p/workspace', AppStage.ready);
     s.activity.seed([]);
     addTearDown(s.dispose);
@@ -70,11 +50,7 @@ void main() {
     final composer = find.byType(TRChatComposer);
     final l = t.element(composer).l10n;
     expect(find.text(l.chatProjectScope('Workspace')), findsOneWidget);
-    expect(find.text(l.chatPlan), findsNothing);
-    await t.tap(find.text(l.chatGetOriented));
-    await t.pumpAndSettle();
-    expect(t.widget<TRChatComposer>(composer).controller!.text, l.chatSummarizeThisProjectAndItsInstructions);
-    expect(find.text(l.chatProjectScope('Workspace')), findsOneWidget);
+    expect(find.byType(TRActionGroup), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
 }
