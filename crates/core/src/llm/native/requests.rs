@@ -26,6 +26,29 @@ fn image_content_is_native_and_history_has_no_bytes() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn thinking_level_uses_each_protocols_field_and_is_absent_by_default() {
+    let mut client = LlmClient::new("http://localhost".into(), None, "native".into());
+    for (protocol, path) in [
+        (Protocol::Responses, "/reasoning/effort"),
+        (Protocol::Messages, "/output_config/effort"),
+        (Protocol::Gemini, "/generationConfig/thinkingConfig/thinkingLevel"),
+    ] {
+        client.protocol = protocol;
+        client.effort = None;
+        let (_, body) = client.native_request(&[Message::user("hi")], &[]).unwrap();
+        assert_eq!(body.pointer(path), None);
+        client.effort = Some("xhigh".into());
+        let (_, body) = client.native_request(&[Message::user("hi")], &[]).unwrap();
+        assert_eq!(body.pointer(path).unwrap(), "xhigh");
+    }
+    client.protocol = Protocol::Responses;
+    client.model = "gpt-5.5".into();
+    let (_, body) = client.native_request(&[Message::user("hi")], &[]).unwrap();
+    assert_eq!(body["reasoning"], json!({"summary":"auto","effort":"xhigh"}));
+}
+
 impl LlmClient {
     pub(super) fn native_request(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<(String, Value)> {
         let system = messages
@@ -163,6 +186,16 @@ impl LlmClient {
             && !self.model.contains("chat")
         {
             body["reasoning"] = json!({"summary":"auto"});
+        }
+        if let Some(level) = &self.effort {
+            match self.protocol {
+                Protocol::Responses => body["reasoning"]["effort"] = json!(level),
+                Protocol::Messages => body["output_config"]["effort"] = json!(level),
+                Protocol::Gemini => {
+                    body["generationConfig"]["thinkingConfig"]["thinkingLevel"] = json!(level)
+                }
+                Protocol::Chat => unreachable!(),
+            }
         }
         if !declarations.is_empty() {
             body["tools"] = if gemini {

@@ -105,6 +105,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/settings/providers/{id}", delete(providers::remove).put(providers::replace))
         .route("/settings/providers/{id}/default", post(providers::select))
         .route("/settings/providers/{id}/models", get(providers::models))
+        .route("/settings/providers/{id}/options", get(providers::options))
         .route("/settings/policy", get(get_policy).put(put_policy))
         .route("/settings/skills", get(get_skill_access).put(put_skill_access))
         .route("/settings/mcp", get(get_mcp_access).put(put_mcp_access))
@@ -436,10 +437,11 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
     // Discovery metadata is a hint; failure to persist it must not hide models.
-    let limits: Vec<_> =
-        models.iter().map(|(id, window, output)| (client.window_key(id), *window, *output)).collect();
+    let limits: Vec<_> = models.iter().map(|m| (client.window_key(&m.id), m.window, m.output)).collect();
     let _ = app.models.record_limits(limits).await;
-    Ok(Json(models.into_iter().map(|(id, _, _)| id).collect()))
+    let efforts: Vec<_> = models.iter().map(|m| (client.window_key(&m.id), m.efforts.clone())).collect();
+    let _ = app.models.record_efforts(efforts).await;
+    Ok(Json(models.into_iter().map(|m| m.id).collect()))
 }
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
@@ -707,7 +709,8 @@ pub(crate) async fn profile_llm(
     }
     .ok_or_else(|| anyhow::anyhow!("Configure a model for this agent"))?;
     let model = profile.model.as_ref().map_or(&provider.model, |m| &m.model);
-    Ok(LlmClient::for_model(provider, &app.vault, conversation, &app.models, model.clone(), None))
+    Ok(LlmClient::for_model(provider, &app.vault, conversation, &app.models, model.clone(), None)
+        .with_effort(profile.model.as_ref().and_then(|m| m.effort.clone())))
 }
 
 /// The client for a conversation's next turn, by id, and the route to save.
@@ -734,7 +737,7 @@ async fn resolve_model(
     }
     let agent_id = Some(profile.id);
     let saved = match selection {
-        Some(ModelSelection::Pinned { provider, model, context_window, .. }) => {
+        Some(ModelSelection::Pinned { provider, model, context_window, effort, .. }) => {
             let model = model.trim();
             if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
                 return Err("Choose a valid model ID.".into());
@@ -745,7 +748,10 @@ async fn resolve_model(
             if context_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
                 return Err("Invalid context window".into());
             }
-            Some(TurnModel { agent_id, provider, model: model.to_owned(), context_window })
+            if effort.as_deref().is_some_and(|e| !crate::llm::effort::valid(e)) {
+                return Err("Invalid thinking level".into());
+            }
+            Some(TurnModel { agent_id, provider, model: model.to_owned(), context_window, effort })
         }
         _ if requested.is_none() && previous.is_some() && prior.is_none_or(|id| id == profile.id) => previous,
         _ => match &profile.model {
@@ -757,23 +763,32 @@ async fn resolve_model(
                 provider: m.provider,
                 model: m.model.clone(),
                 context_window: None,
+                effort: None,
             }),
             None => None,
         },
     };
     let (connection, model, override_window) =
         settings.route(saved.as_ref()).ok_or_else(|| "Configure a default model".to_owned())?;
+    let effort = saved.as_ref().filter(|m| m.provider == connection.id).and_then(|m| m.effort.clone());
+    // The agent's level belongs to the agent's model, not to one picked over it.
+    let level = effort.clone().or_else(|| {
+        let own = profile.model.as_ref()?;
+        (own.provider == connection.id && own.model == model).then(|| own.effort.clone()).flatten()
+    });
     let route = TurnModel {
         agent_id,
         provider: connection.id,
         model: model.clone(),
         context_window: override_window,
+        effort,
     };
     let connection = connection.clone();
     let app = app.clone();
     Ok((
         move |id| {
             LlmClient::for_model(&connection, &app.vault, id, &app.models, model.clone(), override_window)
+                .with_effort(level.clone())
         },
         route,
     ))
@@ -2338,6 +2353,7 @@ async fn regenerate(
         provider: m.provider,
         model: m.model,
         context_window: m.context_window,
+        effort: m.effort,
     });
     let (llm, model) = resolve_model(&app, Some(&source), selection).await.map_err(anyhow::Error::msg)?;
     let mut deps = turn_deps(&app, &source, llm(id), model.agent_id).await?;

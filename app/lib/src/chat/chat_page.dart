@@ -55,7 +55,7 @@ import 'transcript_scroll.dart';
 import 'transcript_extent.dart';
 import 'request_card.dart';
 import 'result_visibility.dart';
-import 'model_picker.dart';
+import 'chat_setup.dart';
 import 'queue_panel.dart';
 
 part 'subagent_inspector.dart';
@@ -92,10 +92,6 @@ class ChatPage extends StatefulWidget {
 
   @override
   State<ChatPage> createState() => _ChatPageState();
-}
-
-class _ModelMenu extends TRSelectController {
-  bool get ready => hasListeners;
 }
 
 class _ChatPageState extends State<ChatPage> implements RequestResponder {
@@ -310,7 +306,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
-  final _modelMenu = _ModelMenu();
+  final _setup = ChatSetupController();
   VoidCallback? _unbindChat;
 
   @override
@@ -323,13 +319,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           route?.isCurrent != true ||
           _inputFocus.context == null ||
           _approvalNeeded.value ||
-          _modelMenu.isOpen) {
+          _setup.isOpen) {
         return null;
       }
       return (
         focus: _inputFocus.requestFocus,
         attach: widget.session.isDemo ? null : _draft.pickFiles,
-        model: !_queueing && !_loading && _modelMenu.ready ? _modelMenu.open : null,
+        model: !_queueing && !_loading && _setup.ready ? _setup.open : null,
         stop: _running && _synced && !_stopping && !_commands.isOpen ? _stop : null,
       );
     });
@@ -587,7 +583,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _editFocus.dispose();
     _input.dispose();
     _unbindChat?.call();
-    _modelMenu.dispose();
     _inputFocus.dispose();
     _frameBuffer.dispose();
     _scroll.dispose();
@@ -1180,7 +1175,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final agent =
         profiles.where((a) => a.id == current?.agentId).firstOrNull ??
         profiles.where((a) => a.id == _profiles?.defaultId).firstOrNull;
-    final model = current?.provider == null ? agent?.model : current;
     final waiting = _loading && _items.isEmpty;
     final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
     final secureEntry = _items.whereType<_RequestItem>().any(
@@ -1228,26 +1222,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               )
             : TRPaneLeading.custom(HomeShell.menuButton),
         trailing: TRPaneTrailing.icons(
-          ModelSelect(
-            controller: _modelMenu,
+          ChatSetup(
+            controller: _setup,
             key: ValueKey((_providerRevision.value, _agentRevision.value)),
             session: widget.session,
-            compact: true,
             agents: profiles,
             agent: agent,
-            onAgent: (a) => _chooseModel(ModelSelection.agent(a.id)),
-            value: switch (model) {
-              ModelSelection(provider: final provider?, model: final id?) => (provider: provider, model: id),
-              _ => null,
-            },
+            selection: current,
             enabled: !_needsModel && !queueing && !_loading && !secureEntry,
-            onChanged: (choice) => _chooseModel(
-              ModelSelection(
-                choice.provider,
-                choice.model,
-                agentId: current?.agentId == null ? null : agent?.id ?? current?.agentId,
-              ),
-            ),
+            onChanged: _chooseModel,
           ),
           !widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
               ? TRIconButton(

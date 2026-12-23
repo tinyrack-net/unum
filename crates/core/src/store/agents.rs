@@ -46,6 +46,7 @@ fn validate(value: &AgentProfiles) -> Result<()> {
                     && !model.model.contains(char::is_control),
                 "Invalid agent model"
             );
+            ensure!(model.effort.as_deref().is_none_or(crate::llm::effort::valid), "Invalid thinking level");
         }
         for (key, decision) in &agent.permissions {
             ensure!(
@@ -373,7 +374,11 @@ mod tests {
         second.name = "Reviewer".into();
         second.description = "Review patches".into();
         second.instructions = "한국어".into();
-        second.model = Some(AgentModel { provider: Uuid::new_v4(), model: "review".into() });
+        second.model = Some(AgentModel {
+            provider: Uuid::new_v4(),
+            model: "review".into(),
+            effort: Some("high".into()),
+        });
         second.allow_subagent = false;
         second.permissions.insert("env_exec".into(), Decision::Deny);
         second.permissions.insert("service:example".into(), Decision::Ask);
@@ -431,7 +436,10 @@ mod tests {
             |p| {
                 p.agents[0].permissions.insert("".into(), Decision::Deny);
             },
-            |p| p.agents[0].model = Some(AgentModel { provider: Uuid::new_v4(), model: "".into() }),
+            |p| {
+                p.agents[0].model =
+                    Some(AgentModel { provider: Uuid::new_v4(), model: "".into(), effort: None })
+            },
         ];
         for mutate in invalid {
             let mut bad = initial.clone();

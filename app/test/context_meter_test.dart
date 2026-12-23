@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/context_meter.dart';
 import 'package:unum_app/src/chat/context_state.dart';
+import 'package:unum_app/src/chat/chat_setup.dart';
 import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
@@ -92,6 +93,10 @@ void main() {
           AgentProfile(id: 'review', name: 'Reviewer', description: 'Inspect changes', enabled: false),
         ],
       ).toJson();
+      backend.resources['/api/settings/providers/demo/options'] = {
+        'efforts': ['low', 'high'],
+        'default_effort': null,
+      };
       final session = DemoSession('chat.new', Routes.chat, AppStage.ready)
         ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
       final router = buildRouter(session);
@@ -110,41 +115,57 @@ void main() {
       final socket = backend.socket;
       socket.frames.add(_snapshot(null, socket.opened, 12));
       await tester.pumpAndSettle();
-      ModelSelect picker() => tester.widget<ModelSelect>(find.byType(ModelSelect));
-      TRSelect<Object> select() => tester.widget<TRSelect<Object>>(
-        find.descendant(of: find.byType(ModelSelect), matching: find.byType(TRSelect<Object>)),
-      );
-      expect(
-        select().presentation,
-        width < 600 ? isA<TRSelectSheetPresentation>() : isA<TRSelectLayerPresentation>(),
-      );
-      expect(picker().agent?.name, 'Writer');
-      expect(picker().value?.model, 'demo-fast');
-      Future<void> pick(String name, {String? search}) async {
-        await tester.tap(find.byType(ModelSelect));
+      ChatSetup setup() => tester.widget<ChatSetup>(find.byType(ChatSetup));
+      ModelSelect models() => tester.widget<ModelSelect>(find.byType(ModelSelect));
+      final reset = find.text('Reset to agent defaults');
+      // The transcript and its composer must not gain a control.
+      expect(find.byType(ModelSelect), findsNothing);
+      await tester.tap(find.byType(ChatSetup));
+      await tester.pumpAndSettle();
+      expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);
+      expect(setup().agent?.name, 'Writer');
+      expect(models().value?.model, 'demo-fast');
+      expect(reset, findsNothing);
+      Future<void> pick(String current, String next, {String? absent}) async {
+        await tester.tap(find.text(current).last);
         await tester.pumpAndSettle();
-        if (search != null) {
-          await tester.enterText(find.byType(EditableText).last, search);
-          await tester.pumpAndSettle();
-          expect(find.text('Writer'), findsNothing);
-        }
-        await tester.tap(find.text(name).last);
+        if (absent != null) expect(find.text(absent), findsNothing);
+        await tester.tap(find.text(next).last);
         await tester.pumpAndSettle();
       }
 
-      await pick('Reviewer', search: 'inspect');
+      // Each list holds one kind of thing. The panel stays open between picks.
+      await pick('Writer', 'Reviewer', absent: 'demo');
       expect(socket.selection?.toJson(), {'mode': 'agent', 'agent_id': 'review'});
-      expect(select().value, (provider: 'demo', model: 'demo'));
-      await pick('demo-fast');
-      expect(picker().agent?.id, 'review');
-      expect(socket.selection?.toJson(), {
-        'mode': 'pinned',
-        'agent_id': 'review',
-        'provider': 'demo',
-        'model': 'demo-fast',
-      });
-      await pick('Reviewer');
-      expect(select().value, (provider: 'demo', model: 'demo'));
+      expect(models().value, (provider: 'demo', model: 'demo'));
+      await pick('demo', 'demo-fast', absent: 'Writer');
+      expect(setup().agent?.id, 'review');
+      final pinned = {'mode': 'pinned', 'agent_id': 'review', 'provider': 'demo', 'model': 'demo-fast'};
+      expect(socket.selection?.toJson(), pinned);
+      await pick('Auto', 'High');
+      expect(socket.selection?.toJson(), {...pinned, 'effort': 'high'});
+      // Levels differ between models, so a model change drops the level.
+      await pick('demo-fast', 'demo');
+      expect(socket.selection?.toJson(), {'mode': 'agent', 'agent_id': 'review'});
+      expect(reset, findsNothing);
+      await pick('Auto', 'High');
+      expect(socket.selection?.toJson(), {...pinned, 'model': 'demo', 'effort': 'high'});
+      await tester.ensureVisible(reset);
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(socket.selection?.toJson(), {'mode': 'agent', 'agent_id': 'review'});
+      // Choosing an agent drops the model and level set over the last one.
+      await pick('demo', 'demo-fast');
+      await pick('Reviewer', 'Writer');
+      expect(socket.selection?.toJson(), {'mode': 'agent', 'agent_id': 'writer'});
+      expect(models().value?.model, 'demo-fast');
+      await pick('Writer', 'Reviewer');
+      if (width < 600) {
+        Navigator.of(tester.element(find.byType(TRDrawer))).pop();
+      } else {
+        await tester.tap(find.byType(ChatSetup));
+      }
+      await tester.pumpAndSettle();
       expect(socket.sends, isEmpty);
       final composer = tester.widget<TRChatComposer>(find.byType(TRChatComposer));
       composer.controller!.text = 'go';
@@ -184,7 +205,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(socket.previews, isEmpty);
     expect(reading()!.history, 400);
-    tester.widget<ModelSelect>(find.byType(ModelSelect)).onChanged((provider: 'demo', model: 'demo-fast'));
+    tester.widget<ChatSetup>(find.byType(ChatSetup)).onChanged(const ModelSelection('demo', 'demo-fast'));
     await tester.pumpAndSettle();
     final first = socket.previews.single;
     expect(first, greaterThan(socket.opened));

@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright", "pillow"]
 # ///
-"""Exercise the header select and adaptive composer with browser-only fixtures. No setup or LLM calls."""
+"""Exercise the header chat setup and adaptive composer with browser-only fixtures. No setup or LLM calls."""
 import asyncio
 from io import BytesIO
 import json
@@ -143,6 +143,8 @@ async def exercise(browser, size, width, height):
         '/api/settings/providers': dict(default_id='a', presets=[], providers=[
             provider('a', 'My Gateway', CURRENT), provider('b', 'Work', 'shared/model')]),
         '/api/settings/providers/a/models': [CURRENT, 'shared/model', 'vendor/fast', 'vendor/fast'],
+        '/api/settings/providers/a/options': dict(efforts=[], default_effort=None),
+        '/api/settings/providers/b/options': dict(efforts=['low', 'high'], default_effort=None),
         '/api/settings/providers/b/models': ['shared/model', TARGET, 'work/reasoning', 'work/small'],
     }
 
@@ -175,13 +177,19 @@ async def exercise(browser, size, width, height):
             await cdp.send('Input.dispatchTouchEvent', dict(type='touchStart', touchPoints=[point]))
             await page.wait_for_timeout(70)  # After press motion, before the tap deadline.
             down = await capture('down')
-            assert not await host.get_by_text('My Gateway').count()
+            assert not await host.get_by_text('Agent default').count()
             diff = ImageChops.difference(rest, down).convert('L')
             assert sum(diff.histogram()[8:]) > diff.width * diff.height / 3, 'Missing model press fill'
             await cdp.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
             await host.evaluate('el => el.inert = false')
         else:
             await trigger.click()
+        # One row per concept. The composer keeps its own controls only.
+        await host.get_by_role('button', name=re.compile('^Agent')).last.wait_for()
+        assert not await host.get_by_role('button', name=re.compile('^Thinking level')).count()
+        await page.wait_for_timeout(450)
+        await page.screenshot(path=Path(OUT) / f'{size}-setup.png')
+        await host.get_by_role('button', name=re.compile('^Model')).last.click()
         await host.get_by_text('My Gateway').first.wait_for(state='attached')
         snapshot = await host.aria_snapshot()
         assert 'Server default' not in snapshot and 'Work' in snapshot, snapshot
@@ -189,13 +197,19 @@ async def exercise(browser, size, width, height):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(450)
             await page.screenshot(path=Path(OUT) / f'{size}-{scheme}.png')
-        search = host.get_by_role('textbox', name='Search agents or models')
+        search = host.get_by_role('textbox', name='Search models')
         await search.click()
         await page.wait_for_timeout(150)
         await page.keyboard.type('raw_CODER')
         await host.get_by_text('vendor/fast', exact=True).wait_for(state='detached')
         await host.get_by_text(TARGET).last.click()
-        await host.get_by_role('button', name=TARGET).last.wait_for()
+        await host.get_by_role('button', name=re.compile('^Thinking level')).last.click()
+        await page.wait_for_timeout(450)
+        await host.get_by_text('High', exact=True).last.click()
+        await host.get_by_role('button', name='Reset to agent defaults').last.wait_for()
+        await page.wait_for_timeout(450)
+        await page.screenshot(path=Path(OUT) / f'{size}-chosen.png')
+        await page.keyboard.press('Escape')
         await page.wait_for_timeout(450)
         # Pick first, then type and press Enter, as a person would.
         await host.get_by_role('textbox', name='Message Unum').click()
@@ -203,7 +217,7 @@ async def exercise(browser, size, width, height):
         await check_multiline(page, host, size, host.get_by_role('button', name=TARGET).last)
         await page.keyboard.type('test')
         await page.keyboard.press('Enter')
-        assert await asyncio.wait_for(sent, 3) == dict(mode='pinned', agent_id='unum', provider='b', model=TARGET)
+        assert await asyncio.wait_for(sent, 3) == dict(mode='pinned', agent_id='unum', provider='b', model=TARGET, effort='high')
         assert not errors, errors
         print(size, 'OK')
     except Exception:

@@ -16,12 +16,14 @@ use unum_proto::client::WindowSource;
 /// compact early rather than overflow.
 pub const FALLBACK_WINDOW: usize = 32_768;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelInfo {
     pub window: Option<usize>,
     pub output: Option<usize>,
     /// `Some(false)` once the model rejected an image.
     pub vision: Option<bool>,
+    /// Thinking levels the provider reported. Empty means none.
+    pub efforts: Option<Vec<String>>,
 }
 
 pub struct Catalog {
@@ -31,7 +33,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub async fn load(db: Db) -> Result<Self> {
-        let rows = sqlx::query("SELECT key, window_size, output_limit, vision FROM model_catalog")
+        let rows = sqlx::query("SELECT key, window_size, output_limit, vision, efforts FROM model_catalog")
             .fetch_all(&db.pool)
             .await?;
         let cache = rows
@@ -43,27 +45,31 @@ impl Catalog {
                     .get::<Option<i64>, _>("output_limit")
                     .and_then(|n| usize::try_from(n).ok())
                     .filter(|n| *n > 0);
-                (r.get::<String, _>("key"), ModelInfo { window, output, vision })
+                let efforts = r
+                    .get::<Option<String>, _>("efforts")
+                    .map(|v| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect());
+                (r.get::<String, _>("key"), ModelInfo { window, output, vision, efforts })
             })
             .collect();
         Ok(Self { db, cache: Mutex::new(cache) })
     }
 
     pub fn get(&self, key: &str) -> ModelInfo {
-        self.cache.lock().unwrap().get(key).copied().unwrap_or_default()
+        self.cache.lock().unwrap().get(key).cloned().unwrap_or_default()
     }
 
     async fn write(&self, key: &str, info: ModelInfo) -> Result<()> {
         sqlx::query(
-            "INSERT INTO model_catalog (key, window_size, vision, updated_at, output_limit) VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO model_catalog (key, window_size, vision, updated_at, output_limit, efforts) VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (key) DO UPDATE SET window_size = excluded.window_size, vision = excluded.vision, \
-             updated_at = excluded.updated_at, output_limit = excluded.output_limit",
+             updated_at = excluded.updated_at, output_limit = excluded.output_limit, efforts = excluded.efforts",
         )
         .bind(key)
         .bind(info.window.map(|n| n as i64))
         .bind(info.vision.map(i64::from))
         .bind(crate::chat::now() as i64)
         .bind(info.output.map(|n| n as i64))
+        .bind(info.efforts.map(|v| v.join(",")))
         .execute(&self.db.pool)
         .await?;
         Ok(())
@@ -78,11 +84,11 @@ impl Catalog {
             let changed = {
                 let mut cache = self.cache.lock().unwrap();
                 let info = cache.entry(key.clone()).or_default();
-                let prior = *info;
+                let prior = info.clone();
                 info.window = window.or(info.window);
                 info.output = output;
                 let changed = prior != *info;
-                changed.then_some(*info)
+                changed.then(|| info.clone())
             };
             if let Some(info) = changed {
                 self.write(&key, info).await?;
@@ -99,9 +105,38 @@ impl Catalog {
                 return Ok(());
             }
             info.vision = Some(vision);
-            *info
+            info.clone()
         };
         self.write(key, info).await
+    }
+
+    /// A list that omits levels says nothing, so it keeps what was learned.
+    pub async fn record_efforts(
+        &self,
+        entries: impl IntoIterator<Item = (String, Option<Vec<String>>)>,
+    ) -> Result<()> {
+        for (key, efforts) in entries {
+            let Some(efforts) = efforts else { continue };
+            let info = {
+                let mut cache = self.cache.lock().unwrap();
+                let info = cache.entry(key.clone()).or_default();
+                if info.efforts.as_ref() == Some(&efforts) {
+                    continue;
+                }
+                info.efforts = Some(efforts);
+                info.clone()
+            };
+            self.write(&key, info).await?;
+        }
+        Ok(())
+    }
+
+    /// Thinking levels of `model`: reported by the provider, else known for its
+    /// family. None means unknown, an empty list means it has none.
+    pub fn efforts(&self, key: &str, model: &str) -> Option<Vec<String>> {
+        self.get(key)
+            .efforts
+            .or_else(|| super::effort::known(model).map(|v| v.iter().map(|s| (*s).to_owned()).collect()))
     }
 
     pub fn for_provider(
@@ -198,7 +233,7 @@ mod tests {
         let c = Catalog::load(Db::connect(&url).await?).await?;
         assert_eq!(
             c.get("k"),
-            ModelInfo { window: Some(500_000), output: Some(64_000), vision: Some(false) }
+            ModelInfo { window: Some(500_000), output: Some(64_000), vision: Some(false), efforts: None }
         );
         assert_eq!(c.get("other").output, Some(32000));
         let _ = std::fs::remove_dir_all(dir);

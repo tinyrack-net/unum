@@ -53,4 +53,7 @@ impl AgentProfile {
 pub struct AgentModel {
     pub provider: Uuid,
     pub model: String,
+    /// Thinking level in the provider's own vocabulary. None inherits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }

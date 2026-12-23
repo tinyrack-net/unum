@@ -18,6 +18,8 @@ struct ChatRequest<'a> {
     max_tokens: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
     /// Asks for the token counts in the last streamed chunk. Servers that do
     /// not know the option ignore it; the context meter then estimates.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,6 +220,7 @@ impl LlmClient {
             stream: true,
             max_tokens: if modern { None } else { max_tokens },
             max_completion_tokens: if modern { max_tokens } else { None },
+            reasoning_effort: self.effort.as_deref(),
             stream_options: Some(StreamOptions { include_usage: true }),
         });
         let resp = self.transport.send_stream(req).await.context("LLM request failed")?;
@@ -397,7 +400,7 @@ impl LlmClient {
         ))
     }
 
-    pub(super) async fn chat_models(&self) -> Result<Vec<(String, Option<usize>)>> {
+    pub(super) async fn chat_models(&self) -> Result<Vec<super::Discovered>> {
         let req = self.transport.get("models");
         let resp = self.transport.send(req).await.context("request failed")?;
         let status = resp.status();
@@ -405,8 +408,17 @@ impl LlmClient {
             bail!("Model discovery returned {status}");
         }
         let body: ModelsResponse = resp.json().await.context("invalid response")?;
-        let mut ids: Vec<_> = body.data.into_iter().map(|m| (m.id, super::detected(&m.metadata))).collect();
-        ids.sort();
+        let mut ids: Vec<_> = body
+            .data
+            .into_iter()
+            .map(|m| super::Discovered {
+                window: super::detected(&m.metadata),
+                output: None,
+                efforts: super::effort::reported(&m.metadata),
+                id: m.id,
+            })
+            .collect();
+        ids.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(ids)
     }
 }

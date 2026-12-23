@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../chat/model_effort.dart';
 import '../chat/model_picker.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
@@ -46,6 +47,7 @@ class _InstructionsPageState extends State<InstructionsPage>
   late final String newId = const Uuid().v4();
   bool enabled = true, agentEdit = false, allowSubagent = false, makeDefault = false;
   ModelChoice? model;
+  String? effort;
   bool useSystem = true;
   Map<String, String> rules = {};
   bool writing = false;
@@ -64,7 +66,10 @@ class _InstructionsPageState extends State<InstructionsPage>
         makeDefault != (a.id == saved!.defaultId) ||
         !mapEquals(rules, a.permissions) ||
         useSystem != (a.model == null) ||
-        (!useSystem && (model?.provider != a.model?.provider || model?.model != a.model?.model));
+        (!useSystem &&
+            (model?.provider != a.model?.provider ||
+                model?.model != a.model?.model ||
+                effort != a.model?.effort));
   }
 
   @override
@@ -123,6 +128,7 @@ class _InstructionsPageState extends State<InstructionsPage>
     final pin = a.model;
     useSystem = pin == null;
     model = pin == null ? null : (provider: pin.provider!, model: pin.model!);
+    effort = pin?.effort;
   }
 
   Future<void> load() => run(() async {
@@ -160,7 +166,7 @@ class _InstructionsPageState extends State<InstructionsPage>
       agentEdit: agentEdit,
       allowSubagent: allowSubagent,
       permissions: {...rules},
-      model: remove || useSystem ? null : ModelSelection(model!.provider, model!.model),
+      model: remove || useSystem ? null : ModelSelection(model!.provider, model!.model, effort: effort),
     );
     final value = AgentProfiles(
       revision: data.revision,
@@ -370,12 +376,30 @@ class _InstructionsPageState extends State<InstructionsPage>
             ],
           ),
           if (!useSystem)
-            ModelSelect(
+            ModelOptionsBuilder(
               session: widget.session,
-              value: model,
-              label: l.modelName,
-              enabled: !saving,
-              onChanged: (v) => setState(() => model = v),
+              choice: model,
+              builder: (context, options) => ModelSelect(
+                session: widget.session,
+                value: model,
+                label: l.modelName,
+                enabled: !saving,
+                onChanged: (v) => setState(() {
+                  model = v;
+                  // Levels differ between models.
+                  effort = null;
+                }),
+                after: [
+                  ?effortSelect(
+                    context,
+                    options: options,
+                    value: effort,
+                    inherited: options?.defaultEffort,
+                    enabled: !saving,
+                    onChanged: (v) => setState(() => effort = v),
+                  ),
+                ],
+              ),
             ),
           TRSettingsGroup(
             children: [

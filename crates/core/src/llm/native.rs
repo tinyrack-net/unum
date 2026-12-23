@@ -92,14 +92,9 @@ impl LlmClient {
         stream::decode(self, resp, on_text, on_progress, on_summary).await
     }
 
-    pub async fn models(&self) -> Result<Vec<(String, Option<usize>, Option<usize>)>> {
+    pub async fn models(&self) -> Result<Vec<super::Discovered>> {
         if matches!(self.protocol, Protocol::Chat | Protocol::Responses) {
-            return Ok(self
-                .chat_models()
-                .await?
-                .into_iter()
-                .map(|(id, window)| (id, window, None))
-                .collect());
+            return self.chat_models().await;
         }
         let mut ids = Vec::new();
         let mut cursor = None;
@@ -124,11 +119,12 @@ impl LlmClient {
                     continue;
                 }
                 if let Some(name) = item[if gemini { "name" } else { "id" }].as_str() {
-                    ids.push((
-                        name.trim_start_matches("models/").to_owned(),
-                        super::detected(item),
-                        if gemini { None } else { output_limit(item) },
-                    ));
+                    ids.push(super::Discovered {
+                        id: name.trim_start_matches("models/").to_owned(),
+                        window: super::detected(item),
+                        output: if gemini { None } else { output_limit(item) },
+                        efforts: super::effort::reported(item),
+                    });
                 }
             }
             let next = if gemini {
@@ -142,8 +138,8 @@ impl LlmClient {
             ensure!(cursor.as_deref() != Some(next), "repeated model cursor");
             cursor = Some(next.to_owned());
         }
-        ids.sort();
-        ids.dedup();
+        ids.sort_by(|a: &super::Discovered, b| a.id.cmp(&b.id));
+        ids.dedup_by(|a, b| a.id == b.id);
         Ok(ids)
     }
 }

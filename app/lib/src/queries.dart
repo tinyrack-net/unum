@@ -63,6 +63,9 @@ class SessionQueries {
 
   Query<List<String>> models(String id) => key(('providers', id), (a) => a.providerModels(id));
 
+  Query<ModelOptions> modelOptions(String id, String model) =>
+      key(('providers', (id, model)), (a) => a.modelOptions(id, model));
+
   T? peek<T>(Query<T> key) {
     final entry = _entries[key];
     if (_closed || entry == null) return null;

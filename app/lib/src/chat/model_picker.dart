@@ -1,4 +1,3 @@
-import '../action_roles.dart';
 import '../queries.dart';
 
 import 'dart:async';
@@ -28,25 +27,19 @@ class ModelSelect extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.enabled = true,
-    this.compact = false,
-    this.controller,
     this.label,
-    this.agents = const [],
-    this.agent,
-    this.onAgent,
+    this.helperText,
+    this.before = const [],
+    this.after = const [],
   });
   final AppSession session;
   final ModelChoice? value;
   final ValueChanged<ModelChoice> onChanged;
   final bool enabled;
+  final String? label, helperText;
 
-  /// The chat header icon instead of a form field.
-  final TRSelectController? controller;
-  final bool compact;
-  final String? label;
-  final List<AgentProfile> agents;
-  final AgentProfile? agent;
-  final ValueChanged<AgentProfile>? onAgent;
+  /// Rows sharing this field's form, so related settings read as one group.
+  final List<Widget> before, after;
 
   @override
   State<ModelSelect> createState() => _ModelSelectState();
@@ -113,42 +106,22 @@ class _ModelSelectState extends State<ModelSelect> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final mixed = widget.agents.isNotEmpty;
-    final label = widget.label ?? (mixed ? [l.chatAgentModel, ?widget.agent?.name].join(' · ') : l.modelChat);
+    final label = widget.label ?? l.modelChat;
     final data = catalog;
+    Widget form(List<Widget> model) =>
+        TRSettingsForm(children: [...widget.before, ...model, ...widget.after]);
     if (loading) {
       return LoadingRegion(
-        child: widget.compact
-            ? LoadingSlot(
-                TRIconButton(
-                  label: label,
-                  icon: const Icon(LucideIcons.cpu),
-                  appearance: AppAction.auxiliary,
-                  onPressed: null,
-                ),
-              )
-            : TRSettingsGroup(
-                children: [
-                  TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.5)),
-                ],
-              ),
+        child: form([TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.5))]),
       );
     }
-    if (data == null) {
-      if (widget.compact) {
-        return TRIconButton(
-          label: '${l.modelFailed} · ${l.routerRetry}',
-          icon: const Icon(LucideIcons.refreshCw),
-          appearance: AppAction.auxiliary,
-          onPressed: widget.enabled ? _reload : null,
-        );
-      }
-      return TRButton(
-        appearance: AppAction.retry,
-        onPressed: _reload,
-        child: Text('${l.modelFailed} · ${l.routerRetry}'),
-      );
-    }
+    final retry = TRNavigationRow(
+      label: Text(l.modelFailed),
+      description: Text(l.routerRetry),
+      disclosure: false,
+      onPressed: widget.enabled ? _reload : null,
+    );
+    if (data == null) return form([retry]);
     final providers = {for (final p in data.providers) p.id: p};
     final fallback = providers[data.defaultId];
     final value = widget.value;
@@ -163,84 +136,32 @@ class _ModelSelectState extends State<ModelSelect> {
           if (id.isNotEmpty) (provider: p.id, model: id),
       ?selected,
     };
-    final modelItems = [
-      for (final c in choices)
-        TRSelectItem<ModelChoice>(
-          value: c,
-          label: c.model,
-          description: providers[c.provider]!.name,
-          leading: const Icon(LucideIcons.cpu),
-        ),
-    ];
-    TRSelect<T> menu<T>(T? value, List<TRSelectItem<T>> items) => TRSelect<T>.controlled(
-      controller: widget.controller,
-      enabled: widget.enabled,
-      label: widget.compact ? null : label,
-      width: widget.compact ? null : double.infinity,
-      appearance: widget.compact ? TRFieldAppearance.ghost : TRFieldAppearance.solid,
-      iconTrigger: widget.compact ? (icon: LucideIcons.cpu, label: label) : null,
-      presentation: TRSelectPresentation.adaptive(
-        context,
-        layer: widget.compact
-            ? const TRSelectLayerPresentation(
-                placement: TRLayerPlacement.bottomEnd,
-                width: TRLayerWidth.fixed(TRMeasurements.measureXl),
-              )
-            : const TRSelectLayerPresentation(),
-      ),
-      searchable: true,
-      searchPlaceholder: mixed ? l.chatAgentSearch : l.modelSearch,
-      noResultsText: mixed ? l.commandNone : l.modelNoResults,
-      placeholder: l.modelChoose,
-      value: value,
-      items: items,
-      onValueChange: (choice) {
-        if (!widget.enabled) return;
-        if (choice is AgentProfile) {
-          // Reselecting the active profile also clears a manual model override.
-          widget.onAgent?.call(choice);
-        } else if (choice is ModelChoice && choice != selected) {
-          widget.onChanged(choice);
-        }
-      },
-    );
-    final select = mixed
-        ? menu<Object>(selected, [
-            for (final a in widget.agents)
-              TRSelectItem<AgentProfile>(
-                value: a,
-                label: a.name,
-                description: [
-                  l.chatAgentLabel,
-                  ?a.model?.model ?? fallback?.model,
-                  if (a.description.isNotEmpty) a.description,
-                ].join(' · '),
-                leading: const Icon(LucideIcons.bot),
-                trailing: a.id == widget.agent?.id ? const Icon(LucideIcons.check) : null,
-              ),
-            ...modelItems,
-          ])
-        : menu<ModelChoice>(selected, modelItems);
-    if (!partial) return widget.compact ? select : TRSettingsForm(children: [select]);
-    final retry = TRIconButton(
-      label: '${l.modelFailed} · ${l.routerRetry}',
-      icon: const Icon(LucideIcons.refreshCw),
-      appearance: AppAction.auxiliary,
-      onPressed: widget.enabled ? _reload : null,
-    );
-    if (!widget.compact) {
-      return TRSettingsForm(
-        children: [
-          select,
-          TRNavigationRow(
-            label: Text(l.modelFailed),
-            description: Text(l.routerRetry),
-            disclosure: false,
-            onPressed: widget.enabled ? _reload : null,
-          ),
+    return form([
+      TRSelect<ModelChoice>.controlled(
+        enabled: widget.enabled,
+        label: label,
+        helperText: widget.helperText,
+        width: double.infinity,
+        presentation: TRSelectPresentation.adaptive(context),
+        searchable: true,
+        searchPlaceholder: l.modelSearch,
+        noResultsText: l.modelNoResults,
+        placeholder: l.modelChoose,
+        value: selected,
+        items: [
+          for (final c in choices)
+            TRSelectItem(
+              value: c,
+              label: c.model,
+              description: providers[c.provider]!.name,
+              leading: const Icon(LucideIcons.cpu),
+            ),
         ],
-      );
-    }
-    return Row(mainAxisSize: MainAxisSize.min, spacing: TRLayoutGap.toolbar, children: [retry, select]);
+        onValueChange: (choice) {
+          if (choice != null && choice != selected && widget.enabled) widget.onChanged(choice);
+        },
+      ),
+      if (partial) retry,
+    ]);
   }
 }

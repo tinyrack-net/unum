@@ -1,5 +1,6 @@
 //! Shared LLM interface and message types.
 pub mod catalog;
+pub(crate) mod effort;
 mod native;
 mod openai_chat;
 mod retry;
@@ -35,6 +36,8 @@ pub struct Usage {
 
 #[derive(Clone)]
 pub struct LlmClient {
+    /// Sent as is; None leaves the choice to the provider.
+    pub(crate) effort: Option<String>,
     transport: Transport,
     protocol: Protocol,
     pub(crate) provider_id: uuid::Uuid,
@@ -131,7 +134,21 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
     {
         return Err(ImagesUnsupported.into());
     }
+    if status.is_client_error()
+        && ["effort", "thinkinglevel", "thinking_level", "thinking level"].iter().any(|s| body.contains(s))
+    {
+        anyhow::bail!(
+            "The model rejected this thinking level. Choose another level for this chat, agent or model."
+        )
+    }
     anyhow::bail!("LLM returned {status}. Check the provider configuration.")
+}
+/// One entry of a provider's model list, with whatever limits it reported.
+pub struct Discovered {
+    pub id: String,
+    pub window: Option<usize>,
+    pub output: Option<usize>,
+    pub efforts: Option<Vec<String>>,
 }
 fn detected(item: &Value) -> Option<usize> {
     ["context_window", "max_input_tokens", "context_length", "max_model_len", "inputTokenLimit"]
@@ -171,8 +188,14 @@ impl LlmClient {
             catalog.get(&client.window_key(&model)).output,
         ));
         (client.window, client.window_source) = catalog.for_provider(provider, &model, override_window);
+        client.effort = provider.model_efforts.get(&model).cloned();
         client.model = model;
         client
+    }
+    /// A level chosen for the conversation or agent wins over the model's own.
+    pub fn with_effort(mut self, level: Option<String>) -> Self {
+        self.effort = level.or(self.effort);
+        self
     }
     pub fn window_key(&self, id: &str) -> String {
         window_key(self.provider_id, &self.binding, id)
@@ -181,6 +204,7 @@ impl LlmClient {
     pub fn provider(p: &crate::store::Provider, vault: &vault::Vault, session: uuid::Uuid) -> Self {
         Self {
             transport: Transport::provider(p, vault, session),
+            effort: None,
             model: p.model.clone(),
             messages_output: Default::default(),
             window: default_window(&p.model),
@@ -198,6 +222,7 @@ impl LlmClient {
         Self {
             binding: binding(&base_url, "bifrost", None),
             transport: Transport::bifrost(base_url, api_key),
+            effort: None,
             messages_output: Default::default(),
             window: default_window(&model),
             window_source: default_source(&model),

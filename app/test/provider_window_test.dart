@@ -80,4 +80,52 @@ void main() {
     expect(find.text('200,000 tokens', findRichText: true), findsOneWidget);
     expect(provider.modelOverrides, {'demo-model': 128000});
   });
+
+  testWidgets('a model thinking level can be added, changed and cleared before saving', (tester) async {
+    final session = DemoSession('model.edit', '/', AppStage.ready);
+    session.backend.resources['/api/settings/providers/demo/options'] = {
+      'efforts': ['low', 'high'],
+      'default_effort': null,
+    };
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TRButton(
+              onPressed: () => showTREditor<LlmProviders>(
+                context: context,
+                builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> press(String text) async {
+      final target = find.text(text, findRichText: true).last;
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await press('Open');
+    await press('Advanced');
+    await press('Add thinking level');
+    await press('Auto');
+    await press('High');
+    await press('Apply');
+    expect(find.text('High', findRichText: true), findsOneWidget);
+    await press('High');
+    await press('High');
+    await press('Auto');
+    await press('Apply');
+    expect(find.text('High', findRichText: true), findsNothing);
+    expect(provider.modelEfforts, isEmpty);
+  });
 }

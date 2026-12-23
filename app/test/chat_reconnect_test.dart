@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
-import 'package:unum_app/src/chat/model_picker.dart';
+import 'package:unum_app/src/chat/chat_setup.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/reply_fade.dart';
@@ -330,10 +330,7 @@ void main() {
     expect(_composer(t).scopeIcon, isNull);
     expect(_composer(t).toolbar, isNull);
     expect(_composer(t).adaptive, isTrue);
-    expect(
-      find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(ModelSelect)),
-      findsOneWidget,
-    );
+    expect(find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(ChatSetup)), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 

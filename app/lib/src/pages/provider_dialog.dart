@@ -14,6 +14,8 @@ import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart';
+import '../chat/model_effort.dart' show effortLabel;
+import 'provider_effort.dart';
 import 'provider_headers.dart';
 import 'provider_window.dart';
 
@@ -58,6 +60,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   bool manual = false;
   bool get canLoad => saved != null && !replacing && !urlChanged;
   late final overrides = <String, int>{...?saved?.modelOverrides};
+  late final efforts = <String, String>{...?saved?.modelEfforts};
+  bool get effortsChanged => !mapEquals(efforts, saved?.modelEfforts ?? const <String, String>{});
   bool get limitsChanged => !mapEquals(overrides, saved?.modelOverrides ?? const <String, int>{});
   String? error;
   List<String> models = [];
@@ -88,6 +92,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       url.text = preset.baseUrl;
       model.clear();
       overrides.clear();
+      efforts.clear();
       keyField.clear();
       for (final h in headers) {
         h.dispose();
@@ -186,6 +191,23 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     });
   }
 
+  Future<void> editEffort([String? id]) async {
+    final current = model.text.trim();
+    final result = await showTREditor<(String, String?)>(
+      context: context,
+      builder: (_) => ProviderEffortEditor(
+        session: widget.session,
+        provider: canLoad ? saved!.id : null,
+        initialModel: id ?? (efforts.containsKey(current) ? '' : current),
+        efforts: efforts,
+        models: {if (current.isNotEmpty) current, ...models},
+      ),
+    );
+    if (result == null || !mounted) return;
+    final (modelId, level) = result;
+    setState(() => level == null ? efforts.remove(modelId) : efforts[modelId] = level);
+  }
+
   Future<List<String>> discover() async {
     final queries = widget.session.queries;
     try {
@@ -250,6 +272,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       apiKey: key.isEmpty ? null : key,
       headers: values,
       modelOverrides: limitsChanged ? overrides : null,
+      modelEfforts: effortsChanged ? efforts : null,
     );
     await submit(() => widget.session.api.saveProvider(input, id: saved?.id));
   });
@@ -425,6 +448,28 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                     ],
                   ),
                 ),
+                Section(
+                  title: l.providerEfforts,
+                  description: l.providerEffortsHint,
+                  child: TRDividedRows(
+                    children: [
+                      for (final entry in efforts.entries)
+                        TRNavigationRow(
+                          label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                          description: Text(effortLabel(l, entry.value)),
+                          enabled: !busy,
+                          onPressed: busy ? null : () => editEffort(entry.key),
+                        ),
+                      TRNavigationRow(
+                        key: const ValueKey('provider-add-effort'),
+                        leading: const Icon(LucideIcons.plus),
+                        label: Text(l.providerAddEffort),
+                        enabled: !busy,
+                        onPressed: busy ? null : editEffort,
+                      ),
+                    ],
+                  ),
+                ),
                 ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(_credentialsChanged)),
               ],
             ),
@@ -441,7 +486,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       ),
 
       busy: busy,
-      changed: limitsChanged || headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
+      changed:
+          limitsChanged || effortsChanged || headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
       fields: {
         name: saved?.name ?? '',
         url: saved?.baseUrl ?? preset.baseUrl,

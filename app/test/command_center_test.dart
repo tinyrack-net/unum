@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/main.dart';
+import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/demo/options.dart';
 import 'package:unum_app/src/pages/capsules_page.dart';
@@ -296,7 +297,9 @@ void main() {
     expect(find.byType(TRDialog), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('direct project and chat shortcuts scope results; model shortcut opens selector', (t) async {
+  testWidgets('direct project and chat shortcuts scope results; model shortcut opens the chat setup', (
+    t,
+  ) async {
     await t.pumpWidget(scene('chat.new'));
     await t.pumpAndSettle();
     final query = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
@@ -307,7 +310,7 @@ void main() {
       await t.pumpAndSettle();
     }
     await ctrl(t, LogicalKeyboardKey.slash);
-    expect(find.byType(EditableText), findsAtLeastNWidgets(2));
+    expect(find.byType(ModelSelect), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('palette navigates with arrows and Enter, Esc restores the draft', (t) async {

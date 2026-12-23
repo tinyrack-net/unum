@@ -118,6 +118,17 @@ class AutomaticWindow {
   final WindowSource windowSource;
 }
 
+/// What one model accepts. [efforts] is null when support is unknown and
+/// empty when the model has no thinking levels.
+class ModelOptions {
+  const ModelOptions({this.efforts, this.defaultEffort});
+  ModelOptions.fromJson(Map<String, dynamic> j)
+    : efforts = (j['efforts'] as List?)?.cast<String>(),
+      defaultEffort = j['default_effort'] as String?;
+  final List<String>? efforts;
+  final String? defaultEffort;
+}
+
 class LlmProviderView {
   LlmProviderView.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -130,10 +141,12 @@ class LlmProviderView {
       modelOverrides = (j['model_overrides'] as Map<String, dynamic>? ?? const {}).map(
         (id, value) => MapEntry(id, value['context_window'] as int),
       ),
+      modelEfforts = (j['model_efforts'] as Map<String, dynamic>? ?? const {}).cast<String, String>(),
       automaticWindows = (j['automatic_windows'] as Map<String, dynamic>? ?? const {}).map(
         (id, value) => MapEntry(id, AutomaticWindow.fromJson(value as Map<String, dynamic>)),
       );
   final Map<String, int> modelOverrides;
+  final Map<String, String> modelEfforts;
   final Map<String, AutomaticWindow> automaticWindows;
   final String id, name, preset, baseUrl, model, keySource;
   final List<String> headerNames;
@@ -161,7 +174,9 @@ class PutLlmProvider {
     this.apiKey,
     this.headers = const {},
     this.modelOverrides,
+    this.modelEfforts,
   });
+  final Map<String, String>? modelEfforts;
   final Map<String, int>? modelOverrides;
   final String name, preset, model;
   final bool keepCredentials;
@@ -176,6 +191,7 @@ class PutLlmProvider {
     'api_key': ?apiKey,
     'headers': headers,
     'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
+    'model_efforts': ?modelEfforts,
   };
 }
 
@@ -496,7 +512,11 @@ class AgentProfile {
       instructions = j['instructions'] as String,
       model = j['model'] == null
           ? null
-          : ModelSelection(j['model']['provider'] as String, j['model']['model'] as String),
+          : ModelSelection(
+              j['model']['provider'] as String,
+              j['model']['model'] as String,
+              effort: j['model']['effort'] as String?,
+            ),
       allowSubagent = j['allow_subagent'] as bool,
       permissions = Map<String, String>.from(j['permissions'] as Map),
       agentEdit = j['agent_edit'] as bool? ?? false,
@@ -505,7 +525,9 @@ class AgentProfile {
   Map<String, dynamic> toJson() => {
     'id': id, 'name': name, 'description': description, 'instructions': instructions,
     // Profile pins are not conversation routes.
-    'model': model == null ? null : {'provider': model!.provider, 'model': model!.model},
+    'model': model == null
+        ? null
+        : {'provider': model!.provider, 'model': model!.model, 'effort': ?model!.effort},
     'allow_subagent': allowSubagent, 'permissions': permissions, 'agent_edit': agentEdit, 'enabled': enabled,
   };
 }
@@ -1213,6 +1235,12 @@ class CoreApi {
   );
   Future<List<String>> providerModels(String id) async =>
       (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
+
+  Future<ModelOptions> modelOptions(String id, String model) async => ModelOptions.fromJson(
+    await _json(
+      _http.get(_providers('/$id/options').replace(queryParameters: {'model': model}), headers: _headers),
+    ) as Map<String, dynamic>,
+  );
 
   Future<void> resetBrowser() => _json(_http.post(config.http('/api/browser/reset'), headers: _headers));
 
@@ -1995,13 +2023,15 @@ sealed class TranscriptItem {
 
 /// The model a turn used. A conversation keeps it for later turns.
 class TurnModel {
-  const TurnModel(this.provider, this.model, {this.contextWindow, this.agentId});
+  const TurnModel(this.provider, this.model, {this.contextWindow, this.agentId, this.effort});
+  final String? effort;
   final String? agentId;
   final int? contextWindow;
   TurnModel.fromJson(Map<String, dynamic> j)
     : provider = j['provider'] as String,
       model = j['model'] as String,
       agentId = j['agent_id'] as String?,
+      effort = j['effort'] as String?,
       contextWindow = j['context_window'] as int?;
   final String provider, model;
 }
@@ -2009,10 +2039,23 @@ class TurnModel {
 /// A model chosen for a conversation. Sent only when the user changes it;
 /// otherwise the server keeps the conversation's model.
 class ModelSelection {
-  const ModelSelection(String this.provider, String this.model, {this.contextWindow, this.agentId});
+  const ModelSelection(
+    String this.provider,
+    String this.model, {
+    this.contextWindow,
+    this.agentId,
+    this.effort,
+  });
 
   /// Let the server resolve this profile's model, including its system fallback.
-  const ModelSelection.agent(String this.agentId) : provider = null, model = null, contextWindow = null;
+  const ModelSelection.agent(String this.agentId)
+    : provider = null,
+      model = null,
+      contextWindow = null,
+      effort = null;
+
+  /// A thinking level in the provider's vocabulary. Null inherits.
+  final String? effort;
   final String? provider, model, agentId;
   final int? contextWindow;
   Map<String, dynamic> toJson() => {
@@ -2021,6 +2064,7 @@ class ModelSelection {
     'provider': ?provider,
     'model': ?model,
     'context_window': ?contextWindow,
+    'effort': ?effort,
   };
 
   /// The conversation's model: the route of its last message.
@@ -2033,6 +2077,7 @@ class ModelSelection {
             route.model,
             contextWindow: route.contextWindow,
             agentId: route.agentId,
+            effort: route.effort,
           );
   }
 }

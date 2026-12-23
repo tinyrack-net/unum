@@ -19,6 +19,10 @@ abstract final class ChatLayout {
   static const estimatedRowOverhead = TRSpacing.twoExtraLarge;
   static const estimatedReplyExtra = TRSpacing.extraSmall;
 
+  /// Marks a chat that departs from its agent's defaults.
+  static const setupMark = TRSpacing.small;
+  static const setupMarkInset = TRSpacing.extraSmall;
+
   static const composerFadeExtent = TRSpacing.threeExtraLarge;
   static const attachmentGridGap = TRSpacing.small;
   static const elapsedColumnWidth = TRSpacing.fourExtraLarge;

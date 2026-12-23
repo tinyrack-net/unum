@@ -48,6 +48,7 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         provider: llm.provider_id,
         model: llm.model.clone(),
         context_window: None,
+        effort: None,
     };
     let deps = chat::TurnDeps {
         session: None,

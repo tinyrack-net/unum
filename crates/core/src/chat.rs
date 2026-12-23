@@ -2285,8 +2285,13 @@ mod recovery_tests {
         assert_eq!(files.list(source.id).await?.len(), 2);
         source.persist().await?;
         let req = serde_json::from_value(json!({"turn":1,"regenerate":true}))?;
-        let model =
-            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None };
+        let model = TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "mock".into(),
+            context_window: None,
+            effort: None,
+        };
         let mut live = source.open();
         sqlx::query("CREATE TRIGGER reject_retry BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END").execute(&chats.db.pool).await?;
         assert!(chats.regeneration(&source, &req, &files).await?.start(model.clone()).await.is_err());
@@ -2403,8 +2408,13 @@ mod recovery_tests {
     async fn streaming_snapshot_reconciles_once_before_done() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
-        let route =
-            TurnModel { agent_id: None, provider: Uuid::nil(), model: "test".into(), context_window: None };
+        let route = TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "test".into(),
+            context_window: None,
+            effort: None,
+        };
         prepare_turn(&conv, "work".into(), None, route, false, vec![]).await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = crate::context::Manager::new(&llm, "system", &[])?;
@@ -2526,8 +2536,13 @@ mod recovery_tests {
         let chats = Conversations::load(db.clone()).await?;
         let conv = chats.create("test", None).await?;
         let store = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
-        let route =
-            TurnModel { agent_id: None, provider: Uuid::nil(), model: "test".into(), context_window: None };
+        let route = TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "test".into(),
+            context_window: None,
+            effort: None,
+        };
         prepare_turn(&conv, "show me".into(), None, route, false, vec![]).await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = crate::context::Manager::new(&llm, "system", &[])?.with_images(&store, true);
@@ -2603,8 +2618,13 @@ mod recovery_tests {
     #[tokio::test]
     async fn restart_preserves_results_but_blocks_uncertain_calls() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
-        let route =
-            TurnModel { agent_id: None, provider: Uuid::nil(), model: "test".into(), context_window: None };
+        let route = TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "test".into(),
+            context_window: None,
+            effort: None,
+        };
         for completed in [true, false] {
             let conversations = Conversations::load(db.clone()).await?;
             let conv = conversations.create("test", None).await?;
@@ -2655,8 +2675,13 @@ mod archive_tests {
     use super::*;
 
     async fn send(c: &Conversation) -> Result<()> {
-        let route =
-            TurnModel { agent_id: None, provider: Uuid::nil(), model: "test".into(), context_window: None };
+        let route = TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "test".into(),
+            context_window: None,
+            effort: None,
+        };
         prepare_turn(c, "message".into(), None, route, false, vec![]).await
     }
 

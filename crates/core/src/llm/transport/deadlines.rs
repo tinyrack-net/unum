@@ -36,6 +36,7 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
                 base_url: origin,
                 model: "mock".into(),
                 model_overrides: Default::default(),
+                model_efforts: Default::default(),
                 credential: Some(key.id),
                 bearer: true,
                 header_names: vec![],

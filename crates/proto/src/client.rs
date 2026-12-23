@@ -552,6 +552,8 @@ pub enum ModelSelection {
         model: String,
         #[serde(default)]
         context_window: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
 }
 
@@ -564,6 +566,10 @@ pub struct TurnModel {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<usize>,
+    /// The conversation's own thinking level. None inherits the agent's, then
+    /// the model's configured level, then the provider's behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// One entry of a stored transcript, as the client renders it.
@@ -873,6 +879,15 @@ pub struct LlmModelOverride {
     pub context_window: usize,
 }
 
+/// `GET /api/settings/providers/{id}/options?model=`: what one model accepts.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ModelOptions {
+    /// None when support is unknown, empty when the model has no levels.
+    pub efforts: Option<Vec<String>>,
+    /// The level configured for this model in the provider's settings.
+    pub default_effort: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct AutomaticWindow {
     pub window: usize,
@@ -893,6 +908,9 @@ pub struct PutLlmProvider {
     /// Omit to preserve the saved map; an empty map clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_overrides: Option<BTreeMap<String, LlmModelOverride>>,
+    /// Default thinking levels by model ID. Omit to preserve the saved map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_efforts: Option<BTreeMap<String, String>>,
     pub api_key: Option<String>,
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
@@ -907,6 +925,8 @@ pub struct LlmProviderView {
     pub model: String,
     #[serde(default)]
     pub model_overrides: BTreeMap<String, LlmModelOverride>,
+    #[serde(default)]
+    pub model_efforts: BTreeMap<String, String>,
     #[serde(default)]
     pub automatic_windows: BTreeMap<String, AutomaticWindow>,
     pub key_source: String,

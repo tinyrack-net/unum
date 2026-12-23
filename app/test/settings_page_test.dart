@@ -2,7 +2,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:async';
 
-import 'package:unum_app/src/chat/model_picker.dart';
+import 'package:unum_app/src/chat/chat_setup.dart';
 import 'package:unum_app/src/widgets.dart' show AppDensity;
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/policy_page.dart';
@@ -123,7 +123,7 @@ class _Api implements CoreApi {
 
 void main() {
   for (final width in [390.0, 1280.0]) {
-    testWidgets('header model selector matches the adjacent search button at $width', (tester) async {
+    testWidgets('header chat setup matches the adjacent search button at $width', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 800);
       addTearDown(tester.view.resetPhysicalSize);
@@ -139,7 +139,13 @@ void main() {
               child: TRPaneHeader.standard(
                 title: TRPaneTitle.text('Long chat title ' * 15),
                 trailing: TRPaneTrailing.icons(
-                  ModelSelect(session: session, value: null, compact: true, onChanged: (_) {}),
+                  ChatSetup(
+                    session: session,
+                    agents: const [],
+                    agent: null,
+                    selection: null,
+                    onChanged: (_) {},
+                  ),
                   TRIconButton(label: 'Search', icon: const Icon(Icons.search), onPressed: () {}),
                 ),
               ),
@@ -148,7 +154,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final select = tester.getRect(find.byType(TRSelect<ModelChoice>));
+      final select = tester.getRect(
+        find.descendant(of: find.byType(ChatSetup), matching: find.byType(TRIconButton)),
+      );
       final search = tester.getRect(find.byType(TRIconButton).last);
       expect(select.size, search.size);
       expect(select.center.dy, search.center.dy);

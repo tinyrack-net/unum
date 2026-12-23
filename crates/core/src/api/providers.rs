@@ -74,6 +74,16 @@ pub(super) fn prepare(
             return Err(bad("Invalid context window"));
         }
     }
+    let model_efforts =
+        input.model_efforts.unwrap_or_else(|| previous.map(|p| p.model_efforts.clone()).unwrap_or_default());
+    for (id, level) in &model_efforts {
+        if id.trim().is_empty() || id != id.trim() || id.len() > 512 || id.chars().any(char::is_control) {
+            return Err(bad("Choose a valid model ID."));
+        }
+        if !crate::llm::effort::valid(level) {
+            return Err(bad("Invalid thinking level"));
+        }
+    }
     let mut fields = BTreeMap::new();
     for (key, value) in input.headers {
         let key = HeaderName::try_from(key).map_err(|_| bad("invalid header name"))?.to_string();
@@ -122,6 +132,7 @@ pub(super) fn prepare(
             name,
             model,
             model_overrides,
+            model_efforts,
             preset: preset.id,
             base_url: url.as_str().trim_end_matches('/').to_owned(),
             credential: None,
@@ -142,6 +153,7 @@ fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
             preset: p.preset.clone(),
             model: p.model.clone(),
             model_overrides: p.model_overrides.clone(),
+            model_efforts: p.model_efforts.clone(),
             automatic_windows: std::iter::once(&p.model)
                 .chain(p.model_overrides.keys().filter(|id| *id != &p.model))
                 .map(|id| {
@@ -203,6 +215,7 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
         previous.name = p.name;
         previous.model = p.model;
         previous.model_overrides = p.model_overrides;
+        previous.model_efforts = p.model_efforts;
         app.store.set_llm(&c).await?;
         return Ok(Json(view(&c, &app.models)));
     }
@@ -274,6 +287,25 @@ pub(super) async fn models(
     let p = c.providers.iter().find(|p| p.id == id).ok_or_else(missing)?;
     let client = LlmClient::provider(p, &app.vault, Uuid::new_v4());
     list_models(&app, client).await
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct OptionsQuery {
+    model: String,
+}
+
+pub(super) async fn options(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<OptionsQuery>,
+) -> ApiResult<unum_proto::client::ModelOptions> {
+    let c = app.store.llm().await?;
+    let p = c.providers.iter().find(|p| p.id == id).ok_or_else(missing)?;
+    Ok(Json(unum_proto::client::ModelOptions {
+        efforts: app.models.efforts(&p.window_key(&query.model), &query.model),
+        default_effort: p.model_efforts.get(&query.model).cloned(),
+    }))
 }
 
 #[cfg(test)]

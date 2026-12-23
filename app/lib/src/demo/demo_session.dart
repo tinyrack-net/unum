@@ -108,6 +108,7 @@ class DemoBackend implements LocalBackend {
   final String scenario;
   final Set<DemoFlag> flags;
   final gate = RequestGate();
+  bool get _setup => scenario.startsWith('chat.setup');
   Map<String, String> get parameters => {
     'demo': scenario,
     if (flags.isNotEmpty) 'flags': flags.map((f) => f.name).join(','),
@@ -217,6 +218,14 @@ class DemoBackend implements LocalBackend {
                 scenario == 'chat.request.ledger'
                     ? '가계부에 월별 지출을 비교하는 차트를 추가해 줘. 카테고리별로 골라서 볼 수 있으면 좋겠어.'
                     : 'Review the release checklist.',
+                route: scenario == 'chat.setup.custom'
+                    ? const TurnModel(
+                        'demo',
+                        'gpt-6.2-sol',
+                        agentId: 'c06840cd-3515-4100-947d-633b039c7ba0',
+                        effort: 'xhigh',
+                      )
+                    : null,
                 attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
                     ? attachments
                     : const [],
@@ -466,22 +475,35 @@ class DemoBackend implements LocalBackend {
       'presets': presets,
       'providers': [
         if (scenario != 'settings.model.empty')
-          {...preset, 'preset': 'demo', 'model': 'demo', 'key_source': 'server', 'header_names': []},
+          {
+            ...preset,
+            'preset': 'demo',
+            'model': _setup ? 'claude-opus-5-5' : 'demo',
+            'key_source': 'server',
+            'header_names': [],
+          },
       ],
     },
     '/api/settings/features': <String, dynamic>{'notes': 'read_write'},
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
-    '/api/agents': const AgentProfiles(
+    '/api/agents': AgentProfiles(
       revision: 1,
       defaultId: 'c06840cd-3515-4100-947d-633b039c7ba0',
       agents: [
-        AgentProfile(
+        const AgentProfile(
           id: 'c06840cd-3515-4100-947d-633b039c7ba0',
           name: 'Unum',
           description: 'General-purpose agent for everyday tasks.',
           allowSubagent: true,
         ),
+        if (_setup)
+          const AgentProfile(
+            id: 'reviewer',
+            name: 'Reviewer',
+            description: 'Checks changes before release.',
+            model: ModelSelection('demo', 'gpt-6.2-sol', effort: 'high'),
+          ),
       ],
     ).toJson(),
     '/api/settings/policy': ToolPolicy(rules: {}, mode: 'auto').toJson(),
@@ -512,7 +534,9 @@ class DemoBackend implements LocalBackend {
         for (final (i, name) in fixtures.capsules.indexed) _dashboard(i, name),
     ],
     '/api/capsules': fixtures.capsules,
-    '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
+    '/api/settings/providers/demo/models': _setup
+        ? ['claude-opus-5-5', 'claude-haiku-4-5', 'gpt-6.2-sol', 'local/qwen']
+        : ['demo', 'demo-fast'],
   };
 
   List<_Json> _olderItems(int start, int before) => [
@@ -802,6 +826,16 @@ class DemoBackend implements LocalBackend {
         (path.startsWith('/api/attachments/preview-') ||
             const {'/api/attachments/cover', '/api/attachments/chart'}.contains(path))) {
       return http.Response.bytes(previewBytes, 200, request: request, headers: {'content-type': 'image/png'});
+    }
+    if (method == 'GET' && path == '/api/settings/providers/demo/options' && _setup) {
+      return reply({
+        'efforts': switch (request.url.queryParameters['model']) {
+          'claude-opus-5-5' || 'gpt-6.2-sol' => ['low', 'medium', 'high', 'xhigh', 'max'],
+          'local/qwen' => null,
+          _ => <String>[],
+        },
+        'default_effort': null,
+      });
     }
     if (method == 'GET' && resources.containsKey(path)) {
       if (path == '/api/devices' && scenario == 'env.hosts-error') {

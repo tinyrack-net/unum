@@ -64,6 +64,8 @@ class Scenario {
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
     Scenario('chat.agents', '/c/demo', (l) => l.subagentTitle),
     Scenario('chat.context', '/c/demo', (l) => l.chatContext),
+    Scenario('chat.setup', '/c/demo', (l) => l.chatSetup),
+    Scenario('chat.setup.custom', '/c/demo', (l) => '${l.chatSetup} · ${l.setupChosen}'),
     Scenario('settings.capsules', Routes.capsules, (l) => l.settingsCapsules),
     Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
