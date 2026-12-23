@@ -84,7 +84,16 @@ class GalleryMotion {
 
   double _start = 0;
   bool _tracking = false;
-  bool reduced = false;
+  bool _reduced = false;
+  bool get reduced => _reduced;
+
+  set reduced(bool value) {
+    _reduced = value;
+    if (value && position.isAnimating) {
+      position.value = 0;
+      _clear();
+    }
+  }
 
   void dispose() {
     for (final i in _warm.keys.toList()) {

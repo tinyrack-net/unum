@@ -27,7 +27,13 @@ class Plan(unittest.TestCase):
         self.assertIn("flutter:live_notes_capsules_schedules", settings)
         self.assertIn("flutter:schedule_history_retry", settings)
 
+    def test_reduced_motion(self):
+        for source in ("widgets", "chat/reply_fade", "files/gallery_motion", "chat/streaming_reply"):
+            plan = select([f"app/lib/src/{source}.dart"])
+            self.assertTrue({"flutter:reduced_motion", "flutter:all"}.intersection(plan), source)
+
     def test_ui(self):
+        self.assertIn("capture:chat.queue", select(["app/lib/src/chat/queue_panel.dart"]))
         tasks = select(["app/lib/src/chat/streaming_reply.dart"])
         self.assertIn("capture:chat.streaming", tasks)
         for _, cmd in commands(tasks, False):

@@ -104,6 +104,55 @@ jobs:
       # Demo widget tests initialize GTK even on headless Linux runners.
       - run: xvfb-run -a flutter test --no-pub
 
+  visual-gate:
+    if: github.event_name == 'pull_request'
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        name: Check PR merge against base before installing browser and SDK
+        shell: bash
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- app scripts/ui/capture.py scripts/ui/visual_gate.py deploy/Dockerfile .github/workflows/ci.yml; then
+            echo "No capture inputs changed"
+          else
+            status=$?
+            if [[ $status != 1 ]]; then exit "$status"; fi
+            echo "compare=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        if: steps.changes.outputs.compare == 'true'
+        with:
+          flutter-version: ${{ needs.version.outputs.flutter }}
+          channel: stable
+          cache: true
+      - name: Compare exact profile Chromium pixels (base vs PR merge)
+        if: steps.changes.outputs.compare == 'true'
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FLUTTER_PIN: ${{ needs.version.outputs.flutter }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/visual"
+          py="$RUNNER_TEMP/visual/bin/python"
+          "$py" -I -m pip install --only-binary=:all: playwright==1.56.0 pillow==12.2.0
+          "$py" -I -m playwright install --with-deps --only-shell chromium
+          "$py" -I scripts/ui/visual_gate.py "$BASE_SHA" "$HEAD_SHA" "$FLUTTER_PIN"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure() && steps.changes.outputs.compare == 'true'
+        with:
+          name: visual-comparison
+          path: out/visual-gate/
+          retention-days: 2
+          if-no-files-found: warn
+
   web:
     if: github.event_name != 'release'
     needs: version

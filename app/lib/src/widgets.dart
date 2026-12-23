@@ -176,6 +176,7 @@ class StepDots extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       label: context.l10n.setupStep(current + 1, total),
       excludeSemantics: true,
@@ -185,7 +186,9 @@ class StepDots extends StatelessWidget {
           for (var i = 0; i < total; i++)
             Expanded(
               child: AnimatedContainer(
-                duration: TRMotion.normal,
+                // Reset an in-flight tween even when its target has not changed.
+                key: ValueKey(reduced),
+                duration: reduced ? Duration.zero : TRMotion.normal,
                 height: ProductLayout.stepIndicator,
                 decoration: BoxDecoration(
                   color: i <= current ? colors.primary : colors.surfaceMuted,
@@ -248,12 +251,12 @@ class SearchInput extends StatelessWidget {
       onSubmitted: onSubmitted,
       leadingIcon: showIcon ? LucideIcons.search : null,
       onChanged: onChanged,
-      suffix: loading ? const TRSpinner(uiSize: TRVisualSize.sm) : null,
-      trailingAction: loading || value.text.isEmpty
+      trailingAction: !loading && value.text.isEmpty
           ? null
           : TRFieldAction(
               icon: LucideIcons.x,
-              label: context.l10n.filesClear,
+              loading: loading,
+              label: loading ? context.l10n.demoLoading : context.l10n.filesClear,
               onPressed:
                   onClear ??
                   () {

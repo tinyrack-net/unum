@@ -1,0 +1,112 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_session.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/provider_dialog.dart';
+import 'package:unum_app/src/router.dart';
+import 'package:unum_app/src/session.dart';
+
+Future<void> press(WidgetTester t, String label) async {
+  final target = find.text(label, findRichText: true).last;
+  await t.ensureVisible(target);
+  await t.pumpAndSettle();
+  await t.tap(target);
+  await t.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('new agent separates identity and instructions; restriction action follows its field', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final session = DemoSession('settings.agents', '/settings/agents/new', AppStage.ready);
+    session.backend.resources['/api/agents'] = const AgentProfiles(
+      revision: 1,
+      defaultId: 'a',
+      agents: [AgentProfile(id: 'a', name: 'A')],
+    ).toJson();
+    addTearDown(session.dispose);
+    final router = buildRouter(session);
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        routerConfig: router,
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+      ),
+    );
+    await t.pumpAndSettle();
+    Rect form(String label) =>
+        t.getRect(find.ancestor(of: find.text(label), matching: find.byType(TRSettingsForm)));
+    final identity = form('Name');
+    expect(form('Description'), identity);
+    final instructions = form('Instructions');
+    expect(instructions.left, identity.left);
+    expect(instructions.right, identity.right);
+    expect(instructions.top, greaterThan(identity.bottom));
+    await press(t, 'Advanced permissions');
+    final field = t.getRect(
+      find.ancestor(of: find.text('Tool or service key'), matching: find.byType(TRTextField)),
+    );
+    final add = t.getRect(find.ancestor(of: find.text('Add restriction'), matching: find.byType(TRButton)));
+    expect(add.left, field.left);
+    expect(add.top - field.bottom, TRLayoutGap.heading);
+    expect(add.width, lessThan(field.width));
+  });
+  testWidgets('advanced heading and hint share a rail; long model stays above token actions', (t) async {
+    await t.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final session = DemoSession('model.edit', '/', AppStage.ready);
+    addTearDown(session.dispose);
+    final id = 'long-model-id-' * 7;
+    final provider = LlmProviderView.fromJson({
+      'id': 'demo',
+      'name': 'Demo',
+      'preset': 'custom',
+      'base_url': 'https://example.com',
+      'key_source': 'none',
+      'header_names': [],
+      'model': id,
+      'model_overrides': {
+        id: {'context_window': 128000},
+      },
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TRButton(
+              onPressed: () => showTREditor<LlmProviders>(
+                context: context,
+                builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await press(t, 'Open');
+    await press(t, 'Advanced');
+    Rect text(String s) => t.getRect(find.text(s, findRichText: true).last);
+    final title = text('Model context windows');
+    final hint = text('Models not listed here use automatic limits.');
+    expect(title.left, hint.left);
+    expect(hint.top, greaterThanOrEqualTo(title.bottom));
+    expect(text(id).top, greaterThan(hint.bottom));
+    await press(t, '128,000 tokens');
+    final field = find.byKey(const ValueKey('provider-window-tokens'));
+    expect(text(id).bottom, lessThan(t.getRect(field).top));
+    expect(text(id).height, greaterThan(text('Model ID').height));
+    await t.enterText(field, '400000');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(find.text('400,000 tokens', findRichText: true), findsOneWidget);
+  });
+}

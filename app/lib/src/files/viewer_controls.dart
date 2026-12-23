@@ -49,6 +49,7 @@ class ViewerScaffold extends StatelessWidget {
     this.chrome,
     this.leading = const [],
     this.middle,
+    this.interactiveMiddle = false,
     this.trailing = const [],
     this.actions = const [],
     this.overlay,
@@ -60,6 +61,7 @@ class ViewerScaffold extends StatelessWidget {
   final Widget body;
   final List<Widget> leading;
   final Widget? middle;
+  final bool interactiveMiddle;
   final List<Widget> trailing;
   final List<TRViewerAction> actions;
   final Widget? overlay;
@@ -80,50 +82,98 @@ class ViewerScaffold extends StatelessWidget {
     Widget content = ColoredBox(color: context.tinyrackTheme.surfaceMuted, child: body);
     final motion = gallery?.motion;
     if (swipe && motion != null) content = motion.viewport(gallery!.index, preview, content);
-    return TRViewerFrame(
-      header: chrome?.header,
-      chromeVisible: visible,
-      overlay: overlay,
-      body: content,
-      toolbar: TRViewerToolbar(
-        semanticLabel: l.viewerTools,
-        leading: [
-          if (gallery != null) ...[
-            TRIconButton(
-              appearance: AppAction.auxiliary,
-              label: l.viewerPreviousFile,
-              icon: const Icon(LucideIcons.chevronLeft),
-              onPressed: gallery.previous,
-            ),
-            TRViewerReadout(
-              '${gallery.index + 1} / ${gallery.count}',
-              reserve: '${gallery.count} / ${gallery.count}',
-              liveRegion: true,
-            ),
-            TRIconButton(
-              appearance: AppAction.auxiliary,
-              label: l.viewerNextFile,
-              icon: const Icon(LucideIcons.chevronRight),
-              onPressed: gallery.next,
-            ),
-            if (gallery.toggleFilmstrip case final toggle?)
-              Semantics(
-                toggled: gallery.filmstripVisible,
-                child: TRIconButton(
-                  appearance: AppAction.filter(gallery.filmstripVisible),
-                  label: l.viewerFilmstrip,
-                  icon: const Icon(LucideIcons.galleryHorizontal),
-                  onPressed: toggle,
-                ),
-              ),
-            if (leading.isNotEmpty || middle != null) const TRToolbarSeparator(),
-          ],
-          ...leading,
-        ],
-        middle: middle,
-        trailing: trailing,
-        actions: actions,
-      ),
+    final galleryActions = <TRViewerAction>[
+      if (gallery != null) ...[
+        TRViewerAction(
+          label: l.viewerPreviousFile,
+          icon: LucideIcons.chevronLeft,
+          onPressed: gallery.previous,
+        ),
+        TRViewerAction(label: l.viewerNextFile, icon: LucideIcons.chevronRight, onPressed: gallery.next),
+        if (gallery.toggleFilmstrip case final toggle?)
+          TRViewerAction(
+            label: l.viewerFilmstrip,
+            icon: LucideIcons.galleryHorizontal,
+            selected: gallery.filmstripVisible,
+            onPressed: toggle,
+          ),
+      ],
+    ];
+    Widget button(TRViewerAction action) {
+      final selected = action.selected;
+      final icon = TRIconButton(
+        appearance: selected == null ? AppAction.auxiliary : AppAction.filter(selected),
+        label: action.label,
+        icon: Icon(action.icon),
+        onPressed: action.onPressed,
+      );
+      return selected == null ? icon : Semantics(toggled: selected, child: icon);
+    }
+
+    final galleryReserve = gallery == null ? null : '${gallery.count} / ${gallery.count}';
+    final counter = gallery == null || galleryReserve == null
+        ? null
+        : TRViewerReadout(
+            '${gallery.index + 1} / ${gallery.count}',
+            reserve: galleryReserve,
+            liveRegion: true,
+          );
+    final separator = gallery != null && (leading.isNotEmpty || middle != null)
+        ? const TRToolbarSeparator()
+        : null;
+    return LayoutBuilder(
+      builder: (context, box) {
+        // A flexible middle disables scrolling. Table dimensions may shrink
+        // to a glyph; a seek control needs a full target.
+        bool needsMenu(String reserve) {
+          final size = TRUiDensityScope.resolveSize(context, null);
+          final control = TRControlMetrics.heightOf(size);
+          final gap = TRViewerToolbar.gapOf(context);
+          final fixed = [...leading, ?separator, ...trailing];
+          final middleWidth = interactiveMiddle ? control : TRControlMetrics.iconSizeOf(size);
+          final commandsWidth = galleryActions.length * (control + gap);
+          final requiredWidth = fixed.fold<double>(
+            TRViewerReadout.widthOf(context, reserve) +
+                gap +
+                middleWidth +
+                (actions.isEmpty ? commandsWidth : commandsWidth + control + gap),
+            (width, item) =>
+                width +
+                gap +
+                switch (item) {
+                  TRViewerReadout(:final reserve) => TRViewerReadout.widthOf(context, reserve),
+                  TRToolbarSeparator() => TRControlMetrics.borderWidth,
+                  _ => control,
+                },
+          );
+          return box.maxWidth < requiredWidth;
+        }
+
+        final fold =
+            galleryReserve != null &&
+            middle != null &&
+            box.maxWidth < TRBreakpoints.compact &&
+            needsMenu(galleryReserve);
+        return TRViewerFrame(
+          header: chrome?.header,
+          chromeVisible: visible,
+          overlay: overlay,
+          body: content,
+          toolbar: TRViewerToolbar(
+            semanticLabel: l.viewerTools,
+            leading: [
+              if (!fold && galleryActions.isNotEmpty) button(galleryActions.first),
+              ?counter,
+              if (!fold) ...galleryActions.skip(1).map(button),
+              ?separator,
+              ...leading,
+            ],
+            middle: middle,
+            trailing: trailing,
+            actions: [if (fold) ...galleryActions, ...actions],
+          ),
+        );
+      },
     );
   }
 }
@@ -141,7 +191,7 @@ class ViewerScaffold extends StatelessWidget {
 }) {
   final l = context.l10n;
   final readout = value == null ? null : TRViewerReadout.button(value, reserve: '800%', onPressed: reset);
-  if (width < TRViewerToolbar.compactWidth) {
+  if (width < TRBreakpoints.compact) {
     return (
       leading: [?readout],
       actions: [

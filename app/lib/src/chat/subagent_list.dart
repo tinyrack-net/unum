@@ -24,16 +24,11 @@ class SubagentList extends StatelessWidget {
     final l = context.l10n;
     final active = runs.any((run) => run.active);
     final colors = context.tinyrackTheme;
-    return TRNavigationSection(
-      label: Row(
-        children: [
-          Expanded(
-            child: Semantics(
-              header: true,
-              child: Text(l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}')),
-            ),
-          ),
-          Visibility(
+    return TRFlowColumn.related(
+      children: [
+        TRSectionHeader(
+          title: l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
+          trailing: Visibility(
             maintainState: true,
             maintainAnimation: true,
             maintainSize: true,
@@ -46,36 +41,36 @@ class SubagentList extends StatelessWidget {
               onPressed: active ? onStopAll : null,
             ),
           ),
-        ],
-      ),
-      child: TRDividedRows(
-        children: [
-          for (final run in runs)
-            TRNavigationRow(
-              key: ValueKey(run.id),
-              onPressed: () => onSelect(run),
-              leading: ExcludeSemantics(
-                child: TRTooltip(
-                  message: l.statusLabel(run.status),
-                  child: switch (run.status) {
-                    'running' => const TRSpinner(),
-                    'waiting_for_approval' => Icon(LucideIcons.circlePause, color: colors.warning),
-                    'completed' => Icon(LucideIcons.circleCheck, color: colors.success),
-                    'failed' => Icon(LucideIcons.circleX, color: colors.danger),
-                    'queued' => const Icon(LucideIcons.clock),
-                    _ => const Icon(LucideIcons.circleStop),
-                  },
+        ),
+        TRDividedRows(
+          children: [
+            for (final run in runs)
+              TRNavigationRow(
+                key: ValueKey(run.id),
+                onPressed: () => onSelect(run),
+                leading: ExcludeSemantics(
+                  child: TRTooltip(
+                    message: l.statusLabel(run.status),
+                    child: switch (run.status) {
+                      'running' => const TRSpinner(),
+                      'waiting_for_approval' => Icon(LucideIcons.circlePause, color: colors.warning),
+                      'completed' => Icon(LucideIcons.circleCheck, color: colors.success),
+                      'failed' => Icon(LucideIcons.circleX, color: colors.danger),
+                      'queued' => const Icon(LucideIcons.clock),
+                      _ => const Icon(LucideIcons.circleStop),
+                    },
+                  ),
                 ),
+                label: Semantics(
+                  label: '${run.title} ${l.statusLabel(run.status)}',
+                  excludeSemantics: true,
+                  child: TRText.inherit(run.title, truncate: true),
+                ),
+                trailing: SizedBox(width: ChatLayout.elapsedColumnWidth, child: _Elapsed(run)),
               ),
-              label: Semantics(
-                label: '${run.title} ${l.statusLabel(run.status)}',
-                excludeSemantics: true,
-                child: TRText.inherit(run.title, truncate: true),
-              ),
-              trailing: SizedBox(width: ChatLayout.elapsedColumnWidth, child: _Elapsed(run)),
-            ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 }

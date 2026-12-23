@@ -286,6 +286,9 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
               TRTextField(
                 label: context.l10n.modelKey,
                 controller: keyField,
+                helperText: hasKey && !urlChanged && headers.isEmpty && saved!.headerNames.isEmpty
+                    ? l.providerKeeping
+                    : null,
                 onChanged: (_) => setState(_credentialsChanged),
                 textInputAction: TextInputAction.next,
                 enabled: !busy,
@@ -297,7 +300,6 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                   _ => context.l10n.providerBearer,
                 },
               ),
-              if (hasKey) AppText.support(context.l10n.providerKeeping),
               if (hasSecrets && (saved!.headerNames.isNotEmpty || headers.isNotEmpty))
                 AppText.support(
                   context.l10n.providerSecretsWarning(
@@ -350,22 +352,30 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           TRCollapsible(
             key: const ValueKey('provider-advanced'),
             trigger: Text(l.providerAdvanced),
-            content: TRDividedRows(
+            content: TRFlowColumn.sections(
               children: [
-                TRText(l.providerWindows),
-                for (final entry in overrides.entries)
-                  TRNavigationRow(
-                    label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
-                    description: Text(l.providerWindowCount(numbers.format(entry.value))),
-                    onPressed: () => editLimit(entry.key),
+                Section(
+                  title: l.providerWindows,
+                  description: l.providerWindowsHint,
+                  child: TRDividedRows(
+                    children: [
+                      for (final entry in overrides.entries)
+                        TRNavigationRow(
+                          label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                          description: Text(l.providerWindowCount(numbers.format(entry.value))),
+                          enabled: !busy,
+                          onPressed: busy ? null : () => editLimit(entry.key),
+                        ),
+                      TRNavigationRow(
+                        key: const ValueKey('provider-add-window'),
+                        leading: const Icon(LucideIcons.plus),
+                        label: Text(l.providerAddWindow),
+                        enabled: !busy,
+                        onPressed: busy ? null : editLimit,
+                      ),
+                    ],
                   ),
-                TRNavigationRow(
-                  key: const ValueKey('provider-add-window'),
-                  leading: const Icon(LucideIcons.plus),
-                  label: Text(l.providerAddWindow),
-                  onPressed: editLimit,
                 ),
-                AppText.support(l.providerWindowsHint),
                 ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(_credentialsChanged)),
               ],
             ),

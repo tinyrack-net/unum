@@ -43,6 +43,15 @@ class _ParagraphState extends State<_Paragraph> with SingleTickerProviderStateMi
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) && _queue.isNotEmpty) {
+      _clock.stop();
+      _queue.clear();
+    }
+  }
+
+  @override
   void didUpdateWidget(_Paragraph oldWidget) {
     super.didUpdateWidget(oldWidget);
     _update();

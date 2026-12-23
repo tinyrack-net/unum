@@ -1,3 +1,5 @@
+import 'package:unum_app/src/widgets.dart' show AppDensity;
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
@@ -92,7 +94,7 @@ class _Socket extends ChatConnection {
   void stop() => writes.add('stop');
 }
 
-Future<_Backend> _mount(WidgetTester tester) async {
+Future<_Backend> _mount(WidgetTester tester, {bool adaptive = false}) async {
   final backend = _Backend();
   final session = DemoSession('chat.new', Routes.conversation('demo'), AppStage.ready)
     ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
@@ -104,6 +106,7 @@ Future<_Backend> _mount(WidgetTester tester) async {
   await tester.pumpWidget(
     MaterialApp.router(
       routerConfig: router,
+      builder: adaptive ? (_, child) => AppDensity(child: child!) : null,
       theme: TinyrackTheme.light(),
       localizationsDelegates: appDelegates,
     ),
@@ -607,7 +610,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 680);
     addTearDown(tester.view.reset);
-    final socket = (await _mount(tester)).sockets.single;
+    final socket = (await _mount(tester, adaptive: true)).sockets.single;
     // Active history rows have continuous progress animations.
     Future<void> settle() async {
       await tester.pump();
@@ -623,7 +626,7 @@ void main() {
       'started_at': 1,
       'model': 'demo',
       'activity': [],
-      'task': {'agent': 'review', 'title': 'Task $id', 'task': 'Check'},
+      'task': {'agent': 'review', 'title': 'Task $id ${'긴 작업 이름・長い名前 ' * 10}', 'task': 'Check'},
     });
     socket.snapshot([
       UserItem('earlier ' * 200),
@@ -653,6 +656,35 @@ void main() {
     await settle();
     expect(task.hitTestable(), findsOneWidget);
     expect(action('Stop all agents').hitTestable(), findsOneWidget);
+    final stop = tester.getRect(action('Stop all agents'));
+    final frame = tester.getRect(
+      find.descendant(of: find.byType(QueuePanel), matching: find.byType(TRFieldset)),
+    );
+    final first = tester.getRect(task);
+    expect(stop.size, const Size.square(48));
+    expect(stop.right, first.right);
+    expect(first.left - frame.left, greaterThanOrEqualTo(TRSpacing.small));
+    expect(first.left - frame.left, frame.right - stop.right);
+    expect(first.top - stop.bottom, greaterThanOrEqualTo(TRLayoutGap.heading));
+    expect(tester.getRect(agents).top - frame.bottom, QueuePanel.gap);
+    expect(scroll.atTail, isTrue);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 380);
+    await settle();
+    expect(action('Stop all agents').hitTestable(), findsOneWidget);
+    final agentScroll = find.descendant(
+      of: find.byType(QueuePanel),
+      matching: find.byType(SingleChildScrollView),
+    );
+    final viewport = tester.getRect(agentScroll);
+    final keyboardStop = tester.getRect(action('Stop all agents'));
+    expect(keyboardStop.size, const Size.square(48));
+    expect(keyboardStop.top, greaterThanOrEqualTo(viewport.top));
+    expect(keyboardStop.bottom, lessThanOrEqualTo(viewport.bottom));
+    await tester.drag(agentScroll, const Offset(0, -250));
+    await settle();
+    expect(find.byKey(const ValueKey('b')).hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    await settle();
     expect(scroll.atTail, isTrue);
     expect(
       tester.getBottomLeft(find.byType(ReplyActions).last).dy,
@@ -692,7 +724,7 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final socket = (await _mount(tester)).sockets.single;
+    final socket = (await _mount(tester, adaptive: true)).sockets.single;
     socket.snapshot(const [UserItem('initial')], running: true);
     socket.frames.add(
       QueueChanged(1, false, List.generate(8, (i) => QueuedMessage('q$i', 'Queued text $i'))),
@@ -728,6 +760,20 @@ void main() {
     socket.frames.add(const QueueEditing('q0'));
     await tester.pump();
     await tester.pump();
+    final frame = tester.getRect(find.byType(QueueEditor));
+    final cancel = tester.getRect(action('Cancel'));
+    final stop = tester.getRect(action('Stop'));
+    final inputBox = tester.getRect(
+      find.descendant(of: find.byType(QueueEditor), matching: find.byType(TRTextField)),
+    );
+    expect(cancel.size, const Size.square(48));
+    expect(cancel.center.dy, stop.center.dy);
+    expect(frame.right - cancel.right, greaterThanOrEqualTo(6));
+    expect(cancel.top - frame.top, greaterThanOrEqualTo(6));
+    expect(cancel.left - stop.right, TRLayoutGap.action);
+    expect(inputBox.top - cancel.bottom, greaterThanOrEqualTo(TRLayoutGap.heading));
+    expect(inputBox.right, closeTo(cancel.right, .01));
+    expect(inputBox.left - frame.left, closeTo(frame.right - cancel.right, .01));
     expect(tester.getBottomRight(action('Save')).dy, lessThanOrEqualTo(420));
     expect(action('Cancel').hitTestable(), findsOneWidget);
     await tester.tap(action('Cancel'));
@@ -757,7 +803,7 @@ void main() {
                 child: SizedBox(
                   width: width - 2 * TRSpacing.extraLarge,
                   child: QueuePanel(
-                    queue: const QueueChanged(3, true, [QueuedMessage('q', '변경 사항을 표로 정리해 줘')]),
+                    queue: QueueChanged(3, true, [QueuedMessage('q', '변경 사항을 표로 정리해 줘・表にまとめて ' * 12)]),
                     running: false,
                     onChange: (_) {},
                   ),
@@ -778,7 +824,24 @@ void main() {
       expect(row.top - resume.bottom, QueuePanel.gap);
       expect(row.left, resume.left);
       expect(row.right, resume.right);
-      expect(tester.getRect(_queuePill).top - row.bottom, QueuePanel.gap);
+      final frame = tester.getRect(find.byType(TRFieldset));
+      expect(frame.left, tester.getRect(find.byType(QueuePanel)).left);
+      expect(frame.right, pill.right);
+      expect(row.left - frame.left, greaterThanOrEqualTo(TRSpacing.small));
+      expect(row.left - frame.left, frame.right - row.right);
+      final topInset = resume.top - frame.top;
+      final bottomInset = frame.bottom - row.bottom;
+      expect(topInset, greaterThanOrEqualTo(TRSpacing.small));
+      expect(bottomInset, closeTo(topInset, 1));
+      expect(tester.getRect(_queuePill).top - frame.bottom, QueuePanel.gap);
+      expect(tester.getRect(_queuePill).top - row.bottom, QueuePanel.gap + bottomInset);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 544);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(find.byType(TRButton).first.hitTestable(), findsOneWidget);
+      await tester.drag(find.byType(ReorderableListView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(find.byType(TRIconButton).hitTestable(), findsOneWidget);
     });
   }
 

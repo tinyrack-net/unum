@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'l10n/localization.dart';
-import 'text_roles.dart';
 
 /// One announcement per pending region, no focus targets or fake actions.
 class LoadingRegion extends StatelessWidget {
@@ -59,25 +58,8 @@ class LoadingSlot extends StatelessWidget {
   );
 }
 
-class LoadingField extends StatelessWidget {
-  const LoadingField({this.label, this.lines = 1, super.key});
-  final String? label;
-  final int lines;
-
-  @override
-  Widget build(BuildContext context) {
-    final size = TRUiDensityScope.resolveSize(context, null);
-    return TRFlowColumn.related(
-      children: [
-        if (label != null) AppText.label(label!),
-        SizedBox(
-          height: TRControlMetrics.multilineHeightOf(size, lines),
-          child: const TRSkeleton(shape: TRSkeletonShape.rectangle),
-        ),
-      ],
-    );
-  }
-}
+/// Preserve the public loading slot while delegating all field metrics to Tinyrack.
+typedef LoadingField = TRFieldSkeleton;
 
 const loadingSwitch = LoadingSlot(TRSwitch());
 const loadingMenu = TRSkeleton.iconAction();

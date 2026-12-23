@@ -1470,7 +1470,7 @@
   "policyWhenShouldUnumAsk": "When should Unum ask?",
   "policyAppliesToAllChatsChangesSaveAutomatically": "Applies to all chats. Changes save automatically.",
   "policyAdvancedPermissions": "Advanced permissions",
-  "policyExceptionCount": "Advanced permissions · {count, plural, =1{1 exception} other{{count} exceptions}}",
+  "policyExceptionCount": "{count, plural, =1{1 exception} other{{count} exceptions}}",
   "@policyExceptionCount": {
     "placeholders": {
       "count": {

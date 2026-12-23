@@ -51,7 +51,9 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
     final automatic = widget.automatic[id];
     final duplicate = initial == null && widget.overrides.containsKey(id);
     final editing = initial != null;
+    final canApply = id.isNotEmpty && !duplicate;
     void apply() {
+      if (!canApply || ModalRoute.isCurrentOf(context) == false) return;
       final count = int.tryParse(tokens.text.trim(), radix: 10);
       if (count == null || count < 1024 || count > 100000000) {
         setState(() => invalid = true);
@@ -66,7 +68,7 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
       content: TRSettingsForm(
         children: [
           if (editing)
-            TRText(id)
+            TRSectionHeader(title: l.modelIdentifier, description: id)
           else ...[
             if (discovery != null || widget.models.isNotEmpty)
               FutureBuilder<List<String>>(
@@ -95,6 +97,7 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
             TRTextField(
               label: l.modelIdentifier,
               controller: model,
+              textInputAction: TextInputAction.next,
               errorText: duplicate ? l.providerWindowDuplicate : null,
               onChanged: (_) => setState(() {}),
             ),
@@ -116,6 +119,8 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
             label: l.providerWindowTokens,
             controller: tokens,
             keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => apply(),
             errorText: invalid ? l.providerWindowRange : null,
             onChanged: (_) {
               if (invalid) setState(() => invalid = false);
@@ -130,7 +135,12 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
                     tokens.text = count.toString();
                     invalid = false;
                   }),
-                  child: Text(count == 1000000 ? '1M' : '${count ~/ 1000}K'),
+                  child: Text(
+                    count == 1000000 ? '1M' : '${count ~/ 1000}K',
+                    semanticsLabel: l.providerWindowCount(
+                      NumberFormat.decimalPattern(l.localeName).format(count),
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -144,7 +154,7 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
       ),
       primaryAction: TRButton(
         intent: AppAction.commit,
-        onPressed: id.isEmpty || duplicate ? null : apply,
+        onPressed: canApply ? apply : null,
         child: Text(l.commonApply),
       ),
     );

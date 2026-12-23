@@ -36,7 +36,26 @@ class QueuePanel extends StatefulWidget {
   State<QueuePanel> createState() => _QueuePanelState();
 }
 
-class _QueuePanelState extends State<QueuePanel> {
+class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // The scaffold consumes keyboard insets, so the inherited MediaQuery may
+  // not change while the available dock height changes.
+  @override
+  void didChangeMetrics() {
+    if (_expanded) setState(() {});
+  }
+
   _Panel _panel = _Panel.queue;
   bool _expanded = false;
   QueueChanged? _dragSnapshot;
@@ -70,28 +89,44 @@ class _QueuePanelState extends State<QueuePanel> {
 
     final view = MediaQueryData.fromView(View.of(context));
     final visible = view.size.height - view.viewInsets.bottom - view.padding.vertical;
-    final height = (visible - TRMeasurements.measureLg).clamp(
-      TRMeasurements.measureXs,
-      TRMeasurements.measureLg,
-    );
+    // Keep a full touch target between the fieldset rails on short screens.
+    final minimum =
+        TRControlMetrics.heightOf(UnumSize.touch) +
+        TRLayoutGap.surface +
+        TRLayoutGap.surface +
+        QueuePanel.gap;
+    final height = (visible - TRMeasurements.measureLg).clamp(minimum, TRMeasurements.measureLg);
     return TextFieldTapRegion(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TRDisclosureRegion(
-            open: _expanded,
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: QueuePanel.gap),
-              child: TRSurface(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: height),
-                  // Compact message controls must not override the host's
-                  // touch density for the independent agent list.
-                  child: _panel == _Panel.agents
-                      ? SingleChildScrollView(primary: false, child: widget.agents)
-                      : TRUiDensityScope(controlSize: size, child: _messages(context)),
-                ),
+          Flexible(
+            child: TRDisclosureRegion(
+              open: _expanded,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: height),
+                      // Disclosure content disallows nested cards. The fieldset
+                      // owns the shared rail and keeps its frame outside scrolling.
+                      child: TRFieldset.filled(
+                        children: [
+                          Flexible(
+                            // Only queued controls use compact composer density.
+                            child: _panel == _Panel.agents
+                                ? SingleChildScrollView(primary: false, child: widget.agents)
+                                : TRUiDensityScope(controlSize: size, child: _messages(context)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: QueuePanel.gap),
+                ],
               ),
             ),
           ),
@@ -129,46 +164,44 @@ class _QueuePanelState extends State<QueuePanel> {
     final queue = widget.queue;
     final onChange = widget.onChange;
     final items = queue.pending;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: QueuePanel.gap,
-      children: [
-        if (!queue.paused)
-          TRButton(
-            appearance: AppAction.auxiliary,
-            leading: const Icon(LucideIcons.pause),
-            onPressed: onChange == null
-                ? null
-                : () => onChange(QueueChange(queue.revision, QueueAction.pause)),
-            child: Text(context.l10n.commonPause),
-          )
-        else
-          TRButton(
-            multiline: true,
-            onPressed: onChange == null
-                ? null
-                : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
-            child: Text(context.l10n.chatQueueResume, textAlign: TextAlign.center),
-          ),
-        if (items.isNotEmpty)
-          Flexible(
-            child: ReorderableListView.builder(
-              primary: false,
-              shrinkWrap: true,
-              buildDefaultDragHandles: false,
-              itemCount: items.length,
-              itemBuilder: (context, index) => _row(context, items[index], index),
-              onReorderStart: (_) => _dragSnapshot = queue,
-              onReorderItem: (from, to) {
-                if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
-                  return;
-                }
-                onChange?.call(QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to));
-              },
+    // A wrapping resume command must scroll with the rows on short screens.
+    return ReorderableListView.builder(
+      primary: false,
+      shrinkWrap: true,
+      header: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!queue.paused)
+            TRButton(
+              appearance: AppAction.auxiliary,
+              leading: const Icon(LucideIcons.pause),
+              onPressed: onChange == null
+                  ? null
+                  : () => onChange(QueueChange(queue.revision, QueueAction.pause)),
+              child: Text(context.l10n.commonPause),
+            )
+          else
+            TRButton(
+              multiline: true,
+              onPressed: onChange == null
+                  ? null
+                  : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
+              child: Text(context.l10n.chatQueueResume, textAlign: TextAlign.center),
             ),
-          ),
-      ],
+          if (items.isNotEmpty) const SizedBox(height: QueuePanel.gap),
+        ],
+      ),
+      buildDefaultDragHandles: false,
+      itemCount: items.length,
+      itemBuilder: (context, index) => _row(context, items[index], index),
+      onReorderStart: (_) => _dragSnapshot = queue,
+      onReorderItem: (from, to) {
+        if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
+          return;
+        }
+        onChange?.call(QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to));
+      },
     );
   }
 
@@ -202,6 +235,7 @@ class _QueuePanelState extends State<QueuePanel> {
           ),
         Expanded(
           child: TRContextMenu(
+            skipTraversal: true,
             controller: menu,
             enabled: onChange != null,
             menuChildren: [
@@ -267,31 +301,31 @@ class QueueEditor extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     return TextFieldTapRegion(
-      child: TRSurface(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: AppText.support(l.chatQueueEdit)),
-                if (onStop != null)
-                  TRIconButton(
-                    label: l.chatStop,
-                    icon: const Icon(LucideIcons.square),
-                    appearance: AppAction.cancel,
-                    onPressed: onStop,
-                  ),
+      child: TRCard(
+        header: TRSectionHeader(
+          title: l.chatQueueEdit,
+          trailing: TRActionGroup(
+            children: [
+              if (onStop != null)
                 TRIconButton(
-                  label: l.commonCancel,
-                  icon: const Icon(LucideIcons.x),
+                  label: l.chatStop,
+                  icon: const Icon(LucideIcons.square),
                   appearance: AppAction.auxiliary,
-                  onPressed: enabled ? onCancel : null,
+                  onPressed: onStop,
                 ),
-              ],
-            ),
+              TRIconButton(
+                label: l.commonCancel,
+                icon: const Icon(LucideIcons.x),
+                appearance: AppAction.cancel,
+                onPressed: enabled ? onCancel : null,
+              ),
+            ],
+          ),
+        ),
+        child: TRFlowColumn.related(
+          children: [
             if (item.attachments.isNotEmpty)
-              AppText.tag(item.attachments.map((a) => a.name).join(', '), truncate: true),
+              AppText.caption(item.attachments.map((a) => a.name).join(', '), truncate: true),
             ValueListenableBuilder(
               valueListenable: controller,
               builder: (context, value, _) => TRTextField(

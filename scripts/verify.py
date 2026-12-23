@@ -92,6 +92,8 @@ def select(files):
             if f.startswith("app/lib/") and f.endswith(".dart"):
                 tasks.add("flutter:control_size_policy")
                 tasks.update(["flutter:layout_policy", "flutter:settings_surfaces"])
+                if p.name in {"widgets.dart", "reply_fade.dart", "gallery_motion.dart", "streaming_reply.dart"}:
+                    tasks.add("flutter:reduced_motion")
                 if p.name in {"action_roles.dart", "text_roles.dart"}:
                     tasks.add("flutter:product_roles")
             if f.startswith("app/test/capture_"):
@@ -141,10 +143,17 @@ def select(files):
                     "attachments": "attachments",
                     "streaming_reply": "streaming",
                     "request_card": "approval",
+                    "queue_panel": "queue",
+                    "subagent_list": "agents",
+                    "conversation_transcript": "tools",
                     "chat_markdown": "markdown",
                     "context_meter": "context",
                 }.get(p.stem, "new")
                 tasks.add("capture:chat." + scene)
+            elif "/files/" in f and p.stem in {"viewer_controls", "viewer_find", "players"}:
+                tasks.update(["capture:viewer.gallery", "capture:viewer.code", "flutter:search_surface",
+                              "flutter:viewer_layout", "flutter:viewer_find", "flutter:file_viewer_gallery"])
+                tasks.add("flutter:graph:" + f)
             elif "/pages/" in f:
                 tasks.add("flutter:settings")
                 name = p.stem.removesuffix("_page").replace("_", "-")
@@ -246,7 +255,7 @@ def select(files):
 def widgets(group):
     names = {
         "chat": "activity attachments commands file_drop request_card streaming_reply demo",
-        "settings": "settings_inventory settings_page settings_descriptions settings_surfaces about_page auth_page demo",
+        "settings": "settings_inventory settings_page settings_descriptions settings_surfaces settings_readability note_layout about_page auth_page demo",
     }.get(group, group)
     paths = (
         ["test/" + n + "_test.dart" for n in names.split()] if group != "all" else []

@@ -309,3 +309,34 @@ The test clock fixes wall time, not animation frames. Use only stable scenes.
 Do not replace baselines automatically. Review manifest.json and the three
 panels (before, after, difference) on failure. Widget and watch modes are
 not interchangeable with profile Chromium.
+
+### Interactive surfaces and PR comparison
+
+Use `TRFieldAction.loading` for transient search work. Do not swap the action
+for a spinner suffix: the field owns the entire action slot. A `TRContextMenu`
+wrapping a focusable row uses `skipTraversal: true`; a passive label needs the
+default keyboard stop. The adaptive composer can expand its 40px comfortable
+send/stop surface into a 48px target without changing editor geometry. Leave
+that decision to the composer. Keep queue message density scoped to messages,
+not to the independent agent list. Exercise `chat.queue` by opening the pill,
+editing the first queued message and cancelling, including with an IME open.
+
+For PRs affecting the Flutter app or capture infrastructure, `visual-gate`
+exports the PR base and merge commits into separate folders and compares
+15 stable settings and library scenes (`SCENES` in `visual_gate.py`) in both themes
+and both viewport classes. It uses the same driver, browser and UTC clock for
+both trees. Review failures in `visual-comparison`; it is not a mechanism to
+approve or auto-update a baseline. Historical nonzero fixed-time manifests
+without `clock_unit: ms` used the wrong Python Playwright unit and require
+fresh captures. The CI job is PR-only; use `--check-pixels` for local review.
+
+
+### Form density and loading
+
+Keep the introduction with the first section. Use `TRFlowColumn.pageGroups`
+for consecutive, separately titled groups of a long editor; keep normal fields,
+list rows and heading/body gaps under their existing owners. `LoadingField`
+is a type alias for `TRFieldSkeleton`: use `.input` for a growing text field
+with helper text, and `lines` for a textarea. Use the same loading and loaded
+slot layout, including toggle groups. Do not retain a zero-height child in a
+flow when an action disappears: omit the child and its associated gap.

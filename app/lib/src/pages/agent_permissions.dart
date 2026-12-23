@@ -128,38 +128,48 @@ class _AgentPermissionsState extends State<AgentPermissions> with CommandLane, S
           onOpenChange: (open) {
             if (open && servers == null) load();
           },
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRLayoutGap.section,
+          content: TRFlowColumn.sections(
             children: [
               AppText.support(l.profileLimits),
               if (busy) const LoadingRegion(child: LoadingField()),
               if (error != null)
                 SettingsErrorState(error!, title: l.policyCouldNotLoadPermissions, retry: load),
-              for (final (title, items) in groups)
-                Section(
-                  title: title,
-                  child: TRDividedRows(children: [for (final (key, label) in items) rule(key, label)]),
-                ),
-              TRTextField(
-                label: l.profileTool,
-                controller: tool,
-                enabled: !widget.disabled,
-                onChanged: (_) => setState(() {}),
+              TRFlowColumn.pageGroups(
+                children: [
+                  for (final (title, items) in groups)
+                    if (items.isNotEmpty)
+                      Section(
+                        title: title,
+                        child: TRDividedRows(children: [for (final (key, label) in items) rule(key, label)]),
+                      ),
+                ],
               ),
-              TRButton(
-                appearance: AppAction.alternative,
-                onPressed:
-                    key.isEmpty ||
-                        RegExp(r'[\s*\x00]').hasMatch(key) ||
-                        widget.rules.containsKey(key) ||
-                        widget.disabled
-                    ? null
-                    : () {
-                        change(key, 'ask');
-                        tool.clear();
-                      },
-                child: Text(l.profileAddRule),
+              TRFlowColumn.related(
+                children: [
+                  TRTextField(
+                    label: l.profileTool,
+                    controller: tool,
+                    enabled: !widget.disabled,
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TRButton(
+                      appearance: AppAction.alternative,
+                      onPressed:
+                          key.isEmpty ||
+                              RegExp(r'[\s*\x00]').hasMatch(key) ||
+                              widget.rules.containsKey(key) ||
+                              widget.disabled
+                          ? null
+                          : () {
+                              change(key, 'ask');
+                              tool.clear();
+                            },
+                      child: Text(l.profileAddRule),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

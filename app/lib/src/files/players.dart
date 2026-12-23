@@ -94,7 +94,7 @@ class _PdfBodyState extends State<PdfBody> {
     // Before the document opens, the rail is drawn with every command
     // disabled and a reserved readout, so nothing moves when it is ready.
     final reserve = count > 99 ? '$count / $count' : '88 / 88';
-    final foldPages = widget.chrome.gallery != null && width < TRViewerToolbar.compactWidth;
+    final foldPages = widget.chrome.gallery != null && width < TRBreakpoints.compact;
     final previous = ready && number > 1 ? () => controller.goToPage(pageNumber: number - 1) : null;
     final next = ready && number < count ? () => controller.goToPage(pageNumber: number + 1) : null;
     final zoom = viewerZoom(
@@ -167,7 +167,15 @@ class _PdfBodyState extends State<PdfBody> {
           ready ? '$number / $count' : '',
           reserve: reserve,
           semanticLabel: l.viewerGoToPage,
-          onPressed: ready ? () => setState(() => paging = !paging) : null,
+          onPressed: ready
+              ? () {
+                  if (finding) search.resetTextSearch();
+                  setState(() {
+                    finding = false;
+                    paging = !paging;
+                  });
+                }
+              : null,
         ),
         if (!foldPages)
           TRIconButton(
@@ -300,6 +308,7 @@ class _MediaBodyState extends State<MediaBody> {
           preview: widget.file,
           leading: [transport.play(context), if (!compactGallery) transport.position(context)],
           middle: transport.seek(context),
+          interactiveMiddle: true,
           trailing: [if (!compactGallery) transport.duration(context)],
           overlay: compactGallery
               ? Row(

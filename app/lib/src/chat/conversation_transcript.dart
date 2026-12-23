@@ -861,6 +861,8 @@ class _ToolCall extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = describeAction(item.name, item.arguments, messages: context.l10n);
     final status = item.status;
+    final output = item.output?.trimRight();
+    final l = context.l10n;
     return TRChatToolDisclosure(
       compact: true,
       compactSuccess: true,
@@ -878,14 +880,17 @@ class _ToolCall extends StatelessWidget {
       details: SelectionArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRLayoutGap.inline,
+          spacing: ChatLayout.withinTurnGap,
           children: [
             TRText(item.name),
             CodeBlock(
               text: const JsonEncoder.withIndent('  ').convert(detailArguments(item.name, item.arguments)),
               language: 'json',
+              wrap: true,
+              copyLabel: '${l.commonCopy} · ${l.mcpArguments}',
             ),
-            if (item.output != null) CodeBlock(text: item.output!.trimRight(), wrap: true),
+            if (output != null && output.isNotEmpty)
+              CodeBlock(text: output, wrap: true, copyLabel: '${l.commonCopy} · ${l.scheduleResults}'),
           ],
         ),
       ),

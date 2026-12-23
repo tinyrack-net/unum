@@ -82,9 +82,11 @@ class ChatMarkdown extends StatelessWidget {
       h4: strong,
       h5: strong,
       h6: strong,
-      h1Padding: const EdgeInsets.only(top: TRLayoutGap.heading),
-      h2Padding: const EdgeInsets.only(top: TRLayoutGap.heading),
-      h3Padding: const EdgeInsets.only(top: TRLayoutGap.caption),
+      // Transcript blocks already get the reading gap, including across
+      // streamed chunks. A leading heading must start on the message edge.
+      h1Padding: transcript ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.heading),
+      h2Padding: transcript ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.heading),
+      h3Padding: transcript ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.caption),
       em: body.copyWith(fontStyle: FontStyle.italic),
       strong: strong,
       del: body.copyWith(decoration: TextDecoration.lineThrough),
@@ -220,10 +222,18 @@ class _FencedCodeBuilder extends MarkdownElementBuilder {
 /// Monospace block with a copy button. Long content is capped before layout
 /// so a huge command output cannot stall a frame; copy still copies all.
 class CodeBlock extends StatelessWidget {
-  const CodeBlock({required this.text, this.language, this.maxLines = 30, this.wrap = false, super.key});
+  const CodeBlock({
+    required this.text,
+    this.language,
+    this.copyLabel,
+    this.maxLines = 30,
+    this.wrap = false,
+    super.key,
+  });
 
   final String text;
   final String? language;
+  final String? copyLabel;
   final int maxLines;
 
   /// Wrap long lines instead of scrolling. Used for command output, where
@@ -247,6 +257,7 @@ class CodeBlock extends StatelessWidget {
       language: language,
       wrap: wrap,
       footer: Row(
+        spacing: TRLayoutGap.action,
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
           if (truncated)
@@ -267,7 +278,7 @@ class CodeBlock extends StatelessWidget {
                 ),
               ),
             ),
-          CopyIconButton(text: text),
+          CopyIconButton(text: text, label: copyLabel),
         ],
       ),
     );

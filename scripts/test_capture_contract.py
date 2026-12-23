@@ -46,6 +46,9 @@ class CaptureContract(unittest.TestCase):
 
             check(spec)  # Legacy profile manifest, no fixed clock.
             check(spec, 0, mode='web', clock_ms=0)
+            check(spec, 1700000000000, mode="web", clock_ms=1700000000000, clock_unit="ms")
+            with self.assertRaisesRegex(SystemExit, "Legacy fixed-clock"):
+                check(spec, 1700000000000, mode="web", clock_ms=1700000000000)
             for mode in ('watch', 'widget'):
                 with self.assertRaisesRegex(SystemExit, 'mode'):
                     check(spec, mode=mode)
@@ -61,8 +64,8 @@ class CaptureContract(unittest.TestCase):
         page = browser.new_page.return_value
         page.on = Mock()
         spec = dict(scene='chat', width=390, height=844, theme='dark', file='a.png')
-        asyncio.run(capture.render(browser, 'http://localhost', spec, 0))
-        page.clock.set_fixed_time.assert_awaited_once_with(0)
+        asyncio.run(capture.render(browser, 'http://localhost', spec, 1782900000250))
+        page.clock.set_fixed_time.assert_awaited_once_with(1782900000.25)
         names = [call[0] for call in page.mock_calls]
         self.assertLess(names.index('clock.set_fixed_time'), names.index('goto'))
 

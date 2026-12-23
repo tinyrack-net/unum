@@ -777,7 +777,10 @@ class _LoadingConversations extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TRNavigationSection.heading(label: Text(context.l10n.homeProjects)),
+          TRNavigationSection.heading(
+            label: Text(context.l10n.homeProjects),
+            action: TRSkeleton.iconAction(uiSize: size, animate: false),
+          ),
           TRNavigationGroup(
             children: [
               TRNavigationRow(
@@ -962,7 +965,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
               disclosure: false,
               onPressed: _toggle,
-              selected: widget.newChatOpen,
+              selected: _active && (widget.newChatOpen || !_expanded),
               trailing: mobile
                   ? null
                   : Row(
@@ -1045,6 +1048,7 @@ class _ItemActions extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!_mobile(context)) {
       return TRContextMenu(
+        skipTraversal: true,
         menuChildren: actions,
         onOpen: () => onMenuChanged?.call(true),
         onClose: () => onMenuChanged?.call(false),

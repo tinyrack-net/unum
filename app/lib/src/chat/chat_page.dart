@@ -1527,6 +1527,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                     ? context.l10n.chatEnqueue
                                                     : context.l10n.requestSend,
                                                 stopLabel: context.l10n.chatStop,
+                                                loadingLabel: context.l10n.demoLoading,
                                                 controller: _input,
                                                 focusNode: _inputFocus,
                                                 enabled: !secureEntry,

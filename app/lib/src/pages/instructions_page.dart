@@ -271,8 +271,35 @@ class _InstructionsPageState extends State<InstructionsPage>
       retry: data == null ? load : null,
       children: [
         if (data == null && busy)
-          const LoadingRegion(
-            child: TRSettingsForm(children: [LoadingField(), LoadingField(), LoadingField(lines: 6)]),
+          LoadingRegion(
+            child: TRSettingsForm(
+              children: [
+                LoadingField(label: l.commonName),
+                LoadingField(label: l.capsuleDescription),
+              ],
+            ),
+          ),
+        if (data == null && busy)
+          LoadingRegion(
+            child: TRSettingsForm(
+              children: [
+                TRNavigationRow.staticContent(
+                  label: Text(l.instructionsEnable),
+                  description: Text(l.instructionsHint),
+                  trailing: loadingSwitch,
+                ),
+                LoadingField.input(
+                  label: l.skillsInstructions,
+                  lines: 6,
+                  helperText: '0 / ${AgentProfile.limit}',
+                ),
+                TRNavigationRow.staticContent(
+                  label: Text(l.instructionsAgentEdit),
+                  description: Text(l.instructionsAgentEditHint),
+                  trailing: loadingSwitch,
+                ),
+              ],
+            ),
           ),
         if (a != null) ...[
           TRSettingsForm(
@@ -280,6 +307,7 @@ class _InstructionsPageState extends State<InstructionsPage>
               TRTextField(
                 label: l.commonName,
                 controller: name,
+                textInputAction: TextInputAction.next,
                 enabled: !saving,
                 onChanged: (_) => setState(() {}),
               ),
@@ -291,6 +319,10 @@ class _InstructionsPageState extends State<InstructionsPage>
                 maxLines: null,
                 onChanged: (_) => setState(() {}),
               ),
+            ],
+          ),
+          TRSettingsForm(
+            children: [
               TRNavigationRow.toggle(
                 label: Text(l.instructionsEnable),
                 description: Text(l.instructionsHint),

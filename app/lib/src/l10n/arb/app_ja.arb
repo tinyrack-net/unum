@@ -1012,7 +1012,7 @@
   "policyWhenShouldUnumAsk": "Unum が確認するタイミング",
   "policyAppliesToAllChatsChangesSaveAutomatically": "すべてのチャットに適用されます。変更は自動保存されます。",
   "policyAdvancedPermissions": "詳細な権限",
-  "policyExceptionCount": "詳細な権限 · 例外 {count}件",
+  "policyExceptionCount": "例外 {count}件",
   "policyExceptionsDescription": "例外がモードより優先されます。ただし「すべて許可」では「事前に確認」を無視し、拒否は維持します。個別のサービスは MCP サービスで管理してください。無効な機能はオフのままです。",
   "policyPreviousExceptions": "以前の例外",
   "policyAll": "（すべて）",

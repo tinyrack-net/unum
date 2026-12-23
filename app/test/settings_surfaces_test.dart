@@ -224,6 +224,7 @@ void main() {
       'pages/setup_page': 'Select',
       'pages/connect_page': '',
       'pages/login_page': '',
+      'files/viewer_find': 'Menu',
       'chat/attachments': 'Menu',
       'chat/capsule_source_review': 'Dialog',
       'chat/chat_markdown': 'Viewer',

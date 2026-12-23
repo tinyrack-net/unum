@@ -307,35 +307,38 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
             TRSettingsForm(
               children: [
                 TRDisclosureRow(
-                  label: Text(
-                    p.rules.isEmpty
-                        ? context.l10n.policyAdvancedPermissions
-                        : context.l10n.policyExceptionCount(p.rules.length),
-                  ),
+                  label: Text(context.l10n.policyAdvancedPermissions),
+                  description: p.rules.isEmpty
+                      ? null
+                      : Text(context.l10n.policyExceptionCount(p.rules.length)),
                   content: TRFlowColumn.sections(
                     mainAxisSize: MainAxisSize.max,
                     children: [
                       AppText.support(context.l10n.policyExceptionsDescription),
-                      for (final group in groups.entries)
-                        Section(
-                          title: group.key,
-                          child: TRDividedRows(
-                            children: [for (final (key, label) in group.value) _setting(key, label)],
-                          ),
-                        ),
-                      if (others.isNotEmpty)
-                        Section(
-                          title: context.l10n.policyPreviousExceptions,
-                          child: TRDividedRows(
-                            children: [
-                              for (final key in others)
-                                _setting(
-                                  key,
-                                  key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
-                                ),
-                            ],
-                          ),
-                        ),
+                      TRFlowColumn.pageGroups(
+                        children: [
+                          for (final group in groups.entries)
+                            Section(
+                              title: group.key,
+                              child: TRDividedRows(
+                                children: [for (final (key, label) in group.value) _setting(key, label)],
+                              ),
+                            ),
+                          if (others.isNotEmpty)
+                            Section(
+                              title: context.l10n.policyPreviousExceptions,
+                              child: TRDividedRows(
+                                children: [
+                                  for (final key in others)
+                                    _setting(
+                                      key,
+                                      key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
                       Align(
                         alignment: AlignmentDirectional.centerStart,
                         child: TRButton(

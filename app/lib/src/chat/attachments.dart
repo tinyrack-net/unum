@@ -454,39 +454,36 @@ class _AttachmentTileState extends State<_AttachmentTile> {
         : 4 / 3;
     final preview = AspectRatio(
       aspectRatio: ratio,
-      child: ClipRRect(
-        borderRadius: const BorderRadius.all(TRRadii.large),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: ColoredBox(
-                color: colors.surfaceMuted,
-                child: source == null
-                    ? Icon(LucideIcons.fileX, color: colors.textMuted)
-                    : FileThumbnail(
-                        source: source,
-                        renderHtml: html,
-                        fallback: Icon(image ? LucideIcons.image : _icon(source), color: colors.textMuted),
-                      ),
-              ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: ColoredBox(
+              color: colors.surfaceMuted,
+              child: source == null
+                  ? Icon(LucideIcons.fileX, color: colors.textMuted)
+                  : FileThumbnail(
+                      source: source,
+                      renderHtml: html,
+                      fallback: Icon(image ? LucideIcons.image : _icon(source), color: colors.textMuted),
+                    ),
             ),
-            if (!image || status != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: TRLayoutGap.inline,
-                  vertical: TRLayoutGap.caption,
-                ),
-                child: AppText.tag(status ?? file.name, truncate: true),
+          ),
+          if (!image || status != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: TRLayoutGap.inline,
+                vertical: TRLayoutGap.caption,
               ),
-          ],
-        ),
+              child: AppText.tag(status ?? file.name, truncate: true),
+            ),
+        ],
       ),
     );
     if (source == null) {
       return Semantics(
         label: file.name,
-        child: TRCard(padding: TRCardPadding.none, child: preview),
+        child: TRCard.media(child: preview),
       );
     }
     void open() => viewFile(context, source, gallery: widget.gallery);
@@ -510,11 +507,7 @@ class _AttachmentTileState extends State<_AttachmentTile> {
               child: TRPressTarget(
                 onTap: open,
                 child: ExcludeSemantics(
-                  child: TRCard(
-                    focused: Focus.of(context).hasFocus,
-                    padding: TRCardPadding.none,
-                    child: preview,
-                  ),
+                  child: TRCard.media(focused: Focus.of(context).hasFocus, child: preview),
                 ),
               ),
             ),

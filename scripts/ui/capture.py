@@ -122,7 +122,8 @@ async def render(browser, url, spec, clock_ms=None):
     )
     try:
         if clock_ms is not None:
-            await page.clock.set_fixed_time(clock_ms)
+            # Python Playwright expects epoch seconds, not JavaScript milliseconds.
+            await page.clock.set_fixed_time(clock_ms / 1000)
         await page.goto(url + "/?scene=" + spec["scene"], timeout=30000)
         await page.wait_for_function("window.ready", timeout=30000)
         await page.wait_for_timeout(400)  # demo route transitions
@@ -164,6 +165,8 @@ def validate_baseline(before, specs, clock_ms):
     legacy_mode = "web" if baseline.get("cache") in ("hit", "miss") else None
     if baseline.get("mode", legacy_mode) != "web":
         raise SystemExit("Baseline mode mismatch: expected profile web")
+    if clock_ms and baseline.get("clock_unit") != "ms":
+        raise SystemExit("Legacy fixed-clock baseline: recapture with millisecond semantics")
     if baseline.get("clock_ms") != clock_ms:
         raise SystemExit("Baseline clock mismatch: use the same --clock-ms")
     screens = {item["file"]: item for item in baseline["screens"]}
@@ -255,6 +258,7 @@ def write_results(args, specs, out, cache, start):
         "cache": cache,
         "mode": "widget" if args.widget else "watch" if args.watch else "web",
         "clock_ms": args.clock_ms,
+        "clock_unit": "ms",
         "check_pixels": args.check_pixels,
         "seconds": round(time.monotonic() - start, 2),
         "screens": specs,

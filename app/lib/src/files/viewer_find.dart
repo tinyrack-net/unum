@@ -14,7 +14,7 @@ import 'text_blocks.dart';
 
 /// The widest match count a find bar reserves, so the field keeps its width
 /// while results arrive.
-const _countReserve = '999 / 999+';
+const _countReserve = '10000 / 10000+';
 
 /// Find field, match count and navigation shown over the top of a viewer
 /// body. The count keeps its width whether or not there are matches.
@@ -46,54 +46,103 @@ class ViewerFindBar extends StatelessWidget {
     }
 
     final reserve = TRViewerReadout.widthOf(context, _countReserve);
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): close,
-        const SingleActivator(LogicalKeyboardKey.enter, shift: true): () => move(-1),
-      },
-      child: Row(
-        spacing: TRLayoutGap.toolbar,
-        children: [
-          Expanded(
-            child: TRTextField(
-              autofocus: true,
-              placeholder: l.viewerSearch,
-              onChanged: changed,
-              textInputAction: TextInputAction.search,
-              onEditingComplete: () {},
-              onSubmitted: (_) => move(1),
-            ),
-          ),
-          SizedBox(
-            width: reserve,
-            child:
-                status ??
-                TRViewerReadout(
-                  count > 0 ? '${index + 1} / $count${partial ? '+' : ''}' : '',
-                  reserve: _countReserve,
-                  liveRegion: true,
-                  muted: count == 0,
+    // The viewer already owns focus when an overlay opens. Give its
+    // autofocus field a fresh scope and restore viewer focus on dismissal.
+    return FocusScope(
+      autofocus: true,
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): close,
+          const SingleActivator(LogicalKeyboardKey.enter, shift: true): () => move(-1),
+        },
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final control = TRControlMetrics.heightOf(TRUiDensityScope.resolveSize(context, null));
+            final navigation = [
+              TRIconButton(
+                appearance: AppAction.auxiliary,
+                label: l.viewerPreviousMatch,
+                icon: const Icon(LucideIcons.chevronUp),
+                onPressed: count == 0 ? null : () => move(-1),
+              ),
+              TRIconButton(
+                appearance: AppAction.auxiliary,
+                label: l.viewerNextMatch,
+                icon: const Icon(LucideIcons.chevronDown),
+                onPressed: count == 0 ? null : () => move(1),
+              ),
+            ];
+            final cancel = TRIconButton(
+              appearance: AppAction.cancel,
+              label: l.commonCancel,
+              icon: const Icon(LucideIcons.x),
+              onPressed: close,
+            );
+            final commands = [...navigation, cancel];
+            final compact =
+                box.maxWidth < commands.length * (control + TRLayoutGap.toolbar) + TRMeasurements.measureSm;
+            final value = count > 0 ? '${index + 1} / $count${partial ? '+' : ''}' : '';
+            return Row(
+              spacing: TRLayoutGap.toolbar,
+              children: [
+                Expanded(
+                  child: TRTextField(
+                    autofocus: true,
+                    placeholder: l.viewerSearch,
+                    onChanged: changed,
+                    textInputAction: TextInputAction.search,
+                    onEditingComplete: () {},
+                    onSubmitted: (_) => move(1),
+                  ),
                 ),
-          ),
-          TRIconButton(
-            appearance: AppAction.auxiliary,
-            label: l.viewerPreviousMatch,
-            icon: const Icon(LucideIcons.chevronUp),
-            onPressed: count == 0 ? null : () => move(-1),
-          ),
-          TRIconButton(
-            appearance: AppAction.auxiliary,
-            label: l.viewerNextMatch,
-            icon: const Icon(LucideIcons.chevronDown),
-            onPressed: count == 0 ? null : () => move(1),
-          ),
-          TRIconButton(
-            appearance: AppAction.cancel,
-            label: l.commonCancel,
-            icon: const Icon(LucideIcons.x),
-            onPressed: close,
-          ),
-        ],
+                Flexible(
+                  child: SizedBox(
+                    width: reserve,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) =>
+                          status ??
+                          (constraints.maxWidth >= reserve
+                              ? TRViewerReadout(value, reserve: _countReserve, liveRegion: true)
+                              : Semantics(
+                                  liveRegion: true,
+                                  label: value,
+                                  excludeSemantics: true,
+                                  child: TRTooltip(
+                                    message: value,
+                                    child: AppText.hintLabel(
+                                      value,
+                                      align: TRTextAlign.center,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )),
+                    ),
+                  ),
+                ),
+                if (compact)
+                  TRMenu.icon(
+                    icon: const Icon(LucideIcons.ellipsis),
+                    label: MaterialLocalizations.of(context).moreButtonTooltip,
+                    menuChildren: [
+                      if (value.isNotEmpty) TRMenuGroupLabel(child: Text(value)),
+                      TRMenuItem(
+                        onPressed: count == 0 ? null : () => move(-1),
+                        child: Text(l.viewerPreviousMatch),
+                      ),
+                      TRMenuItem(
+                        onPressed: count == 0 ? null : () => move(1),
+                        child: Text(l.viewerNextMatch),
+                      ),
+                    ],
+                  )
+                else
+                  ...navigation,
+                cancel,
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -311,42 +360,47 @@ class _ViewerPageFieldState extends State<ViewerPageField> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.close},
-      child: Row(
-        spacing: TRLayoutGap.toolbar,
-        children: [
-          Expanded(
-            child: TRTextField(
-              autofocus: true,
-              placeholder: l.viewerGoToPage,
-              keyboardType: TextInputType.number,
-              textInputAction: TextInputAction.go,
-              invalid: invalid,
-              suffix: Text('/ ${widget.count}'),
-              onChanged: (text) => setState(() {
-                page = int.tryParse(text, radix: 10);
-                invalid = text.isNotEmpty && (page == null || page! < 1 || page! > widget.count);
-              }),
-              onEditingComplete: () {},
-              onSubmitted: (_) {
-                if (!invalid && page != null) widget.go(page!);
-              },
+    // The viewer already owns focus when an overlay opens. Give its
+    // autofocus field a fresh scope and restore viewer focus on dismissal.
+    return FocusScope(
+      autofocus: true,
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.close},
+        child: Row(
+          spacing: TRLayoutGap.toolbar,
+          children: [
+            Expanded(
+              child: TRTextField(
+                autofocus: true,
+                placeholder: l.viewerGoToPage,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.go,
+                invalid: invalid,
+                suffix: Text('/ ${widget.count}'),
+                onChanged: (text) => setState(() {
+                  page = int.tryParse(text, radix: 10);
+                  invalid = text.isNotEmpty && (page == null || page! < 1 || page! > widget.count);
+                }),
+                onEditingComplete: () {},
+                onSubmitted: (_) {
+                  if (!invalid && page != null) widget.go(page!);
+                },
+              ),
             ),
-          ),
-          TRIconButton(
-            appearance: AppAction.auxiliary,
-            label: l.viewerGoToPage,
-            icon: const Icon(LucideIcons.arrowRight),
-            onPressed: invalid || page == null ? null : () => widget.go(page!),
-          ),
-          TRIconButton(
-            appearance: AppAction.cancel,
-            label: l.commonCancel,
-            icon: const Icon(LucideIcons.x),
-            onPressed: widget.close,
-          ),
-        ],
+            TRIconButton(
+              appearance: AppAction.auxiliary,
+              label: l.viewerGoToPage,
+              icon: const Icon(LucideIcons.arrowRight),
+              onPressed: invalid || page == null ? null : () => widget.go(page!),
+            ),
+            TRIconButton(
+              appearance: AppAction.cancel,
+              label: l.commonCancel,
+              icon: const Icon(LucideIcons.x),
+              onPressed: widget.close,
+            ),
+          ],
+        ),
       ),
     );
   }

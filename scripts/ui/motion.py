@@ -19,7 +19,11 @@ async def main(base, output):
     out.mkdir(exist_ok=True, parents=True)
     responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                  llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+                 '/api/conversations/page': dict(items=[], next_cursor=None),
                  '/api/schedules/unread': 0, '/api/settings/features': {},
+                 '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
+                     id='unum', name='Unum', description='', instructions='', model=None,
+                     allow_subagent=False, permissions={}, agent_edit=False, enabled=True)]),
                  '/api/settings/providers': {'providers': [], 'presets': []}}
 
     async def fixture(route):
@@ -44,7 +48,11 @@ async def main(base, output):
         def button(label):
             return host.get_by_role('button', name=label, exact=True).first
 
-        await button('Open navigation').wait_for()
+        try:
+            await button('Open navigation').wait_for()
+        except Exception:
+            print('Initial fixture UI:', (await host.aria_snapshot())[:900], flush=True)
+            raise
         # A small marker in the video attributes frames to actions even when a
         # transition is completely missing. Exclude it from pixel comparisons.
         await page.evaluate('''() => {
@@ -110,7 +118,8 @@ async def main(base, output):
                 await page.wait_for_timeout(300)
             else:
                 await page.keyboard.press('Escape')
-                await button('Settings').wait_for()
+                await button(re.compile(r"^Settings(?: Ctrl\+,)?$")).wait_for()
+                await button("Add project").wait_for()
         await ctx.close()
         await browser.close()
     counts = [0]*len(steps)

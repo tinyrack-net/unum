@@ -280,138 +280,145 @@ class _EditorState extends State<_Editor>
       error: error,
       children: [
         if (updating) AppText.secondary(context.l10n.scheduleRestart),
-        _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
-          field('Name'),
-          _select(context, context.l10n.scheduleAction, type, {
-            'agent': context.l10n.scheduleAgent,
-            'reminder': context.l10n.scheduleReminder,
-            'capsule': context.l10n.commonCapsule,
-          }, (v) => update(() => type = v)),
-          if (type == 'capsule') ...[
-            if (capsules.isEmpty)
-              Text(context.l10n.scheduleInstallFirst)
-            else
-              _select(
-                context,
-                context.l10n.scheduleInstalledCapsule,
-                capsule,
-                {
-                  '': context.l10n.scheduleSelectCapsule,
-                  if (capsule.isNotEmpty && !capsules.contains(capsule))
-                    capsule: context.l10n.commonUnavailable,
-                  for (final name in capsules) name: name,
-                },
-                (v) {
-                  update(() {
-                    capsule = v;
-                    tool = '';
-                    tools = v.isEmpty ? [] : widget.session.queries.peek(_tools(v)) ?? [];
-                  });
-                  loadTools(v);
-                },
-              ),
-            if (tools.isNotEmpty || tool.isNotEmpty)
-              _select(context, context.l10n.capsuleTool, tool, {
-                '': context.l10n.requestChoose,
-                if (tool.isNotEmpty && !tools.contains(tool)) tool: context.l10n.commonUnavailable,
-                for (final key in tools) key: key,
-              }, (v) => update(() => tool = v)),
-            field('Arguments', context.l10n.scheduleJson),
-            Text(context.l10n.scheduleApprove),
-          ] else ...[
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(_fieldLabel(type == 'agent' ? 'Instructions' : 'Message')),
-                TRTextarea(
-                  controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
-                  minLines: 3,
-                  placeholder: type == 'agent'
-                      ? context.l10n.scheduleAgentHint
-                      : context.l10n.scheduleReminderHint,
-                ),
-              ],
-            ),
-          ],
-          if (updating)
-            Text(
-              context.l10n.scheduleScopeValue(
-                (projectMap[project] ?? context.l10n.scheduleMissingProject).toString(),
-              ),
-            )
-          else
-            _select(context, context.l10n.scheduleScope, project, {
-              ...projectMap,
-              if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
-            }, (v) => update(() => project = v)),
-        ]),
-        _group(context.l10n.scheduleTitle, context.l10n.scheduleDateHint, [
-          _select(
-            context,
-            context.l10n.scheduleFrequency,
-            frequency,
-            _frequencies,
-            (v) => update(() => frequency = v),
-          ),
-          if (frequency == 'interval') field('Minutes', context.l10n.scheduleMinimum),
-          if (frequency == 'weekly')
-            TRActionGroup(
-              children: [
-                for (int i = 1; i <= 7; i++)
-                  TRButton(
-                    appearance: AppAction.choice(weekdays.contains(i)).appearance,
-                    intent: AppAction.choice(weekdays.contains(i)).intent,
-                    onPressed: () => update(() {
-                      if (!weekdays.remove(i)) weekdays.add(i);
-                    }),
-                    child: Text(_week[i - 1]),
+        TRFlowColumn.pageGroups(
+          children: [
+            _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
+              field('Name'),
+              _select(context, context.l10n.scheduleAction, type, {
+                'agent': context.l10n.scheduleAgent,
+                'reminder': context.l10n.scheduleReminder,
+                'capsule': context.l10n.commonCapsule,
+              }, (v) => update(() => type = v)),
+              if (type == 'capsule') ...[
+                if (capsules.isEmpty)
+                  Text(context.l10n.scheduleInstallFirst)
+                else
+                  _select(
+                    context,
+                    context.l10n.scheduleInstalledCapsule,
+                    capsule,
+                    {
+                      '': context.l10n.scheduleSelectCapsule,
+                      if (capsule.isNotEmpty && !capsules.contains(capsule))
+                        capsule: context.l10n.commonUnavailable,
+                      for (final name in capsules) name: name,
+                    },
+                    (v) {
+                      update(() {
+                        capsule = v;
+                        tool = '';
+                        tools = v.isEmpty ? [] : widget.session.queries.peek(_tools(v)) ?? [];
+                      });
+                      loadTools(v);
+                    },
                   ),
-              ],
-            ),
-          if (frequency == 'monthly')
-            TRNavigationRow.toggle(
-              label: Text(context.l10n.scheduleMonthEnd),
-              checked: last,
-              onChanged: (v) => update(() => last = v),
-            ),
-          field('Start date', 'YYYY-MM-DD'),
-          field('Time', 'HH:MM'),
-          field('Time zone', 'Asia/Seoul'),
-          if (frequency != 'once') ...[
-            field('End date', context.l10n.scheduleOptionalDate),
-            field('Occurrences', context.l10n.scheduleOptionalCount),
-          ],
-          TRButton(onPressed: busy ? null : () => submit(true), child: Text(context.l10n.schedulePreview)),
-          if (upcoming.isNotEmpty)
-            Text(context.l10n.scheduleUpcoming((upcoming.map(_local).join('\n')).toString())),
-        ]),
-        Section(
-          title: context.l10n.scheduleResults,
-          description: context.l10n.scheduleNotificationHint,
-          child: TRSettingsForm(
-            children: [
-              _select(context, context.l10n.scheduleNotify, notify, {
-                'always': context.l10n.scheduleAlways,
-                'failure': context.l10n.scheduleFailureOnly,
-                'never': context.l10n.scheduleNever,
-              }, (v) => update(() => notify = v)),
-              TRDisclosureRow(
-                label: Text(context.l10n.scheduleAdvanced),
-                content: TRFlowColumn.group(
-                  mainAxisSize: MainAxisSize.max,
+                if (tools.isNotEmpty || tool.isNotEmpty)
+                  _select(context, context.l10n.capsuleTool, tool, {
+                    '': context.l10n.requestChoose,
+                    if (tool.isNotEmpty && !tools.contains(tool)) tool: context.l10n.commonUnavailable,
+                    for (final key in tools) key: key,
+                  }, (v) => update(() => tool = v)),
+                field('Arguments', context.l10n.scheduleJson),
+                Text(context.l10n.scheduleApprove),
+              ] else ...[
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
-                    if (type != 'reminder') ...[
-                      field('Timeout', '0'),
-                      Text(context.l10n.scheduleTimeoutHint),
-                    ],
-                    field('Grace period', context.l10n.scheduleGraceHint),
-                    Text(context.l10n.scheduleGraceHelp),
+                    Text(_fieldLabel(type == 'agent' ? 'Instructions' : 'Message')),
+                    TRTextarea(
+                      controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
+                      minLines: 3,
+                      placeholder: type == 'agent'
+                          ? context.l10n.scheduleAgentHint
+                          : context.l10n.scheduleReminderHint,
+                    ),
                   ],
                 ),
+              ],
+              if (updating)
+                Text(
+                  context.l10n.scheduleScopeValue(
+                    (projectMap[project] ?? context.l10n.scheduleMissingProject).toString(),
+                  ),
+                )
+              else
+                _select(context, context.l10n.scheduleScope, project, {
+                  ...projectMap,
+                  if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
+                }, (v) => update(() => project = v)),
+            ]),
+            _group(context.l10n.scheduleTitle, context.l10n.scheduleDateHint, [
+              _select(
+                context,
+                context.l10n.scheduleFrequency,
+                frequency,
+                _frequencies,
+                (v) => update(() => frequency = v),
               ),
-            ],
-          ),
+              if (frequency == 'interval') field('Minutes', context.l10n.scheduleMinimum),
+              if (frequency == 'weekly')
+                TRActionGroup(
+                  children: [
+                    for (int i = 1; i <= 7; i++)
+                      TRButton(
+                        appearance: AppAction.choice(weekdays.contains(i)).appearance,
+                        intent: AppAction.choice(weekdays.contains(i)).intent,
+                        onPressed: () => update(() {
+                          if (!weekdays.remove(i)) weekdays.add(i);
+                        }),
+                        child: Text(_week[i - 1]),
+                      ),
+                  ],
+                ),
+              if (frequency == 'monthly')
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.scheduleMonthEnd),
+                  checked: last,
+                  onChanged: (v) => update(() => last = v),
+                ),
+              field('Start date', 'YYYY-MM-DD'),
+              field('Time', 'HH:MM'),
+              field('Time zone', 'Asia/Seoul'),
+              if (frequency != 'once') ...[
+                field('End date', context.l10n.scheduleOptionalDate),
+                field('Occurrences', context.l10n.scheduleOptionalCount),
+              ],
+              TRButton(
+                onPressed: busy ? null : () => submit(true),
+                child: Text(context.l10n.schedulePreview),
+              ),
+              if (upcoming.isNotEmpty)
+                Text(context.l10n.scheduleUpcoming((upcoming.map(_local).join('\n')).toString())),
+            ]),
+            Section(
+              title: context.l10n.scheduleResults,
+              description: context.l10n.scheduleNotificationHint,
+              child: TRSettingsForm(
+                children: [
+                  _select(context, context.l10n.scheduleNotify, notify, {
+                    'always': context.l10n.scheduleAlways,
+                    'failure': context.l10n.scheduleFailureOnly,
+                    'never': context.l10n.scheduleNever,
+                  }, (v) => update(() => notify = v)),
+                  TRDisclosureRow(
+                    label: Text(context.l10n.scheduleAdvanced),
+                    content: TRFlowColumn.group(
+                      mainAxisSize: MainAxisSize.max,
+                      children: [
+                        if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
+                        if (type != 'reminder') ...[
+                          field('Timeout', '0'),
+                          Text(context.l10n.scheduleTimeoutHint),
+                        ],
+                        field('Grace period', context.l10n.scheduleGraceHint),
+                        Text(context.l10n.scheduleGraceHelp),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ],
     );

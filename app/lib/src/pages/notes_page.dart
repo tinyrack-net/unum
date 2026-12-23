@@ -150,8 +150,8 @@ class _NotesPageState extends State<NotesPage>
         _request();
       });
     }
-    // Hide the previous empty-state action while composing or debouncing.
-    if (notes.isEmpty) setState(() {});
+    // Remove stale empty-state and pagination actions while composing or debouncing.
+    if (notes.isEmpty || more) setState(() {});
   }
 
   bool get _waiting => _composing || (_debounce?.isActive ?? false);
@@ -442,11 +442,14 @@ class _NotesPageState extends State<NotesPage>
             LoadingRegion(
               child: TRFlowColumn.sections(
                 mainAxisSize: MainAxisSize.max,
-                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  TRSettingsForm(children: [LoadingField(label: context.l10n.notesName)]),
-                  const LoadingLine(.36),
-                  const LoadingField(lines: 8),
+                  TRSettingsForm(
+                    children: [
+                      if (widget.id == 'new' && hasScope) LoadingSlot(scopePicker()),
+                      LoadingField(label: l.notesName),
+                    ],
+                  ),
+                  MarkdownDraft.loading(minLines: 8, preview: widget.id != 'new'),
                 ],
               ),
             )
@@ -520,16 +523,8 @@ class _NotesPageState extends State<NotesPage>
             ),
           if (appending)
             const LoadingRegion(child: _NoteGrid())
-          else if (more)
-            ValueListenableBuilder(
-              valueListenable: search,
-              builder: (context, value, _) => value.text.trim() != appliedSearch
-                  ? const SizedBox.shrink()
-                  : TRButton(
-                      onPressed: busy || _waiting ? null : _loadMore,
-                      child: Text(context.l10n.commonLoadMore),
-                    ),
-            ),
+          else if (more && search.text.trim() == appliedSearch)
+            TRButton(onPressed: busy || _waiting ? null : _loadMore, child: Text(l.commonLoadMore)),
         ],
       ],
     );
