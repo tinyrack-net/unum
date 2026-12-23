@@ -86,7 +86,6 @@ TRSelect<String>? effortSelect(
   required String? value,
   required ValueChanged<String?> onChanged,
   String? inherited,
-  String? helperText,
   bool enabled = true,
 }) {
   final levels = options?.efforts ?? _commonEfforts;
@@ -96,7 +95,6 @@ TRSelect<String>? effortSelect(
   return TRSelect<String>.controlled(
     enabled: enabled,
     label: l.modelEffort,
-    helperText: helperText,
     width: double.infinity,
     presentation: TRSelectPresentation.adaptive(context),
     value: value ?? '',

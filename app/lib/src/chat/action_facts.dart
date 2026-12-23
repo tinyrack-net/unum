@@ -380,7 +380,18 @@ class _Facts {
 
 /// Raw logs stay opt-in. A transport-level success is not a passing test.
 class ActionDetails extends StatelessWidget {
-  const ActionDetails({required this.tool, required this.arguments, required this.output, super.key});
+  const ActionDetails({
+    required this.tool,
+    required this.arguments,
+    required this.output,
+    required this.logOpen,
+    required this.argumentsOpen,
+    required this.onLogChange,
+    required this.onArgumentsChange,
+    super.key,
+  });
+  final bool logOpen, argumentsOpen;
+  final ValueChanged<bool> onLogChange, onArgumentsChange;
   final String tool;
   final Object? arguments;
   final String? output;
@@ -399,11 +410,17 @@ class ActionDetails extends StatelessWidget {
         if (exit != null) AppText.detail('${l.factExit}: $exit'),
         if (result != null && result.trim().isNotEmpty)
           TRDisclosureButton(
+            key: const ValueKey('log'),
+            defaultOpen: logOpen,
+            onOpenChange: onLogChange,
             label: Text(l.factLog),
             content: CodeBlock(text: result, wrap: true, copyLabel: '${l.commonCopy} · ${l.scheduleResults}'),
           ),
         if (!shell)
           TRDisclosureButton(
+            key: const ValueKey('arguments'),
+            defaultOpen: argumentsOpen,
+            onOpenChange: onArgumentsChange,
             label: Text(l.factTechnical),
             content: Builder(
               builder: (_) => TRFlowColumn.related(

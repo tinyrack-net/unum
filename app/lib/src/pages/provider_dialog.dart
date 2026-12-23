@@ -17,6 +17,7 @@ import '../widgets.dart';
 import '../chat/model_effort.dart' show effortLabel;
 import 'provider_effort.dart';
 import 'provider_headers.dart';
+import 'provider_options.dart';
 import 'provider_window.dart';
 
 class ProviderDialog extends StatefulWidget {
@@ -46,6 +47,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       LlmPreset.fromJson({'id': saved!.preset, 'name': saved!.preset, 'base_url': saved!.baseUrl}),
   ];
   late LlmPreset preset = presets.firstWhere((p) => p.id == (saved?.preset ?? 'custom'));
+  late ProviderOptions options = ProviderOptions(preset, saved);
+  bool removeCredentials = false;
   late final name = TextEditingController(text: saved?.name);
   late final url = TextEditingController(text: saved?.baseUrl ?? preset.baseUrl);
   late final model = TextEditingController(text: saved?.model);
@@ -58,7 +61,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   bool get busy => _closing || commandActive(_mutation);
   bool get loading => commandActive(_lookup);
   bool manual = false;
-  bool get canLoad => saved != null && !replacing && !urlChanged;
+  bool get canLoad =>
+      saved != null && !replacing && !urlChanged && !options.lookupChanged && !removeCredentials;
   late final overrides = <String, int>{...?saved?.modelOverrides};
   late final efforts = <String, String>{...?saved?.modelEfforts};
   bool get effortsChanged => !mapEquals(efforts, saved?.modelEfforts ?? const <String, String>{});
@@ -72,6 +76,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
 
   @override
   void dispose() {
+    options.dispose();
     for (final c in [name, url, model, keyField]) {
       c.dispose();
     }
@@ -89,6 +94,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       _credentialsChanged();
       manual = false;
       preset = next;
+      options.dispose();
+      options = ProviderOptions(next);
       url.text = preset.baseUrl;
       model.clear();
       overrides.clear();
@@ -109,29 +116,52 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     error = null;
   }
 
+  void _destinationChanged() => setState(() {
+    _credentialsChanged();
+    keyField.clear();
+    for (final h in headers) {
+      h.value.clear();
+    }
+  });
+
+  PutLlmProvider? _input({bool lookup = false}) {
+    final key = keyField.text.trim();
+    final keep = hasSecrets && !replacing && !removeCredentials;
+    if ((keep && (urlChanged || options.authChanged)) ||
+        (!removeCredentials && hasKey && headers.isNotEmpty && key.isEmpty)) {
+      setState(() => error = context.l10n.providerCredentialsRequired);
+      return null;
+    }
+    try {
+      return options.input(
+        name: name.text.trim().isEmpty ? preset.name : name.text.trim(),
+        preset: preset.id,
+        baseUrl: url.text.trim(),
+        model: lookup ? '' : model.text.trim(),
+        apiKey: key.isEmpty ? null : key,
+        headers: headers,
+        keepCredentials: keep,
+        savedHeaders: saved?.headerNames ?? const [],
+        modelOverrides: limitsChanged ? overrides : null,
+        modelEfforts: effortsChanged ? efforts : null,
+      );
+    } on ApiException catch (e) {
+      setState(() => error = e.message);
+      return null;
+    }
+  }
+
   Future<void> load() async {
     if (!mounted || busy || (saved != null && !canLoad)) return;
     // Unsaved connections must never use a saved provider or the server key.
     PutLlmProvider? draft;
     if (saved == null) {
-      final values = headerValues(headers);
-      if (url.text.trim().isEmpty || values == null) {
-        setState(
-          () => error = values == null
-              ? context.l10n.providerHeaderInvalid
-              : context.l10n.providerAddressNeeded,
-        );
+      if (url.text.trim().isEmpty) {
+        setState(() => error = context.l10n.providerAddressNeeded);
         return;
       }
-      final key = keyField.text.trim();
-      draft = PutLlmProvider(
-        name: name.text.trim().isEmpty ? preset.name : name.text.trim(),
-        preset: preset.id,
-        baseUrl: url.text.trim(),
-        model: '',
-        apiKey: key.isEmpty ? null : key,
-        headers: values,
-      );
+      draft = _input(lookup: true);
+      if (draft == null) return;
     }
     await runCommand(
       () async {
@@ -251,29 +281,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       });
       return;
     }
-    final key = keyField.text.trim();
-    final keep = hasSecrets && !replacing;
-    // Vault replaces the key and headers as a set, never individually.
-    if ((keep && urlChanged) || (hasKey && headers.isNotEmpty && key.isEmpty)) {
-      setState(() => error = context.l10n.providerCredentialsRequired);
-      return;
-    }
-    final values = headerValues(headers);
-    if (values == null) {
-      setState(() => error = context.l10n.providerHeaderInvalid);
-      return;
-    }
-    final input = PutLlmProvider(
-      name: name.text.trim(),
-      preset: preset.id,
-      baseUrl: url.text.trim(),
-      model: model.text.trim(),
-      keepCredentials: keep,
-      apiKey: key.isEmpty ? null : key,
-      headers: values,
-      modelOverrides: limitsChanged ? overrides : null,
-      modelEfforts: effortsChanged ? efforts : null,
-    );
+    final input = _input();
+    if (input == null) return;
     await submit(() => widget.session.api.saveProvider(input, id: saved?.id));
   });
 
@@ -314,12 +323,11 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                     for (final p in presets)
                       TRSelectItem(
                         value: p.id,
-                        label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
+                        label: p.id == 'custom' ? context.l10n.providerCustom : p.name,
                       ),
                   ],
                   onValueChange: changePreset,
                 ),
-              if (preset.id == 'opencode-go') AppText.support(context.l10n.providerSessionHeader),
               TRTextField(
                 label: context.l10n.providerName,
                 controller: name,
@@ -336,31 +344,51 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 enabled: !busy,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.next,
-                onChanged: (_) => setState(() {
-                  _credentialsChanged();
-                  keyField.clear();
-                  for (final h in headers) {
-                    h.value.clear();
-                  }
-                }),
+                onChanged: (_) => _destinationChanged(),
               ),
-              TRTextField(
-                label: context.l10n.modelKey,
-                controller: keyField,
-                helperText: hasKey && !urlChanged && headers.isEmpty && saved!.headerNames.isEmpty
-                    ? l.providerKeeping
-                    : null,
-                onChanged: (_) => setState(_credentialsChanged),
-                textInputAction: TextInputAction.next,
-                enabled: !busy,
-                obscureText: true,
-                maxLines: 1,
-                placeholder: switch (preset.id) {
-                  'anthropic' => context.l10n.providerAnthropicKey,
-                  'gemini' => context.l10n.providerGoogleKey,
-                  _ => context.l10n.providerBearer,
-                },
+              ProviderConnection(
+                options: options,
+                busy: busy,
+                onChanged: () => setState(_credentialsChanged),
+                onAuthChanged: _destinationChanged,
               ),
+              if (options.auth != 'none')
+                TRTextField(
+                  label: context.l10n.modelKey,
+                  controller: keyField,
+                  helperText:
+                      hasKey &&
+                          !removeCredentials &&
+                          !options.authChanged &&
+                          !urlChanged &&
+                          headers.isEmpty &&
+                          saved!.headerNames.isEmpty
+                      ? l.providerKeeping
+                      : null,
+                  onChanged: (_) => setState(_credentialsChanged),
+                  textInputAction: TextInputAction.next,
+                  enabled: !busy,
+                  obscureText: true,
+                  maxLines: 1,
+                  placeholder: options.auth == 'bearer' ? l.providerBearer : l.modelEnterKey,
+                ),
+              if (hasSecrets &&
+                  (options.authChanged || urlChanged || headers.isNotEmpty || removeCredentials))
+                Row(
+                  spacing: TRLayoutGap.inline,
+                  children: [
+                    TRCheckbox(
+                      semanticLabel: l.providerRemoveCredentials,
+                      checked: removeCredentials,
+                      disabled: busy,
+                      onCheckedChange: (value) => setState(() {
+                        removeCredentials = value;
+                        _credentialsChanged();
+                      }),
+                    ),
+                    Expanded(child: Text(l.providerRemoveCredentials)),
+                  ],
+                ),
               if (hasSecrets && (saved!.headerNames.isNotEmpty || headers.isNotEmpty))
                 AppText.support(
                   context.l10n.providerSecretsWarning(
@@ -470,7 +498,12 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                     ],
                   ),
                 ),
-                ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(_credentialsChanged)),
+                ProviderRequestFields(
+                  options: options,
+                  headers: headers,
+                  busy: busy,
+                  onChanged: () => setState(_credentialsChanged),
+                ),
               ],
             ),
           ),
@@ -487,12 +520,19 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
 
       busy: busy,
       changed:
-          limitsChanged || effortsChanged || headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
+          removeCredentials ||
+          options.lookupChanged ||
+          limitsChanged ||
+          effortsChanged ||
+          headers.isNotEmpty ||
+          preset.id != (saved?.preset ?? 'custom'),
       fields: {
         name: saved?.name ?? '',
         url: saved?.baseUrl ?? preset.baseUrl,
         model: saved?.model ?? '',
         keyField: '',
+        options.body: options.initialBody,
+        options.header: options.initialHeader,
       },
       primaryAction: TRButton(
         intent: AppAction.commit,

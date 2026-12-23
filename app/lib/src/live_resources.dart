@@ -16,16 +16,22 @@ class RetryResource implements Exception {
 mixin LiveResources<T extends StatefulWidget> on State<T> {
   VoidCallback? _unsubscribe;
 
-  void watchResources(AppSession session, Set<String> keys, Future<void> Function() read) {
+  VoidCallback watchResources(
+    AppSession session,
+    Set<String> keys,
+    Future<void> Function() read, {
+    bool initialRead = false,
+  }) {
     _unsubscribe?.call();
     final resources = session.activity.resources;
     final stream = resources.changes;
     var pending = false, running = false, closed = false;
     var failures = 0;
     Timer? timer;
-    void schedule() {
+    void schedule({bool immediate = false}) {
       if (closed || running || timer != null || !pending) return;
-      timer = Timer(failures == 0 ? const Duration(milliseconds: 120) : retryDelay(failures - 1), () async {
+      final delay = failures == 0 ? const Duration(milliseconds: 120) : retryDelay(failures - 1);
+      timer = Timer(immediate ? Duration.zero : delay, () async {
         timer = null;
         if (!mounted || closed) return;
         running = true;
@@ -64,6 +70,12 @@ mixin LiveResources<T extends StatefulWidget> on State<T> {
       if (keys.any(stream.value.contains)) queue();
     }
 
+    // An initial read must participate in the same retry and invalidation
+    // sequence as refreshes, even when no further change event arrives.
+    if (initialRead) {
+      pending = true;
+      schedule(immediate: true);
+    }
     stream.addListener(changed);
     resources.reconnected.addListener(queue);
     _unsubscribe = () {
@@ -72,6 +84,7 @@ mixin LiveResources<T extends StatefulWidget> on State<T> {
       stream.removeListener(changed);
       resources.reconnected.removeListener(queue);
     };
+    return queue;
   }
 
   @override

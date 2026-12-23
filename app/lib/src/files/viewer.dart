@@ -41,6 +41,15 @@ class ConversationGallery extends InheritedWidget {
   static void open(BuildContext context, FileSource file, List<FileSource> fallback) {
     final scope = context.getInheritedWidgetOfExactType<ConversationGallery>();
     if (scope == null) return viewFile(context, file, gallery: fallback);
+    final id = scope.conversation;
+    if (id != null) {
+      // A transcript page is not a gallery. Preview the tapped file immediately
+      // and let the conversation index supply all navigation, even for one tile.
+      final origin = (session: scope.session, conversation: id);
+      showWorkspacePanel(context, _filePanel([file], 0, origin), bookmark: _bookmark([file], 0, origin));
+      return;
+    }
+    // Read-only snapshots have no live conversation and contain all their rows.
     final selected = file.attachmentInfo!.file.id;
     final sources = <String, FileSource>{};
     for (final item in scope.attachments()) {
@@ -48,12 +57,7 @@ class ConversationGallery extends InheritedWidget {
         sources[item.id] = item.id == selected ? file : FileSource.attachment(scope.session.api, item);
       }
     }
-    final id = scope.conversation;
-    final list = sources.values.toList();
-    final index = list.indexOf(file);
-    if (index < 0 || id == null) return viewFile(context, file, gallery: list);
-    final origin = (session: scope.session, conversation: id);
-    showWorkspacePanel(context, _filePanel(list, index, origin), bookmark: _bookmark(list, index, origin));
+    viewFile(context, file, gallery: sources.values.toList());
   }
 }
 
@@ -293,18 +297,24 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     focus.requestFocus();
     prepare();
     if (widget.origin case final origin?) {
-      watchResources(origin.session, {'files'}, refresh);
-      refresh().catchError((Object _) {}); // Keep the transcript snapshot offline or on older servers.
+      retryGallery = watchResources(origin.session, {'files'}, refresh, initialRead: true);
     }
   }
 
-  int generation = 0;
+  late final VoidCallback retryGallery;
+  bool galleryFailed = false;
   Future<void> refresh() async {
-    final request = ++generation;
     final origin = widget.origin!;
     final api = origin.session.api;
-    final items = await api.conversationFiles(origin.conversation);
-    if (!mounted || request != generation) return;
+    final List<ChatAttachment> items;
+    try {
+      items = await api.conversationFiles(origin.conversation);
+    } on Exception {
+      if (mounted && !galleryFailed) setState(() => galleryFailed = true);
+      rethrow;
+    }
+    if (!mounted) return;
+    if (galleryFailed) setState(() => galleryFailed = false);
     final old = {for (final source in files) source.attachmentInfo!.file.id: source};
     final next = <FileSource>[];
     final seen = <String>{};
@@ -459,6 +469,13 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
       title: TRPaneTitle.text(file.name),
       description: Text(details.isEmpty ? '\u00a0' : details, maxLines: 1, overflow: TextOverflow.ellipsis),
       paneActions: [
+        if (galleryFailed)
+          TRPaneAction(
+            iconOnly: true,
+            label: l.routerRetry,
+            icon: LucideIcons.refreshCw,
+            onPressed: retryGallery,
+          ),
         if (widget.toggle != null)
           TRPaneAction(
             iconOnly: true,

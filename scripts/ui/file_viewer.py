@@ -13,6 +13,8 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright
 
+from panel_state import wait_panel_closed
+
 BASE = sys.argv[1]
 OUT = Path(sys.argv[2])
 
@@ -48,20 +50,26 @@ async def main():
         (OUT / 'tone-waveform.png').write_bytes(wave)
         payload = b'Project,Status,Count\nUnum,Active,12\nSample,Done,3'
         file = client.post('/api/attachments?name=report.csv', content=payload).raise_for_status().json()
-        async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as ws:
+        early = client.post('/api/attachments?name=earliest.txt', content=b'First page').raise_for_status().json()
+        async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token + '&paged_items=true') as ws:
             await ws.send(json.dumps({'type':'open'}))
             assert json.loads(await ws.recv())['type'] == 'opened'
-            await ws.send(json.dumps({'type':'user_message', 'text':'@say Received', 'attachments':[file['id'], sound['id']]}))
-            while True:
-                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
-                assert event['type'] != 'error', event
-                if event['type'] == 'created':
-                    cid = event['conversation']['id']
-                if event['type'] == 'turn_done':
-                    break
+            # Put the first file outside the initial transcript window.
+            for ids in [[early['id']], *([[]] * 26), [file['id'], sound['id']]]:
+                await ws.send(json.dumps({'type':'user_message', 'text':'@say Received', 'attachments':ids}))
+                while True:
+                    event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                    assert event['type'] != 'error', event
+                    if event['type'] == 'created':
+                        cid = event['conversation']['id']
+                    if event['type'] == 'turn_done':
+                        break
+            await ws.send(json.dumps({'type':'open', 'id':cid}))
+            tail = json.loads(await ws.recv())
+            assert tail['item_start'] > 0 and early['id'] not in json.dumps(tail['items'])
         gallery_path = f'/api/conversations/{cid}/files'
         assert httpx.get(BASE + gallery_path).status_code == 401
-        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()] == [file['id'], sound['id']]
+        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()] == [early['id'], file['id'], sound['id']]
         partial = client.get('/api/attachments/' + file['id'], headers={'Range': 'bytes=0-6'})
         assert partial.status_code == 206 and partial.content == b'Project'
     async with async_playwright() as pw:
@@ -145,15 +153,29 @@ async def main():
                 await report.wait_for(timeout=4000)
                 if device == 'desktop':
                     await visit('/c/' + cid)
+                    # A transient metadata failure must not strand the viewer on
+                    # the current chat page. No scrolling or transcript paging.
+                    await page.route('**' + gallery_path, lambda route: route.fulfill(status=503, json={}), times=1)
                     await report.click(timeout=5000)
+                    await host.get_by_role('group', name='File tools 2 / 3').wait_for(timeout=6500)
+                    await tools.get_by_role('button', name='Previous file').click(timeout=3000)
+                    await host.get_by_role('banner', name='earliest.txt').wait_for(timeout=4000)
+                    await host.get_by_text('First page', exact=False).or_(host.get_by_label('First page', exact=False)).first.wait_for(timeout=5000)
+                    await page.screenshot(path=OUT / 'first-page-file.png')
+                    await tools.get_by_role('button', name='Next file').click(timeout=3000)
+                    await host.get_by_role('banner', name='report.csv').wait_for(timeout=4000)
                     await tools.wait_for(timeout=4000)
                     await host.get_by_role('button', name='New chat', exact=True).first.click()
                     await page.wait_for_url(lambda u: '/c/' not in u, timeout=4000)
-                    await tools.wait_for(timeout=4000)
+                    await tools.wait_for(state='hidden', timeout=4000)
                     await visit(page.url[len(BASE):])
+                    await host.get_by_role('textbox').last.wait_for(timeout=5000)
+                    assert await tools.count() == 0
+                    await page.screenshot(path=OUT / 'new-chat.png')
+                    await visit('/c/' + cid)
                     await tools.wait_for(timeout=5000)
                     await report.wait_for(timeout=4000)
-                    await host.get_by_role('group', name='File tools 1 / 2').wait_for(timeout=5000)
+                    await host.get_by_role('group', name='File tools 2 / 3').wait_for(timeout=5000)
                     await page.screenshot(path=OUT / 'restored-gallery.png')
                     # Add a file to the original conversation from a second client.
                     async with httpx.AsyncClient(base_url=BASE, headers={'authorization': 'Bearer ' + token}) as other:
@@ -162,11 +184,12 @@ async def main():
                         await peer.send(json.dumps({'type':'open', 'id':cid}))
                         assert json.loads(await peer.recv())['type'] == 'opened'
                         await peer.send(json.dumps({'type':'user_message', 'text':'@say Added', 'attachments':[note['id']]}))
-                        await host.get_by_role('group', name='File tools 1 / 3').wait_for(timeout=6000)
+                        await host.get_by_role('group', name='File tools 2 / 4').wait_for(timeout=6000)
                     await report.wait_for(timeout=4000)
                     await page.screenshot(path=OUT / 'live-gallery.png')
                     await host.get_by_role('button', name='Close', exact=True).first.click()
                     await tools.wait_for(state='hidden', timeout=4000)
+                    await wait_panel_closed(page, cid)
                     await visit('/c/' + cid)
                     await report.wait_for(timeout=4000)
                     assert await tools.count() == 0

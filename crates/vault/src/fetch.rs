@@ -174,6 +174,7 @@ async fn request(
                 let _lock = app.refreshing.lock().await;
                 s = app.store.open(id).await?.ok_or_else(denied)?;
                 if s.kind != SecretKind::OAuth
+                    || s.fields.contains_key(super::provider::MARKER)
                     || Some(&s.origin) != origin_of(url.as_str()).as_ref()
                     || !resource_matches(s.fields.get("resource").ok_or_else(denied)?, &url)
                 {

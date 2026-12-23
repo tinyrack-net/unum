@@ -14,6 +14,7 @@ from playwright.async_api import async_playwright, expect
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import e2e
+from panel_state import wait_panel_closed
 from queue_check import Socket, entry
 
 BASE, CODE, OUT = sys.argv[1:4]
@@ -192,13 +193,14 @@ async def main():
                         await host.get_by_role('button', name='Split view').click()
                         await host.get_by_role('button', name='New chat', exact=True).first.click()
                         await page.wait_for_url(lambda u: '/c/' not in u)
-                        await expect(host).to_contain_text('Found files')
-                        await open_page(page.url[len(BASE):])
+                        await expect(host).not_to_contain_text('Found files')
+                        await open_page('/c/' + cid)
                         await expect(host).to_contain_text('Found files')
                         await page.screenshot(path=pathlib.Path(OUT) / 'inspector-restored.png')
                     await host.get_by_role('button', name='Back', exact=True).first.click()
                     await expect(host).not_to_contain_text('Found files')
                     if width == 1280:
+                        await wait_panel_closed(page, cid)
                         await open_page('/c/' + cid)
                         await host.get_by_role('button', name='Subagents · 2/2').first.click()
                 async with Socket(token) as peer:

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 /// A started flow waits this long for the user.
-const FLOW_TTL: Duration = Duration::from_secs(15 * 60);
+pub(super) const FLOW_TTL: Duration = Duration::from_secs(15 * 60);
 
 pub use unum_proto::vault::{
     OAuthFinish as FinishRequest, OAuthStart as StartRequest, OAuthStarted as StartResponse,
@@ -37,7 +37,7 @@ pub struct Flows {
     map: Mutex<HashMap<(uuid::Uuid, String), Flow>>,
 }
 
-fn random_token(bytes: usize) -> String {
+pub(super) fn random_token(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     rand::rngs::OsRng.fill_bytes(&mut b);
     base64url(&b)

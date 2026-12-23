@@ -49,14 +49,42 @@ class ChatDraftStore {
     _write(_historyKey, _history.isEmpty ? null : {'key': _historyKey, 'values': _history}, _next);
   }
 
-  // One desktop panel per login. Store references only, never file bytes or transcripts.
-  static const _panelKey = 'desktop:panel';
-  Map<String, dynamic>? _panel;
-  Map<String, dynamic>? get panel => _panel;
-  void savePanel(Map<String, dynamic>? value) {
+  // Keep panel references separate from draft text: sending clears the
+  // composer but should not close the conversation's desktop panel.
+  final _panels = <String, Map<String, dynamic>>{};
+  String _panelKey(String id) => 'desktop:panel:$id';
+
+  Map<String, dynamic>? _readPanel(String key) {
+    final raw = _saved.remove(key);
+    if (raw == null) return null;
+    try {
+      final bytes = _box.decrypt(nacl.EncryptedMessage.fromList(base64Decode(raw)));
+      final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      if (data.remove('key') == key) return data;
+    } catch (_) {
+      // Ignore a corrupt row without affecting other conversations.
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? panel(String id) {
+    final cached = _panels[id];
+    if (cached != null) return cached;
+    final data = _readPanel(_panelKey(id));
+    if (data == null || (data['conversation'] != null && data['conversation'] != id)) return null;
+    return _panels[id] = data;
+  }
+
+  void savePanel(String id, Map<String, dynamic>? value) {
     if (_closed) return;
-    _panel = value;
-    _write(_panelKey, value, _next);
+    final key = _panelKey(id);
+    _saved.remove(key);
+    if (value == null) {
+      _panels.remove(id);
+    } else {
+      _panels[id] = value;
+    }
+    _write(key, _panels[id], _next);
   }
 
   Future<void> load() async {
@@ -64,15 +92,15 @@ class ChatDraftStore {
       final rows = await _db?.load();
       if (!_closed && rows != null) {
         _saved.addAll(rows);
-        final panel = _saved.remove(_panelKey);
-        if (panel != null) {
-          try {
-            final bytes = _box.decrypt(nacl.EncryptedMessage.fromList(base64Decode(panel)));
-            final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-            if (data.remove('key') == _panelKey) _panel = data;
-          } catch (_) {
-            // A stale panel must not interfere with drafts or search history.
+        // Older clients saved a single panel. Only its origin may inherit it.
+        const legacyKey = 'desktop:panel';
+        if (_saved.containsKey(legacyKey)) {
+          final legacy = _readPanel(legacyKey);
+          final id = legacy?['conversation'];
+          if (id is String && id.isNotEmpty && !_saved.containsKey(_panelKey(id))) {
+            savePanel(id, legacy);
           }
+          _write(legacyKey, null, _next);
         }
         final raw = _saved.remove(_historyKey);
         if (raw != null) {
@@ -132,6 +160,7 @@ class ChatDraftStore {
   }
 
   void delete(String? id, String? project) {
+    if (id != null) savePanel(id, null);
     final key = _key(id, project);
     _saved.remove(key);
     final draft = _live.remove(key);
@@ -163,9 +192,9 @@ class ChatDraftStore {
       draft._detach();
     }
     _live.clear();
+    _panels.clear();
     _saved.clear();
     _history = const [];
-    _panel = null;
     try {
       if (clear) await _db?.clear(through: _next);
     } catch (_) {

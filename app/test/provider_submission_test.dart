@@ -6,6 +6,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/provider_dialog.dart';
+import 'package:unum_app/src/pages/llm_fields.dart';
+import 'package:unum_app/src/pages/provider_options.dart';
 import 'package:unum_app/src/session.dart';
 
 class _Session extends Fake implements AppSession {
@@ -14,11 +16,13 @@ class _Session extends Fake implements AppSession {
 }
 
 class _Api extends Fake implements CoreApi {
+  PutLlmProvider? input;
   final calls = <String>[];
   var response = Completer<LlmProviders>();
 
   @override
   Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) {
+    input = provider;
     calls.add('save:$id');
     return response.future;
   }
@@ -31,6 +35,105 @@ class _Api extends Fake implements CoreApi {
 }
 
 void main() {
+  const preset = {
+    'id': 'custom',
+    'name': 'Example',
+    'base_url': 'https://example.test',
+    'protocol': 'messages',
+    'auth': 'header',
+    'auth_header': 'x-api-key',
+    'header_templates': {'x-session': r'$SESSION_ID'},
+  };
+  test('setup carries preset options and distinguishes clear from omit', () {
+    final c = LlmFieldsController(baseUrl: '', model: '', serverHasKey: false);
+    addTearDown(c.dispose);
+    c.select(
+      LlmPreset.fromJson(preset),
+      LlmDefaults.fromJson({'base_url': '', 'model': '', 'has_key': false, 'presets': []}),
+    );
+    final json = c.provider.toJson();
+    for (final key in ['protocol', 'auth', 'auth_header', 'header_templates']) {
+      expect(json[key], preset[key]);
+    }
+    c.options.templates.removeLast().dispose();
+    c.options.auth = 'none';
+    c.options.protocol = 'gemini';
+    expect(c.provider.toJson()['header_templates'], isEmpty);
+    expect(c.provider.authHeader, '');
+    expect(c.provider.protocol, 'gemini');
+    for (final text in ['[1]', 'null', '{"a":']) {
+      c.options.body.text = text;
+      expect(() => c.provider, throwsA(isA<ApiException>()));
+    }
+    c.options.body.clear();
+    expect(c.provider.extraBody, isEmpty);
+  });
+
+  testWidgets('saved credentials are bound to authentication but not public request options', (t) async {
+    final session = _Session();
+    final provider = LlmProviderView.fromJson({
+      ...preset,
+      'preset': 'custom',
+      'model': 'demo',
+      'key_source': 'vault',
+      'header_names': ['x-private'],
+      'extra_body': {
+        'nested': {'flag': true},
+      },
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: const Scaffold(body: Text('home')),
+      ),
+    );
+    final context = t.element(find.text('home'));
+    final l = context.l10n;
+    showTREditor<LlmProviders>(
+      context: context,
+      builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
+    );
+    await t.pumpAndSettle();
+    Future<void> save() async {
+      await t.tap(find.text(l.settingsSaveChanges));
+      await t.pump();
+    }
+
+    final header = find.byKey(const ValueKey('provider-auth-header'));
+    await t.enterText(header, 'x-new');
+    await save();
+    expect(session.api.calls, isEmpty);
+    expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    await t.enterText(header, 'x-api-key');
+    await t.pumpAndSettle();
+    final advanced = find.text(l.providerAdvanced, findRichText: true).last;
+    await t.ensureVisible(advanced);
+    await t.pumpAndSettle();
+    await t.tap(advanced);
+    await t.pumpAndSettle();
+    final options = t.widget<ProviderRequestFields>(find.byType(ProviderRequestFields)).options;
+    expect(options.extraBody, provider.extraBody);
+    await t.enterText(find.byKey(const ValueKey('provider-extra-body')), '[]');
+    await save();
+    expect(session.api.calls, isEmpty);
+    expect(find.text(l.providerBodyInvalid), findsOneWidget);
+    await t.enterText(find.byKey(const ValueKey('provider-extra-body')), '{"count":2}');
+    await t.enterText(
+      find.byWidgetPredicate((w) => w is EditableText && w.controller == options.templates.single.value),
+      r'$REQUEST_ID',
+    );
+    await save();
+    final json = session.api.input!.toJson();
+    expect(json['keep_credentials'], true);
+    expect(json['header_templates'], {'x-session': r'$REQUEST_ID'});
+    expect(json['extra_body'], {'count': 2});
+    expect(json['headers'], isEmpty);
+    expect(json, isNot(contains('api_key')));
+    session.api.response.complete(LlmProviders.fromJson({'presets': [], 'providers': []}));
+    await t.pumpAndSettle();
+  });
+
   testWidgets('provider save and removal exclude each other through confirmation and recover on failure', (
     t,
   ) async {

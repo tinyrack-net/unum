@@ -26,21 +26,8 @@ const POLICY: &str = "policy";
 const SKILL_ACCESS: &str = "skill_access";
 const MCP_ACCESS: &str = "mcp_access";
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Provider {
-    pub id: Uuid,
-    pub name: String,
-    pub preset: String,
-    pub base_url: String,
-    pub model: String,
-    #[serde(default)]
-    pub model_overrides: std::collections::BTreeMap<String, unum_proto::client::LlmModelOverride>,
-    #[serde(default)]
-    pub model_efforts: std::collections::BTreeMap<String, String>,
-    pub credential: Option<Uuid>,
-    pub bearer: bool,
-    pub header_names: Vec<String>,
-}
+mod providers;
+pub(crate) use providers::{Provider, presets};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

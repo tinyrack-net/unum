@@ -7,38 +7,81 @@ use crate::{
 use reqwest::header::{HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use unum_proto::{
-    client::{AutomaticWindow, DefaultModel, LlmPreset, LlmProviderView, LlmProviders, PutLlmProvider},
+    client::{AutomaticWindow, DefaultModel, LlmProviderView, LlmProviders, PutLlmProvider},
     vault::SecretKind,
 };
 
-pub(super) fn presets() -> Vec<LlmPreset> {
-    [
-        ("openai-responses", "OpenAI · Responses", "https://api.openai.com/v1"),
-        ("openai", "OpenAI · Chat Completions", "https://api.openai.com/v1"),
-        ("anthropic", "Anthropic Claude", "https://api.anthropic.com/v1"),
-        ("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta"),
-        // models.dev/providers/opencode-go/provider.toml: only OpenAI-compatible models.
-        ("opencode-go", "OpenCode Go (Chat Completions)", "https://opencode.ai/inference/go/openai/v1"),
-        ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
-        ("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
-        ("groq", "Groq", "https://api.groq.com/openai/v1"),
-        ("mistral", "Mistral", "https://api.mistral.ai/v1"),
-        ("xai", "xAI", "https://api.x.ai/v1"),
-        ("ollama", "Ollama", "http://localhost:11434/v1"),
-        ("lmstudio", "LM Studio", "http://localhost:1234/v1"),
-        ("bifrost", "Bifrost", ""),
-        ("custom", "OpenAI compatible", ""),
-    ]
-    .into_iter()
-    .map(|(id, name, base_url)| LlmPreset { id: id.into(), name: name.into(), base_url: base_url.into() })
-    .collect()
-}
+pub(super) use crate::store::presets;
 
 fn bad(msg: &str) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, msg)
 }
 fn missing() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "unknown provider")
+}
+
+fn header_name(raw: &str) -> Result<String, ApiError> {
+    let key = HeaderName::try_from(raw).map_err(|_| bad("invalid header name"))?.to_string();
+    if matches!(
+        key.as_str(),
+        "token"
+            | "host"
+            | "authorization"
+            | "content-type"
+            | "content-length"
+            | "connection"
+            | "transfer-encoding"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "expect"
+            | "accept-encoding"
+            | "keep-alive"
+            | "x-bf-mcp-include-tools"
+            | "x-bf-mcp-include-clients"
+    ) || key.starts_with("proxy-")
+    {
+        return Err(bad("reserved header"));
+    }
+    Ok(key)
+}
+
+// Also reserve optional request fields when this particular call omits them
+// (e.g. non-streaming retries and calls with no tools or output limit).
+fn protected_field(key: &str) -> bool {
+    matches!(
+        key.replace('_', "").to_ascii_lowercase().as_str(),
+        "model"
+            | "messages"
+            | "input"
+            | "instructions"
+            | "system"
+            | "systeminstruction"
+            | "contents"
+            | "stream"
+            | "streamoptions"
+            | "tools"
+            | "toolchoice"
+            | "toolconfig"
+            | "functions"
+            | "functioncall"
+            | "paralleltoolcalls"
+            | "maxtokens"
+            | "maxcompletiontokens"
+            | "maxoutputtokens"
+            | "generationconfig"
+            | "reasoning"
+            | "reasoningeffort"
+            | "outputconfig"
+            | "store"
+            | "include"
+            | "previousresponseid"
+            | "conversation"
+            | "prompt"
+            | "cachedcontent"
+            | "mcpservers"
+            | "background"
+    )
 }
 
 pub(super) fn prepare(
@@ -84,29 +127,48 @@ pub(super) fn prepare(
             return Err(bad("Invalid thinking level"));
         }
     }
+    // Older clients omit advanced settings even on a metadata-only edit.
+    let retained = previous.filter(|old| input.keep_credentials && old.preset == preset.id);
+    let protocol = input.protocol.or_else(|| retained.map(|p| p.protocol.clone())).unwrap_or(preset.protocol);
+    if !matches!(protocol.as_str(), "chat" | "responses" | "messages" | "gemini") {
+        return Err(bad("unknown protocol"));
+    }
+    let auth = input.auth.or_else(|| retained.map(|p| p.auth.clone())).unwrap_or(preset.auth);
+    let auth_header = match auth.as_str() {
+        "header" => header_name(
+            input
+                .auth_header
+                .as_deref()
+                .or_else(|| retained.map(|p| p.auth_header.as_str()))
+                .unwrap_or(&preset.auth_header),
+        )?,
+        "bearer" | "none" if input.auth_header.as_deref().unwrap_or_default().is_empty() => String::new(),
+        _ => return Err(bad("invalid authentication or key header")),
+    };
+    let extra_body = input.extra_body.or_else(|| retained.map(|p| p.extra_body.clone())).unwrap_or_default();
+    if extra_body.keys().any(|key| key.trim().is_empty() || protected_field(key)) {
+        return Err(bad("invalid or protected request field"));
+    }
+    let mut header_templates = BTreeMap::new();
+    for (key, value) in input
+        .header_templates
+        .or_else(|| retained.map(|p| p.header_templates.clone()))
+        .unwrap_or(preset.header_templates)
+    {
+        let key = header_name(&key)?;
+        if key == auth_header
+            || matches!(key.as_str(), "x-api-key" | "x-goog-api-key" | "cookie")
+            || !crate::llm::validate_header_template(&value)
+            || header_templates.insert(key, value).is_some()
+        {
+            return Err(bad("reserved, duplicate or invalid public header"));
+        }
+    }
     let mut fields = BTreeMap::new();
     for (key, value) in input.headers {
-        let key = HeaderName::try_from(key).map_err(|_| bad("invalid header name"))?.to_string();
-        if matches!(
-            key.as_str(),
-            "token"
-                | "host"
-                | "authorization"
-                | "content-type"
-                | "content-length"
-                | "connection"
-                | "transfer-encoding"
-                | "upgrade"
-                | "te"
-                | "trailer"
-                | "expect"
-                | "accept-encoding"
-                | "x-bf-mcp-include-tools"
-                | "x-bf-mcp-include-clients"
-        ) || (preset.id == "opencode-go" && key == "x-opencode-session")
-            || (preset.id == "anthropic" && matches!(key.as_str(), "x-api-key" | "anthropic-version"))
-            || (preset.id == "gemini" && key == "x-goog-api-key")
-            || key.starts_with("proxy-")
+        let key = header_name(&key)?;
+        if key == auth_header
+            || header_templates.contains_key(&key)
             || value.trim().is_empty()
             || HeaderValue::from_str(&value).is_err()
             || fields.insert(key, value).is_some()
@@ -116,6 +178,9 @@ pub(super) fn prepare(
     }
     let header_names = fields.keys().cloned().collect();
     let token = input.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if auth == "none" && token.is_some() {
+        return Err(bad("API key requires authentication"));
+    }
     if let Some(token) = token {
         HeaderValue::from_str(token).map_err(|_| bad("invalid API key"))?;
         fields.insert("token".into(), token.into());
@@ -126,21 +191,41 @@ pub(super) fn prepare(
         origin: url.origin().ascii_serialization(),
         fields,
     });
-    Ok((
-        Provider {
-            id,
-            name,
-            model,
-            model_overrides,
-            model_efforts,
-            preset: preset.id,
-            base_url: url.as_str().trim_end_matches('/').to_owned(),
-            credential: None,
-            bearer: token.is_some(),
-            header_names,
-        },
-        secret,
-    ))
+    let mut provider = Provider {
+        protocol,
+        auth,
+        auth_header,
+        header_templates,
+        extra_body,
+        id,
+        name,
+        model,
+        model_overrides,
+        model_efforts,
+        preset: preset.id,
+        base_url: url.as_str().trim_end_matches('/').to_owned(),
+        credential: None,
+        bearer: token.is_some(),
+        header_names,
+    };
+    if input.keep_credentials {
+        let old = previous.ok_or_else(|| bad("only existing providers have credentials"))?;
+        if secret.is_some()
+            || old.base_url != provider.base_url
+            || old.preset != provider.preset
+            || old.auth != provider.auth
+            || old.auth_header != provider.auth_header
+        {
+            return Err(bad("replace credentials when changing provider, authentication or endpoint"));
+        }
+        if old.header_names.iter().any(|key| provider.header_templates.contains_key(key)) {
+            return Err(bad("public header conflicts with a saved credential"));
+        }
+        provider.credential = old.credential;
+        provider.bearer = old.bearer;
+        provider.header_names.clone_from(&old.header_names);
+    }
+    Ok((provider, secret))
 }
 
 fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
@@ -162,7 +247,12 @@ fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
                 })
                 .collect(),
             base_url: p.base_url.clone(),
-            key_source: if p.bearer { "vault" } else { "none" }.into(),
+            protocol: p.protocol.clone(),
+            auth: p.auth.clone(),
+            auth_header: p.auth_header.clone(),
+            header_templates: p.header_templates.clone(),
+            extra_body: p.extra_body.clone(),
+            key_source: if p.bearer || p.auth == "account" { "vault" } else { "none" }.into(),
             header_names: p.header_names.clone(),
         })
         .collect();
@@ -208,14 +298,7 @@ async fn save(app: &UserScope, id: Option<Uuid>, input: PutLlmProvider) -> ApiRe
     };
     let (mut p, secret) = prepare(id.unwrap_or_else(Uuid::new_v4), input, slot.as_deref())?;
     if keep {
-        let previous = slot.ok_or_else(|| bad("only existing providers have credentials"))?;
-        if secret.is_some() || previous.base_url != p.base_url || previous.preset != p.preset {
-            return Err(bad("replace credentials when changing provider or endpoint"));
-        }
-        previous.name = p.name;
-        previous.model = p.model;
-        previous.model_overrides = p.model_overrides;
-        previous.model_efforts = p.model_efforts;
+        *slot.ok_or_else(missing)? = p;
         app.store.set_llm(&c).await?;
         return Ok(Json(view(&c, &app.models)));
     }
@@ -317,6 +400,112 @@ mod tests {
     fn input() -> PutLlmProvider {
         serde_json::from_value(json!({"name":"test", "preset":"anthropic", "model":"claude-default"}))
             .unwrap()
+    }
+
+    #[test]
+    fn legacy_connections_and_old_clients_share_defaults() {
+        for preset in presets() {
+            let mut request = input();
+            request.preset = preset.id.clone();
+            request.base_url = Some("https://example.org/v1".into());
+            let (p, _) = prepare(Uuid::nil(), request, None).ok().unwrap();
+            let old: Provider = serde_json::from_value(json!({
+                "id":p.id, "name":p.name, "preset":p.preset, "base_url":p.base_url,
+                "model":p.model, "bearer":false, "header_names":[]
+            }))
+            .unwrap();
+            assert_eq!(serde_json::to_value(old).unwrap(), serde_json::to_value(&p).unwrap());
+            match preset.id.as_str() {
+                "anthropic" => {
+                    assert_eq!(p.protocol, "messages");
+                    assert_eq!(p.auth_header, "x-api-key");
+                    assert_eq!(p.header_templates["anthropic-version"], "2023-06-01");
+                }
+                "gemini" => assert_eq!(p.auth_header, "x-goog-api-key"),
+                "openai-responses" => assert_eq!(p.protocol, "responses"),
+                "opencode-go" => assert_eq!(p.header_templates["x-opencode-session"], "$SESSION_ID"),
+                _ => assert_eq!(p.protocol, "chat"),
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_transport_and_protected_fields() {
+        for fields in [
+            json!({"protocol":"unknown"}),
+            json!({"auth":"unknown"}),
+            json!({"auth":"none", "api_key":"fixture"}),
+            json!({"auth":"bearer", "auth_header":"x-key"}),
+            json!({"auth_header":""}),
+            json!({"auth_header":"Host"}),
+            json!({"headers":{"X-API-Key":"fixture"}}),
+            json!({"header_templates":{"Authorization":"fixture"}}),
+            json!({"header_templates":{"X-Data":"$UNKNOWN"}}),
+            json!({"header_templates":{"X-A":"1", "x-a":"2"}}),
+            json!({"header_templates":{"X-A":"1"}, "headers":{"x-a":"2"}}),
+        ] {
+            let mut raw = serde_json::to_value(input()).unwrap();
+            raw.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            assert!(prepare(Uuid::nil(), serde_json::from_value(raw).unwrap(), None).is_err(), "{fields}");
+        }
+        for key in [
+            "model",
+            "input",
+            "messages",
+            "contents",
+            "system",
+            "instructions",
+            "systemInstruction",
+            "system_instruction",
+            "stream",
+            "stream_options",
+            "tools",
+            "tool_choice",
+            "toolConfig",
+            "max_tokens",
+            "max_completion_tokens",
+            "max_output_tokens",
+            "generationConfig",
+            "store",
+            "reasoning_effort",
+        ] {
+            let mut request = input();
+            request.extra_body = Some([(key.into(), json!(false))].into_iter().collect());
+            assert!(prepare(Uuid::nil(), request, None).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn retained_secrets_cannot_be_rebound_or_shadowed() {
+        let mut request = input();
+        request.headers.insert("X-Private".into(), "private-fixture".into());
+        request.api_key = Some("key-fixture".into());
+        let (mut old, secret) = prepare(Uuid::nil(), request, None).ok().unwrap();
+        assert_eq!(secret.unwrap().fields["x-private"], "private-fixture");
+        old.credential = Some(Uuid::new_v4());
+        let mut edit = input();
+        edit.keep_credentials = true;
+        edit.protocol = Some("responses".into());
+        edit.header_templates = Some(BTreeMap::new());
+        edit.extra_body = Some([("temperature".into(), json!(0.3))].into_iter().collect());
+        let (new, secret) = prepare(old.id, edit.clone(), Some(&old)).ok().unwrap();
+        assert!(secret.is_none());
+        let saved = serde_json::to_string(&new).unwrap();
+        assert!(!saved.contains("fixture"));
+        let new: Provider = serde_json::from_str(&saved).unwrap();
+        assert!(new.bearer && new.header_templates.is_empty());
+        assert_eq!(new.credential, old.credential);
+        assert_eq!(new.header_names, ["x-private"]);
+        assert_eq!(new.protocol, "responses");
+        assert_eq!(new.extra_body["temperature"], 0.3);
+        for invalid in [
+            PutLlmProvider { auth: Some("bearer".into()), ..edit.clone() },
+            PutLlmProvider { auth_header: Some("x-other".into()), ..edit.clone() },
+            PutLlmProvider { base_url: Some("https://example.org".into()), ..edit.clone() },
+            PutLlmProvider { header_templates: Some([("X-Private".into(), "shadow".into())].into()), ..edit },
+        ] {
+            assert!(prepare(old.id, invalid, Some(&old)).is_err());
+        }
     }
 
     #[test]

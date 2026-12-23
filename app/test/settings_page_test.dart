@@ -498,7 +498,7 @@ void main() {
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(session.api.submitted, isNull);
-    expect(find.textContaining('Re-enter saved credentials'), findsOneWidget);
+    expect(find.text(currentMessages.providerCredentialsRequired), findsOneWidget);
   });
   testWidgets('the default model is one select over the providers\' raw model IDs', (tester) async {
     final session = _Session();
@@ -514,7 +514,8 @@ void main() {
       find.byType(TRSelect<({String provider, String model})>),
     );
     expect(select.items.map((i) => i.label), ['test', 'vendor/other-1']);
-    expect(select.items.map((i) => i.description).toSet(), {'Initial connection'});
+    expect(select.items.every((i) => i.description == null), isTrue);
+    expect(select.filter!(select.items.first, 'Initial connection'), isTrue);
     select.onValueChange!((provider: 'initial', model: 'vendor/other-1'));
     await tester.pumpAndSettle();
     expect(session.api.defaultModel, 'initial:vendor/other-1');
@@ -534,7 +535,7 @@ void main() {
       await t.pumpAndSettle();
       final selects = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRSelect<String>));
       final fields = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
-      t.widget<TRSelect<String>>(selects).onValueChange!('go');
+      t.widget<TRSelect<String>>(selects.first).onValueChange!('go');
       await t.pumpAndSettle();
       await t.enterText(fields.at(2), 'test-only');
       expect(session.api.previews, isEmpty);
@@ -565,7 +566,7 @@ void main() {
         await t.pumpAndSettle();
         expect(session.api.submitted?.model, 'two');
       } else {
-        expect(selects, findsOneWidget);
+        expect(selects, findsNWidgets(3));
         if (scenario == 'stale') {
           expect(t.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
         } else {
@@ -593,7 +594,7 @@ void main() {
     expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
     await tester.enterText(fields.at(2), 'previous-key');
     final preset = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRSelect<String>));
-    tester.widget<TRSelect<String>>(preset).onValueChange!('go');
+    tester.widget<TRSelect<String>>(preset.first).onValueChange!('go');
     await tester.pumpAndSettle();
     expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
     await tester.ensureVisible(find.text('Enter model ID'));
