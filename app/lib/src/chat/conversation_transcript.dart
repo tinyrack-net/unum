@@ -60,6 +60,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.actions,
     this.userActions,
     this.onAttach,
+    this.viewerAttach,
     this.sending,
     this.rejected,
     this.leading,
@@ -82,6 +83,7 @@ class _ConversationTranscript extends StatefulWidget {
   final ValueNotifier<bool>? approval;
   final ValueChanged<String>? onStopError;
   final ValueChanged<ChatAttachment>? onAttach;
+  final ViewerAttach? viewerAttach;
   final _UserItem? sending;
   final _UserItem? rejected;
   final Widget Function(int, _UserItem, bool)? userActions;
@@ -118,6 +120,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
     builder: (context, _) => ConversationGallery(
       session: widget.session,
+      attach: widget.viewerAttach,
       conversation: widget.conversation,
       // Resolve only on tap, not on every streamed text delta.
       attachments: () sync* {
