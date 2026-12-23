@@ -462,6 +462,7 @@ impl Runner<'_> {
         let mut step = 0_u32;
         let mut rejected_audio = false;
         let mut steered = false;
+        let mut llm = turn.llm.for_run();
         let mut goal = goal::Run::default();
         let mut advertised = std::borrow::Cow::Borrowed(self.specs);
         let mut goal_mode = worker.is_none() && command.is_none() && conv.active_goal().is_some();
@@ -517,15 +518,16 @@ impl Runner<'_> {
             let mut emitted = false;
             // Pick up input received during preparation as well. Consume at most
             // one steering batch per generation, including final-answer extensions.
-            if !steered
-                && worker.is_none()
-                && command.is_none()
-                && (conv.apply_steering().await? || conv.apply_reports().await?)
+            if steered
+                || worker.is_none()
+                    && command.is_none()
+                    && (conv.apply_steering().await? || conv.apply_reports().await?)
             {
                 goal.reset();
+                llm.next_message();
             }
             steered = false;
-            let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
+            let mut manager = crate::context::Manager::for_chat(Some(conv), &llm, system, specs)?;
             let reply = loop {
                 let vision = turn.server.models.get(&key).vision != Some(false);
                 manager.disable_audio = rejected_audio;
@@ -554,35 +556,34 @@ impl Runner<'_> {
                 let has_audio = messages.iter().any(|m| m.media.iter().any(|p| p.source.audio()));
                 let inference = async {
                     crate::media::hydrate(&turn.server.attachments, &mut messages).await?;
-                    turn.llm
-                        .chat_stream(
-                            &messages,
-                            specs,
-                            None,
-                            |t| {
-                                conv.on_text(t);
-                                if let Some(w) = worker {
-                                    w.text(t, !emitted);
-                                    emitted |= !t.is_empty();
-                                }
-                            },
-                            |name| {
-                                if let Some(name) = name {
-                                    conv.progress(
-                                        Phase::Generating,
-                                        specs
-                                            .iter()
-                                            .find(|s| s.function.name == name)
-                                            .map(|s| s.function.name.as_str())
-                                            .or_else(|| active.catalog.contains(name).then_some(name)),
-                                    );
-                                } else {
-                                    conv.progress(Phase::Reasoning, None);
-                                }
-                            },
-                            |s| conv.summary_delta(summary_id, s),
-                        )
-                        .await
+                    llm.chat_stream(
+                        &messages,
+                        specs,
+                        None,
+                        |t| {
+                            conv.on_text(t);
+                            if let Some(w) = worker {
+                                w.text(t, !emitted);
+                                emitted |= !t.is_empty();
+                            }
+                        },
+                        |name| {
+                            if let Some(name) = name {
+                                conv.progress(
+                                    Phase::Generating,
+                                    specs
+                                        .iter()
+                                        .find(|s| s.function.name == name)
+                                        .map(|s| s.function.name.as_str())
+                                        .or_else(|| active.catalog.contains(name).then_some(name)),
+                                );
+                            } else {
+                                conv.progress(Phase::Reasoning, None);
+                            }
+                        },
+                        |s| conv.summary_delta(summary_id, s),
+                    )
+                    .await
                 };
                 let result = tokio::select! {
                     biased;
@@ -631,7 +632,6 @@ impl Runner<'_> {
                 // A steer submitted during streaming extends this run, not the next one.
                 if worker.is_none() && (conv.apply_steering().await? || conv.apply_reports().await?) {
                     steered = true;
-                    goal.reset();
                     continue;
                 }
                 if goal_mode && goal.after_answer(conv).await? {

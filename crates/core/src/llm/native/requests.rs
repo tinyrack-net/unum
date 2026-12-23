@@ -179,7 +179,8 @@ impl LlmClient {
                 json!({"model":self.model,"instructions":system,"input":history,"stream":true,"store":false,"include":["reasoning.encrypted_content"]}),
             ),
             Protocol::Messages => (
-                "messages".to_owned(),
+                if self.account.as_deref() == Some("claude") { "messages?beta=true" } else { "messages" }
+                    .to_owned(),
                 json!({"model":self.model,"system":system,"messages":history,"stream":true}),
             ),
             Protocol::Gemini => {

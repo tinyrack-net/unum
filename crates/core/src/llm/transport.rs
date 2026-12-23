@@ -11,7 +11,10 @@ pub(super) struct Transport {
     base_url: String,
     headers: HeaderMap,
     bearer: Option<String>,
-    key_header: Option<&'static str>,
+    key_header: Option<String>,
+    pub(super) context: super::templates::Context,
+    templates: std::collections::BTreeMap<String, String>,
+    extra: serde_json::Map<String, serde_json::Value>,
     proxy: Option<(Vault, uuid::Uuid, std::collections::BTreeMap<String, String>)>,
 }
 
@@ -38,6 +41,9 @@ impl Transport {
             headers,
             proxy: None,
             key_header: None,
+            context: super::templates::Context::new(uuid::Uuid::new_v4(), String::new()),
+            templates: Default::default(),
+            extra: Default::default(),
             bearer: bearer.filter(|v| !v.is_empty()),
         }
     }
@@ -48,22 +54,14 @@ impl Transport {
         } else {
             Self::new(p.base_url.clone(), HeaderMap::new(), None)
         };
-        t.key_header = match super::Protocol::from_preset(&p.preset) {
-            super::Protocol::Messages => {
-                t.headers
-                    .insert("anthropic-version", reqwest::header::HeaderValue::from_static("2023-06-01"));
-                Some("x-api-key")
-            }
-            super::Protocol::Gemini => Some("x-goog-api-key"),
-            _ => None,
-        };
-        if p.preset == "opencode-go" {
-            t.headers.insert("x-opencode-session", session.to_string().parse().expect("UUID header"));
-        }
+        t.key_header = (p.auth == "header").then(|| p.auth_header.clone());
+        t.templates.clone_from(&p.header_templates);
+        t.context = super::templates::Context::new(session, p.model.clone());
+        t.extra.clone_from(&p.extra_body);
         if let Some(id) = p.credential {
             let mut templates = std::collections::BTreeMap::new();
             if p.bearer {
-                match t.key_header {
+                match t.key_header.as_deref() {
                     Some(name) => templates.insert(name.into(), "{token}".into()),
                     None => templates.insert("authorization".into(), "Bearer {token}".into()),
                 };
@@ -84,7 +82,7 @@ impl Transport {
                     self.bearer = Some(value);
                 } else {
                     let name = if name == "token" {
-                        self.key_header.expect("header authentication").to_owned()
+                        self.key_header.clone().expect("header authentication")
                     } else {
                         name
                     };
@@ -106,7 +104,12 @@ impl Transport {
     }
 
     async fn dispatch(&self, builder: RequestBuilder, inference: bool) -> anyhow::Result<reqwest::Response> {
-        let req = builder.build()?;
+        let mut req = builder.build()?;
+        let request = uuid::Uuid::new_v4();
+        for (name, template) in &self.templates {
+            let value = self.context.render(template, request)?;
+            req.headers_mut().insert(reqwest::header::HeaderName::try_from(name.as_str())?, value);
+        }
         let Some((vault, id, templates)) = &self.proxy else {
             let client = if inference { &self.inference } else { &self.http };
             return Ok(client.execute(req).await?);
@@ -161,6 +164,23 @@ impl Transport {
         self.request(reqwest::Method::GET, path)
     }
 
+    pub(super) fn inference_request(
+        &self,
+        path: &str,
+        body: &impl serde::Serialize,
+    ) -> anyhow::Result<RequestBuilder> {
+        let builder = self.post(path);
+        if self.extra.is_empty() {
+            return Ok(builder.json(body));
+        }
+        let mut payload = serde_json::to_value(body)?;
+        let object = payload.as_object_mut().ok_or_else(|| anyhow::anyhow!("Expected inference object"))?;
+        for (key, value) in &self.extra {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        Ok(builder.json(&payload))
+    }
+
     pub(super) fn post(&self, path: &str) -> RequestBuilder {
         self.request(reqwest::Method::POST, path)
     }
@@ -202,3 +222,5 @@ mod tests {
 
 #[cfg(test)]
 mod deadlines;
+#[cfg(test)]
+mod headers;

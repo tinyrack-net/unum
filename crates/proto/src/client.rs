@@ -942,12 +942,16 @@ pub struct LlmDefaults {
     pub has_key: bool,
 }
 
-/// A preset fixes the wire protocol and key header. Empty URL requires user input.
+/// A preset supplies defaults for the wire protocol and authentication. Empty URL requires user input.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmPreset {
     pub id: String,
     pub name: String,
     pub base_url: String,
+    pub protocol: String,
+    pub auth: String,
+    pub auth_header: String,
+    pub header_templates: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -981,6 +985,16 @@ pub struct PutLlmProvider {
     pub preset: String,
     #[serde(default)]
     pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_templates: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
     pub model: String,
     /// Omit to preserve the saved map; an empty map clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -999,6 +1013,11 @@ pub struct LlmProviderView {
     pub name: String,
     pub preset: String,
     pub base_url: String,
+    pub protocol: String,
+    pub auth: String,
+    pub auth_header: String,
+    pub header_templates: BTreeMap<String, String>,
+    pub extra_body: serde_json::Map<String, serde_json::Value>,
     pub model: String,
     #[serde(default)]
     pub model_overrides: BTreeMap<String, LlmModelOverride>,
@@ -1023,6 +1042,20 @@ pub struct LlmProviders {
     pub presets: Vec<LlmPreset>,
     pub providers: Vec<LlmProviderView>,
     pub default_id: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ProviderAccountLogin {
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAccountSave {
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub model: String,
+    pub callback: Option<String>,
 }
 
 /// Check the setup code without contacting any model provider.

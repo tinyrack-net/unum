@@ -14,15 +14,17 @@ enum Protocol {
     Gemini,
 }
 impl Protocol {
-    fn from_preset(id: &str) -> Self {
+    fn from_protocol(id: &str) -> Self {
         match id {
-            "openai-responses" => Self::Responses,
-            "anthropic" => Self::Messages,
+            "responses" => Self::Responses,
+            "messages" => Self::Messages,
             "gemini" => Self::Gemini,
             _ => Self::Chat,
         }
     }
 }
+mod templates;
+pub(crate) use templates::validate_header_template;
 mod transport;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,6 +41,7 @@ pub struct LlmClient {
     /// Sent as is; None leaves the choice to the provider.
     pub(crate) effort: Option<String>,
     transport: Transport,
+    pub(super) account: Option<String>,
     protocol: Protocol,
     pub(crate) provider_id: uuid::Uuid,
     binding: String,
@@ -170,12 +173,28 @@ fn window_key(provider: uuid::Uuid, binding: &str, model: &str) -> String {
 }
 
 impl crate::store::Provider {
+    fn llm_binding(&self) -> String {
+        // Never replay protocol-specific continuation parts after switching formats.
+        let unchanged =
+            crate::store::presets().iter().any(|p| p.id == self.preset && p.protocol == self.protocol);
+        let key = if unchanged { self.preset.clone() } else { format!("{}:{}", self.preset, self.protocol) };
+        binding(&self.base_url, &key, self.credential)
+    }
     pub fn window_key(&self, model: &str) -> String {
-        window_key(self.id, &binding(&self.base_url, &self.preset, self.credential), model)
+        window_key(self.id, &self.llm_binding(), model)
     }
 }
 
 impl LlmClient {
+    pub(crate) fn for_run(&self) -> Self {
+        let mut client = self.clone();
+        client.transport.context.run = uuid::Uuid::new_v4();
+        client.next_message();
+        client
+    }
+    pub(crate) fn next_message(&mut self) {
+        self.transport.context.message = uuid::Uuid::new_v4();
+    }
     pub(crate) fn accepts_audio(&self) -> bool {
         self.protocol == Protocol::Gemini
             || (self.protocol == Protocol::Chat && self.model.to_ascii_lowercase().contains("audio"))
@@ -201,6 +220,7 @@ impl LlmClient {
         ));
         (client.window, client.window_source) = catalog.for_provider(provider, &model, override_window);
         client.effort = provider.model_efforts.get(&model).cloned();
+        client.transport.context.model.clone_from(&model);
         client.model = model;
         client
     }
@@ -216,14 +236,15 @@ impl LlmClient {
     pub fn provider(p: &crate::store::Provider, vault: &vault::Vault, session: uuid::Uuid) -> Self {
         Self {
             transport: Transport::provider(p, vault, session),
+            account: (p.auth == "account").then(|| p.preset.clone()),
             effort: None,
             model: p.model.clone(),
             messages_output: Default::default(),
             window: default_window(&p.model),
             window_source: default_source(&p.model),
-            protocol: Protocol::from_preset(&p.preset),
+            protocol: Protocol::from_protocol(&p.protocol),
             provider_id: p.id,
-            binding: binding(&p.base_url, &p.preset, p.credential),
+            binding: p.llm_binding(),
         }
     }
     pub fn preview(mut self, secret: Option<unum_proto::vault::PutSecret>) -> anyhow::Result<Self> {
@@ -234,6 +255,7 @@ impl LlmClient {
         Self {
             binding: binding(&base_url, "bifrost", None),
             transport: Transport::bifrost(base_url, api_key),
+            account: None,
             effort: None,
             messages_output: Default::default(),
             window: default_window(&model),

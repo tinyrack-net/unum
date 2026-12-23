@@ -1,4 +1,5 @@
 //! Native protocol dispatch. Only completed tool calls enter the agent loop.
+mod account;
 mod requests;
 mod stream;
 use super::{LlmClient, Message, Protocol, ToolSpec, Usage};
@@ -39,7 +40,9 @@ impl LlmClient {
                 let model = &self.model;
                 // A manually entered ID or alias may not have appeared in discovery.
                 // Only allow a single URL segment on the configured transport.
-                if !model.is_empty()
+                // Account credentials authorize the catalog, not arbitrary model paths.
+                if self.account.is_none()
+                    && !model.is_empty()
                     && !matches!(model.as_str(), "." | "..")
                     && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
                 {
@@ -79,13 +82,16 @@ impl LlmClient {
             (Protocol::Messages, requested) => {
                 body["max_tokens"] = self.messages_limit(requested).await.into()
             }
-            (Protocol::Responses, Some(n)) => body["max_output_tokens"] = n.into(),
+            (Protocol::Responses, Some(n)) => {
+                let minimum = if self.account.as_deref() == Some("codex") { 16 } else { 0 };
+                body["max_output_tokens"] = n.max(minimum).into();
+            }
             (Protocol::Gemini, Some(n)) => body["generationConfig"]["maxOutputTokens"] = n.into(),
             _ => {}
         }
         let resp = self
             .transport
-            .send_stream(self.transport.post(&path).json(&body))
+            .send_stream(self.native_inference(&path, &body)?)
             .await
             .context("LLM request failed")?;
         let resp = super::check_response(resp).await?;
@@ -93,6 +99,9 @@ impl LlmClient {
     }
 
     pub async fn models(&self) -> Result<Vec<super::Discovered>> {
+        if self.account.as_deref() == Some("codex") {
+            return self.codex_models().await;
+        }
         if matches!(self.protocol, Protocol::Chat | Protocol::Responses) {
             return self.chat_models().await;
         }
@@ -100,8 +109,9 @@ impl LlmClient {
         let mut cursor = None;
         let gemini = self.protocol == Protocol::Gemini;
         for _ in 0..32 {
-            let mut req =
-                self.transport.get("models").query(&[(if gemini { "pageSize" } else { "limit" }, 100)]);
+            let mut req = self
+                .account_headers(self.transport.get("models"))
+                .query(&[(if gemini { "pageSize" } else { "limit" }, 100)]);
             if let Some(page) = &cursor {
                 req = req.query(&[(if gemini { "pageToken" } else { "after_id" }, page)]);
             }

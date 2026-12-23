@@ -30,6 +30,7 @@ import 'about_page.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
+import 'provider_account.dart';
 import 'capsules_page.dart';
 import 'archive_page.dart';
 import 'files_page.dart';
@@ -488,6 +489,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
     if (!mounted) return;
     _connections = connections;
     widget.session.onScenario(context, 'model.create', () => _edit());
+    widget.session.onScenario(context, 'model.account', () => _account('codex'));
     if (connections.providers.isNotEmpty) {
       widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
     }
@@ -496,7 +498,23 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
     _connections = await update();
   });
 
+  Future<void> _account(String vendor, [LlmProviderView? provider]) async {
+    final result = await showTREditor<LlmProviders>(
+      context: context,
+      builder: (_) => ProviderAccountEditor(
+        session: widget.session,
+        vendor: vendor,
+        saved: provider,
+        canRemove: provider != null && provider.id != _connections!.defaultId,
+      ),
+    );
+    if (result != null && mounted) setState(() => _connections = result);
+  }
+
   Future<void> _edit([LlmProviderView? provider]) async {
+    if (provider != null && const {'codex', 'claude'}.contains(provider.preset)) {
+      return _account(provider.preset, provider);
+    }
     final result = await showTREditor<LlmProviders>(
       context: context,
       builder: (_) => ProviderDialog(
@@ -578,6 +596,20 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
           _defaultModel(connections),
           _providers(connections),
         ],
+        if (connections != null)
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(context.l10n.accountProviderTitle)),
+            child: TRSettingsGroup(
+              children: [
+                for (final vendor in ['codex', 'claude'])
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.user),
+                    label: Text(vendor == 'codex' ? 'OpenAI Codex' : 'Claude'),
+                    onPressed: busy ? null : () => _account(vendor),
+                  ),
+              ],
+            ),
+          ),
 
         if (connections == null && error == null) ...[
           LoadingRegion(

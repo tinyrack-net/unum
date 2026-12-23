@@ -226,6 +226,48 @@ impl Reply {
     }
 }
 
+// Codex sometimes omits the output array in its terminal snapshot. Only replay
+// whole, indexed items after success; never synthesize a call from deltas.
+#[derive(Default)]
+struct CodexItems(BTreeMap<u64, Value>);
+
+impl CodexItems {
+    fn normalize(&mut self, event: &Value) -> Result<Option<Value>> {
+        match event["type"].as_str() {
+            Some("response.output_item.done") => {
+                let index = event["output_index"].as_u64().context("missing Codex output index")?;
+                ensure!(
+                    self.0.insert(index, event["item"].clone()).is_none(),
+                    "duplicate Codex output index"
+                );
+            }
+            Some("response.completed" | "response.done") => {
+                let response = &event["response"];
+                ensure!(response.is_object(), "missing Codex response");
+                let restore = !self.0.is_empty()
+                    && (response["output"].is_null()
+                        || response["output"].as_array().is_some_and(Vec::is_empty));
+                if restore || event["type"] == "response.done" {
+                    ensure!(response["status"] == "completed", "incomplete Codex response");
+                    let mut terminal = event.clone();
+                    terminal["type"] = json!("response.completed");
+                    if restore {
+                        ensure!(
+                            self.0.keys().copied().eq(0..self.0.len() as u64),
+                            "missing Codex output item"
+                        );
+                        terminal["response"]["output"] =
+                            Value::Array(std::mem::take(&mut self.0).into_values().collect());
+                    }
+                    return Ok(Some(terminal));
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
+
 pub(super) async fn decode(
     client: &LlmClient,
     response: reqwest::Response,
@@ -235,7 +277,13 @@ pub(super) async fn decode(
 ) -> Result<(Message, Usage)> {
     let mut usage = ProviderUsage::default();
     let mut reply = Reply::default();
+    let mut codex = (client.account.as_deref() == Some("codex")).then(CodexItems::default);
     let mut event = |v: &Value| -> Result<bool> {
+        let normalized = match &mut codex {
+            Some(items) => items.normalize(v)?,
+            None => None,
+        };
+        let v = normalized.as_ref().unwrap_or(v);
         usage.update(client.protocol, v);
         reply.event(client.protocol, v, &mut text, &mut progress, &mut summary)?;
         Ok(reply.finished)
@@ -291,6 +339,23 @@ mod tests {
         let mut c = LlmClient::new("http://example.test".into(), None, "test".into());
         c.protocol = protocol;
         c
+    }
+
+    #[test]
+    fn codex_items_require_completed_terminal() {
+        let mut items = CodexItems::default();
+        let mut reply = Reply::default();
+        let item = json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"list","arguments":"{}","call_id":"a"}});
+        assert!(items.normalize(&item).unwrap().is_none());
+        reply.responses(&item).unwrap();
+        assert!(!reply.finished && reply.calls.is_empty());
+        assert!(
+            items.normalize(&json!({"type":"response.done","response":{"status":"incomplete"}})).is_err()
+        );
+        let terminal = json!({"type":"response.completed","response":{"status":"completed","output":[]}});
+        reply.responses(&items.normalize(&terminal).unwrap().unwrap()).unwrap();
+        let msg = reply.finish(&client(Protocol::Responses)).unwrap();
+        assert_eq!(msg.tool_calls[0].id, "a");
     }
 
     #[test]

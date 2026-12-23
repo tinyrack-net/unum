@@ -106,7 +106,15 @@ class LlmPreset {
   LlmPreset.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
       name = j['name'] as String,
+      protocol = j['protocol'] as String? ?? 'chat',
+      auth = j['auth'] as String? ?? 'bearer',
+      authHeader = j['auth_header'] as String? ?? '',
+      headerTemplates = (j['header_templates'] as Map? ?? const {}).cast<String, String>(),
+      extraBody = j['extra_body'] as Map<String, dynamic>? ?? const {},
       baseUrl = j['base_url'] as String;
+  final String protocol, auth, authHeader;
+  final Map<String, String> headerTemplates;
+  final Map<String, dynamic> extraBody;
   final String id, name, baseUrl;
 }
 
@@ -134,6 +142,11 @@ class LlmProviderView {
     : id = j['id'] as String,
       name = j['name'] as String,
       preset = j['preset'] as String,
+      protocol = j['protocol'] as String? ?? 'chat',
+      auth = j['auth'] as String? ?? 'bearer',
+      authHeader = j['auth_header'] as String? ?? '',
+      headerTemplates = (j['header_templates'] as Map? ?? const {}).cast<String, String>(),
+      extraBody = j['extra_body'] as Map<String, dynamic>? ?? const {},
       baseUrl = j['base_url'] as String,
       model = j['model'] as String,
       keySource = j['key_source'] as String,
@@ -145,6 +158,9 @@ class LlmProviderView {
       automaticWindows = (j['automatic_windows'] as Map<String, dynamic>? ?? const {}).map(
         (id, value) => MapEntry(id, AutomaticWindow.fromJson(value as Map<String, dynamic>)),
       );
+  final String protocol, auth, authHeader;
+  final Map<String, String> headerTemplates;
+  final Map<String, dynamic> extraBody;
   final Map<String, int> modelOverrides;
   final Map<String, String> modelEfforts;
   final Map<String, AutomaticWindow> automaticWindows;
@@ -173,11 +189,19 @@ class PutLlmProvider {
     this.baseUrl,
     this.apiKey,
     this.headers = const {},
+    this.protocol,
+    this.auth,
+    this.authHeader,
+    this.headerTemplates,
+    this.extraBody,
     this.modelOverrides,
     this.modelEfforts,
   });
   final Map<String, String>? modelEfforts;
   final Map<String, int>? modelOverrides;
+  final String? protocol, auth, authHeader;
+  final Map<String, String>? headerTemplates;
+  final Map<String, dynamic>? extraBody;
   final String name, preset, model;
   final bool keepCredentials;
   final String? baseUrl, apiKey;
@@ -190,6 +214,11 @@ class PutLlmProvider {
     'base_url': ?baseUrl,
     'api_key': ?apiKey,
     'headers': headers,
+    'protocol': ?protocol,
+    'auth': ?auth,
+    'auth_header': ?authHeader,
+    'header_templates': ?headerTemplates,
+    'extra_body': ?extraBody,
     'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
     'model_efforts': ?modelEfforts,
   };
@@ -1247,6 +1276,38 @@ class CoreApi {
   }
 
   // Settings -------------------------------------------------------------------
+
+  Future<Uri> startProviderAccount(String vendor) async {
+    final body = await _json(
+      _http.post(config.http('/api/settings/providers/accounts/$vendor/start'), headers: _headers),
+    ) as Map<String, dynamic>;
+    final url = Uri.parse(body['url'] as String);
+    if (url.scheme != 'https' ||
+        url.userInfo.isNotEmpty ||
+        url.hasPort && url.port != 443 ||
+        !(vendor == 'codex'
+            ? url.host == 'auth.openai.com'
+            : const {'claude.ai', 'console.anthropic.com', 'platform.claude.com'}.contains(url.host))) {
+      throw const FormatException('Invalid provider sign-in URL');
+    }
+    return url;
+  }
+
+  Future<LlmProviders> saveProviderAccount(
+    String vendor, {
+    String? id,
+    required String name,
+    required String model,
+    String? callback,
+  }) async => LlmProviders.fromJson(
+    await _json(
+      _http.post(
+        config.http('/api/settings/providers/accounts/$vendor/save'),
+        headers: _headers,
+        body: jsonEncode({'id': id, 'name': name, 'model': model, 'callback': callback}),
+      ),
+    ) as Map<String, dynamic>,
+  );
 
   Uri _providers([String suffix = '']) => config.http('/api/settings/providers$suffix');
   Future<LlmProviders> providers() async =>

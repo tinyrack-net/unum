@@ -255,10 +255,7 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
           items: [
             TRSelectItem(value: 'server', label: context.l10n.setupDefaults),
             for (final p in widget.status.llmDefaults.presets)
-              TRSelectItem(
-                value: p.id,
-                label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
-              ),
+              TRSelectItem(value: p.id, label: p.id == 'custom' ? context.l10n.providerCustom : p.name),
           ],
           onValueChange: (id) {
             if (id == null || id == (_llm.preset?.id ?? 'server')) return;
@@ -271,7 +268,6 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
             });
           },
         ),
-      if (_llm.preset?.id == 'opencode-go') AppText.support(context.l10n.providerSessionHeader),
       LlmFields(controller: _llm, api: _api, setupCode: _code.text, onChanged: () => _clearError('')),
     ],
   };
