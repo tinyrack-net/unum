@@ -529,146 +529,197 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     );
   }
 
-  Widget? _notice(BuildContext context) {
+  /// Before the first picture the status is the content. Later it is a banner
+  /// over the page the user was looking at.
+  Widget? _status(BuildContext context) {
     final l = context.l10n;
-    final (message, action) = switch (_link) {
-      BrowserLink.live || BrowserLink.ended => (null, null),
+    final (message, icon, action) = switch (_link) {
       BrowserLink.connecting => (
         _image == null ? l.browserConnectingToTheBrowser : l.browserReconnecting,
         null,
+        null,
       ),
-      BrowserLink.elsewhere => (l.browserOpenElsewhere, l.browserUseHere),
-      BrowserLink.failed => (l.browserCouldNotReadTheProtectedPage, l.browserRefreshPage),
+      BrowserLink.elsewhere => (l.browserOpenElsewhere, LucideIcons.monitorSmartphone, l.browserUseHere),
+      BrowserLink.failed => (l.browserCouldNotReadTheProtectedPage, LucideIcons.wifiOff, l.routerRetry),
+      _ when _refused => (l.browserFinishPrivate, LucideIcons.lock, null),
+      _ => (null, null, null),
     };
     if (message == null) return null;
-    return Center(
-      child: TRSurface(
+    final glyph = icon == null ? const TRSpinner(variant: TRSpinnerVariant.muted) : Icon(icon);
+    final button = action == null
+        ? null
+        : TRButton(
+            appearance: _image == null ? AppAction.retry : AppAction.submit,
+            onPressed: _stream.retry,
+            child: Text(action),
+          );
+    if (_image == null && _link != BrowserLink.live) {
+      return Center(
         child: Padding(
-          padding: const EdgeInsets.all(TRLayoutGap.group),
+          padding: const EdgeInsets.all(TRLayoutGap.surface),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: TRLayoutGap.inline,
+            spacing: TRLayoutGap.section,
             children: [
-              TRText(message),
-              if (action != null) TRButton(onPressed: _stream.retry, child: Text(action)),
+              IconTheme.merge(
+                data: IconThemeData(color: context.tinyrackTheme.textMuted),
+                child: glyph,
+              ),
+              Text(message, textAlign: TextAlign.center),
+              ?button,
             ],
+          ),
+        ),
+      );
+    }
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: const EdgeInsets.all(TRLayoutGap.group),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
+          child: TRAlert(
+            variant: _link == BrowserLink.connecting ? TRStatusVariant.neutral : TRStatusVariant.warning,
+            icon: glyph,
+            title: Text(message),
+            actions: [?button],
           ),
         ),
       ),
     );
   }
 
+  void _return() {
+    _text.reset();
+    setState(() {
+      _returning = true;
+      _refused = false;
+    });
+    _send('return');
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final ready = _link == BrowserLink.live && !_returning;
-    Widget button(String label, IconData icon, VoidCallback action) => TRIconButton(
+    Widget command(String label, IconData icon, VoidCallback action, {bool enabled = true}) => TRIconButton(
       appearance: AppAction.auxiliary,
       label: label,
       icon: Icon(icon),
-      onPressed: ready ? action : null,
+      onPressed: ready && enabled ? action : null,
     );
     final travel = [
-      button(l.browserBack, LucideIcons.arrowLeft, () => _send('back')),
-      button(l.browserForward, LucideIcons.arrowRight, () => _send('forward')),
-      button(l.browserRefreshPage, LucideIcons.rotateCw, () => _send('reload')),
+      (l.browserBack, LucideIcons.arrowLeft, () => _send('back')),
+      (l.browserForward, LucideIcons.arrowRight, () => _send('forward')),
+      (l.browserRefreshPage, LucideIcons.rotateCw, () => _send('reload')),
     ];
     return TRSurface.page(
       child: SafeArea(
         child: LayoutBuilder(
-          builder: (context, outer) {
-            final compact =
-                _touchLayout ||
-                TRAdaptiveWidthClass.fromWidth(outer.maxWidth) == TRAdaptiveWidthClass.compact;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(TRLayoutGap.inline),
-                  child: Row(
-                    spacing: TRLayoutGap.toolbar,
-                    children: [
-                      TRIconButton(
-                        appearance: AppAction.auxiliary,
-                        label: l.browserCloseViewerAndStayPaused,
-                        icon: const Icon(LucideIcons.x),
-                        onPressed: _returning ? null : () => Navigator.of(context).pop(),
-                      ),
-                      if (!compact) ...travel,
-                      Icon(
-                        _page.origin.startsWith('https:') ? LucideIcons.lock : LucideIcons.globe,
-                        size: TRLayoutGap.group,
-                      ),
-                      Expanded(
-                        child: TRText(
-                          _page.origin.replaceFirst('https://', ''),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      TRButton(
-                        intent: AppAction.commit,
-                        loading: _returning,
-                        onPressed: ready
-                            ? () {
-                                _text.reset();
-                                setState(() {
-                                  _returning = true;
-                                  _refused = false;
-                                });
-                                _send('return');
-                              }
-                            : null,
-                        child: Text(l.browserReturnControl),
-                      ),
-                    ],
-                  ),
+          builder: (context, box) {
+            // Thumbs reach the bottom rail; a wide window keeps that height for the page.
+            final rail =
+                _touchLayout || TRAdaptiveWidthClass.fromWidth(box.maxWidth) == TRAdaptiveWidthClass.compact;
+            return TRViewerFrame(
+              header: TRPaneHeader.standard(
+                leading: TRPaneLeading.icon(
+                  label: l.browserCloseViewerAndStayPaused,
+                  icon: LucideIcons.x,
+                  onPressed: _returning ? null : () => Navigator.of(context).pop(),
                 ),
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      LayoutBuilder(builder: _pageView),
-                      ?_notice(context),
-                      if (_refused)
-                        Align(
-                          alignment: Alignment.topCenter,
-                          child: Padding(
-                            padding: const EdgeInsets.all(TRLayoutGap.group),
-                            child: TRAlert(
-                              variant: TRStatusVariant.warning,
-                              title: Text(l.browserFinishPrivate),
-                            ),
+                title: TRPaneTitle.custom(_Site(_page.origin)),
+                paneActions: [
+                  if (!rail)
+                    for (final (label, icon, action) in travel)
+                      TRPaneAction(
+                        iconOnly: true,
+                        label: label,
+                        icon: icon,
+                        onPressed: ready ? action : null,
+                      ),
+                  TRPaneAction(
+                    label: l.browserReturnControl,
+                    intent: AppAction.commit,
+                    loading: _returning,
+                    onPressed: ready ? _return : null,
+                  ),
+                ],
+              ),
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  LayoutBuilder(builder: _pageView),
+                  ?_status(context),
+                ],
+              ),
+              // Every command keeps its place; one that cannot run is disabled.
+              toolbar: !rail
+                  ? null
+                  : TRViewerToolbar(
+                      semanticLabel: l.browserTools,
+                      leading: [for (final (label, icon, action) in travel) command(label, icon, action)],
+                      trailing: [
+                        if (_touchLayout) ...[
+                          command(
+                            l.browserPreviousField,
+                            LucideIcons.chevronUp,
+                            () => _press('Tab', 8),
+                            enabled: _keyboard,
                           ),
-                        ),
-                    ],
-                  ),
-                ),
-                if (compact)
-                  Padding(
-                    padding: const EdgeInsets.all(TRLayoutGap.toolbar),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        if (_touchLayout && _keyboard) ...[
-                          button(l.browserPreviousField, LucideIcons.chevronUp, () => _press('Tab', 8)),
-                          button(l.browserNextField, LucideIcons.chevronDown, () => _press('Tab')),
-                        ] else
-                          ...travel,
-                        if (_touchLayout)
-                          button(
+                          command(
+                            l.browserNextField,
+                            LucideIcons.chevronDown,
+                            () => _press('Tab'),
+                            enabled: _keyboard,
+                          ),
+                          command(
                             _keyboard ? l.browserHideKeyboard : l.browserKeyboard,
                             _keyboard ? LucideIcons.keyboardOff : LucideIcons.keyboard,
                             _toggleKeyboard,
                           ),
+                        ],
                       ],
                     ),
-                  ),
-              ],
             );
           },
         ),
       ),
+    );
+  }
+}
+
+/// The site on one line. A long host loses its first labels, never the domain
+/// that identifies it. The scheme stays visible when it is not secure.
+class _Site extends StatelessWidget {
+  const _Site(this.origin);
+  final String origin;
+  @override
+  Widget build(BuildContext context) {
+    final site = origin.replaceFirst('https://', '');
+    return LayoutBuilder(
+      builder: (context, box) {
+        final style = DefaultTextStyle.of(context).style;
+        bool fits(String text) {
+          final painter = TextPainter(
+            text: TextSpan(text: text, style: style),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 1,
+          )..layout();
+          final width = painter.width;
+          painter.dispose();
+          return width <= box.maxWidth;
+        }
+
+        var shown = site;
+        final scheme = site.startsWith('http://') ? 'http://' : '';
+        var labels = site.substring(scheme.length).split('.');
+        while (labels.length > 2 && !fits(shown)) {
+          labels = labels.sublist(1);
+          shown = '$scheme…${labels.join('.')}';
+        }
+        return Text(shown, semanticsLabel: site, maxLines: 1, overflow: TextOverflow.ellipsis);
+      },
     );
   }
 }

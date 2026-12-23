@@ -818,7 +818,7 @@
   },
   "browserCouldNotReadTheProtectedPage": "Could not read the protected page.",
   "browserCloseViewerAndStayPaused": "Close viewer and stay paused",
-  "browserReturnControl": "Return control",
+  "browserReturnControl": "Hand back",
   "browserRefreshPage": "Refresh page",
   "browserLiveBrowserPage": "Live browser page",
   "browserConnectingToTheBrowser": "Connecting to the browser…",
@@ -832,6 +832,7 @@
   "browserFinishPrivate": "Finish signing in or clear the password field before returning control.",
   "browserOpenElsewhere": "This page is open on another screen.",
   "browserUseHere": "Use here",
+  "browserTools": "Browser tools",
   "chatViewFullText": "View full text",
   "chatMoreLines": "{count} more lines",
   "@chatMoreLines": {

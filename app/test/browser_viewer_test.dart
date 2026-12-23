@@ -92,7 +92,12 @@ class _Api implements CoreApi {
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }
 
-Future<_Hub> _open(WidgetTester t, {Size size = const Size(1000, 800)}) async {
+Future<_Hub> _open(
+  WidgetTester t, {
+  Size size = const Size(1000, 800),
+  Locale locale = const Locale('en'),
+  double scale = 1,
+}) async {
   t.view
     ..physicalSize = size
     ..devicePixelRatio = 1;
@@ -100,6 +105,12 @@ Future<_Hub> _open(WidgetTester t, {Size size = const Size(1000, 800)}) async {
   final hub = _Hub();
   await t.pumpWidget(
     MaterialApp(
+      locale: locale,
+      supportedLocales: const [Locale('en'), Locale('ko'), Locale('ja')],
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
       home: Scaffold(
@@ -240,6 +251,70 @@ void main() {
     await t.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('the frame holds still across keyboard, refusal and loading', (t) async {
+    final hub = await _open(t, size: const Size(390, 844));
+    final commands = find.descendant(of: find.byType(TRViewerToolbar), matching: find.byType(TRIconButton));
+    List<Rect> geometry() => [
+      t.getRect(find.byType(TRPaneHeader)),
+      t.getRect(find.byType(TRViewerToolbar)),
+      t.getRect(page),
+      for (final e in commands.evaluate()) t.getRect(find.byWidget(e.widget)),
+    ];
+    final before = geometry();
+    expect(commands, findsNWidgets(6));
+    hub.page(editable: true);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    expect(geometry(), before);
+    hub.event({'type': 'return_refused', 'seq': 3});
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    expect(find.byType(TRAlert), findsOneWidget);
+    expect(geometry(), before);
+    await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a long host keeps its domain, and an insecure one its scheme', (t) async {
+    final hub = await _open(t, size: const Size(390, 844));
+    hub.page(origin: 'https://secure.signin.accounts.eu-west.example.test');
+    await t.pump();
+    final shown = t.widget<Text>(find.textContaining('example.test')).data!;
+    expect(shown, startsWith('…'));
+    expect(shown, endsWith('example.test'));
+    hub.page(origin: 'http://a.test');
+    await t.pump();
+    expect(find.text('http://a.test'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  for (final language in ['en', 'ko', 'ja']) {
+    for (final (width, scale) in [(320.0, 1.0), (360.0, 1.5), (390.0, 2.0), (1000.0, 1.0)]) {
+      testWidgets('chrome fits $language at $width / $scale', (t) async {
+        final hub = await _open(t, size: Size(width, 844), locale: Locale(language), scale: scale);
+        hub.page(editable: true, origin: 'https://secure.signin.accounts.eu-west.example.test');
+        hub.event({'type': 'return_refused', 'seq': 3});
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 20));
+        expect(t.takeException(), isNull);
+        final screen = Offset.zero & Size(width, 844);
+        final buttons = find.byWidgetPredicate((w) => w is TRIconButton || w is TRButton);
+        final rects = [for (final e in buttons.evaluate()) t.getRect(find.byWidget(e.widget))];
+        // Close, hand back, three travel and three keyboard commands.
+        expect(rects, hasLength(greaterThanOrEqualTo(8)));
+        for (final r in rects) {
+          expect(
+            screen.contains(r.topLeft) && screen.contains(r.bottomRight - const Offset(1, 1)),
+            isTrue,
+            reason: '$r',
+          );
+        }
+        final alert = t.getRect(find.byType(TRAlert));
+        expect(alert.top, greaterThanOrEqualTo(t.getRect(find.byType(TRPaneHeader)).bottom));
+        await t.pumpWidget(const SizedBox());
+      }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+    }
+  }
+
   testWidgets('keys go to the page, and input follows a site change', (t) async {
     final hub = await _open(t);
     await t.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -257,14 +332,14 @@ void main() {
 
   testWidgets('a refused return keeps the page usable', (t) async {
     final hub = await _open(t);
-    await t.tap(find.text('Return control'));
+    await t.tap(find.text('Hand back'));
     await t.pump();
     expect(hub.of('return'), hasLength(1));
     hub.event({'type': 'return_refused', 'seq': 3});
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('clear the password field'), findsOneWidget);
-    await t.tap(find.text('Return control'));
+    await t.tap(find.text('Hand back'));
     expect(hub.of('return'), hasLength(2));
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 10));
