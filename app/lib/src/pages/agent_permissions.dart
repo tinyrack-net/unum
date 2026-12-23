@@ -168,16 +168,17 @@ class _PermissionPageState extends State<PermissionPage> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    if (!ready) {
+    if (!ready && error != null) {
       return SettingsPage(
         pattern: const Preferences(),
         heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools),
         leading: const SettingsUp(),
         error: error,
         retry: load,
-        children: [if (error == null) const LoadingRegion(child: LoadingField())],
+        children: const [],
       );
     }
+    final snapshot = ready ? policy : widget.policy ?? ToolPolicy(mode: 'auto', rules: {});
     final groups = widget.skills
         ? [
             for (final system in [false, true])
@@ -205,7 +206,7 @@ class _PermissionPageState extends State<PermissionPage> {
       'skill:*',
     };
     final others = [
-      for (final k in policy.rules.keys)
+      for (final k in snapshot.rules.keys)
         if (!known.contains(k) && k.startsWith('skill:') == widget.skills) PermissionItem(k, k),
     ];
     if (others.isNotEmpty) {
@@ -214,7 +215,9 @@ class _PermissionPageState extends State<PermissionPage> {
     return PermissionEditor(
       skills: widget.skills,
       profile: widget.onProfile != null,
-      policy: policy,
+      policy: snapshot,
+      loading: !ready,
+      key: ValueKey(ready),
       groups: groups,
       fallback: fallback,
       save: save,
@@ -309,11 +312,11 @@ List<PermissionGroup> _tools(AppLocalizations l, List<McpServerInfo> servers, Li
       'capsule_preview': l.permPreview,
       'capsule_capture': l.activityCaptureThePage,
     }),
-    group('capsule__*', l.capsuleTools, {
+    group('capsule__*', l.permCapsuleTools, {
       for (final pod in pods)
         for (final t in pod.tools) 'capsule__${pod.id}__$t': '${pod.title} · $t',
     }),
-    group('*', l.editorTools, {
+    group('*', l.permOtherTools, {
       'runtime_run': l.activityRunCode,
       'dry_run': l.activityTestCode,
       'fetch': l.activityContactAWebsite,
@@ -324,8 +327,18 @@ List<PermissionGroup> _tools(AppLocalizations l, List<McpServerInfo> servers, Li
       'env_service:*': l.localMcp,
     }),
     for (final s in servers)
-      group('service:${s.id}:*', s.name, {
-        for (final t in s.tools) serviceToolKey('service:${s.id}:', t.name): t.name,
-      }),
+      PermissionGroup('service:${s.id}:*', s.name, [
+        for (final t in s.tools)
+          PermissionItem(
+            serviceToolKey('service:${s.id}:', t.name),
+            t.name,
+            enabled: s.enabled,
+            description: !s.enabled
+                ? l.permServiceDisabled
+                : t.readOnly
+                ? l.policyReportedAsReadOnly
+                : null,
+          ),
+      ]),
   ];
 }

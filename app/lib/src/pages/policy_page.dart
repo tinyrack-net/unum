@@ -149,12 +149,21 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
   Widget get loadError =>
       SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
 
-  Widget _selector(String key, {bool readOnly = false, String? label}) {
-    final p = policy!;
+  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
+    final p = policy;
+    if (p == null) {
+      return TRSelect<String>.loading(
+        label: label,
+        inlineValue: true,
+        helperText: description,
+        loadingLabel: context.l10n.demoLoading,
+      );
+    }
     final remembered = 'read:$key';
     final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
     return TRSelect<String>.controlled(
-      inlineValue: label != null,
+      inlineValue: true,
+      helperText: description,
       presentation: TRSelectPresentation.adaptive(context),
       enabled: !commandBusy,
       label: label,
@@ -173,32 +182,6 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
       },
     );
   }
-
-  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
-    final select = _selector(key, readOnly: readOnly);
-    return _ruleLayout(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [TRText(label), if (description != null) AppText.support(description)],
-      ),
-      Semantics(label: label, child: select),
-    );
-  }
-
-  Widget _ruleLayout(Widget text, Widget control) => LayoutBuilder(
-    builder: (context, c) {
-      if (c.maxWidth < TRMeasurements.inlinePanelWidth) {
-        return TRFlowColumn.related(mainAxisSize: MainAxisSize.max, children: [text, control]);
-      }
-      return Row(
-        spacing: TRLayoutGap.group,
-        children: [
-          Expanded(child: text),
-          SizedBox(width: TRMeasurements.measureMd, child: control),
-        ],
-      );
-    },
-  );
 }
 
 class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveResources, _PolicyEditor {
@@ -283,26 +266,7 @@ class _ServicePermissionsState extends State<ServicePermissions>
   @override
   Widget build(BuildContext context) {
     final s = widget.server;
-    if (policy == null) {
-      if (error != null) return loadError;
-      return LoadingRegion(
-        child: TRDividedRows(
-          children: [
-            for (final name in [
-              context.l10n.policyServicePermission,
-              ...s.tools.map((t) => t.name.replaceAll('_', ' ')),
-            ])
-              _ruleLayout(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [TRText(name), const LoadingLine(.72)],
-                ),
-                const LoadingField(),
-              ),
-          ],
-        ),
-      );
-    }
+    if (policy == null && error != null) return loadError;
     final prefix = 'service:${s.id}:';
     return TRDividedRows(
       children: [

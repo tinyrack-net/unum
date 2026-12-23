@@ -316,11 +316,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                 children: [TRNavigationRow.staticContent(label: Text(label), trailing: loadingSwitch)],
               ),
             ),
-          LoadingRegion(
-            child: TRSettingsForm(
-              children: [TRDisclosureRow.placeholder(label: Text(l.policyAdvancedPermissions))],
-            ),
-          ),
+          PermissionLinks(session: widget.session, policy: null, disabled: true),
         ],
         if (a != null) ...[
           TRSettingsForm(

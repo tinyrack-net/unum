@@ -5,10 +5,11 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../action_roles.dart';
 import '../core_client.dart';
 import '../editor.dart';
-import 'settings_page.dart' show SettingsUp;
 import '../l10n/localization.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
+import '../loading.dart';
+import 'settings_page.dart' show SettingsUp;
 
 class PermissionItem {
   const PermissionItem(this.key, this.label, {this.readOnly = false, this.enabled = true, this.description});
@@ -28,12 +29,13 @@ class PermissionEditor extends StatefulWidget {
     super.key,
     required this.skills,
     this.profile = false,
+    this.loading = false,
     required this.policy,
     required this.groups,
     required this.fallback,
     required this.save,
   });
-  final bool skills, profile;
+  final bool skills, profile, loading;
   final ToolPolicy policy;
   final List<PermissionGroup> groups;
   final String fallback;
@@ -53,6 +55,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
   late ToolPolicy _base = widget.policy;
   late Map<String, String> _rules = {..._base.rules};
   bool _busy = false;
+  bool get _locked => _busy || widget.loading;
   String? _error;
 
   String get _root => widget.skills ? 'skill:*' : '*';
@@ -114,7 +117,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
   }
 
   Future<void> _apply() async {
-    if (_busy || _dirty == 0) return;
+    if (_locked || _dirty == 0) return;
     final l = context.l10n;
     final affected = widget.groups.fold<int>(
       0,
@@ -152,57 +155,45 @@ class _PermissionEditorState extends State<PermissionEditor> {
   }) {
     final l = context.l10n;
     final value = enabled ? _limit(_rules[key] ?? 'inherit', readOnly) : 'deny';
-    final text = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRLayoutGap.caption,
-      children: [
-        TRText(label, weight: TRTextWeight.medium),
-        if (id != null && id != label && id != description) AppText.support(id, truncate: true),
-        if (description != null)
-          AppText.support(
-            description,
-            maxLines: id == null ? null : 2,
-            overflow: id == null ? null : TextOverflow.ellipsis,
-          ),
-      ],
-    );
-    final select = Semantics(
-      label: label,
-      child: TRSelect<String>.controlled(
+    final hint = description ?? (id == label ? null : id);
+    if (widget.loading) {
+      return TRSelect<String>.loading(
         key: ValueKey(key),
-        presentation: TRSelectPresentation.adaptive(context),
-        enabled: enabled && !_busy,
-        value: value,
-        items: [
-          TRSelectItem(
-            value: 'inherit',
-            label: inherited == 'inherit'
-                ? (key == _root ? _label('inherit') : l.policyUseDefault)
-                : l.permInherited(_label(_limit(inherited, readOnly))),
-          ),
-          for (final v in ['auto', 'ask', 'deny'])
-            if (!readOnly || v != 'auto') TRSelectItem(value: v, label: _label(v)),
-        ],
-        onValueChange: (v) {
-          if (!_busy && v != null && value != v) setState(() => _set(key, v));
-        },
-      ),
-    );
-    return LayoutBuilder(
-      builder: (context, c) => c.maxWidth < TRMeasurements.inlinePanelWidth
-          ? TRFlowColumn.related(mainAxisSize: MainAxisSize.max, children: [text, select])
-          : Row(
-              spacing: TRLayoutGap.group,
-              children: [
-                Expanded(child: text),
-                SizedBox(width: TRMeasurements.measureMd, child: select),
-              ],
-            ),
+        label: label,
+        inlineValue: true,
+        helperText: hint,
+        loadingLabel: l.demoLoading,
+      );
+    }
+    return TRSelect<String>.controlled(
+      key: ValueKey(key),
+      label: label,
+      inlineValue: true,
+      helperText: hint,
+      presentation: TRSelectPresentation.adaptive(context),
+      enabled: enabled && !_locked,
+      value: value,
+      items: [
+        TRSelectItem(
+          value: 'inherit',
+          label: inherited == 'inherit'
+              ? (key == _root ? _label('inherit') : l.policyUseDefault)
+              : l.permInherited(_label(_limit(inherited, readOnly))),
+        ),
+        for (final v in ['auto', 'ask', 'deny'])
+          if (!readOnly || v != 'auto') TRSelectItem(value: v, label: _label(v)),
+      ],
+      onValueChange: (v) {
+        if (!_locked && v != null && value != v) setState(() => _set(key, v));
+      },
     );
   }
 
   Widget _group(PermissionGroup group, List<PermissionItem> items) {
     final l = context.l10n;
+    if (widget.loading) {
+      return TRDisclosureRow.placeholder(label: Text(group.label), description: const LoadingLine(.4));
+    }
     final id = group.key == _root ? '${group.key}:${group.label}' : group.key;
     final expansion = _filtered ? _filteredExpansion : _expanded;
     final inherited = _rules[group.key] ?? _default(_rules);
@@ -214,7 +205,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
         l.permSummary(available, items.length)
       else if (!_rules.containsKey(group.key))
         _label(_limit(inherited, immutable)),
-      if (_rules.containsKey(group.key)) _label(_limit(inherited, immutable)),
+      if (group.key != _root && _rules.containsKey(group.key)) _label(_limit(inherited, immutable)),
       if (exceptions > 0) l.policyExceptionCount(exceptions),
     ].join(' · ');
     Widget row(PermissionItem i) => _row(
@@ -236,7 +227,13 @@ class _PermissionEditorState extends State<PermissionEditor> {
       content: TRDividedRows(
         children: [
           if ((!_filtered || items.isEmpty) && group.key != _root)
-            _row(group.key, l.permGroup, _default(_rules), readOnly: immutable),
+            _row(
+              group.key,
+              l.permGroup,
+              _default(_rules),
+              readOnly: immutable,
+              description: group.key == 'skill:system:*' ? l.permSystem : null,
+            ),
           if (!_filtered && exceptions > 0)
             Align(
               alignment: AlignmentDirectional.centerStart,
@@ -294,15 +291,17 @@ class _PermissionEditorState extends State<PermissionEditor> {
     }
 
     return TRMenu(
-      enabled: !_busy && (!filtered || matches.isNotEmpty),
+      enabled: !_locked && (!filtered || matches.isNotEmpty),
       trigger: Text(filtered ? l.permResults(matches.length) : l.permBulk),
       menuChildren: [
         TRMenuItem(onPressed: () => change('inherit'), child: Text(l.policyUseDefault)),
         for (final v in ['auto', 'ask', 'deny'])
           if (v != 'auto' || !filtered || matches.any((i) => !i.readOnly))
             TRMenuItem(onPressed: () => change(v), child: Text(_label(v))),
-        if (!filtered && keys.any(_rules.containsKey))
+        if (!filtered && keys.any(_rules.containsKey)) ...[
+          const TRMenuSeparator(),
           TRMenuItem(onPressed: () => change(null), child: Text(l.permClear)),
+        ],
       ],
     );
   }
@@ -377,7 +376,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
             children: [
               TRTextField(
                 controller: _search,
-                enabled: !_busy,
+                enabled: !_locked,
                 placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,
                 leadingIcon: LucideIcons.search,
                 textInputAction: TextInputAction.search,
@@ -397,20 +396,22 @@ class _PermissionEditorState extends State<PermissionEditor> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   for (final f in _Filter.values)
-                    TRButton(
-                      appearance: AppAction.filter(f == _filter),
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() {
-                              _filter = f;
-                              _filteredExpansion.clear();
-                            }),
-                      child: Text('${labels[f]} ${counts[f]}'),
+                    TRToggle(
+                      pressed: f == _filter,
+                      disabled: _locked,
+                      onPressedChange: (pressed) {
+                        if (!pressed || _locked) return;
+                        setState(() {
+                          _filter = f;
+                          _filteredExpansion.clear();
+                        });
+                      },
+                      child: Text(widget.loading ? labels[f]! : '${labels[f]} ${counts[f]}'),
                     ),
                   _bulk(matches),
                 ],
               ),
-              if (matches.any((i) => i.readOnly)) AppText.support(l.permSystem),
+
               if (results.isEmpty)
                 AppText.support(l.viewerNoMatches)
               else

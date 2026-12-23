@@ -1636,7 +1636,6 @@
   "policyResetAction": "Allow all and clear rules",
   "policyWhenShouldUnumAsk": "When should Unum ask?",
   "policyAppliesToAllChatsChangesSaveAutomatically": "This mode saves automatically and applies to tools without a rule.",
-  "policyAdvancedPermissions": "Advanced permissions",
   "policyExceptionCount": "{count, plural, =1{1 exception} other{{count} exceptions}}",
   "@policyExceptionCount": {
     "placeholders": {
@@ -2482,6 +2481,9 @@
   "alertCompletedBody": "Your response is ready.",
   "alertFailedBody": "A task failed or was interrupted.",
   "alertWaitingBody": "Unum needs your input to continue.",
+  "permCapsuleTools": "Capsule tools",
+  "permOtherTools": "Other tools",
+  "permServiceDisabled": "Disabled in service settings",
   "permTools": "Tool permissions",
   "permSkills": "Skill permissions",
   "permDefault": "Overall default",

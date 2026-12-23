@@ -103,7 +103,7 @@ void main() {
       await t.pumpWidget(_app(InstructionsPage(session: session, id: 'a')));
       final l = t.element(find.byType(InstructionsPage)).l10n;
       List<Rect> slots() => [
-        for (final text in [l.profileSystem, l.profileDefault, l.policyAdvancedPermissions])
+        for (final text in [l.profileSystem, l.profileDefault, l.permTools, l.permSkills])
           t.getRect(find.text(text)),
       ];
       final loading = slots();
