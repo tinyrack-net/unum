@@ -31,6 +31,7 @@ import mock_llm
 
 MODES = ('idle', 'scroll', 'follow', 'stream-scroll', 'open')
 API = {
+    '/api/agents': dict(revision=0, default_id='default', agents=[]),
     '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                         llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
     '/api/conversations/page': dict(items=[dict(id='example', title='Example chat', created_at=0, updated_at=0)]),
@@ -178,6 +179,11 @@ async def run(browser, web, js, client, doc, mode, args):
     async def stream(send):
         nonlocal chunks
         send('assistant_start')
+        if args.live_list:
+            # An unbroken ordered list stays in the mutable Markdown block.
+            send('assistant_delta', text='## 진행 방식\n\n' + ''.join(
+                f'{i}. **작업 항목** 스크롤할 때 화면이 멈추지 않는지 확인합니다.\n'
+                for i in range(1, args.live_list + 1)))
         async with client.stream('POST', '/v1/chat/completions', json=body('@slow 0.012 reading*800', True)) as res:
             res.raise_for_status()
             async for line in res.aiter_lines():
@@ -264,6 +270,7 @@ async def main():
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--height', type=int, default=800)
     parser.add_argument('--turns', type=int, default=25)
+    parser.add_argument('--live-list', type=int, default=0, help='seed the streaming reply with N list rows')
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--mode', choices=(*MODES, 'retention'), action='append')
     args = parser.parse_args()

@@ -142,4 +142,40 @@ void main() {
     expect(writes, ['first', 'last']);
     buffer.dispose();
   });
+  testWidgets('reading scroll defers queued frames until quiet or return to tail', (t) async {
+    final writes = <String>[];
+    final buffer = ReplyFrameBuffer(writes.add);
+    addTearDown(buffer.dispose);
+    buffer.add('one', length: 12000, reading: false);
+    buffer.readingScroll();
+    await t.pump(const Duration(milliseconds: 120));
+    buffer.add('two', length: 12003, reading: true);
+    buffer.readingScroll();
+    await t.pump(const Duration(milliseconds: 120));
+    expect(writes, isEmpty);
+    await t.pump(const Duration(milliseconds: 61));
+    expect(writes, ['onetwo']);
+    buffer.readingScroll();
+    buffer.add('three', length: 12006, reading: true);
+    buffer.resumeFollowing();
+    expect(writes, ['onetwo', 'three']);
+  });
+
+  testWidgets('continuous scrolling bounds latency and never delays terminal events', (t) async {
+    final writes = <String>[];
+    final buffer = ReplyFrameBuffer(writes.add);
+    for (var i = 0; i < 10; i++) {
+      buffer.readingScroll();
+      buffer.add('$i', length: 8192, reading: true);
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(writes, ['0123456789']);
+    buffer.add('end', length: 8202, reading: true);
+    buffer.flush();
+    expect(writes.last, 'end');
+    buffer.add('discard', length: 8205, reading: true);
+    buffer.dispose();
+    await t.pump(const Duration(seconds: 2));
+    expect(writes, ['0123456789', 'end']);
+  });
 }
