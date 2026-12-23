@@ -1,5 +1,6 @@
 import '../action_roles.dart';
 
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -17,7 +18,7 @@ class QueuePanel extends StatefulWidget {
     required this.queue,
     required this.running,
     required this.onChange,
-    this.revealKey,
+    this.revealExtent,
     this.agents,
     this.activeCount = 0,
     this.awaitingApproval = false,
@@ -25,10 +26,11 @@ class QueuePanel extends StatefulWidget {
   });
 
   static const gap = TRLayoutGap.inline;
+
   final QueueChanged queue;
   final bool running;
   final ValueChanged<QueueChange>? onChange;
-  final Key? revealKey;
+  final QueueRevealExtent? revealExtent;
   final Widget? agents;
   final int activeCount;
   final bool awaitingApproval;
@@ -103,32 +105,34 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Flexible(
-            child: TRDisclosureRegion(
-              key: widget.revealKey,
-              open: _expanded,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Flexible(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: height),
-                      // Disclosure content disallows nested cards. The fieldset
-                      // owns the shared rail and keeps its frame outside scrolling.
-                      child: TRFieldset.filled(
-                        children: [
-                          Flexible(
-                            // Only queued controls use compact composer density.
-                            child: _panel == _Panel.agents
-                                ? SingleChildScrollView(primary: false, child: widget.agents)
-                                : TRUiDensityScope(controlSize: size, child: _messages(context)),
-                          ),
-                        ],
+            child: _MeasuredReveal(
+              extent: widget.revealExtent,
+              child: TRDisclosureRegion(
+                open: _expanded,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: height),
+                        // Disclosure content disallows nested cards. The fieldset
+                        // owns the shared rail and keeps its frame outside scrolling.
+                        child: TRFieldset.filled(
+                          children: [
+                            Flexible(
+                              // Only queued controls use compact composer density.
+                              child: _panel == _Panel.agents
+                                  ? SingleChildScrollView(primary: false, child: widget.agents)
+                                  : TRUiDensityScope(controlSize: size, child: _messages(context)),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: QueuePanel.gap),
-                ],
+                    const SizedBox(height: QueuePanel.gap),
+                  ],
+                ),
               ),
             ),
           ),
@@ -351,5 +355,50 @@ class QueueEditor extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Read after dock layout, before laying out history in the same frame.
+class QueueRevealExtent {
+  _RenderReveal? _box;
+  double get height => _box?.height ?? 0;
+}
+
+class _MeasuredReveal extends SingleChildRenderObjectWidget {
+  const _MeasuredReveal({required this.extent, required super.child});
+  final QueueRevealExtent? extent;
+
+  @override
+  _RenderReveal createRenderObject(BuildContext context) => _RenderReveal(extent);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderReveal renderObject) {
+    renderObject.extent = extent;
+  }
+}
+
+class _RenderReveal extends RenderProxyBox {
+  _RenderReveal(this._extent);
+  QueueRevealExtent? _extent;
+  double height = 0;
+
+  set extent(QueueRevealExtent? value) {
+    if (_extent == value) return;
+    if (_extent?._box == this) _extent?._box = null;
+    _extent = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    height = size.height;
+    _extent?._box = this;
+  }
+
+  @override
+  void detach() {
+    if (_extent?._box == this) _extent?._box = null;
+    super.detach();
   }
 }

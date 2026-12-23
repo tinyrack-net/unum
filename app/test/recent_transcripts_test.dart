@@ -43,7 +43,7 @@ class _Backend extends DemoBackend {
   ChatConnection chat(CoreConfig config, void Function()? onReceive) => socket = _Socket(config);
 }
 
-Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t) async {
+Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t, {VoidCallback? afterFrame}) async {
   final backend = _Backend();
   final session = DemoSession('chat.new', Routes.conversation('demo'), AppStage.ready)
     ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
@@ -64,7 +64,9 @@ Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t) async {
   Future<void> visit(String id) async {
     router.go(Routes.conversation(id));
     await t.pump();
+    afterFrame?.call();
     await t.pump();
+    afterFrame?.call();
     expect(backend.socket.current, id);
   }
 
@@ -72,6 +74,38 @@ Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('first visible frame uses the destination draft, not the outgoing dock', (t) async {
+    double? expected;
+    double top() => t.getTopLeft(find.text('old 11')).dy;
+    final (socket, visit) = await _mount(
+      t,
+      afterFrame: () {
+        if (expected != null && find.text('old 11').evaluate().isNotEmpty) {
+          expect(top(), closeTo(expected, 1));
+        }
+      },
+    );
+    final items = [
+      for (var i = 0; i < 12; i++) ...[UserItem('old $i'), AssistantItem('answer $i')],
+    ];
+    socket.snapshot(items);
+    await t.pumpAndSettle();
+    expected = top();
+    await visit('other');
+    socket.snapshot(const [UserItem('other'), AssistantItem('short')]);
+    await t.pumpAndSettle();
+    t.widget<TRChatComposer>(find.byType(TRChatComposer)).controller!.text = 'one\ntwo\nthree\nfour';
+    await t.pumpAndSettle();
+    await visit('demo');
+    expect(top(), closeTo(expected, 1));
+    socket.snapshot(items);
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(top(), closeTo(expected, 1), reason: 'snapshot frame $i');
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
   for (final preview in [true, false]) {
     testWidgets('sent page stays at the top on every frame of reentry (preview: $preview)', (t) async {
       final (socket, visit) = await _mount(t);
