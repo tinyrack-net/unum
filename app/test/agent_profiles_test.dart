@@ -83,12 +83,12 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    await press('Allow use as a subagent');
+    await press('Let other agents assign work to this agent');
     await press('Save');
     final withoutDelegation = await session.api.agents();
     expect(withoutDelegation.defaultId, migrated.id);
     expect(withoutDelegation.agents.single.toJson(), {...migrated.toJson(), 'allow_subagent': false});
-    await press('Allow use as a subagent');
+    await press('Let other agents assign work to this agent');
     await press('Save');
     await press('Duplicate');
     await t.enterText(find.byType(EditableText).first, 'Reviewer');
