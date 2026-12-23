@@ -328,7 +328,7 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
             index: index,
             enabled: onChange != null,
             child: TRIconButton(
-              label: l.chatQueueOptions,
+              label: '${l.chatQueueOptions} ${index + 1}',
               appearance: AppAction.auxiliary,
               icon: const Icon(LucideIcons.gripVertical),
               onPressed: onChange == null ? null : () => menu.open(),
@@ -370,9 +370,10 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
           ),
         ),
         TRIconButton(
-          appearance: AppAction.auxiliary,
-          label: l.commonDelete,
-          icon: const Icon(LucideIcons.x),
+          appearance: AppAction.inlineRemoval,
+          intent: AppAction.destructive,
+          label: '${l.commonDelete} ${index + 1}',
+          icon: const Icon(LucideIcons.trash2),
           onPressed: onChange == null ? null : remove,
         ),
       ],

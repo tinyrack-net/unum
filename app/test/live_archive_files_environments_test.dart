@@ -104,6 +104,12 @@ void main() {
         expect(find.byType(EditableText), findsNothing);
         if (viewer) expect(find.byIcon(LucideIcons.search), findsOneWidget);
         expect(find.byType(TRSelect<int>), viewer ? findsNothing : findsOneWidget);
+        if (!viewer) {
+          final select = t.widget<TRSelect<int>>(find.byType(TRSelect<int>));
+          expect(select.inlineValue, isTrue);
+          expect(select.helperText, isNull);
+          expect(select.items.map((i) => i.value), [0, 7, 30, 90, 180, 365]);
+        }
         if (page.key.startsWith('files')) {
           expect(find.byIcon(LucideIcons.listFilter), viewer ? findsOneWidget : findsNothing);
           expect(find.textContaining('0 B'), findsNothing);

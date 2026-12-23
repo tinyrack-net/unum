@@ -332,6 +332,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     return TRSelect<String>.controlled(
       width: double.infinity,
       leadingIcon: LucideIcons.monitor,
+      enabled: !_new,
       placeholder: l.projectEnvironment,
       value: _env?.name,
       presentation: TRSelectPresentation.adaptive(context),
@@ -614,7 +615,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
                       : Text(path, maxLines: 1, overflow: TextOverflow.ellipsis),
                 )
               : null,
-          onPressed: () => _browse(path),
+          onPressed: _new ? null : () => _browse(path),
         );
       },
     );

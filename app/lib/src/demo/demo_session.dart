@@ -563,7 +563,7 @@ class DemoBackend implements LocalBackend {
     '/api/settings/skills': {'access': 'read_write'},
     '/api/settings/mcp': {'access': 'manage'},
     '/api/schedules': {
-      'settings': {'enabled': true, 'access': 'manage'},
+      'settings': {'enabled': true, 'access': 'read_write'},
       'tasks': fixtures.tasks,
     },
     '/api/sessions': fixtures.sessions,

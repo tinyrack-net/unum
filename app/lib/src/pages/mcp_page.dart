@@ -236,14 +236,12 @@ class _McpSettingsState extends State<McpSettings>
       description: Text(description, maxLines: 1, overflow: TextOverflow.ellipsis),
       disclosure: false,
       onPressed: () => context.go(Routes.detail(SettingsCategory.mcp, e.id)),
-      trailing: commandActive(e.id)
-          ? const TRSpinner()
-          : TRSwitch(
-              checked: e.enabled,
-              disabled: !e.manageable,
-              onCheckedChange: (v) => setEnabled(e, v),
-              semanticLabel: l.commonUse(e.title),
-            ),
+      trailing: TRSwitch(
+        checked: e.enabled,
+        disabled: !e.manageable || commandActive(e.id),
+        onCheckedChange: (v) => setEnabled(e, v),
+        semanticLabel: l.commonUse(e.title),
+      ),
     );
   }
 
@@ -295,7 +293,19 @@ class _McpSettingsState extends State<McpSettings>
           ),
           empty: all == null || all.isEmpty
               ? create.empty(description: l.mcpNoServersYet)
-              : SettingsEmptyState(l.mcpNoMatches),
+              : SettingsEmptyState.clearFilters(
+                  l.mcpNoMatches,
+                  description: _query.isEmpty
+                      ? l.mcpFilterAll
+                      : _filter == 'all'
+                      ? l.filesClear
+                      : l.searchClear,
+                  clear: () => setState(() {
+                    _search.clear();
+                    _query = '';
+                    _filter = 'all';
+                  }),
+                ),
           content: (rows) => [
             TRSettingsGroup(children: [for (final e in rows) _row(e)]),
           ],
@@ -446,6 +456,7 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
     final l = context.l10n;
     Widget info(String label, String value) =>
         TRNavigationRow.staticContent(label: Text(label), description: AppText.selectableDetail(value));
+    final working = commandActive(e.id);
     if (e.server case final s?) {
       return [
         info(l.mcpWhere, l.mcpInternet),
@@ -456,11 +467,19 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
           _ => l.mcpAuthNone,
         }),
         if (s.auth == 'oauth' && s.status == 'connected')
-          TRNavigationRow(label: Text(l.mcpSignInAgain), onPressed: () => signIn(e)),
+          TRNavigationRow(
+            label: Text(l.mcpSignInAgain),
+            disclosure: false,
+            onPressed: working ? null : () => signIn(e),
+          ),
         if (s.auth == 'token' && s.status != 'needs_auth')
-          TRNavigationRow(label: Text(l.mcpReplaceToken), onPressed: () => replaceToken(e)),
+          TRNavigationRow(label: Text(l.mcpReplaceToken), onPressed: working ? null : () => replaceToken(e)),
         if (s.status == 'connected')
-          TRNavigationRow(label: Text(l.mcpReloadTools), disclosure: false, onPressed: () => retry(e)),
+          TRNavigationRow(
+            label: Text(l.mcpReloadTools),
+            disclosure: false,
+            onPressed: working ? null : () => retry(e),
+          ),
       ];
     }
     final raw = _config?.servers[e.name];
@@ -525,13 +544,15 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
         retry: reload,
         children: [
           if (loading)
-            const LoadingRegion(
-              child: LoadingRows(
-                settings: true,
-                disclosure: false,
-                widths: [.5],
-                description: true,
-                trailing: loadingSwitch,
+            LoadingRegion(
+              child: TRSettingsGroup(
+                children: [
+                  TRNavigationRow.staticContent(
+                    label: Text(l.mcpUseService),
+                    description: Text(l.mcpUseServiceHint),
+                    trailing: loadingSwitch,
+                  ),
+                ],
               ),
             )
           else if (error == null)
@@ -560,7 +581,7 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
         ),
         _tools(e),
         if (e.server case final s? when s.tools.isNotEmpty)
-          TRSettingsForm(
+          TRSettingsGroup(
             children: [
               TRDisclosureRow(
                 key: ValueKey(s.id),

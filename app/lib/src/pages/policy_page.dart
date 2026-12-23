@@ -208,6 +208,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
     final remembered = 'read:$key';
     final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
     return TRSelect<String>.controlled(
+      inlineValue: label != null,
       presentation: TRSelectPresentation.adaptive(context),
       enabled: !commandBusy,
       label: label,

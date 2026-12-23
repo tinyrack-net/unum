@@ -1,5 +1,30 @@
 part of 'asset_documents.dart';
 
+// Toolbar and file-tree commands share the draft, including when the selected
+// path changes away and back before a platform write completes.
+final _copyRequests = Expando<Object>();
+
+Future<void> _copyDocument(
+  BuildContext context,
+  AssetDocuments draft,
+  String text,
+  bool Function() stillOpen,
+) async {
+  final request = Object();
+  _copyRequests[draft] = request;
+  void invalidate() {
+    if (_copyRequests[draft] == request) _copyRequests[draft] = null;
+  }
+
+  draft.addListener(invalidate);
+  try {
+    await copyWithFeedback(context, text, current: () => _copyRequests[draft] == request && stillOpen());
+  } finally {
+    draft.removeListener(invalidate);
+    invalidate();
+  }
+}
+
 class _DocumentHeader extends StatelessWidget {
   const _DocumentHeader({
     required this.draft,
@@ -31,12 +56,8 @@ class _DocumentHeader extends StatelessWidget {
     final changed = draft.changed(path);
     final picker = !split && draft.showFiles;
     final editablePath = draft.allowFiles && !draft.fixed.contains(path) && !locked;
-    Future<void> copy(String value) async {
-      await Clipboard.setData(ClipboardData(text: value));
-      if (context.mounted) {
-        TRToast.show(context, message: l.chatCopied, variant: TRStatusVariant.success);
-      }
-    }
+    void copy(String value) =>
+        _copyDocument(context, draft, value, () => (context.widget as _DocumentHeader).draft == draft);
 
     TRMenuItem item(IconData icon, String label, VoidCallback press) =>
         TRMenuItem(leadingIcon: Icon(icon), onPressed: press, child: Text(label));
@@ -245,7 +266,7 @@ class _DocumentSource extends StatelessWidget {
       IconData icon,
       String label,
       VoidCallback? command, {
-      bool active = false,
+      bool? active,
       String? shortcut,
       bool focus = true,
       bool edits = true,
@@ -257,11 +278,16 @@ class _DocumentSource extends StatelessWidget {
           ? () => run(command)
           : command;
       if (touch) {
-        return TRIconButton(
-          label: label,
-          appearance: AppAction.tool(active),
-          icon: Icon(icon),
-          onPressed: press,
+        return MergeSemantics(
+          child: Semantics(
+            selected: active,
+            child: TRIconButton(
+              label: label,
+              appearance: AppAction.tool(active ?? false),
+              icon: Icon(icon),
+              onPressed: press,
+            ),
+          ),
         );
       }
       final mod = Theme.of(context).platform == TargetPlatform.macOS ? '⌘' : 'Ctrl+';

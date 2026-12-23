@@ -131,7 +131,7 @@ class _InstructionsPageState extends State<InstructionsPage>
     effort = pin?.effort;
   }
 
-  Future<void> load() => run(() async {
+  Future<void> load() => runRead(() async {
     final previous = saved;
     final data = await queries.fetch(Queries.agents);
     if (mounted && saved == previous && !dirty) restore(data);
@@ -231,7 +231,7 @@ class _InstructionsPageState extends State<InstructionsPage>
         heading: const SettingsHeading.category(SettingsCategory.agents),
         leading: widget.leading,
         error: error,
-        retry: load,
+        retry: retryRead,
         children: [
           ...settingsCollection<AgentProfile>(
             items: data?.agents,
@@ -275,7 +275,7 @@ class _InstructionsPageState extends State<InstructionsPage>
       leading: widget.leading,
       heading: SettingsHeading.secondary(creating ? l.profileNew : a?.name ?? l.profileAgents),
       error: error ?? (data != null && a == null ? l.profileMissing : null),
-      retry: data == null ? load : null,
+      retry: retryRead,
       children: [
         if (data == null && busy)
           LoadingRegion(
@@ -309,6 +309,19 @@ class _InstructionsPageState extends State<InstructionsPage>
               ],
             ),
           ),
+        if (data == null && busy) ...[
+          for (final label in [l.profileSystem, l.profileDefault])
+            LoadingRegion(
+              child: TRSettingsGroup(
+                children: [TRNavigationRow.staticContent(label: Text(label), trailing: loadingSwitch)],
+              ),
+            ),
+          LoadingRegion(
+            child: TRSettingsForm(
+              children: [TRDisclosureRow.placeholder(label: Text(l.policyAdvancedPermissions))],
+            ),
+          ),
+        ],
         if (a != null) ...[
           TRSettingsForm(
             children: [

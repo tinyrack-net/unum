@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -32,6 +34,7 @@ class _Api implements CoreApi {
   final writes = <String>[];
   int loads = 0;
   String? fail;
+  Completer<void>? keepPending;
   @override
   Future<void> deleteFile(String id) async {
     writes.add('delete $id');
@@ -42,6 +45,7 @@ class _Api implements CoreApi {
   @override
   Future<void> keepFile(String id, bool kept) async {
     writes.add('keep $id $kept');
+    await keepPending?.future;
     if (id == fail) throw const ApiException(500, 'uncertain');
   }
 
@@ -98,6 +102,27 @@ Future<void> viewAction(WidgetTester t, IconData icon) async {
 }
 
 void main() {
+  testWidgets('keep, not cancel, owns the busy indicator during a bulk write', (t) async {
+    final api = await _showFiles(t, [transfer(1)]);
+    api.keepPending = Completer<void>();
+    await t.longPress(find.text('1.txt'));
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(LucideIcons.pin));
+    await t.pump();
+    final l = t.element(find.byType(FilesSettings)).l10n;
+    expect(
+      [
+        for (final b in t.widgetList<TRButton>(find.byType(TRButton)))
+          if (b.loading && b.child is Text) (b.child as Text).data,
+        for (final b in t.widgetList<TRIconButton>(find.byType(TRIconButton)))
+          if (b.loading) b.label,
+      ],
+      [l.filesKeep],
+    );
+    api.keepPending!.complete();
+    await t.pumpAndSettle();
+    expect(api.writes, ['keep 1 true']);
+  });
   for (final width in [390.0, 1280.0]) {
     testWidgets('filter reset shares the heading rail and only Apply commits at $width', (t) async {
       t.view.devicePixelRatio = 1;

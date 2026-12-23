@@ -82,15 +82,27 @@ final class Workspace extends SettingsPattern {
 }
 
 final class Editing extends SettingsPattern {
-  const Editing({required this.label, required this.save, required this.busy, this.remove});
+  const Editing({
+    required this.label,
+    required this.save,
+    required this.busy,
+    this.showSaveProgress = true,
+    this.remove,
+  });
   final String label;
   final VoidCallback? save;
   final bool busy;
+  final bool showSaveProgress;
   final TRPaneAction? remove;
   @override
   List<TRPaneAction> get actions => [
     ?remove,
-    TRPaneAction(label: label, intent: AppAction.commit, onPressed: busy ? null : save, loading: busy),
+    TRPaneAction(
+      label: label,
+      intent: AppAction.commit,
+      onPressed: busy ? null : save,
+      loading: busy && showSaveProgress,
+    ),
   ];
 }
 
@@ -389,20 +401,26 @@ Iterable<Widget> settingsCollection<T>({
 
 class SettingsEmptyState extends StatelessWidget {
   const SettingsEmptyState(this.title, {this.description, this.leading, super.key})
-    : actionable = false,
+    : disclosure = false,
+      actionable = false,
       onPressed = null;
   factory SettingsEmptyState.clearFilters(
     String title, {
     required String description,
     required VoidCallback clear,
-  }) => SettingsEmptyState._action(title, description: description, onPressed: clear);
+  }) => SettingsEmptyState._action(title, disclosure: false, description: description, onPressed: clear);
 
-  const SettingsEmptyState._action(this.title, {required this.onPressed, this.description, this.leading})
-    : actionable = true;
+  const SettingsEmptyState._action(
+    this.title, {
+    required this.onPressed,
+    this.description,
+    this.leading,
+    this.disclosure = true,
+  }) : actionable = true;
   final String title;
   final String? description;
   final Widget? leading;
-  final bool actionable;
+  final bool actionable, disclosure;
   final VoidCallback? onPressed;
   @override
   Widget build(BuildContext context) {
@@ -410,7 +428,13 @@ class SettingsEmptyState extends StatelessWidget {
     return TRSettingsGroup(
       children: [
         actionable
-            ? TRNavigationRow(label: Text(title), leading: leading, description: help, onPressed: onPressed)
+            ? TRNavigationRow(
+                label: Text(title),
+                disclosure: disclosure,
+                leading: leading,
+                description: help,
+                onPressed: onPressed,
+              )
             : TRNavigationRow.staticContent(label: Text(title), leading: leading, description: help),
       ],
     );
@@ -559,5 +583,66 @@ class SaveBindings extends StatelessWidget {
         key: () => save?.call(),
     },
     child: child,
+  );
+}
+
+/// The archive and file APIs share the same retention choices. The caller
+/// keeps its own expiry rules and destructive confirmation.
+String retentionPeriod(AppLocalizations l, int days) => switch (days) {
+  0 => l.filesForever,
+  365 => l.filesYear,
+  _ => l.filesDays(days),
+};
+
+TRSelect<int> retentionChoice(
+  BuildContext context, {
+  required String label,
+  required int? days,
+  required bool loading,
+  required bool enabled,
+  required ValueChanged<int?> onChanged,
+}) {
+  final l = context.l10n;
+  if (loading) return TRSelect<int>.loading(inlineValue: true, label: label, loadingLabel: l.demoLoading);
+  return TRSelect<int>.controlled(
+    inlineValue: true,
+    label: label,
+    presentation: TRSelectPresentation.adaptive(context),
+    value: days,
+    enabled: enabled,
+    items: [
+      for (final d in const [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: retentionPeriod(l, d)),
+    ],
+    onValueChange: onChanged,
+  );
+}
+
+/// Keep the capability-specific scope visible at the point of choice.
+TRSelect<String> accessChoice(
+  BuildContext context, {
+  required String label,
+  required String? access,
+  required bool enabled,
+  required ({String off, String read, String write}) descriptions,
+  required ValueChanged<String> onChanged,
+}) {
+  final l = context.l10n;
+  if (access == null) {
+    return TRSelect<String>.loading(inlineValue: true, label: label, loadingLabel: l.demoLoading);
+  }
+  return TRSelect<String>.controlled(
+    inlineValue: true,
+    label: label,
+    presentation: TRSelectPresentation.adaptive(context),
+    enabled: enabled,
+    value: access,
+    items: [
+      TRSelectItem(value: 'off', label: l.mcpOff, description: descriptions.off),
+      TRSelectItem(value: 'read', label: l.commonReadOnly, description: descriptions.read),
+      TRSelectItem(value: 'read_write', label: l.environmentsReadWrite, description: descriptions.write),
+    ],
+    onValueChange: (v) {
+      if (v != null && v != access) onChanged(v);
+    },
   );
 }

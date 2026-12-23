@@ -62,9 +62,9 @@ extension _SkillFiles on _AssetContentState {
     ];
   }
 
-  Future<void> _copy(String text) async {
-    await Clipboard.setData(ClipboardData(text: text));
-    if (mounted) TRToast.show(context, message: context.l10n.chatCopied, variant: TRStatusVariant.success);
+  void _copy(String text) {
+    final owner = draft;
+    _copyDocument(context, owner, text, () => draft == owner);
   }
 
   void _error(String message) => TRToast.show(context, message: message, variant: TRStatusVariant.danger);

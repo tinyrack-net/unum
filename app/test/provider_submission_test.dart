@@ -201,6 +201,10 @@ void main() {
     remove();
     save();
     expect(api.calls, ['save:p', 'delete:p']);
+    await t.pump(const Duration(milliseconds: 450));
+    await t.pump();
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, l.settingsSaveChanges)).loading, isFalse);
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, l.commonRemove)).loading, isTrue);
     api.response.completeError(const ApiException(400, 'Delete failed'));
     await t.pumpAndSettle();
     expect(prompt, findsNothing);

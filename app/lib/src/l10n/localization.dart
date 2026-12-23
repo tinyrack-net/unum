@@ -185,6 +185,7 @@ class LanguagePicker extends StatelessWidget {
     const supported = AppLocalizations.supportedLocales;
     final system = basicLocaleListResolution(WidgetsBinding.instance.platformDispatcher.locales, supported);
     return TRSelect<String>.controlled(
+      inlineValue: !compact,
       presentation: TRSelectPresentation.adaptive(context),
       label: compact ? null : context.l10n.settingsLanguage,
       width: double.infinity,
