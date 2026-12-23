@@ -164,6 +164,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
   ({ChatDraft draft, _UserItem item, String original, int turn})? _sending;
+  // A route can change before the socket acknowledges the send. Keep only
+  // its layout metadata, never an optimistic transcript preview.
+  ({String id, _PageRange pages})? _departedSend;
   // Local rejections never enter the paged transcript or its turn numbering.
   ({_UserItem item, String original, _ErrorItem error})? _rejected;
   bool _stopping = false;
@@ -292,6 +295,18 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final pending = _sending;
     if (pending == null) return;
     _sending = null;
+    final departed = _departedSend;
+    _departedSend = null;
+    if (accepted &&
+        departed != null &&
+        identical(widget.session.config, _cacheSession) &&
+        !widget.session.conversationRemoved(departed.id)) {
+      if (_open == departed.id) {
+        _pages = departed.pages;
+      } else {
+        _recent.rememberPage(departed.id, departed.pages);
+      }
+    }
     pending.draft.finish(accepted: accepted);
     if (!accepted && update && pending.draft == _current) {
       _input.value = _current.value;
@@ -627,7 +642,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _rememberTranscript() {
     final id = _open;
-    if (id == null || widget.session.conversationRemoved(id) || _sending?.draft == _current) return;
+    if (id == null || widget.session.conversationRemoved(id)) return;
+    if (_sending?.draft == _current) {
+      if (_pages case final pages?) _departedSend = (id: id, pages: pages);
+      return;
+    }
     _recent.rememberPage(id, _pages);
     // Keep only the socket page, not arbitrarily many prepended pages. The
     // centered viewport already measures offsets relative to this page.
@@ -912,7 +931,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (origin == null) return;
           _store.created(origin, conversation.id);
           widget.session.addConversation(conversation);
-          if (origin != _current) return;
+          if (origin != _current) {
+            final turn = _sending!.turn;
+            _departedSend = (id: conversation.id, pages: (first: turn, last: turn));
+            return;
+          }
           // The server has applied the new-chat default. Keep that route even
           // after the conversation acquires an id and settings change.
           _savedModel = _currentModel;
