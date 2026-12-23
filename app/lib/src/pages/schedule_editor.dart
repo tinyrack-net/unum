@@ -218,7 +218,11 @@ class _EditorState extends State<_Editor>
       },
     },
   };
+  bool _previewing = false;
+  bool get _missingDay => frequency == 'weekly' && weekdays.isEmpty;
   Future<void> submit(bool preview) => run(() async {
+    if (_missingDay) return;
+    _previewing = preview;
     if (preview) {
       final revision = _draftRevision;
       final times = await api.previewSchedule(trigger());
@@ -303,7 +307,8 @@ class _EditorState extends State<_Editor>
       pattern: Editing(
         label: updating ? context.l10n.scheduleSave : context.l10n.scheduleCreate,
         busy: busy,
-        save: () => submit(false),
+        showSaveProgress: !_previewing,
+        save: _missingDay ? null : () => submit(false),
       ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
@@ -391,10 +396,11 @@ class _EditorState extends State<_Editor>
                         onPressed: () => update(() {
                           if (!weekdays.remove(i)) weekdays.add(i);
                         }),
-                        child: Text(_week[i - 1]),
+                        child: Semantics(selected: weekdays.contains(i), child: Text(_week[i - 1])),
                       ),
                   ],
                 ),
+              if (_missingDay) Semantics(liveRegion: true, child: AppText.error(context.l10n.errorWeekdays)),
               if (frequency == 'monthly')
                 TRNavigationRow.toggle(
                   label: Text(context.l10n.scheduleMonthEnd),
@@ -406,7 +412,8 @@ class _EditorState extends State<_Editor>
               field('Time zone', 'Asia/Seoul'),
               if (frequency != 'once') _endConditions(),
               TRButton(
-                onPressed: busy ? null : () => submit(true),
+                loading: busy && _previewing,
+                onPressed: busy || _missingDay ? null : () => submit(true),
                 child: Text(context.l10n.schedulePreview),
               ),
               if (upcoming.isNotEmpty)

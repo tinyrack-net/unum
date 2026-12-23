@@ -335,14 +335,20 @@ class _NotesPageState extends State<NotesPage>
     context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project));
   }
 
-  Future<void> remove(Note note) async {
+  Future<void> remove(Note note, String scopeLabel) async {
+    final l = context.l10n;
     final ok = await confirmSettingsDanger(
       context,
-      title: context.l10n.notesDelete,
-      action: context.l10n.commonDelete,
-      description: context.l10n.commonIrreversible,
+      title: l.notesDelete,
+      action: l.commonDelete,
+      description: [
+        note.title,
+        l.scheduleScopeValue(scopeLabel),
+        l.commonIrreversible,
+        if (dirty) l.discardChanges,
+      ].join('\n'),
     );
-    if (ok == true && mounted) {
+    if (ok == true && mounted && current == note) {
       await run(() async {
         await api.deleteNote(note);
         _finish();
@@ -419,7 +425,7 @@ class _NotesPageState extends State<NotesPage>
                       iconOnly: true,
                       icon: LucideIcons.trash2,
                       label: context.l10n.commonDelete,
-                      onPressed: busy ? null : () => remove(current!),
+                      onPressed: busy ? null : () => remove(current!, label(current!.project)),
                     ),
             )
           : viewing
@@ -472,34 +478,18 @@ class _NotesPageState extends State<NotesPage>
           if (initialized || busy) ...[
             TRSettingsForm(
               children: [
-                if (!initialized)
-                  TRSelect<String>.loading(
-                    label: l.notesAccess,
-                    helperText: l.notesAccessHint,
-                    loadingLabel: l.demoLoading,
-                  )
-                else
-                  TRSelect<String>.controlled(
-                    label: context.l10n.notesAccess,
-                    helperText: l.notesAccessHint,
-                    presentation: TRSelectPresentation.adaptive(context),
-                    enabled: !busy,
-                    value: access,
-                    items: [
-                      TRSelectItem(value: 'off', label: context.l10n.mcpOff),
-                      TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
-                      TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
-                    ],
-                    onValueChange: (v) {
-                      if (v != null && v != access) {
-                        run(() async {
-                          _syncFailed = false;
-                          await api.setNoteAccess(v);
-                          access = v;
-                        });
-                      }
-                    },
-                  ),
+                accessChoice(
+                  context,
+                  label: l.notesAccess,
+                  access: initialized ? access : null,
+                  enabled: !busy,
+                  descriptions: (off: l.notesAccessHint, read: l.notesReadChoice, write: l.notesWriteChoice),
+                  onChanged: (v) => run(() async {
+                    _syncFailed = false;
+                    await api.setNoteAccess(v);
+                    access = v;
+                  }),
+                ),
               ],
             ),
           ],

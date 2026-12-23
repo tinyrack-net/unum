@@ -77,15 +77,6 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
     pendingReload = false;
   }
 
-  String period(int days) {
-    final l = context.l10n;
-    return switch (days) {
-      0 => l.filesForever,
-      365 => l.filesYear,
-      _ => l.filesDays(days),
-    };
-  }
-
   Future<void> changeDays(int? days) async {
     final data = archive;
     if (data == null || days == null || days == data.days) return;
@@ -97,7 +88,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
       if (!await confirmSettingsDanger(
         context,
         title: l.archiveRetention,
-        description: l.archiveRetentionWarning(period(days), count),
+        description: l.archiveRetentionWarning(retentionPeriod(l, days), count),
         action: l.commonApply,
       )) {
         return;
@@ -183,24 +174,14 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
         children: [
           TRSettingsForm(
             children: [
-              if (data == null && busy)
-                TRSelect<int>.loading(
-                  label: l.archiveRetention,
-                  helperText: l.archiveRetentionHelp,
-                  loadingLabel: l.demoLoading,
-                )
-              else
-                TRSelect<int>.controlled(
-                  presentation: TRSelectPresentation.adaptive(context),
-                  label: l.archiveRetention,
-                  helperText: l.archiveRetentionHelp,
-                  value: data?.days,
-                  enabled: data != null && !locked,
-                  items: [
-                    for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: period(d)),
-                  ],
-                  onValueChange: changeDays,
-                ),
+              retentionChoice(
+                context,
+                label: l.archiveRetention,
+                days: data?.days,
+                loading: data == null && busy,
+                enabled: data != null && !locked,
+                onChanged: changeDays,
+              ),
             ],
           ),
           viewerLink(context, l.manageArchive, SettingsCategory.archive),

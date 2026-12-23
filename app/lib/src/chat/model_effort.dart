@@ -96,6 +96,7 @@ TRSelect<String>? effortSelect(
     enabled: enabled,
     label: l.modelEffort,
     width: double.infinity,
+    inlineValue: true,
     presentation: TRSelectPresentation.adaptive(context),
     value: value ?? '',
     items: [

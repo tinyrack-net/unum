@@ -1,4 +1,5 @@
 import '../action_roles.dart';
+import '../widgets.dart' show ErrorAlert;
 import '../command_lane.dart';
 
 import 'dart:convert';
@@ -713,7 +714,7 @@ class _AssetPageState extends State<_AssetPage> with CommandLane, SettingsEditor
                   Flexible(
                     flex: 1,
                     fit: FlexFit.loose,
-                    child: SingleChildScrollView(child: TRText(error!)),
+                    child: SingleChildScrollView(child: ErrorAlert(error!)),
                   ),
                 Expanded(
                   flex: 4,

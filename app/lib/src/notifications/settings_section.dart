@@ -66,6 +66,7 @@ class _AlertSettingsSectionState extends State<AlertSettingsSection> {
             toggle(l.alertFailed, prefs.failed, prefs.setFailed),
             toggle(l.alertShowTitle, prefs.showTitle, prefs.setShowTitle),
             TRSelect<int>.controlled(
+              inlineValue: true,
               presentation: TRSelectPresentation.adaptive(context),
               width: double.infinity,
               label: l.alertMinimum,

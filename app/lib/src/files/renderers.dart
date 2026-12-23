@@ -1,10 +1,9 @@
 import '../text_roles.dart';
 import '../action_roles.dart';
 
-import 'dart:async';
+import '../copy_feedback.dart';
 
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -286,10 +285,11 @@ class _Document extends StatefulWidget {
   State<_Document> createState() => _DocumentState();
 }
 
-class _DocumentState extends State<_Document> {
-  bool raw = false, wrap = true, copied = false;
+class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
+  bool raw = false, wrap = true;
   DocumentSearch? search;
-  Timer? copyReset;
+  @override
+  Preview copyIdentity(_Document widget) => widget.preview;
   Preview get p => widget.preview;
   String get source => p.text!;
   late final rows = tableRows(source, p.file.extension);
@@ -315,7 +315,6 @@ class _DocumentState extends State<_Document> {
 
   @override
   void dispose() {
-    copyReset?.cancel();
     search?.dispose();
     super.dispose();
   }
@@ -437,15 +436,6 @@ class _DocumentState extends State<_Document> {
     }
   }
 
-  void copy() {
-    Clipboard.setData(ClipboardData(text: source));
-    copyReset?.cancel();
-    setState(() => copied = true);
-    copyReset = Timer(TRMotion.feedback, () {
-      if (mounted) setState(() => copied = false);
-    });
-  }
-
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => rail(context, box.maxWidth));
 
@@ -537,7 +527,7 @@ class _DocumentState extends State<_Document> {
       TRViewerAction(
         label: copied ? l.chatCopied : l.commonCopy,
         icon: copied ? LucideIcons.check : LucideIcons.copy,
-        onPressed: copy,
+        onPressed: () => copyText(source),
       ),
     ];
     if (svg) {

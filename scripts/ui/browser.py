@@ -45,9 +45,10 @@ def sem(page: Page):
 
 
 async def labels(page: Page) -> list[str]:
-    # Static text may be merged into a parent or exposed as a label node.
+    # Flutter Web can merge field help and errors into the editable node's
+    # accessible name. Read labels, never the input value.
     return await page.evaluate(
-        "[...document.querySelectorAll('flt-semantics, flt-semantics-label')].flatMap(e => "
+        "[...document.querySelectorAll('flt-semantics, flt-semantics-label, flt-semantics-host input[aria-label]')].flatMap(e => "
         "[e.getAttribute('aria-label'), e.innerText, e.textContent].filter(Boolean))"
     )
 
@@ -150,7 +151,7 @@ async def main():
         await page.keyboard.type("bad")
         await shots(page, "01b-verification")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
-        check(await wait(page, r"Enter 4.12 letters or digits", 5), "a malformed code is refused in the card")
+        check(await wait(page, r"Enter 4–12 letters or digits", 5), "a malformed code is refused in the card")
         code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
         await focus_code()
         await page.keyboard.press("Control+A")

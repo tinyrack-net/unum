@@ -267,15 +267,6 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     );
   }
 
-  String durationLabel(int days) {
-    final l = context.l10n;
-    return days == 0
-        ? l.filesForever
-        : days == 365
-        ? l.filesYear
-        : l.filesDays(days);
-  }
-
   String query = "";
   bool grid = true;
   bool selecting = false;
@@ -290,6 +281,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     if (selected.remove(t.file.id) == null) selected[t.file.id] = t;
   });
 
+  bool? _bulkDelete;
   Future<void> bulk({required bool delete}) async {
     if (busy || selected.isEmpty) return;
     final l = context.l10n;
@@ -301,6 +293,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     }
     if (!mounted) return;
     await runThenRead(() async {
+      _bulkDelete = delete;
       // A shared file can appear in several chats. Snapshot unique IDs, submit
       // each once, and reconcile even uncertain outcomes with a single read.
       final failed = <String>[];
@@ -338,6 +331,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
 
   @override
   void settled() {
+    _bulkDelete = null;
     if (!reconcilingBulk) return;
     reconcilingBulk = false;
     if (partialFailure case final report?) {
@@ -604,24 +598,14 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         children: [
           TRSettingsForm(
             children: [
-              if (data == null && busy)
-                TRSelect<int>.loading(
-                  label: l.filesRetention,
-                  helperText: l.filesRetentionHelp,
-                  loadingLabel: l.demoLoading,
-                )
-              else
-                TRSelect<int>.controlled(
-                  presentation: TRSelectPresentation.adaptive(context),
-                  label: l.filesRetention,
-                  helperText: l.filesRetentionHelp,
-                  value: data?.days,
-                  enabled: data != null && !busy,
-                  items: [
-                    for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: durationLabel(d)),
-                  ],
-                  onValueChange: changeDays,
-                ),
+              retentionChoice(
+                context,
+                label: l.filesRetention,
+                days: data?.days,
+                loading: data == null && busy,
+                enabled: data != null && !busy,
+                onChanged: changeDays,
+              ),
             ],
           ),
         ],
@@ -672,6 +656,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
             ? [
                 TRPaneAction(
                   label: l.filesKeep,
+                  loading: _bulkDelete == false,
                   icon: LucideIcons.pin,
                   onPressed: busy || !selected.values.any((t) => !t.kept) ? null : () => bulk(delete: false),
                 ),
@@ -679,12 +664,12 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
                   label: l.commonDelete,
                   icon: LucideIcons.trash2,
                   intent: AppAction.destructive,
+                  loading: _bulkDelete == true,
                   onPressed: busy || selected.isEmpty ? null : () => bulk(delete: true),
                 ),
                 TRPaneAction(
                   label: l.commonCancel,
                   icon: LucideIcons.x,
-                  loading: busy,
                   onPressed: busy ? null : () => setState(clearSelection),
                 ),
               ]

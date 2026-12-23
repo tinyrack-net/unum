@@ -410,9 +410,12 @@ void main() {
     code.controller!.replaceSelection('test');
     code.controller!.selectAll();
     await tester.pump();
-    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Bold'));
+    final bold = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Bold');
+    expect(tester.getSemantics(bold), isSemantics(isSelected: false));
+    await tester.tap(bold);
     await tester.pump();
     expect(draft.files[''], '**test**');
+    expect(tester.getSemantics(bold), isSemantics(isSelected: true));
     expect(code.controller!.selectedText, 'test');
     expect(code.focusNode!.hasFocus, isTrue);
     code.focusNode!.unfocus();
