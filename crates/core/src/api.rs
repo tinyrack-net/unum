@@ -1150,6 +1150,7 @@ async fn chat_session(
                             running: false,
                             result_seq: 0,
                             activity: None,
+                            goal: None,
                         })
                         .await;
                     if queue {
@@ -1217,6 +1218,7 @@ async fn chat_session(
                         running: opened.running,
                         result_seq: opened.result_seq,
                         activity: opened.activity,
+                        goal: opened.goal,
                     })
                     .await;
                 if queue {
@@ -1293,9 +1295,22 @@ async fn chat_session(
                         (text, None, selection, attachments, attachment_refs)
                     }
                     ClientToCore::ExecuteCommand { command, selection } => {
-                        let notice = match command {
+                        if matches!(command, ChatCommand::GoalPause | ChatCommand::GoalClear) {
+                            let Some(conv) = &current else {
+                                send_error("No goal to change.".into()).await;
+                                continue;
+                            };
+                            if let Err(e) = conv.control_goal(matches!(command, ChatCommand::GoalClear)).await
+                            {
+                                send_error(e.to_string()).await;
+                            }
+                            continue;
+                        }
+                        let notice = match &command {
+                            ChatCommand::Goal { objective } => chat::validate_objective(objective).err(),
+                            ChatCommand::GoalResume if current.is_none() => Some("No goal to resume."),
                             ChatCommand::Help => Some(
-                                "/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
+                                "/goal <objective> — start a goal\n/goal pause | resume | clear — manage the goal\n/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
                             ),
                             ChatCommand::Resume if current.is_none() => Some(chat::NO_RESUME),
                             _ if current.is_none() => Some("No conversation to compact yet."),
@@ -1305,7 +1320,11 @@ async fn chat_session(
                             let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
                             continue;
                         }
-                        (String::new(), Some(command), selection, vec![], vec![])
+                        let title = match &command {
+                            ChatCommand::Goal { objective } => objective.trim().to_owned(),
+                            _ => String::new(),
+                        };
+                        (title, Some(command), selection, vec![], vec![])
                     }
                     _ => unreachable!(),
                 };
@@ -2408,6 +2427,7 @@ mod session_tests {
             id: None,
             running: true,
             activity: None,
+            goal: None,
             items: vec![TranscriptItem::Tool {
                 id,
                 name: "subagent_run".into(),

@@ -172,7 +172,35 @@
   "errorContextSpace": "Not enough space for messages. Check context window, project instructions and tools.",
   "errorTaskPrevious": "Previous run still active",
   "errorTaskMissed": "Missed execution window",
-  "commandHelpMessage": "/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
+  "chatGoal": "Goal",
+  "commandGoal": "View or start a goal",
+  "goalActive": "Active",
+  "goalBlocked": "Blocked",
+  "goalMissing": "No goal to change.",
+  "goalNoResume": "No goal to resume.",
+  "goalExists": "Clear the existing goal first",
+  "goalNotResumable": "Goal is not resumable",
+  "goalNotActive": "Goal is not active",
+  "goalLength": "A goal needs an objective of 1–16384 characters.",
+  "goalPausedByUser": "Paused by user",
+  "goalStoppedByUser": "Stopped by user",
+  "goalUnavailable": "Goal tool unavailable",
+  "goalFailed": "Goal turn failed",
+  "goalIncomplete": "Goal turn ended without a final report",
+  "goalInterrupted": "Server restarted during this turn. Check any side effects before retrying.",
+  "goalClear": "Clear goal",
+  "goalCompleted": "Completed",
+  "goalContinuations": "Automatic follow-ups: {count}",
+  "goalEmpty": "Start a goal with /goal followed by your objective.",
+  "goalBusy": "Wait for the reply and queued messages to finish before starting or resuming a goal.",
+  "@goalContinuations": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "commandHelpMessage": "/goal <objective> — start a goal\n/goal pause | resume | clear — manage the goal\n/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
   "authCheckBrowser": "Check your browser",
   "authMatchCode": "Approve sign-in only if the code matches.",
   "authSignedOut": "Signed out",

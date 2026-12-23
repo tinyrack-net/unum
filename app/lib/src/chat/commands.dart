@@ -7,6 +7,7 @@ extension SlashCommand on ChatCommand {
   String get description => switch (this) {
     ChatCommand.compact => currentMessages.commandCompact,
     ChatCommand.resume => currentMessages.commandResume,
+    ChatCommand.goal => currentMessages.commandGoal,
     ChatCommand.help => currentMessages.commandHelp,
   };
 }

@@ -125,6 +125,30 @@ pub enum ChatCommand {
     },
     Help,
     Resume,
+    Goal {
+        objective: String,
+    },
+    GoalPause,
+    GoalResume,
+    GoalClear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub objective: String,
+    pub status: GoalStatus,
+    pub continuations: u32,
+    pub created_at: u64,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +436,9 @@ pub struct TranscriptPage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
     Pong,
+    GoalChanged {
+        goal: Option<Goal>,
+    },
     QueueChanged {
         revision: u64,
         paused: bool,
@@ -461,6 +488,8 @@ pub enum CoreToClient {
     /// Answer to `Open`. `items` is the transcript so far; `running` is true
     /// when a turn of this conversation is still in progress.
     Opened {
+        #[serde(default)]
+        goal: Option<Goal>,
         #[serde(default)]
         request_id: Option<u64>,
         #[serde(default)]
@@ -1188,4 +1217,26 @@ pub struct SearchHit {
     pub index: Option<usize>,
     /// Number of matching visible user/assistant entries; zero for metadata hits.
     pub count: usize,
+}
+
+#[test]
+fn goal_wire_contract() {
+    use serde_json::{from_value, json, to_value};
+    for command in [
+        json!({"name":"goal", "objective":"test"}),
+        json!({"name":"goal_pause"}),
+        json!({"name":"goal_resume"}),
+        json!({"name":"goal_clear"}),
+    ] {
+        assert_eq!(to_value(from_value::<ChatCommand>(command.clone()).unwrap()).unwrap(), command);
+    }
+    let opened: CoreToClient = from_value(json!({"type":"opened", "running":false, "items":[]})).unwrap();
+    assert!(matches!(opened, CoreToClient::Opened { goal: None, .. }));
+    for goal in [
+        json!(null),
+        json!({"status":"active", "objective":"test", "continuations":0, "created_at":123, "reason":null}),
+    ] {
+        let change = json!({"type":"goal_changed", "goal":goal});
+        assert_eq!(to_value(from_value::<CoreToClient>(change.clone()).unwrap()).unwrap(), change);
+    }
 }

@@ -1,0 +1,303 @@
+//! The foreground turn owns the active goal. All changes serialize with turn
+//! admission, stop and queue promotion under the conversation's save lock.
+use super::*;
+use anyhow::ensure;
+use unum_proto::client::ChatCommand;
+
+pub(crate) fn validate_objective(objective: &str) -> Result<(), &'static str> {
+    if objective.trim().is_empty() || objective.chars().count() > 16_384 {
+        return Err("A goal needs an objective of 1–16384 characters.");
+    }
+    Ok(())
+}
+
+fn new_goal(st: &State, objective: &str) -> Result<Goal> {
+    validate_objective(objective).map_err(anyhow::Error::msg)?;
+    ensure!(st.stored.goal.is_none(), "Clear the existing goal first");
+    Ok(Goal {
+        objective: objective.trim().to_owned(),
+        status: GoalStatus::Active,
+        continuations: 0,
+        created_at: now(),
+        reason: None,
+    })
+}
+
+// Stage the goal and its user message together; neither is visible on a failed write.
+pub(super) fn admit(
+    st: &State,
+    command: Option<&ChatCommand>,
+    direct: Option<&mut Direct>,
+    scheduled: bool,
+) -> Result<Option<Goal>> {
+    let (goal, text) = match command {
+        Some(ChatCommand::Goal { objective }) => {
+            let goal = new_goal(st, objective)?;
+            let text = goal.objective.clone();
+            (goal, text)
+        }
+        Some(ChatCommand::GoalResume) => {
+            let mut goal = st.stored.goal.clone().context("No goal to resume")?;
+            ensure!(matches!(goal.status, GoalStatus::Paused | GoalStatus::Blocked), "Goal is not resumable");
+            goal.status = GoalStatus::Active;
+            goal.continuations = 0;
+            goal.reason = None;
+            (goal, "/goal resume".into())
+        }
+        _ => return Ok(None),
+    };
+    let input = direct.context("Missing goal turn")?;
+    ensure!(
+        !scheduled && input.ids.is_empty() && input.refs.is_empty(),
+        "Expected a foreground goal command"
+    );
+    input.text = text;
+    Ok(Some(goal))
+}
+
+impl Conversation {
+    pub(crate) fn has_goal(&self) -> bool {
+        self.with(|st| st.stored.goal.is_some())
+    }
+
+    // Convert the current turn, without adding a second user message or starting a task.
+    pub(crate) async fn create_goal(&self, objective: &str) -> Result<()> {
+        let guard = self.save.lock().await;
+        let goal = self.with(|st| {
+            ensure!(
+                st.activity.is_some() && !st.unattended && !*self.stop.borrow(),
+                "No active foreground turn"
+            );
+            new_goal(st, objective)
+        })?;
+        self.write_goal(&guard, Some(goal)).await
+    }
+
+    pub(crate) fn active_goal(&self) -> Option<Goal> {
+        self.with(|st| st.stored.goal.as_ref().filter(|g| g.status == GoalStatus::Active).cloned())
+    }
+
+    pub(super) fn publish_goal(&self, st: &mut State, goal: Option<Goal>) {
+        if st.stored.goal != goal {
+            st.stored.goal = goal.clone();
+            self.emit_locked(st, CoreToClient::GoalChanged { goal });
+        }
+    }
+
+    async fn write_goal(&self, _guard: &tokio::sync::MutexGuard<'_, ()>, goal: Option<Goal>) -> Result<()> {
+        ensure!(!self.with(|st| st.deleted), "Conversation deleted");
+        let result = sqlx::query("UPDATE conversations SET goal=$1 WHERE id=$2 AND archived_at IS NULL")
+            .bind(goal.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(self.id.to_string())
+            .execute(&self.db.pool)
+            .await?;
+        ensure!(result.rows_affected() == 1, "Conversation no longer available");
+        self.with(|st| self.publish_goal(st, goal));
+        Ok(())
+    }
+
+    pub(crate) async fn advance_goal(&self) -> Result<bool> {
+        let guard = self.save.lock().await;
+        let Some(mut goal) = self.active_goal() else { return Ok(false) };
+        if *self.stop.borrow() {
+            return Ok(false);
+        }
+        // Telemetry only: even a saturated counter must not end the run.
+        goal.continuations = goal.continuations.saturating_add(1);
+        self.write_goal(&guard, Some(goal)).await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn resolve_goal(&self, status: GoalStatus, reason: String) -> Result<()> {
+        ensure!(matches!(status, GoalStatus::Completed | GoalStatus::Blocked), "Invalid goal resolution");
+        let guard = self.save.lock().await;
+        let Some(mut goal) = self.active_goal() else { return Ok(()) };
+        if *self.stop.borrow() {
+            return Ok(());
+        }
+        goal.status = status;
+        goal.reason = Some(reason);
+        self.write_goal(&guard, Some(goal)).await
+    }
+
+    pub(crate) async fn pause_goal(&self, reason: &str) -> Result<()> {
+        let guard = self.save.lock().await;
+        self.pause_goal_locked(&guard, reason).await
+    }
+
+    pub(super) async fn pause_goal_locked(
+        &self,
+        guard: &tokio::sync::MutexGuard<'_, ()>,
+        reason: &str,
+    ) -> Result<()> {
+        let Some(mut goal) = self.active_goal() else { return Ok(()) };
+        goal.status = GoalStatus::Paused;
+        goal.reason = Some(reason.into());
+        self.write_goal(guard, Some(goal)).await
+    }
+
+    pub(crate) async fn control_goal(&self, clear: bool) -> Result<()> {
+        let guard = self.save.lock().await;
+        let status =
+            self.with(|st| st.stored.goal.as_ref().map(|g| g.status)).context("No goal to change")?;
+        let stop = if status == GoalStatus::Active {
+            self.stop_foreground_locked(&guard).await
+        } else {
+            ensure!(clear, "Goal is not active");
+            Ok(())
+        };
+        if clear {
+            self.write_goal(&guard, None).await?;
+        } else {
+            self.pause_goal_locked(&guard, "Paused by user").await?;
+        }
+        stop
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route() -> TurnModel {
+        TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "mock".into(),
+            context_window: None,
+            effort: None,
+        }
+    }
+
+    async fn command(c: &Conversation, cmd: ChatCommand) -> Result<()> {
+        prepare_turn(c, String::new(), Some(&cmd), route(), false, vec![]).await
+    }
+
+    fn start() -> ChatCommand {
+        ChatCommand::Goal { objective: "verify this".into() }
+    }
+
+    #[tokio::test]
+    async fn creation_is_single_winner_and_never_publishes_failed_writes() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        assert!(c.create_goal("idle").await.is_err());
+        prepare_turn(&c, "keep going".into(), None, route(), false, vec![]).await?;
+        let mut events = c.open().events;
+        assert!(c.create_goal("  ").await.is_err());
+        sqlx::query("CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        assert!(c.create_goal("failed").await.is_err());
+        assert!(!c.has_goal() && events.try_recv().is_err());
+        sqlx::query("DROP TRIGGER fail_goal").execute(&db.pool).await?;
+        let (a, b) = tokio::join!(c.create_goal("A"), c.create_goal("B"));
+        assert_ne!(a.is_ok(), b.is_ok());
+        let active = c.active_goal().unwrap();
+        assert_eq!(active.objective, if a.is_ok() { "A" } else { "B" });
+        assert!(matches!(events.try_recv()?, CoreToClient::GoalChanged { goal: Some(g) } if g == active));
+        assert!(events.try_recv().is_err());
+        assert_eq!(c.active_history().2.len(), 1);
+        c.control_goal(true).await?;
+        assert!(c.create_goal("late").await.is_err());
+        assert!(!c.has_goal());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn racing_stop_cannot_leave_an_auto_created_goal_running() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        prepare_turn(&c, "keep going".into(), None, route(), false, vec![]).await?;
+        let (created, stopped) = tokio::join!(c.create_goal("A"), c.stop_queue());
+        stopped?;
+        assert_eq!(c.open().goal.map(|g| g.status), created.ok().map(|_| GoalStatus::Paused));
+        c.finish(Some(TurnOutcome::Stopped)).await?;
+        let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        assert_eq!(restored.open().goal, c.open().goal);
+        assert!(restored.active_goal().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admission_is_atomic_and_stop_holds_queue() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        assert!(command(&c, ChatCommand::GoalResume).await.is_err());
+        assert!(command(&c, ChatCommand::Goal { objective: "  ".into() }).await.is_err());
+        sqlx::query(
+            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
+        )
+        .execute(&db.pool)
+        .await?;
+        command(&c, start()).await.unwrap_err();
+        assert!(c.open().goal.is_none() && c.open().items.is_empty() && !c.open().running);
+        sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
+        let mut events = c.open().events;
+        command(&c, start()).await?;
+        assert!(
+            matches!(events.try_recv()?, CoreToClient::GoalChanged { goal: Some(g) } if Some(&g)==c.active_goal().as_ref())
+        );
+        assert_eq!(c.active_history().2[0].content.as_deref(), Some("verify this"));
+        assert!(command(&c, start()).await.is_err());
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.control_goal(false).await?;
+        assert!(*c.stop.borrow());
+        c.resolve_goal(GoalStatus::Completed, "late".into()).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(matches!(c.open().queue, CoreToClient::QueueChanged { paused: true, .. }));
+        assert_eq!(c.open().goal.unwrap().status, GoalStatus::Paused);
+        assert!(command(&c, ChatCommand::GoalResume).await.is_err());
+        c.control_goal(true).await?;
+        assert!(Conversations::load(db).await?.get(c.id).await?.unwrap().open().goal.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restart_failure_stop_and_clear_never_reactivate_work() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        command(&c, start()).await?;
+        assert!(c.advance_goal().await?);
+        let c = Conversations::load(db.clone()).await?.get(c.id).await?.unwrap();
+        let paused = c.open().goal.unwrap();
+        assert_eq!((paused.status, paused.continuations), (GoalStatus::Paused, 1));
+        assert!(!c.open().running);
+        command(&c, ChatCommand::GoalResume).await?;
+        assert_eq!(c.active_goal().unwrap().continuations, 0);
+        c.finish(Some(TurnOutcome::Failed)).await?;
+        assert_eq!(c.open().goal.unwrap().status, GoalStatus::Paused);
+        command(&c, ChatCommand::GoalResume).await?;
+        c.stop_queue().await?;
+        c.finish(Some(TurnOutcome::Stopped)).await?;
+        assert_eq!(c.open().goal.unwrap().status, GoalStatus::Paused);
+        command(&c, ChatCommand::GoalResume).await?;
+        c.control_goal(true).await?;
+        assert!(*c.stop.borrow());
+        assert!(!c.advance_goal().await?);
+        c.finish(Some(TurnOutcome::Stopped)).await?;
+        assert!(c.open().goal.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn continuations_do_not_pause_and_terminal_states_survive_reopen() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        command(&c, start()).await?;
+        for _ in 0..201 {
+            assert!(c.advance_goal().await?);
+        }
+        assert_eq!(c.active_goal().unwrap().continuations, 201);
+        for status in [GoalStatus::Blocked, GoalStatus::Completed] {
+            if status == GoalStatus::Completed {
+                command(&c, ChatCommand::GoalResume).await?;
+            }
+            c.resolve_goal(status, "evidence".into()).await?;
+            c.finish(Some(TurnOutcome::Completed)).await?;
+            assert_eq!(c.open().goal.unwrap().status, status);
+            assert!(c.active_goal().is_none());
+        }
+        assert!(command(&c, ChatCommand::GoalResume).await.is_err());
+        assert_eq!(Conversations::load(db).await?.get(c.id).await?.unwrap().open().goal, c.open().goal);
+        Ok(())
+    }
+}

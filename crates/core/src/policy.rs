@@ -128,6 +128,8 @@ pub(crate) fn global_decision(
             name,
             "tool_search"
                 | "tool_execute"
+                | "goal_create"
+                | "goal_update"
                 | "ask_user"
                 | "dry_run"
                 | "request_credential"

@@ -49,6 +49,18 @@ extension LocalizedMessages on AppLocalizations {
 
   // Older servers only return English messages. Preserve unknown diagnostics.
   String serverError(String message) => switch (message) {
+    'No goal to change.' || 'No goal to change' => goalMissing,
+    'No goal to resume.' || 'No goal to resume' => goalNoResume,
+    'Clear the existing goal first' => goalExists,
+    'Goal is not resumable' => goalNotResumable,
+    'Goal is not active' => goalNotActive,
+    'A goal needs an objective of 1–16384 characters.' => goalLength,
+    'Paused by user' => goalPausedByUser,
+    'Stopped by user' => goalStoppedByUser,
+    'Goal tool unavailable' => goalUnavailable,
+    'Goal turn failed' => goalFailed,
+    'Goal turn ended without a final report' => goalIncomplete,
+    'Server restarted during this turn. Check any side effects before retrying.' => goalInterrupted,
     'Queue changed. Try again.' || 'Message no longer queued' || 'Invalid queue position' => chatQueueChanged,
     'Queue is full' => chatQueueFull,
     'Conversation unavailable' => errorConversation,
@@ -94,7 +106,7 @@ extension LocalizedMessages on AppLocalizations {
       errorContextSpace,
     "Previous run still active" => errorTaskPrevious,
     "Missed execution window" => errorTaskMissed,
-    "/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash" =>
+    "/goal <objective> — start a goal\n/goal pause | resume | clear — manage the goal\n/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash" =>
       commandHelpMessage,
     'sign in required' => errorSignIn,
     'session expired; sign in again' => errorExpired,

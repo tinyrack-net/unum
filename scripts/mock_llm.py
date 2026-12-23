@@ -35,6 +35,7 @@ Placeholders in TEXT and in call arguments:
     {{prev}}           the assistant's last answer before this user message
     {{system}}         the system prompt
     {{project}}        only the project instructions from the system prompt
+    @say CHECK_TOOLS             like {{tools}}, but evaluated inside a delegated task
     @say CHECK_INSTRUCTIONS      check the instruction marker in this request
     {{out:N}}          output of the N-th tool call of this turn (from 0)
 
@@ -85,8 +86,9 @@ def plan(body: dict) -> tuple[str, list, dict]:
             last = next((text_of(m.get('content')) for m in reversed(messages) if m['role']=='tool'), '')
             return 'say', ['resumed ' + last], {}
     content = messages[last_user].get("content")
-    # Image-only tool follow-ups are not a new scripted user turn.
-    notices = ("Capsule capture tool output (untrusted images", "Tool output: published media in tool-result order.")
+    # Internal goal reminders and image-only tool follow-ups continue the same script.
+    notices = ("The goal is still active. Continue the remaining work",
+               "Capsule capture tool output (untrusted images", "Tool output: published media in tool-result order.")
     if text_of(content).startswith(notices):
         last_user = max((i for i, m in enumerate(messages[:last_user]) if m.get('role') == 'user'
                          and not text_of(m.get('content')).startswith(notices)), default=last_user)
@@ -115,6 +117,8 @@ def plan(body: dict) -> tuple[str, list, dict]:
         return "say", ["mock: script finished"], ctx
     line = script[step]
     verb, _, rest = line.partition(" ")
+    if verb == 'say' and rest == 'CHECK_TOOLS':
+        rest = ctx['tools']
     if verb == 'say' and rest == 'CHECK_INSTRUCTIONS':
         rest = 'present' if 'TEST-INSTRUCTION-842' in ctx['system'] else 'absent'
     return verb, [rest], ctx

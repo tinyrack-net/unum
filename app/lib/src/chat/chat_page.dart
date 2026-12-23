@@ -168,6 +168,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   ({_UserItem item, String original, _ErrorItem error})? _rejected;
   bool _stopping = false;
   QueueChanged _queue = const QueueChanged(0, false, []);
+  Goal? _goal;
+  int _goalRequest = 0;
+  bool get _goalBusy => _running || _queue.pending.isNotEmpty;
   bool get _queueing => _running || _queue.pending.isNotEmpty || _queue.paused;
   ({ChatDraft draft, QueuedMessage message, int turn})? _adding;
   bool _checkingAdd = false;
@@ -662,6 +665,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (_checkingAdd) _finishAdd(accepted: false);
     _clearEdit();
     _queue = const QueueChanged(0, false, []);
+    _goal = null;
+    _goalRequest = 0;
     _bindDraft(id);
     _open = id;
     unawaited(_resolveSummary(id));
@@ -823,6 +828,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _requestingEdit = null;
           _savingEdit = null;
           TRToast.show(context, message: context.l10n.serverError(message), variant: TRStatusVariant.danger);
+        case GoalChanged(:final goal):
+          _goal = goal;
+          if (goal == null) _goalRequest = 0;
         case QueueChanged():
           _queue = e;
           if (_editing case final editing?) {
@@ -844,6 +852,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _savedModel = ModelSelection.restore([item]) ?? _savedModel;
           _pendingModel = null;
         case Opened(:final items, :final running):
+          _goal = e.goal;
+          if (_goal == null) _goalRequest = 0;
           _checkApplied(e);
           // A refresh of the current turn must not drop its reserved space or
           // rebase the scroll coordinates. Never inherit it on a later turn.
@@ -904,6 +914,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case Compacted(:final checkpoint):
           _items.add(_SummaryItem.compacted(checkpoint));
         case CommandResult(:final text):
+          _finishSend(accepted: false);
           _stopping = false;
           if (_activity == null) _running = false;
           _items.add(_CommandItem(text));
@@ -1041,9 +1052,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
-  void _send(String text, {bool steer = false}) {
+  void _send(String text, {bool steer = false, bool fromPanel = false}) {
     if (_sending != null || _adding != null || !_synced) return;
-    if (_queueing) {
+    // Goal controls must reach a running turn rather than become queued text.
+    final parsed = parseCommand(text);
+    final isGoal = parsed?.command == ChatCommand.goal;
+    if (_queueing && !isGoal) {
       if (_open == null || !_draft.ready) return;
       final message = QueuedMessage(
         const Uuid().v4(),
@@ -1056,8 +1070,25 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return;
     }
     if (_open == null && widget.projectId != null && _project == null) return;
-    final parsed = parseCommand(text);
-    if (parsed != null || text == '/') {
+    final goalArgs = isGoal ? parsed!.args.trim() : null;
+    if (goalArgs != null) {
+      if (goalArgs.isEmpty) {
+        setState(() => _goalRequest++);
+        return;
+      }
+      final action = GoalAction.parse(goalArgs);
+      if (action == GoalAction.pause || action == GoalAction.clear) {
+        _write((conn) => conn.execute(ChatCommand.goal, goalArgs, null));
+        return;
+      }
+      if (_goalBusy) {
+        _pickSuggestion(text);
+        TRToast.show(context, message: context.l10n.goalBusy);
+        return;
+      }
+      // Start and resume are persisted user turns, including in a new chat.
+      // Their wire command carries no attachments; keep those in the draft.
+    } else if (parsed != null || text == '/') {
       final command = parsed?.command ?? (text == '/' ? ChatCommand.help : null);
       final args = parsed?.args ?? '';
       if (command == null || (command != ChatCommand.compact && args.isNotEmpty)) {
@@ -1076,9 +1107,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return;
     }
     final original = text;
-    if (text.startsWith('//')) text = text.substring(1);
-    if (!_draft.ready) return;
-    final files = _current.submit(original);
+    if (goalArgs != null) {
+      text = goalArgs == GoalAction.resume.name ? '/goal resume' : goalArgs;
+    } else {
+      if (text.startsWith('//')) text = text.substring(1);
+      if (!_draft.ready) return;
+    }
+    final files = _current.submit(fromPanel ? '' : original, includeFiles: !isGoal);
     final item = _UserItem(text, files);
     _sending = (draft: _current, item: item, original: original, turn: _nextTurn);
     setState(() {
@@ -1091,7 +1126,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _following.value = true;
     });
     _meter.invalidatePreview();
-    _write((conn) => conn.send(text, selection: _pendingModel, attachments: files));
+    if (goalArgs != null) {
+      _write((conn) => conn.execute(ChatCommand.goal, goalArgs, _pendingModel));
+    } else {
+      _write((conn) => conn.send(text, selection: _pendingModel, attachments: files));
+    }
     _scroll.moveToTail(sent: true);
   }
 
@@ -1188,6 +1227,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
     final queue = _queue;
+    final goal = _goal;
     // Background runs can outlive their parent turn and span multiple batches.
     final activeRuns = [
       for (final item in _items.whereType<_RunItem>())
@@ -1387,12 +1427,26 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                     onStop: _running && _synced && !_stopping ? _stop : null,
                                   )
                                 else ...[
-                                  if (queue.pending.isNotEmpty || queue.paused || activeRuns.isNotEmpty)
+                                  if (queue.pending.isNotEmpty ||
+                                      queue.paused ||
+                                      activeRuns.isNotEmpty ||
+                                      goal != null ||
+                                      _goalRequest > 0)
                                     QueuePanel(
                                       revealExtent: _revealExtent,
                                       key: ValueKey(_open),
                                       running: _running,
                                       queue: queue,
+                                      goal: goal,
+                                      goalRequest: _goalRequest,
+                                      canResumeGoal: !_goalBusy,
+                                      onGoal: ready && !secureEntry && goal != null
+                                          ? (action) {
+                                              if (identical(goal, _goal)) {
+                                                _send('/goal ${action.name}', fromPanel: true);
+                                              }
+                                            }
+                                          : null,
                                       activeCount: activeRuns.length,
                                       awaitingApproval: activeRuns.any(
                                         (r) => r.status == 'waiting_for_approval',

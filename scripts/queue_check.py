@@ -317,6 +317,143 @@ async def reuse(client, token):
         print('ok:   reopening and explicitly reading the referenced ID still returns the original')
 
 
+async def worker_goal_isolation(token):
+    from e2e import call, execute, script
+
+    # Nested {{tools}} would expand in the parent, not the worker.
+    create = {'objective': 'replace'}
+    update = {'status': 'completed', 'reason': 'child'}
+    probe = script(call('goal_create', create), call('goal_update', update),
+                   execute('goal_create', create), execute('goal_update', update), '@say CHECK_TOOLS')
+    for mode in ('subagent_run', 'subagent_spawn'):
+        async with Socket(token) as chat:
+            await chat.open()
+            task = call(mode, {'tasks': [{'title': 'Check tool scope', 'task': probe}]})
+            active = mode == 'subagent_spawn'
+            if active:
+                # Keep the foreground goal active until the worker has finished.
+                await chat.send('execute_command', command=dict(name='goal', objective=script(
+                    task, '@slow 0.1 waiting*150')))
+            else:
+                await chat.send('user_message', text=script(task, '@say done'))
+            worker = None
+            async with asyncio.timeout(12):
+                while True:
+                    event = await chat.recv()
+                    kind = event['type']
+                    assert kind != 'error', event
+                    if kind == 'request':
+                        await chat.send('respond', request=event['id'], response={'type': 'approve'})
+                    elif kind == 'goal_changed' and event['goal']:
+                        assert active and event['goal']['status'] == 'active', event
+                    elif kind == 'subagent' and event['run']['status'] == 'completed':
+                        worker = event['run']
+                        if active:
+                            await chat.send('execute_command', command={'name': 'goal_clear'})
+                    elif kind == 'turn_done':
+                        assert worker and bool(event.get('stopped')) == active, event
+                        break
+            tools = set(worker['result'].split(','))
+            assert 'tool_search' in tools and not tools.intersection({'goal_create', 'goal_update'}), tools
+            assert [a['ok'] for a in worker['activity']] == [False] * 4, worker['activity']
+            assert all('TOOL_NOT_FOUND' in a['output'] for a in worker['activity'])
+            print('ok:  ', mode, 'sees no goal schemas and cannot call goal tools directly or via wrapper')
+
+
+async def goals(token):
+    async def collect(chat, until='turn_done'):
+        events = []
+        while True:
+            event = await chat.recv()
+            assert event['type'] not in ('error', 'request', 'command_result'), event
+            events.append(event)
+            if event['type'] == until:
+                return events
+
+    async def start(chat, objective):
+        await chat.send('execute_command', command=dict(name='goal', objective=objective))
+
+    def changes(events):
+        return [e['goal'] for e in events if e['type'] == 'goal_changed']
+
+    async with Socket(token) as chat:
+        await chat.open()
+        report = '@call goal_update {"status":"completed","reason":"verified"}'
+        await chat.send('user_message', text='@say {{tools}}')
+        ordinary = await collect(chat)
+        assert not changes(ordinary) and 'goal_create' in answer(ordinary) and 'goal_update' not in answer(ordinary)
+        cid = next(e['conversation']['id'] for e in ordinary if e['type'] == 'created')
+        async with Socket(token) as peer:
+            assert (await peer.open(cid)).get('goal') is None
+            await peer.snapshot([])
+            script = ('@call goal_create {"objective":"Verify release"} '
+                      '@call goal_create {"objective":"Replacement"} @say {{tools}} ' + report + ' @say done')
+            await chat.send('user_message', text=script)
+            event = changes(await collect(peer, 'goal_changed'))[-1]
+            assert event['status'] == 'active' and event['objective'] == 'Verify release', event
+            events = await collect(chat)
+            assert [e['ok'] for e in events if e['type'] == 'tool_result'] == [True, False, True], events
+            assert 'goal_update' in answer(events) and 'goal_create' not in answer(events)
+            assert [(g['status'], g['continuations']) for g in changes(events)] == [
+                ('active', 0), ('active', 1), ('completed', 1)]
+            assert changes(events)[-1]['objective'] == 'Verify release'
+        async with Socket(token) as peer:
+            opened = await peer.open(cid)
+            assert opened['goal'] == changes(events)[-1]
+            assert [i['text'] for i in opened['items'] if i['type'] == 'user'] == ['@say {{tools}}', script]
+        await chat.send('user_message', text='@call goal_create {"objective":"Replacement"} @say {{tools}}')
+        rejected = await collect(chat)
+        assert not changes(rejected) and 'goal_create' not in answer(rejected)
+        assert [e['ok'] for e in rejected if e['type'] == 'tool_result'] == [False]
+        print('ok:   agent goal activation, peer notification, schema switch, continuation and no overwrite')
+
+    async with Socket(token) as chat:
+        await chat.open()
+        objective = '@say partial ' + report + ' @say done'
+        await start(chat, objective)
+        events = await collect(chat)
+        cid = next(e['conversation']['id'] for e in events if e['type'] == 'created')
+        assert answer(events) == 'partialdone', events
+        states = changes(events)
+        assert [(g['status'], g['continuations']) for g in states] == [
+            ('active', 0), ('active', 1), ('completed', 1)], states
+        async with Socket(token) as peer:
+            opened = await peer.open(cid)
+            assert opened['goal'] == states[-1] and opened['goal']['reason'] == 'verified'
+            assert [i['text'] for i in opened['items'] if i['type'] == 'user'] == [objective]
+        await chat.send('user_message', text='@say {{tools}}')
+        assert 'goal_update' not in answer(await collect(chat))
+        await chat.send('execute_command', command=dict(name='goal_clear'))
+        assert changes(await collect(chat, 'goal_changed')) == [None]
+        print('ok:   goal continuation, explicit completion, clean transcript and owner-only tool lifetime')
+
+        await start(chat, report + ' @call time_now {} @say again '
+                    '@call goal_update {"status":"blocked","reason":"dependency"} @say blocked')
+        state = changes(await collect(chat))[-1]
+        assert state['status'] == 'blocked' and state['reason'] == 'dependency', state
+        await chat.send('execute_command', command=dict(name='goal_clear'))
+        await collect(chat, 'goal_changed')
+        await start(chat, '@say x ' * 21 + report + ' @say done')
+        events = await collect(chat)
+        state = changes(events)[-1]
+        assert answer(events) == 'x' * 21 + 'done', events
+        assert state['status'] == 'completed' and state['continuations'] == 21, state
+        await chat.send('execute_command', command=dict(name='goal_clear'))
+        await collect(chat, 'goal_changed')
+        print('ok:   more tools invalidate completion, blocked and 21 uninterrupted plain replies')
+
+        await start(chat, '@slow 0.05 start word*50')
+        await collect(chat, 'assistant_delta')
+        await chat.send('execute_command', command=dict(name='goal_pause'))
+        events = await collect(chat)
+        assert changes(events)[-1]['status'] == 'paused' and events[-1]['stopped'], events
+        await chat.send('execute_command', command=dict(name='goal_resume'))
+        assert changes(await collect(chat, 'goal_changed'))[-1]['status'] == 'active'
+        await chat.send('execute_command', command=dict(name='goal_clear'))
+        assert changes(await collect(chat))[-1] is None
+        print('ok:   pause during streaming, resume and clear')
+
+
 async def main():
     async with httpx.AsyncClient(base_url=BASE) as client:
         defaults = (await client.get('/api/status')).raise_for_status().json()['llm_defaults']
@@ -337,6 +474,8 @@ async def main():
         await steering(token, file)
         await tool_boundary(token)
         await controls(token)
+        await goals(token)
+        await worker_goal_isolation(token)
 
 
 if __name__ == '__main__':

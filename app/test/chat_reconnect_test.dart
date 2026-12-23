@@ -64,6 +64,7 @@ class _Socket extends ChatConnection {
     int? request,
     int turnStart = 0,
     TurnActivity? activity,
+    Goal? goal,
   }) {
     onReceive?.call();
     frames.add(
@@ -76,6 +77,7 @@ class _Socket extends ChatConnection {
         requestId: request ?? opens.single,
         revision: 0,
         activity: activity,
+        goal: goal,
       ),
     );
   }
@@ -85,7 +87,7 @@ class _Socket extends ChatConnection {
       writes.add('send:$text');
   @override
   void execute(ChatCommand command, String instructions, ModelSelection? selection) =>
-      writes.add('command:${command.name}');
+      writes.add(command == ChatCommand.goal ? 'goal:$instructions' : 'command:${command.name}');
   @override
   void choose(String request, int option) => writes.add('choose:$option');
   @override
@@ -126,6 +128,98 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  // Active replies animate continuously.
+  Future<void> settle(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+  }
+
+  final goalPill = find.byKey(const ValueKey('goal-pill'));
+  Goal goal(GoalStatus status, {String? reason}) =>
+      Goal(objective: 'Verify release', status: status, continuations: 2, createdAt: 1, reason: reason);
+
+  testWidgets('goal layer shares the dock with queue on mobile and controls the running goal', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 680);
+    addTearDown(tester.view.reset);
+    final socket = (await _mount(tester, adaptive: true)).sockets.single;
+    socket.snapshot(const [UserItem('before')], goal: goal(GoalStatus.active), running: true);
+    socket.frames.add(const QueueChanged(1, false, [QueuedMessage('q', 'Later')]));
+    await settle(tester);
+    expect(find.bySemanticsLabel('Goal · Active'), findsOneWidget);
+    expect(tester.getRect(goalPill).left, tester.getRect(_queuePill).right + QueuePanel.gap);
+    expect(tester.getRect(goalPill).bottom, lessThan(tester.getRect(find.byType(TRChatComposer)).top));
+    await tester.tap(_queuePill);
+    await settle(tester);
+    expect(find.text('Later'), findsOneWidget);
+    _composer(tester).onSend('/goal');
+    await settle(tester);
+    expect(socket.writes, isEmpty);
+    expect(find.text('Later'), findsNothing);
+    expect(find.text('Automatic follow-ups: 2'), findsOneWidget);
+    await tester.tap(find.text('Pause'));
+    expect(socket.writes, ['goal:pause']);
+    socket.frames.add(GoalChanged(goal(GoalStatus.paused, reason: 'Waiting')));
+    socket.frames.add(const TurnDone());
+    socket.frames.add(const QueueChanged(2, false, []));
+    await settle(tester);
+    expect(find.text('Waiting'), findsOneWidget);
+    _composer(tester).controller!.text = 'keep draft';
+    await tester.tap(find.text('Resume'));
+    expect(socket.writes.last, 'goal:resume');
+    socket.frames.add(GoalChanged(goal(GoalStatus.completed)));
+    socket.frames.add(const TurnDone());
+    await settle(tester);
+    expect(_composer(tester).controller!.text, 'keep draft');
+    expect(find.text('Resume'), findsNothing);
+    expect(find.text('Goal · Completed'), findsOneWidget);
+    await tester.tap(find.text('Clear goal'));
+    expect(socket.writes.last, 'goal:clear');
+    socket.frames.add(const GoalChanged(null));
+    await settle(tester);
+    expect(goalPill, findsNothing);
+    expect(socket.adds, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('goal opens locally, starts once and reconnect replaces state without replay', (tester) async {
+    final backend = await _mount(tester);
+    final socket = backend.sockets.single;
+    socket.snapshot(const [UserItem('before')]);
+    await settle(tester);
+    _composer(tester).onSend('/goal');
+    await settle(tester);
+    expect(find.textContaining('Start a goal with /goal'), findsOneWidget);
+    expect(socket.writes, isEmpty);
+    await tester.tap(goalPill);
+    await settle(tester);
+    _composer(tester).onSend('/goal Verify release');
+    socket.frames.add(GoalChanged(goal(GoalStatus.active)));
+    await settle(tester);
+    expect(socket.writes, ['goal:Verify release']);
+    _resume(tester);
+    await tester.pump();
+    await tester.pump();
+    final second = backend.sockets.last;
+    second.snapshot(const [
+      UserItem('before'),
+      UserItem('Verify release'),
+    ], goal: goal(GoalStatus.blocked, reason: 'Missing input'));
+    await settle(tester);
+    await tester.tap(goalPill);
+    await settle(tester);
+    expect(find.text('Missing input'), findsOneWidget);
+    expect(find.text('Resume'), findsOneWidget);
+    expect(second.writes, isEmpty);
+    _composer(tester).onSend('/goal clear');
+    expect(second.writes, ['goal:clear']);
+    expect(_composer(tester).running, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final paged in [true, false]) {
     testWidgets('follow actual overflow, respect reading and resume at tail (pages: $paged)', (t) async {
       final backend = await _mount(t);

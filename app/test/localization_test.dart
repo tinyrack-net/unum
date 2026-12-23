@@ -25,6 +25,10 @@ void main() {
     final ko = lookupAppLocalizations(const Locale('ko'));
     expect(ko.commandHelpMessage, isNot(contains('/context')));
     expect(ko.commandHelpMessage, contains('/compact'));
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(ko.serverError(en.commandHelpMessage), ko.commandHelpMessage);
+    expect(ko.commandHelpMessage, contains('/goal'));
+    expect(ko.serverError('Paused by user'), ko.goalPausedByUser);
     expect(ko.serverError('Sign-in denied or expired'), ko.authDenied);
     expect(ko.serverError('service: custom error'), 'service: custom error');
   });

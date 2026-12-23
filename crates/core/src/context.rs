@@ -16,6 +16,7 @@ const CURRENT: &str = "Include Current task: original request, progress so far a
 pub struct Manager<'a> {
     llm: &'a LlmClient,
     system: &'a str,
+    goal: Option<Message>,
     key: [u8; 32],
     fixed: usize,
     budget: usize,
@@ -99,13 +100,23 @@ impl<'a> Manager<'a> {
     ) -> Result<Self> {
         use sha2::{Digest, Sha256};
         let tokenizer = tokenizer_for(&llm.model);
+        // Keep the original objective outside the compactable history, but never
+        // promote user-provided text into system instructions.
+        let objective = conv.and_then(Conversation::active_goal).map(|g| g.objective).unwrap_or_default();
+        let goal = (!objective.is_empty())
+            .then(|| Message::user(format!("Active goal (user request):\n{objective}")));
         let tools = serde_json::to_string(tools)?;
         let identity = Sha256::new()
             .chain_update(llm.window_key(&llm.model))
             .chain_update(llm.window.to_le_bytes())
             .chain_update(&tools);
-        let key = identity.chain_update(system).finalize().into();
-        let compute = || count(tokenizer, system) + count(tokenizer, &tools) + 32;
+        let key = identity.chain_update(objective).chain_update(system).finalize().into();
+        let compute = || {
+            count(tokenizer, system)
+                + count(tokenizer, &tools)
+                + 32
+                + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
+        };
         let fixed = conv.map_or_else(compute, |c| c.fixed_cost(key, compute));
         let window = llm.window.min(100_000_000);
         let budget = window.saturating_sub(fixed + window / 20 + (window / 8).min(16384));
@@ -113,6 +124,7 @@ impl<'a> Manager<'a> {
             llm,
             key,
             system,
+            goal,
             fixed,
             budget,
             tokenizer,
@@ -386,6 +398,7 @@ impl<'a> Manager<'a> {
             }
         }
         let mut messages = vec![Message::system(self.system.to_owned())];
+        messages.extend(self.goal.clone());
         if !summary.is_empty() {
             messages.push(Message::user(format!("{HANDOFF}{summary}")));
         }

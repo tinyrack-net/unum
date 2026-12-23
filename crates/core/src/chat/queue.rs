@@ -276,7 +276,15 @@ impl Conversation {
         save
     }
     pub(crate) async fn stop_queue(&self) -> Result<()> {
-        let _guard = self.save.lock().await;
+        let guard = self.save.lock().await;
+        let stop = self.stop_foreground_locked(&guard).await;
+        self.pause_goal_locked(&guard, "Stopped by user").await?;
+        stop
+    }
+    pub(super) async fn stop_foreground_locked(
+        &self,
+        _guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<()> {
         // The composer stops only the foreground turn. Independent workers
         // retain their own cancellation handles, including pending approvals.
         self.with(|st| {
