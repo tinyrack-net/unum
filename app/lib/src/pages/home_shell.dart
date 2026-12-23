@@ -509,8 +509,13 @@ class _Sidebar extends StatelessWidget {
       (byProject[c.project] ??= []).add(c);
       known.add(c.id);
     }
-    final unmatched = _Signal.highest(session.activity.all.where((a) => !known.contains(a.id)));
     final projects = session.projects ?? const <Project>[];
+    // Folded and paginated folders can have activity before any rows are loaded.
+    final hidden = <String?, List<ConversationActivity>>{null: [], for (final p in projects) p.id: []};
+    for (final a in session.activity.all) {
+      if (!known.contains(a.id)) (hidden[a.project] ?? hidden[null]!).add(a);
+    }
+    final unmatched = _Signal.highest(hidden[null]!);
     final open = _openConversation;
     void newChat() => onGo(Routes.chat);
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
@@ -622,6 +627,7 @@ class _Sidebar extends StatelessWidget {
                               session: session,
                               environment: session.environmentName(p.env),
                               conversations: byProject[p.id] ?? const [],
+                              hiddenActivity: hidden[p.id]!,
                               openConversation: open,
                               newChatOpen: _openProject == p.id,
                               onGo: onGo,
@@ -824,6 +830,7 @@ class _ProjectGroup extends StatefulWidget {
     required this.session,
     required this.environment,
     required this.conversations,
+    required this.hiddenActivity,
     required this.openConversation,
     required this.newChatOpen,
     required this.onGo,
@@ -838,6 +845,7 @@ class _ProjectGroup extends StatefulWidget {
   final AppSession session;
   final String environment;
   final List<ConversationSummary> conversations;
+  final List<ConversationActivity> hiddenActivity;
   final String? openConversation;
   final bool newChatOpen;
   final ValueChanged<String> onGo;
@@ -912,9 +920,11 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     final mobile = _mobile(context);
     final l = context.l10n;
     void newChat() => widget.onGo(Routes.project(p.id));
-    final signal = _expanded
-        ? null
-        : _Signal.highest(widget.conversations.map((c) => widget.session.activity[c.id]));
+    final signal = _Signal.highest([
+      ...widget.hiddenActivity,
+      if (!_expanded)
+        for (final c in widget.conversations) widget.session.activity[c.id],
+    ]);
     final actions = [
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.pencil),

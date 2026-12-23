@@ -207,12 +207,14 @@ impl ConversationRepository {
 }
 
 pub(super) fn activity_from(row: &sqlx::any::AnyRow, id: Uuid) -> Result<ConversationActivity> {
+    // The conversation row is authoritative even for activity saved before project attribution.
+    let project = row.try_get::<Option<String>, _>("project_id")?.map(|p| p.parse()).transpose()?;
     let Some(data) = row.try_get::<Option<String>, _>("activity")? else {
-        return Ok(ConversationActivity { id, ..Default::default() });
+        return Ok(ConversationActivity { id, project, ..Default::default() });
     };
     let status: ConversationActivity = serde_json::from_str(&data)?;
     anyhow::ensure!(status.id == id, "activity id mismatch");
-    Ok(status)
+    Ok(ConversationActivity { project, ..status })
 }
 
 #[cfg(test)]

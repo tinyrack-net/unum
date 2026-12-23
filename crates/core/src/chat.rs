@@ -902,7 +902,11 @@ impl Conversation {
                 costs: Costs::default(),
                 stream: StreamCost::default(),
                 revision: 0,
-                status: ConversationActivity { id: stored.summary.id, ..Default::default() },
+                status: ConversationActivity {
+                    id: stored.summary.id,
+                    project: stored.summary.project,
+                    ..Default::default()
+                },
                 stored,
                 persisted: Default::default(),
                 inspectors: Default::default(),

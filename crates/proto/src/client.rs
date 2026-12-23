@@ -1063,6 +1063,8 @@ pub enum TurnOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ConversationActivity {
     pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<Uuid>,
     pub state: ConversationState,
     pub outcome: Option<TurnOutcome>,
     pub result_seq: u64,

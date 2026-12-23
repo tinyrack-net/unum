@@ -49,9 +49,9 @@ impl Sidebar {
     ) -> Result<(ActivityEvent, broadcast::Receiver<ActivityEvent>)> {
         let _snapshot = self.publication.write().await;
         let sql = if sparse {
-            "SELECT id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0 AND (running<>0 OR unread<>0)"
+            "SELECT id, project_id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0 AND (running<>0 OR unread<>0)"
         } else {
-            "SELECT id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0"
+            "SELECT id, project_id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0"
         };
         let rows = sqlx::query(sql).fetch_all(&self.db.pool).await?;
         let (resources, rx) = {
@@ -279,11 +279,13 @@ mod tests {
         );
         let hidden = chats.create_run("scheduled", None, true).await?;
         assert!(!hidden.mark_read(1).await?);
-        let c = chats.create("test", Some(Uuid::new_v4())).await?;
+        let project = Uuid::new_v4();
+        let c = chats.create("test", Some(project)).await?;
         assert_eq!(changed(&mut rx, Phase::Idle, None).id, c.id);
         start(&c).await?;
         assert!(start(&c).await.is_err());
         let running = changed(&mut rx, Phase::Running, None);
+        assert_eq!(running.project, Some(project));
         assert!(running.turn_id.is_some() && running.started_at_ms.unwrap() >= 1_000_000_000_000);
         c.progress(super::Phase::Responding, None);
         c.progress(super::Phase::Responding, None);
@@ -502,11 +504,18 @@ mod tests {
     #[tokio::test]
     async fn reconnect_snapshots_only_active_or_unread_without_replaying_alerts() -> Result<()> {
         let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
-        let c = chats.create("test", None).await?;
+        let project = Uuid::new_v4();
+        let c = chats.create("test", Some(project)).await?;
         let (empty, _) = chats.sidebar.subscribe(true).await?;
         assert!(matches!(empty, ActivityEvent::Snapshot{activities,..} if activities.is_empty()));
         start(&c).await?;
+        // Older persisted activity JSON lacks the project key.
+        sqlx::query("UPDATE conversations SET activity=json_remove(activity, '$.project') WHERE id=$1")
+            .bind(c.id.to_string())
+            .execute(&chats.sidebar.db.pool)
+            .await?;
         let (active, _) = chats.sidebar.subscribe(true).await?;
+        assert_eq!(serde_json::to_value(&active)?["activities"][0]["project"], json!(project));
         assert!(
             matches!(active, ActivityEvent::Snapshot{activities,..} if activities.len()==1 && activities[0].state==Phase::Running)
         );

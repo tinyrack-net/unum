@@ -3039,6 +3039,7 @@ extension ResourceVersionWire on ResourceVersions {
 class ConversationActivity {
   const ConversationActivity({
     required this.id,
+    this.project,
     this.state = 'idle',
     this.outcome,
     this.resultSeq = 0,
@@ -3049,10 +3050,11 @@ class ConversationActivity {
     this.revision = 0,
   });
   final String id, state;
-  final String? outcome, turnId;
+  final String? project, outcome, turnId;
   final TurnPhase? phase;
   ConversationActivity withPhase(TurnPhase value) => ConversationActivity(
     id: id,
+    project: project,
     state: state,
     outcome: outcome,
     resultSeq: resultSeq,
@@ -3068,6 +3070,7 @@ class ConversationActivity {
   ConversationActivity.fromJson(Map<String, dynamic> j)
     : phase = null,
       id = j['id'],
+      project = j['project'],
       state = j['state'],
       outcome = j['outcome'],
       turnId = j['turn_id'],
