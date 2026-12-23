@@ -1187,7 +1187,8 @@ impl Conversation {
         let mut uploads = false;
         let mut promotion = None;
         match input {
-            Some(UserInput::Direct(Direct { text, route, ids, refs }, start)) => {
+            Some(UserInput::Direct(direct, start)) => {
+                let Direct { text, route, ids, refs } = *direct;
                 goal = start.or(goal);
                 let attachments =
                     crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, &refs, false).await?;
@@ -2130,7 +2131,7 @@ struct Direct {
 }
 
 enum UserInput {
-    Direct(Direct, Option<Goal>),
+    Direct(Box<Direct>, Option<Goal>),
     Queued(Box<queue::Promotion>),
 }
 
@@ -2224,8 +2225,9 @@ async fn prepare_locked(
         conv.stop.send_replace(false);
         Ok((previous, inbox, goal))
     })?;
-    let input =
-        direct.map(|d| UserInput::Direct(d, goal)).or_else(|| promotion.map(Box::new).map(UserInput::Queued));
+    let input = direct
+        .map(|d| UserInput::Direct(Box::new(d), goal))
+        .or_else(|| promotion.map(Box::new).map(UserInput::Queued));
     if let Err(e) = conv.save_staged(guard, None, &[], None, input, delivery).await {
         conv.with(|st| {
             st.activity = None;
