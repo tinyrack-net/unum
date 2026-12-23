@@ -33,7 +33,11 @@ class UpdateRelease {
     }
     final name = 'unum-$version-$suffix';
     final url = Uri.https('github.com', '/tinyrack-net/unum/releases/download/$tag/$name');
-    final asset = (json['assets'] as List).singleWhere((a) => a['name'] == name);
+    // A server release can be published before this platform's upload finishes.
+    final matches = (json['assets'] as List).where((a) => a['name'] == name).toList();
+    if (matches.isEmpty) return null;
+    final asset = matches.single;
+    if (asset['state'] != null && asset['state'] != 'uploaded') return null;
     final digest = asset['digest'] as String;
     final size = asset['size'] as int;
     if (!RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(digest) ||

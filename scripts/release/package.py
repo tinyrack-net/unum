@@ -9,7 +9,6 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-import envd
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / 'deploy'
@@ -108,23 +107,6 @@ def main():
             with tarfile.open(file, 'w:gz') as archive:
                 archive.add(directory / kind, arcname=f'unum-{kind}')
             assets[file.name] = sha256(file)
-    for platform in envd.TARGETS:
-        name = envd.filename(platform, version)
-        file = out / name
-        shutil.copyfile(ROOT / 'out/envd' / name, file)
-        assets[name] = sha256(file)
-    formats = {'linux': ['.AppImage', '.deb'], 'windows': ['-setup.exe', '.zip'], 'darwin': ['.dmg']}
-    for platform in envd.TARGETS:
-        for suffix in formats[platform.split('-')[0]]:
-            name = f'unum-{version}-{platform}{suffix}'
-            file = out / name
-            shutil.copyfile(ROOT / 'out/desktop' / name, file)
-            assets[name] = sha256(file)
-    for suffix in ('android-universal.apk', 'ios-unsigned.ipa'):
-        name = f'unum-{version}-{suffix}'
-        file = out / name
-        shutil.copyfile(ROOT / 'out/mobile' / name, file)
-        assets[name] = sha256(file)
     metadata = dict(version=version, commit=commit, images=images, sha256=assets)
     manifest = out / 'release.json'
     manifest.write_text(json.dumps(metadata, indent=2, sort_keys=True) + '\n')

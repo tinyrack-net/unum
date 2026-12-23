@@ -1,31 +1,57 @@
-"""Generate desktop-only tap entries from the published release checksums."""
+"""Generate only complete desktop tap entries from a verified release snapshot."""
+import hashlib
 import json
+from pathlib import Path
 import re
 import sys
-from pathlib import Path
-
-manifest = json.loads(Path(sys.argv[1]).read_text())
-tap = Path(sys.argv[2])
-version = manifest['version']
-if not re.fullmatch(r'\d+\.\d+\.\d+', version):
-    raise ValueError('Homebrew requires a stable version')
-base = f'https://github.com/tinyrack-net/unum/releases/download/v{version}/unum-{version}-'
 
 
-def digest(suffix):
-    value = manifest['sha256'][f'unum-{version}-{suffix}']
-    if not re.fullmatch('[a-f0-9]{64}', value):
-        raise ValueError('Invalid SHA-256')
-    return value
+DARWIN = 'darwin-arm64.dmg'
+LINUX = ('linux-amd64.AppImage', 'linux-arm64.AppImage')
 
 
-(tap / 'Casks').mkdir(exist_ok=True)
-(tap / 'Formula').mkdir(exist_ok=True)
-(tap / 'Casks/unum.rb').write_text(f'''cask "unum" do
+def assets(release):
+    if release['draft'] or release['prerelease'] or not re.fullmatch(
+            r'v[0-9]+\.[0-9]+\.[0-9]+', release['tag_name']):
+        raise ValueError('Homebrew requires a published stable version')
+    return {a['name']: a['digest'] for a in release['assets'] if a['state'] == 'uploaded'}
+
+
+def current(snapshot, latest):
+    if (snapshot['id'], snapshot['tag_name']) != (latest['id'], latest['tag_name']):
+        return False
+    now = assets(latest)
+    return all(now.get(name) == digest for name, digest in assets(snapshot).items())
+
+
+def generate(release, raw, tap):
+    uploaded = assets(release)
+    if uploaded.get('release.json') != 'sha256:' + hashlib.sha256(raw).hexdigest():
+        raise ValueError('Invalid release manifest digest')
+    manifest = json.loads(raw)
+    version = manifest['version']
+    if release['tag_name'] != 'v' + version:
+        raise ValueError('Release version mismatch')
+    hashes = manifest['sha256']
+    if not hashes:
+        raise ValueError('Empty release manifest')
+    for name, digest in hashes.items():
+        if not re.fullmatch('[a-f0-9]{64}', digest) or uploaded.get(name) != 'sha256:' + digest:
+            raise ValueError(f'Asset digest mismatch: {name}')
+
+    prefix = f'unum-{version}-'
+    base = f'https://github.com/tinyrack-net/unum/releases/download/v{version}/{prefix}'
+
+    def digest(suffix):
+        return hashes[prefix + suffix]
+
+    if prefix + DARWIN in hashes:
+        (tap / 'Casks').mkdir(parents=True, exist_ok=True)
+        (tap / 'Casks/unum.rb').write_text(f'''cask "unum" do
   version "{version}"
-  sha256 "{digest('darwin-arm64.dmg')}"
+  sha256 "{digest(DARWIN)}"
 
-  url "{base}darwin-arm64.dmg"
+  url "{base}{DARWIN}"
   name "Unum"
   desc "Personal AI assistant with an optional local server"
   homepage "https://github.com/tinyrack-net/unum"
@@ -40,7 +66,9 @@ def digest(suffix):
   end
 end
 ''')
-(tap / 'Formula/unum.rb').write_text(f'''class Unum < Formula
+    if all(prefix + suffix in hashes for suffix in LINUX):
+        (tap / 'Formula').mkdir(parents=True, exist_ok=True)
+        (tap / 'Formula/unum.rb').write_text(f'''class Unum < Formula
   desc "Personal AI assistant with an optional local server"
   homepage "https://github.com/tinyrack-net/unum"
   version "{version}"
@@ -75,3 +103,12 @@ end
   end
 end
 ''')
+
+
+if __name__ == '__main__':
+    snapshot = json.loads(Path(sys.argv[1]).read_bytes())
+    if sys.argv[2] == '--current':
+        latest = json.loads(Path(sys.argv[3]).read_bytes())
+        print('current' if current(snapshot, latest) else 'stale')
+    else:
+        generate(snapshot, Path(sys.argv[2]).read_bytes(), Path(sys.argv[3]))

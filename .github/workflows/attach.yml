@@ -1,0 +1,64 @@
+name: Attach verified Unum client
+on:
+  workflow_call:
+    inputs:
+      platform: { type: string, required: true }
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: { required: false }
+      HOMEBREW_TAP_TOKEN: { required: false }
+
+# Serialize manifest read/modify/write and tap refresh. Default concurrency drops
+# all but one pending job, so explicitly queue every completed platform.
+concurrency:
+  group: release-assets-${{ github.ref_name }}
+  queue: max
+
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'tinyrack-net/unum' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLATFORM: ${{ inputs.platform }}
+      GH_REPO: ${{ github.repository }}
+      UNUM_UPDATE_PUBLIC_KEY: ${{ vars.UNUM_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Download this platform from this run only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$PLATFORM" in
+            android|ios) artifacts=("mobile-$PLATFORM") ;;
+            linux-amd64|linux-arm64|windows-amd64|windows-arm64|darwin-arm64)
+              artifacts=("desktop-$PLATFORM" "envd-$PLATFORM") ;;
+            *) exit 1 ;;
+          esac
+          for artifact in "${artifacts[@]}"; do
+            gh run download "$GITHUB_RUN_ID" -n "$artifact" -D "incoming/$artifact"
+          done
+      - name: Validate release identity, existing signature and platform payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 scripts/release/attach.py prepare
+      - name: Sign updated index in isolation
+        env:
+          UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+        run: /usr/bin/python3 -I scripts/release/sign_updates.py
+      - name: Append binaries without replacing any existing build and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 scripts/release/attach.py publish
+  tap:
+    needs: publish
+    if: startsWith(inputs.platform, 'linux-') || inputs.platform == 'darwin-arm64'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/homebrew.yml
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

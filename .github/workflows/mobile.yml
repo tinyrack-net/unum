@@ -2,6 +2,7 @@ name: Unum mobile
 on:
   workflow_call:
     inputs:
+      platform: { type: string, required: true }
       version: { type: string, required: true }
       flutter: { type: string, required: true }
 permissions:
@@ -9,13 +10,7 @@ permissions:
 
 jobs:
   package:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: android, runner: ubuntu-24.04, arch: x64 }
-          - { platform: ios, runner: macos-26, arch: arm64 }
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ inputs.platform == 'android' && 'ubuntu-24.04' || 'macos-26' }}
     timeout-minutes: 45
     env:
       VERSION: ${{ inputs.version }}
@@ -23,7 +18,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - if: matrix.platform == 'android'
+      - if: inputs.platform == 'android'
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -32,26 +27,26 @@ jobs:
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ inputs.flutter }}
-          architecture: ${{ matrix.arch }}
+          architecture: ${{ inputs.platform == 'android' && 'x64' || 'arm64' }}
           channel: stable
           # Share the Linux SDK with web/tests; the iOS-only SDK costs ~2 GiB.
-          cache: ${{ matrix.platform == 'android' }}
+          cache: ${{ inputs.platform == 'android' }}
           pub-cache: true
       - working-directory: app
         run: flutter pub get --enforce-lockfile
       # Let release builds regenerate plugin registrants without dev-only plugins.
-      - if: matrix.platform == 'android'
+      - if: inputs.platform == 'android'
         working-directory: app
         run: flutter build apk --release --flavor github --dart-define=UNUM_DISTRIBUTION=github
-      - if: matrix.platform == 'ios'
+      - if: inputs.platform == 'ios'
         working-directory: app
         run: flutter build ios --release --no-codesign
       - run: git diff --exit-code -- app/pubspec.lock
       - name: Package unsigned iOS device build for re-signing
-        if: matrix.platform == 'ios'
+        if: inputs.platform == 'ios'
         run: bash scripts/release/ios.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: matrix.platform == 'android'
+        if: inputs.platform == 'android'
         with:
           name: unsigned-android
           path: app/build/app/outputs/flutter-apk/app-github-release.apk
@@ -59,9 +54,9 @@ jobs:
           compression-level: 0
           retention-days: 2
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: matrix.platform == 'ios'
+        if: inputs.platform == 'ios'
         with:
-          name: mobile-${{ matrix.platform }}
+          name: mobile-${{ inputs.platform }}
           path: out/mobile/*
           if-no-files-found: error
           compression-level: 0

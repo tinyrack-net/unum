@@ -1,55 +1,71 @@
 name: Publish Homebrew desktop
 on:
-  release:
-    types: [published]
+  workflow_call:
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
-concurrency: unum-homebrew
+# An old tag must not evict a pending refresh for a newer release.
+concurrency:
+  group: unum-homebrew
+  queue: max
 jobs:
   tap:
-    if: github.repository == 'tinyrack-net/unum' && ((github.event_name == 'release' && !github.event.release.prerelease) || github.ref == 'refs/heads/main')
+    # Reusable workflows inherit the original caller's event and workflow_ref.
+    if: >-
+      github.repository == 'tinyrack-net/unum' &&
+      ((startsWith(github.ref, 'refs/tags/') && !contains(github.workflow_ref, '/homebrew.yml@')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - name: Use only the latest stable release
+      - name: Generate available entries from the latest stable release
+        id: generate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api repos/tinyrack-net/unum/releases/latest > latest.json
           tag=$(jq -er .tag_name latest.json)
+          if [[ $GITHUB_REF == refs/tags/* && $GITHUB_REF != "refs/tags/$tag" ]]; then exit 0; fi
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release download "$tag" --pattern release.json
-          python3 - <<'PY'
-          import hashlib, json, pathlib
-          manifest = pathlib.Path('release.json').read_bytes()
-          assets = {a['name']: a['digest'] for a in json.load(open('latest.json'))['assets']}
-          if assets['release.json'] != 'sha256:' + hashlib.sha256(manifest).hexdigest():
-              raise SystemExit('Invalid release manifest digest')
-          for name, digest in json.loads(manifest)['sha256'].items():
-              if assets.get(name) != 'sha256:' + digest:
-                  raise SystemExit(f'Asset digest mismatch: {name}')
-          PY
-          jq -e --arg tag "$tag" '"v" + .version == $tag' release.json
-          python3 scripts/release/homebrew.py release.json .
-          ruby -c Casks/unum.rb
-          ruby -c Formula/unum.rb
+          python3 scripts/release/homebrew.py latest.json release.json generated
+          for entry in generated/*/unum.rb; do
+            [[ -f $entry ]] || exit 0
+            ruby -c "$entry"
+          done
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: steps.generate.outputs.ready == 'true'
         with:
           repository: tinyrack-net/homebrew-tap
+          ref: main
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
-      - run: |
-          cp Casks/unum.rb tap/Casks/unum.rb
-          cp Formula/unum.rb tap/Formula/unum.rb
-          cd tap
-          git add Casks/unum.rb Formula/unum.rb
-          if git diff --cached --quiet; then exit 0; fi
-          git config user.name github-actions[bot]
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Update Unum desktop to $(jq -r .version ../release.json)"
-          git push origin HEAD:main
+      - name: Publish only if the release is still current
+        if: steps.generate.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for entry in generated/*/unum.rb; do
+            path=${entry#generated/}
+            install -Dm644 "$entry" "tap/$path"
+            git -C tap add -- "$path"
+          done
+          if git -C tap diff --cached --quiet; then exit 0; fi
+          git -C tap config user.name github-actions[bot]
+          git -C tap config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C tap commit -m "Update Unum desktop to $(jq -r .version release.json)"
+          gh api repos/tinyrack-net/unum/releases/latest > current.json
+          status=$(python3 scripts/release/homebrew.py latest.json --current current.json)
+          if [[ $status == current ]]; then
+            git -C tap push origin HEAD:main
+          else
+            echo "Release changed; skipping stale tap update"
+          fi

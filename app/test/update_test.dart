@@ -30,9 +30,45 @@ void main() {
     }
     expect(UpdateRelease.parse({...release, 'tag_name': 'v0.11.0-beta'}, '0.1.0', suffix), isNull);
   });
-  test('reject wrong platform, release host, absent digest and invalid size', () {
+  test('server-first release becomes available only after the platform upload', () {
+    UpdateRelease? check(List<Object> assets) =>
+        UpdateRelease.parse({...release, 'assets': assets}, '0.1.0', suffix);
+    final assets = <Object>[];
+    expect(check(assets), isNull);
+    assets.add({'name': 'unum-0.10.0-compose.tar.gz'});
+    expect(check(assets), isNull);
+    assets.add({'name': 'unum-0.10.0-linux-arm64.AppImage'});
+    expect(check(assets), isNull);
+    expect(
+      check([
+        ...assets,
+        {'name': name, 'state': 'starter'},
+      ]),
+      isNull,
+    );
+    expect(
+      check([
+        ...assets,
+        {...asset, 'state': 'uploaded'},
+      ])?.url.toString(),
+      url,
+    );
+  });
+  test('reject duplicate platform assets', () {
+    expect(
+      () => UpdateRelease.parse(
+        {
+          ...release,
+          'assets': [asset, asset],
+        },
+        '0.1.0',
+        suffix,
+      ),
+      throwsStateError,
+    );
+  });
+  test('reject wrong release host, empty digest and invalid size', () {
     for (final change in [
-      {'name': 'other'},
       {'browser_download_url': 'https://example.org/$name'},
       {'digest': ''},
       {'size': -1},
@@ -48,7 +84,7 @@ void main() {
           '0.1.0',
           suffix,
         ),
-        throwsA(anyOf(isA<StateError>(), isA<FormatException>())),
+        throwsFormatException,
       );
     }
   });

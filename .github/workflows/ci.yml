@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       bump_sha:
@@ -24,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      # Only main pushes or an exact main push replay by the version bot can sign.
+      # Only main pushes or an exact main push replay by the version bot can publish preview images.
       package: >-
         ${{ github.repository == 'tinyrack-net/unum' && github.ref == 'refs/heads/main' &&
             (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
@@ -36,26 +34,13 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/release/test_release.py
+      - run: /usr/bin/python3 scripts/release/test_attach.py
       - run: /usr/bin/python3 scripts/release/test_sign_updates.py
       - id: check
         run: python3 scripts/release/check_version.py | tee -a "$GITHUB_OUTPUT"
         shell: bash
 
-  verify-release:
-    if: github.event_name == 'release'
-    needs: version
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Verify published asset checksums without rebuilding the tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/verify_published.py
-
   rust:
-    if: github.event_name != 'release'
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -76,7 +61,6 @@ jobs:
         run: scripts/test-migrations
 
   flutter:
-    if: github.event_name != 'release'
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -154,7 +138,6 @@ jobs:
           if-no-files-found: warn
 
   web:
-    if: github.event_name != 'release'
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -201,6 +184,7 @@ jobs:
       - name: Build and smoke-test three native Linux images
         env:
           REVISION: ${{ github.sha }}
+          EXPORT_IMAGES: ${{ needs.version.outputs.package }}
         run: bash scripts/release/images.sh build ${{ matrix.arch }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: needs.version.outputs.package == 'true'
@@ -237,174 +221,34 @@ jobs:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh publish
 
-  # Independent chains avoid a matrix-wide barrier before desktop packaging.
-  native-linux-amd64:
+  # Validate standalone envd archives without building desktop servers on PRs.
+  envd:
+    if: github.event_name == 'pull_request'
     needs: version
-    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-amd64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: windows-amd64, runner: windows-2025 }
+          - { platform: windows-arm64, runner: windows-11-arm }
+          - { platform: darwin-arm64, runner: macos-26 }
     uses: ./.github/workflows/native.yml
     with:
-      platform: linux-amd64
-      runner: ubuntu-24.04
+      platform: ${{ matrix.platform }}
+      runner: ${{ matrix.runner }}
       version: ${{ needs.version.outputs.version }}
-      package: ${{ needs.version.outputs.package == 'true' }}
-
-  desktop-linux-amd64:
-    needs: [version, native-linux-amd64, web, flutter, rust]
-    if: needs.version.outputs.package == 'true'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      platform: linux-amd64
-      runner: ubuntu-24.04
-      os: linux
-      arch: amd64
-      version: ${{ needs.version.outputs.version }}
-      flutter: ${{ needs.version.outputs.flutter }}
-
-  native-linux-arm64:
-    needs: version
-    if: github.event_name != 'pull_request' && github.event_name != 'release'
-    uses: ./.github/workflows/native.yml
-    with:
-      platform: linux-arm64
-      runner: ubuntu-24.04-arm
-      version: ${{ needs.version.outputs.version }}
-      package: ${{ needs.version.outputs.package == 'true' }}
-
-  desktop-linux-arm64:
-    needs: [version, native-linux-arm64, web, flutter, rust]
-    if: needs.version.outputs.package == 'true'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      platform: linux-arm64
-      runner: ubuntu-24.04-arm
-      os: linux
-      arch: arm64
-      version: ${{ needs.version.outputs.version }}
-      flutter: ${{ needs.version.outputs.flutter }}
-
-  native-windows-amd64:
-    needs: version
-    if: github.event_name != 'pull_request' && github.event_name != 'release'
-    uses: ./.github/workflows/native.yml
-    with:
-      platform: windows-amd64
-      runner: windows-2025
-      version: ${{ needs.version.outputs.version }}
-      package: ${{ needs.version.outputs.package == 'true' }}
-
-  desktop-windows-amd64:
-    needs: [version, native-windows-amd64, web, flutter, rust]
-    if: needs.version.outputs.package == 'true'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      platform: windows-amd64
-      runner: windows-2025
-      os: windows
-      arch: amd64
-      version: ${{ needs.version.outputs.version }}
-      flutter: ${{ needs.version.outputs.flutter }}
-
-  native-windows-arm64:
-    needs: version
-    if: github.event_name != 'pull_request' && github.event_name != 'release'
-    uses: ./.github/workflows/native.yml
-    with:
-      platform: windows-arm64
-      runner: windows-11-arm
-      version: ${{ needs.version.outputs.version }}
-      package: ${{ needs.version.outputs.package == 'true' }}
-
-  desktop-windows-arm64:
-    needs: [version, native-windows-arm64, web, flutter, rust]
-    if: needs.version.outputs.package == 'true'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      platform: windows-arm64
-      runner: windows-11-arm
-      os: windows
-      arch: arm64
-      version: ${{ needs.version.outputs.version }}
-      flutter: ${{ needs.version.outputs.flutter }}
-
-  native-darwin-arm64:
-    needs: version
-    if: github.event_name != 'pull_request' && github.event_name != 'release'
-    uses: ./.github/workflows/native.yml
-    with:
-      platform: darwin-arm64
-      runner: macos-26
-      version: ${{ needs.version.outputs.version }}
-      package: ${{ needs.version.outputs.package == 'true' }}
-
-  desktop-darwin-arm64:
-    needs: [version, native-darwin-arm64, web, flutter, rust]
-    if: needs.version.outputs.package == 'true'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      platform: darwin-arm64
-      runner: macos-26
-      os: macos
-      arch: arm64
-      version: ${{ needs.version.outputs.version }}
-      flutter: ${{ needs.version.outputs.flutter }}
-    secrets:
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
-      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-      APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
-
-  mobile:
-    if: needs.version.outputs.package == 'true'
-    needs: version
-    uses: ./.github/workflows/mobile.yml
-    with:
-      version: ${{ needs.version.outputs.version }}
-      flutter: ${{ needs.version.outputs.flutter }}
-
-  sign-android:
-    needs: [version, mobile, rust, flutter]
-    uses: ./.github/workflows/sign-android.yml
-    with:
-      version: ${{ needs.version.outputs.version }}
-    secrets:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      package: false
 
   installation-bundles:
-    needs:
-      - publish-preview
-      - mobile
-      - sign-android
-      - desktop-linux-amd64
-      - desktop-linux-arm64
-      - desktop-windows-amd64
-      - desktop-windows-arm64
-      - desktop-darwin-arm64
+    needs: publish-preview
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          pattern: envd-*
-          merge-multiple: true
-          path: out/envd
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          pattern: desktop-*
-          merge-multiple: true
-          path: out/desktop
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          pattern: mobile-*
-          merge-multiple: true
-          path: out/mobile
       - name: Resolve public image digests and verify both installation formats
         run: python3 scripts/release/package.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

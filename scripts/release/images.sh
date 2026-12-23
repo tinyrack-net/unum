@@ -27,7 +27,7 @@ case ${1:-} in
       docker tag "$local_tag" "$tag"
       tags+=("$tag")
     done
-    if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main ]]; then
+    if [[ ${EXPORT_IMAGES:-false} == true && ${GITHUB_REF:-} == refs/heads/main ]]; then
       docker save "${tags[@]}" | zstd -T2 -3 -o "out/images-$arch.tar.zst"
     fi
     ;;

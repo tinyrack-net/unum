@@ -18,6 +18,23 @@ rerun with the displayed `run_id` and full build SHA in `approve_sha`.
 The workflow verifies the commit and checksums. Review and publish the draft
 in GitHub Releases; creating a draft alone does not change versions or `latest`.
 
+The draft contains the verified Compose and Kubernetes archives, `release.json`
+and `SHA256SUMS`. Publishing starts **Unum release clients** on that tag.
+Windows, Linux and macOS packages each include an independent standalone envd
+archive. Android signing does not wait for iOS. The server release and image
+promotion never wait for a platform runner. The GitHub release must allow new
+assets after publication. Each platform serializes its upload, checks the
+current release and refreshes the signed index and checksums. During this
+short non-atomic update, wait for the upload job to finish before verifying.
+Only the two index files can be replaced. Never replace a published binary.
+
+For an interrupted job, prefer re-running the failed jobs with the original
+artifacts. For a missing platform, dispatch **Unum release clients** with the
+published tag as the ref and select its platform. If a partial upload left an
+inconsistent manifest or conflicting bytes, stop for operator review. Homebrew
+refreshes the cask after macOS and the formula after both Linux builds arrive.
+The client workflow is independent of the next-version push and newer main CI.
+
 Publishing the latest stable release advances the patch and Android build
 number on `main` (e.g. `0.1.1+2` → `0.1.2+3`). The bot updates `Cargo.toml`,
 `Cargo.lock` and `app/pubspec.yaml`, then dispatches CI for that exact main

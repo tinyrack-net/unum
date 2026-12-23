@@ -1,0 +1,307 @@
+name: Unum release clients
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Run on the published release tag, not a branch
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - linux-amd64
+          - linux-arm64
+          - windows-amd64
+          - windows-arm64
+          - darwin-arm64
+          - android
+          - ios
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      flutter: ${{ steps.check.outputs.flutter }}
+      version: ${{ steps.check.outputs.version }}
+      platform: ${{ github.event_name == 'release' && 'all' || inputs.platform }}
+    steps:
+      - name: Require the release tag in the upstream repository
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [[ $GITHUB_REPOSITORY == tinyrack-net/unum ]]
+          [[ $GITHUB_REF == refs/tags/v* ]]
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch || $RELEASE_TAG == "$GITHUB_REF_NAME" ]]
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: check
+        run: python3 scripts/release/check_version.py | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+      - name: Verify published release, current tag commit and server checksums
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
+          gh release view "$GITHUB_REF_NAME" --json tagName,isDraft,publishedAt |
+            jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and (.isDraft | not) and .publishedAt != null'
+          python3 scripts/release/verify_published.py
+        shell: bash
+
+  web:
+    if: needs.version.outputs.platform != 'android' && needs.version.outputs.platform != 'ios'
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: ${{ needs.version.outputs.flutter }}
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build web --release --no-pub --no-web-resources-cdn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: web
+          path: app/build/web/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
+
+  # Independent chains avoid a matrix-wide barrier before desktop packaging.
+  native-linux-amd64:
+    needs: version
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'linux-amd64'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: linux-amd64
+      runner: ubuntu-24.04
+      version: ${{ needs.version.outputs.version }}
+      package: true
+
+  desktop-linux-amd64:
+    needs: [version, native-linux-amd64, web]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: linux-amd64
+      runner: ubuntu-24.04
+      os: linux
+      arch: amd64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  attach-linux-amd64:
+    needs: desktop-linux-amd64
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: linux-amd64
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  native-linux-arm64:
+    needs: version
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'linux-arm64'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: linux-arm64
+      runner: ubuntu-24.04-arm
+      version: ${{ needs.version.outputs.version }}
+      package: true
+
+  desktop-linux-arm64:
+    needs: [version, native-linux-arm64, web]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: linux-arm64
+      runner: ubuntu-24.04-arm
+      os: linux
+      arch: arm64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  attach-linux-arm64:
+    needs: desktop-linux-arm64
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: linux-arm64
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  native-windows-amd64:
+    needs: version
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'windows-amd64'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: windows-amd64
+      runner: windows-2025
+      version: ${{ needs.version.outputs.version }}
+      package: true
+
+  desktop-windows-amd64:
+    needs: [version, native-windows-amd64, web]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: windows-amd64
+      runner: windows-2025
+      os: windows
+      arch: amd64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  attach-windows-amd64:
+    needs: desktop-windows-amd64
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: windows-amd64
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+
+  native-windows-arm64:
+    needs: version
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'windows-arm64'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: windows-arm64
+      runner: windows-11-arm
+      version: ${{ needs.version.outputs.version }}
+      package: true
+
+  desktop-windows-arm64:
+    needs: [version, native-windows-arm64, web]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: windows-arm64
+      runner: windows-11-arm
+      os: windows
+      arch: arm64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  attach-windows-arm64:
+    needs: desktop-windows-arm64
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: windows-arm64
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+
+  native-darwin-arm64:
+    needs: version
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'darwin-arm64'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: darwin-arm64
+      runner: macos-26
+      version: ${{ needs.version.outputs.version }}
+      package: true
+
+  desktop-darwin-arm64:
+    needs: [version, native-darwin-arm64, web]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: darwin-arm64
+      runner: macos-26
+      os: macos
+      arch: arm64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+
+  attach-darwin-arm64:
+    needs: desktop-darwin-arm64
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: darwin-arm64
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  android:
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'android'
+    needs: version
+    uses: ./.github/workflows/mobile.yml
+    with:
+      platform: android
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  sign-android:
+    needs: [version, android]
+    uses: ./.github/workflows/sign-android.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  attach-android:
+    needs: sign-android
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: android
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+
+  ios:
+    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'ios'
+    needs: version
+    uses: ./.github/workflows/mobile.yml
+    with:
+      platform: ios
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  attach-ios:
+    needs: ios
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/attach.yml
+    with:
+      platform: ios
+    secrets:
+      UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
