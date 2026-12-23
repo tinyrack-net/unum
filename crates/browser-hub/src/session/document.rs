@@ -36,7 +36,7 @@ fn attributes(
     mask: &impl Fn(&str) -> String,
 ) -> Value {
     let mut out = json!({});
-    for pair in attrs.as_array().unwrap().chunks_exact(2) {
+    for pair in attrs.as_array().unwrap().as_chunks::<2>().0 {
         let key = string(strings, &pair[0]).unwrap().to_ascii_lowercase();
         let value = string(strings, &pair[1]).unwrap();
         match key.as_str() {
@@ -94,7 +94,7 @@ fn attributes(
 fn public_attributes(attrs: &Value, strings: &Value) -> bool {
     let Some(attrs) = attrs.as_array() else { return false };
     attrs.len() % 2 == 0
-        && attrs.chunks_exact(2).all(|pair| {
+        && attrs.as_chunks::<2>().0.iter().all(|pair| {
             let (Some(key), Some(value)) = (string(strings, &pair[0]), string(strings, &pair[1])) else {
                 return false;
             };
@@ -287,6 +287,19 @@ mod tests {
         assert_eq!(rows[2], json!([1,"product-card",null,176,{"class":"masked"}]));
         assert_eq!(rows[3][2], "hello");
         Ok(())
+    }
+
+    #[test]
+    fn attribute_pairs_reject_incomplete_or_private_tails() {
+        let strings = json!(["id", "item", "class", "card", "data-private"]);
+        let attrs = json!([0, 1, 2, 3]);
+        assert!(public_attributes(&attrs, &strings));
+        assert_eq!(
+            attributes("div", &attrs, &strings, None, &str::to_owned),
+            json!({"id": "item", "class": "card"})
+        );
+        assert!(!public_attributes(&json!([0, 1, 2]), &strings));
+        assert!(!public_attributes(&json!([0, 1, 4, 3]), &strings));
     }
 
     #[test]
