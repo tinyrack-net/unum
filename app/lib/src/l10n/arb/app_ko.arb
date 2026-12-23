@@ -742,6 +742,7 @@
   "chatFailed": "실패",
   "chatCancelled": "취소됨",
   "chatNotAllowed": "허용되지 않음",
+  "connectionReconnecting": "서버에 다시 연결 중…",
   "chatOfflineReconnecting": "오프라인 · 다시 연결 중",
   "chatDropFiles": "여기에 파일을 놓으세요",
   "chatDropDescription": "이 대화에 파일을 첨부합니다",
