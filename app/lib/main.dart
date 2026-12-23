@@ -16,6 +16,7 @@ import 'src/l10n/localization.dart';
 import 'src/device/desktop.dart';
 import 'src/device/mac_menu.dart';
 import 'src/device/window_frame.dart';
+import 'src/device/window_menu.dart';
 import 'src/device/mobile_preview.dart';
 import 'src/router.dart';
 import 'src/session.dart';
@@ -175,6 +176,7 @@ class UnumApp extends StatefulWidget {
 class _UnumAppState extends State<UnumApp> {
   late final GoRouter _router = buildRouter(widget.session);
   final _updates = UpdateMonitor();
+  final _windowMenu = WindowMenuController();
 
   @override
   void initState() {
@@ -223,7 +225,7 @@ class _UnumAppState extends State<UnumApp> {
         // Routes paint their own surfaces through the system bars. Keep the
         // navigator full-screen so drawers and modal barriers cover them too.
         final dark = Theme.of(context).brightness == Brightness.dark;
-        return AnnotatedRegion<SystemUiOverlayStyle>(
+        final frame = AnnotatedRegion<SystemUiOverlayStyle>(
           value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
             statusBarColor: Colors.transparent,
             systemNavigationBarColor: Colors.transparent,
@@ -256,6 +258,12 @@ class _UnumAppState extends State<UnumApp> {
             ),
           ),
         );
+        if (!kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.windows ||
+                defaultTargetPlatform == TargetPlatform.linux)) {
+          return WindowMenuScope(commands: _windowMenu, child: frame);
+        }
+        return frame;
       },
     );
   }

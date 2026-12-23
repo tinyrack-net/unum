@@ -44,6 +44,7 @@ class _Command {
     this.icon,
     this.run, {
     this.binding,
+    this.menu,
     this.group = _Group.command,
     this.prefix,
     this.category,
@@ -52,6 +53,7 @@ class _Command {
   final IconData icon;
   final VoidCallback run;
   final _Binding? binding;
+  final WindowSection? menu;
   final _Group group;
   final String? prefix;
   final SettingsCategory? category;
@@ -70,17 +72,25 @@ extension _CommandCenter on _HomeShellState {
     final resolve = widget.settings == null ? _chats.where((read) => read() != null).firstOrNull : null;
     final chat = resolve?.call();
     return [
-      _Command(l.commonSearch, LucideIcons.search, _showCenter, binding: _paletteKey),
+      _Command(
+        l.commonSearch,
+        LucideIcons.search,
+        _showCenter,
+        binding: _paletteKey,
+        menu: WindowSection.view,
+      ),
       _Command(
         l.chatNewConversation,
         LucideIcons.squarePen,
         () => _go(project == null ? Routes.chat : Routes.project(project)),
+        menu: WindowSection.file,
         binding: _newChatKey,
       ),
       _Command(
         l.commandGlobal,
         LucideIcons.messageSquare,
         () => _go(Routes.chat),
+        menu: WindowSection.file,
         binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyN, shift: true),
       ),
       _Command(
@@ -88,6 +98,7 @@ extension _CommandCenter on _HomeShellState {
         LucideIcons.messagesSquare,
         () => _showCenter('#'),
         prefix: '#',
+        menu: WindowSection.file,
         binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyP),
       ),
       _Command(
@@ -95,6 +106,7 @@ extension _CommandCenter on _HomeShellState {
         LucideIcons.folderOpen,
         () => _showCenter('@'),
         prefix: '@',
+        menu: WindowSection.file,
         binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyO),
       ),
       if (chat != null)
@@ -132,14 +144,22 @@ extension _CommandCenter on _HomeShellState {
           l.homeToggleSidebar,
           LucideIcons.panelLeft,
           _mobile(context) ? _shell.toggleMobileNavigation : _shell.toggleSidebar,
+          menu: WindowSection.view,
           binding: const _Binding(LogicalKeyboardKey.keyB),
         ),
-      _Command(l.settingsTitle, LucideIcons.settings, () => _go(Routes.settings), binding: _settingsKey),
+      _Command(
+        l.settingsTitle,
+        LucideIcons.settings,
+        () => _go(Routes.settings),
+        binding: _settingsKey,
+        menu: WindowSection.file,
+      ),
       _Command(
         l.commandShortcuts,
         LucideIcons.keyboard,
         () => _showCenter('?'),
         prefix: '?',
+        menu: WindowSection.help,
         binding: _helpKey,
       ),
       for (final (route, icon, title) in [
@@ -152,6 +172,7 @@ extension _CommandCenter on _HomeShellState {
           title,
           icon,
           () => _go(route),
+          menu: WindowSection.view,
           binding: kIsWeb
               ? null
               : _Binding(switch (route) {
@@ -173,11 +194,37 @@ extension _CommandCenter on _HomeShellState {
             ),
             group: _Group.settings,
             category: category,
-
+            menu: category == SettingsCategory.about ? WindowSection.help : null,
             binding: category == SettingsCategory.archive && !kIsWeb
                 ? const _Binding(LogicalKeyboardKey.keyY)
                 : null,
           ),
+    ];
+  }
+
+  bool get _canRunMenu =>
+      mounted &&
+      widget.session.stage == AppStage.ready &&
+      !_shell.mobileOpen &&
+      ModalRoute.isCurrentOf(context) != false;
+
+  List<WindowCommand> _windowCommands(WindowSection section) {
+    final enabled = _canRunMenu;
+    final location = widget.location;
+    return [
+      for (final action in _actions().where((a) => a.menu == section))
+        (
+          label: action.title,
+          shortcut: switch (action.binding) {
+            final b? => SingleActivator(b.key, control: b.mod, shift: b.shift),
+            null => null,
+          },
+          run: enabled
+              ? () {
+                  if (_canRunMenu && widget.location == location) action.run();
+                }
+              : null,
+        ),
     ];
   }
 

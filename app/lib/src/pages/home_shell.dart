@@ -5,6 +5,7 @@ import '../control_sizes.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
+import '../device/window_menu.dart';
 
 import 'dart:async';
 
@@ -109,6 +110,23 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> with LiveResources {
   final _chats = <ChatCommands>{};
+  WindowMenuController? _windowMenu;
+  late final WindowCommands _readMenu = _windowCommands;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final menu = WindowMenuScope.of(context);
+    if (menu == _windowMenu) return;
+    _unbindMenu();
+    _windowMenu = menu;
+    menu?.read = _readMenu;
+  }
+
+  void _unbindMenu() {
+    if (_windowMenu?.read == _readMenu) _windowMenu?.read = null;
+  }
+
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
@@ -212,6 +230,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
   @override
   void dispose() {
     widget.session.removeListener(_checkOpenChat);
+    _unbindMenu();
     _shell.dispose();
     super.dispose();
   }
