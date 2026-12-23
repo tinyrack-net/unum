@@ -1464,7 +1464,8 @@ class CoreApi {
 
   Future<List<ChatAttachment>> conversationFiles(String id) async {
     final uri = config.http('/api/conversations/${Uri.encodeComponent(id)}/files');
-    final data = await _json(_metadata(uri)) as List;
+    final data = await _json(_metadata(uri));
+    if (data is! List) throw const FormatException('Invalid conversation file list');
     return [for (final item in data) ChatAttachment.fromJson(item as Map<String, dynamic>)];
   }
 
