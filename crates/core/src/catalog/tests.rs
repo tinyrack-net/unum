@@ -165,3 +165,130 @@ fn hidden_execute_wrapper_cannot_be_called_by_guessing_its_name() {
     let args = json!({"name":"capsule_list","arguments":{}});
     assert!(catalog.resolve(&exposed, "tool_execute", &args.to_string()).is_err());
 }
+
+// Built-ins plus unrelated services with overlapping names, verbs and descriptions.
+fn discovery_fixture() -> Catalog {
+    let mut tools = crate::runtime::specs();
+    tools.extend(crate::browser::specs());
+    tools.extend(crate::tools::specs());
+    for (name, desc) in [
+        ("schedule_list", "List all scheduled tasks, global and project."),
+        ("schedule_history", "Read recent task results."),
+        ("schedule_create", "Create a scheduled task."),
+        ("notes_search", "Find notes across all projects and global notes."),
+        ("notes_read", "Read one note and its revision."),
+        (
+            "notes_write",
+            "Create a note in this chat's project by default. Replace any note with id and revision.",
+        ),
+        ("chats_search", "Search past conversations."),
+        ("chats_read", "Read earlier chat messages."),
+        ("file_copy", "Copy a file from this chat into an environment."),
+        ("capsule__parcel__estimate", "Estimate shipping cost for a package by weight in grams."),
+        ("capsule__tax__vat", "Calculate VAT on a price."),
+        ("capsule__fx__convert", "Convert currencies at today's exchange rate."),
+        ("mcp__warehouse__lookupStock", "Look up available inventory by SKU."),
+        ("mcp__desk__shipment", "Track a delivery by tracking number."),
+        ("mcp__mail__listMessages", "List recent email messages."),
+        ("mcp__mail__searchMessages", "Search email by sender or subject."),
+        ("mcp__calendar__listEvents", "List calendar events."),
+        ("mcp__notebook__list", "List notebooks."),
+    ] {
+        tools.push(spec(name, desc, json!({"type":"object"})));
+    }
+    catalog(tools).0
+}
+
+#[test]
+fn capability_ranking() {
+    let c = discovery_fixture();
+    let queries = [
+        ("scheduled tasks list", "schedule_list"),
+        ("예약 작업 목록", "schedule_list"),
+        ("예약 작업 스케줄", "schedule_list"),
+        ("scheduler.schedule_list", "schedule_list"),
+        ("예약 실행 기록", "schedule_history"),
+        ("schedule history", "schedule_history"),
+        ("예약 생성", "schedule_create"),
+        ("save a note", "notes_write"),
+        ("메모 저장", "notes_write"),
+        ("메모를 찾아줘", "notes_search"),
+        ("노트 읽기", "notes_read"),
+        ("past chat search", "chats_search"),
+        ("대화 기록 검색", "chats_search"),
+        ("capsule save", "capsule_save"),
+        ("캡슐 목록", "capsule_list"),
+        ("캡슐 미리보기", "capsule_preview"),
+        ("capsule.parcel__estimate", "capsule__parcel__estimate"),
+        ("배송비 계산기", "capsule__parcel__estimate"),
+        ("shipping cost calculator", "capsule__parcel__estimate"),
+        ("환율 변환", "capsule__fx__convert"),
+        ("exchange rate capsule", "capsule__fx__convert"),
+        ("브라우저 클릭", "browser_click"),
+        ("browser DOM", "browser_snapshot"),
+        ("브라우저 스크린샷", "browser_screenshot"),
+        ("env status", "env_status"),
+        ("환경 상태", "env_status"),
+        ("file copy", "file_copy"),
+        ("warehouse stock", "mcp__warehouse__lookupStock"),
+        ("재고 조회", "mcp__warehouse__lookupStock"),
+        ("배송 추적", "mcp__desk__shipment"),
+        ("메일 검색", "mcp__mail__searchMessages"),
+        ("email messages list", "mcp__mail__listMessages"),
+        ("calendar events", "mcp__calendar__listEvents"),
+    ];
+    let paraphrases = [
+        ("list scheduled jobs", "schedule_list"),
+        ("scheduled tasks list reservations cron", "schedule_list"),
+        ("브라우저에서 페이지 열기", "browser_open"),
+        ("파일을 복사해줘", "file_copy"),
+        ("past conversations", "chats_search"),
+        ("find personal memo", "notes_search"),
+        ("캡슐에 저장", "capsule_save"),
+        ("노트에 기록해줘", "notes_write"),
+        ("메모 조회", "notes_read"),
+        ("メール 検索", "mcp__mail__searchMessages"),
+        ("예약 작업 실행 이력", "schedule_history"),
+        ("current exchange rate", "capsule__fx__convert"),
+        ("stock inventory quantity lookup", "mcp__warehouse__lookupStock"),
+        ("parcel shipping price quote", "capsule__parcel__estimate"),
+        ("read browser page structure", "browser_snapshot"),
+        ("browser screenshot image", "browser_screenshot"),
+        ("lookupStock", "mcp__warehouse__lookupStock"),
+        ("자바스크립트 실행", "runtime_run"),
+        ("list saved capsules", "capsule_list"),
+        ("환경 리소스 사용량", "env_status"),
+    ];
+    let mut misses = vec![];
+    for (q, target) in queries.into_iter().chain(paraphrases) {
+        let r = search(&c, json!({"query":q,"detail":"summary"}));
+        let pos = r["matches"].as_array().unwrap().iter().position(|m| m["name"] == target);
+        if pos != Some(0) {
+            misses.push((q, target, r["matches"][0]["name"].clone(), pos));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:?}");
+}
+
+#[test]
+fn exact_filters_do_not_expand_and_hints_stay_scoped() {
+    let c = discovery_fixture();
+    let wrong = "scheduler.schedule_list";
+    let result = search(&c, json!({"names":[wrong]}));
+    assert_eq!(result["total"], 0);
+    assert_eq!(result["suggestions"], json!(["schedule_list"]));
+    assert!(c.resolve(&[], wrong, "{}").is_err());
+    let scoped = search(&c, json!({"names":[wrong],"namespace":"notes"}));
+    assert_eq!(scoped["total"], 0);
+    assert!(scoped.get("suggestions").is_none());
+    assert_eq!(
+        search(&c, json!({"names":["capsule.parcel__estimate"]}))["suggestions"],
+        json!(["capsule__parcel__estimate"])
+    );
+    assert_eq!(search(&c, json!({"query":"co"}))["total"], 0);
+    assert_eq!(search(&c, json!({"query":"schedule_list"}))["matches"][0]["name"], "schedule_list");
+    let page = |q: &str, cursor: usize| search(&c, json!({"query":q,"cursor":cursor,"limit":1}));
+    let first = page("schedule", 0);
+    assert_eq!(first, page("schedule schedule", 0));
+    assert_ne!(first["matches"], page("schedule", 1)["matches"]);
+}
