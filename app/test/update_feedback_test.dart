@@ -42,14 +42,14 @@ void main() {
     await pending;
     await tester.pumpAndSettle();
     expect(requests, 1);
-    expect(find.text('Unum is up to date.'), findsOneWidget);
+    expect(find.text('No updates available.'), findsOneWidget);
     expect(find.text('Check for updates'), findsOneWidget);
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();
-    expect(find.text('Unum is up to date.'), findsNothing);
+    expect(find.text('No updates available.'), findsNothing);
     await check(false);
     await tester.pumpAndSettle();
-    expect(find.text('Unum is up to date.'), findsNothing);
+    expect(find.text('No updates available.'), findsNothing);
     await runUpdateCheck(context, device, manual: true, detect: () async => throw Exception());
     await tester.pumpAndSettle();
     expect(find.text(context.l10n.updateFailed), findsOneWidget);

@@ -53,8 +53,11 @@ before building; keep the Android build number greater than the published one.
 Use `brew upgrade --cask unum` or `brew upgrade --formula unum` for these installations.
 The tap workflow consumes the latest stable release, not a separate build. Debian installations
 are also externally managed. Only GitHub release builds opt in with `--dart-define=UNUM_DISTRIBUTION=github`.
-Direct AppImage, macOS app and Windows setup/portable builds check GitHub's latest
-stable release at startup and every six hours, including while running in the tray.
+Direct AppImage, macOS app and Windows setup/portable builds check GitHub at startup
+and every six hours, including while running in the tray. Manual, automatic and remote checks
+select the newest stable version with an uploaded package for the exact platform, architecture
+and installation type. A server-only release does not hide an earlier client update. If no
+matching package is newer than the installed version, there is no update.
 Settings → About offers a manual check and, on [key-provisioned desktop builds](scripts/release/update-signing.md),
 automatic installation and restart. Automatic installation defaults **off**. Windows
 Setup can opt in on first install; a saved app preference takes precedence.

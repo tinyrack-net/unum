@@ -101,17 +101,19 @@ Future<UpdateRelease?> latest(UpdateTarget target) async {
   final info = await PackageInfo.fromPlatform();
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   try {
-    final request = await client.getUrl(
-      Uri.https('api.github.com', '/repos/tinyrack-net/unum/releases/latest'),
-    );
-    final response = await request.close().timeout(const Duration(seconds: 15));
-    if (response.statusCode != 200) throw const HttpException('Release check failed');
-    final body = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
-    return UpdateRelease.parse(
-      jsonDecode(body) as Map<String, dynamic>,
-      info.version,
-      updateSuffix(target, target == UpdateTarget.android ? '' : updateCpu),
-    );
+    final suffix = updateSuffix(target, target == UpdateTarget.android ? '' : updateCpu);
+    return await UpdateRelease.newest(info.version, suffix, (page) async {
+      final request = await client.getUrl(
+        Uri.https('api.github.com', '/repos/tinyrack-net/unum/releases', {
+          'per_page': '${UpdateRelease.pageSize}',
+          'page': '$page',
+        }),
+      );
+      final response = await request.close().timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) throw const HttpException('Release check failed');
+      final body = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
+      return (jsonDecode(body) as List).cast<Map<String, dynamic>>();
+    }).timeout(const Duration(seconds: 45));
   } finally {
     client.close(force: true);
   }
