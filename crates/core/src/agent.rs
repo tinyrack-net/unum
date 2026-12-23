@@ -347,11 +347,7 @@ pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> 
     let (system, prepared) = prepare(turn).await?;
     let manager =
         crate::context::Manager::for_chat(Some(turn.conv), turn.llm, &system.text, &prepared.specs)?;
-    let key = turn.llm.window_key(&turn.llm.model);
-    manager
-        .with_images(&turn.server.attachments, turn.server.models.get(&key).vision != Some(false))
-        .estimate(turn.conv)
-        .await
+    manager.with_images(&turn.server.attachments, true).estimate(turn.conv).await
 }
 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
@@ -464,6 +460,9 @@ impl Runner<'_> {
         // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
         let mut step = 0_u32;
         let mut rejected_audio = false;
+        // Provider limits may depend on the current batch. Never change the model catalog.
+        let mut image_edge = None;
+        let mut rejected_images = false;
         let mut steered = false;
         let mut llm = turn.llm.for_run();
         let mut goal = goal::Run::default();
@@ -506,7 +505,6 @@ impl Runner<'_> {
             // Only goal creation changes the advertised schema mid-turn. Resolve
             // every call against the current policy-filtered registry.
             let (system, specs) = (self.system, advertised.as_ref());
-            let key = turn.llm.window_key(&turn.llm.model);
             if let Some(w) = worker {
                 w.step(step.saturating_add(1));
             }
@@ -531,10 +529,10 @@ impl Runner<'_> {
             }
             steered = false;
             let mut manager = crate::context::Manager::for_chat(Some(conv), &llm, system, specs)?;
+            let mut resized = false;
             let reply = loop {
-                let vision = turn.server.models.get(&key).vision != Some(false);
                 manager.disable_audio = rejected_audio;
-                manager = manager.with_images(&turn.server.attachments, vision);
+                manager = manager.with_images(&turn.server.attachments, !rejected_images);
                 let (mut messages, usage, checkpoint) = tokio::select! {
                     biased;
                     _=stopped(&mut stop)=>return Ok(Outcome::Cancelled),
@@ -558,7 +556,7 @@ impl Runner<'_> {
                 let has_images = messages.iter().any(|m| m.media.iter().any(|p| !p.source.audio()));
                 let has_audio = messages.iter().any(|m| m.media.iter().any(|p| p.source.audio()));
                 let inference = async {
-                    crate::media::hydrate(&turn.server.attachments, &mut messages).await?;
+                    crate::media::hydrate(&turn.server.attachments, &mut messages, image_edge).await?;
                     llm.chat_stream(
                         &messages,
                         specs,
@@ -597,16 +595,25 @@ impl Runner<'_> {
                     r = inference => r,
                 };
                 match result {
-                    Err(e)
-                        if has_audio
-                            && (e.is::<crate::llm::AudioUnsupported>()
-                                || e.is::<crate::llm::ImagesUnsupported>()) =>
-                    {
+                    Err(e) if !resized && e.is::<crate::llm::ImageEdgeLimit>() => {
+                        let edge = e.downcast_ref::<crate::llm::ImageEdgeLimit>().unwrap().0;
+                        if !messages
+                            .iter()
+                            .flat_map(|m| &m.media)
+                            .any(|p| !p.source.audio() && p.width.max(p.height) > edge)
+                        {
+                            return Err(e);
+                        }
+                        image_edge = Some(edge);
+                        resized = true;
+                        continue;
+                    }
+                    Err(e) if has_audio && e.is::<crate::llm::AudioUnsupported>() => {
                         rejected_audio = true;
                         continue;
                     }
                     Err(e) if has_images && e.is::<crate::llm::ImagesUnsupported>() => {
-                        turn.server.models.record_vision(&key, false).await?;
+                        rejected_images = true;
                         continue;
                     }
                     Err(e) if !recovered && e.is::<crate::llm::Overflow>() => {

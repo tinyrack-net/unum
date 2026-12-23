@@ -124,6 +124,11 @@ pub(crate) fn schema() -> Value {
     }})
 }
 
+// Local resource ceilings, independent of the provider's per-request constraints.
+const PREVIEW_EDGE: u32 = 512;
+const AUTO_EDGE: u32 = 1536;
+const ORIGINAL_EDGE: u32 = 4096;
+
 fn image_input(bytes: &[u8], spec: &Image) -> Result<(Vec<u8>, &'static str, u32, u32)> {
     let mut img = attachments::decode_image(bytes)?;
     if let Some(r) = &spec.region {
@@ -137,15 +142,15 @@ fn image_input(bytes: &[u8], spec: &Image) -> Result<(Vec<u8>, &'static str, u32
         img = img.crop_imm(r.x, r.y, r.width, r.height);
     }
     let edge = match spec.detail.as_deref().unwrap_or("auto") {
-        "low" => 512,
-        "auto" => 1536,
+        "low" => PREVIEW_EDGE,
+        "auto" => AUTO_EDGE,
         "high" => attachments::MAX_IMAGE_EDGE,
         "original" => {
             ensure!(
-                img.width().max(img.height()) <= 4096,
-                "Original too large; select a region up to 4096 pixels per edge"
+                img.width().max(img.height()) <= ORIGINAL_EDGE,
+                "Original too large; select a region up to {ORIGINAL_EDGE} pixels per edge"
             );
-            4096
+            ORIGINAL_EDGE
         }
         _ => bail!("Invalid image detail"),
     };
@@ -181,22 +186,13 @@ fn lines(bytes: Vec<u8>, range: Lines) -> Result<String> {
 }
 
 pub(crate) async fn read(turn: &Turn<'_>, args: &Value, parts: &mut Vec<MediaPart>) -> Result<String> {
-    let key = turn.llm.window_key(&turn.llm.model);
-    let vision = turn.server.models.get(&key).vision != Some(false);
-    select(
-        &turn.server.attachments,
-        serde_json::from_value(args.clone())?,
-        vision,
-        turn.llm.accepts_audio(),
-        parts,
-    )
-    .await
+    select(&turn.server.attachments, serde_json::from_value(args.clone())?, turn.llm.accepts_audio(), parts)
+        .await
 }
 
 async fn select(
     files: &Attachments,
     req: Read,
-    vision: bool,
     audio_supported: bool,
     parts: &mut Vec<MediaPart>,
 ) -> Result<String> {
@@ -225,7 +221,6 @@ async fn select(
         return files.published_text(id, offset.unwrap_or_default()).await;
     }
     if file.is_image() {
-        ensure!(vision, "Current model cannot view images");
         let spec = image.unwrap_or_default();
         let bytes = files.bytes(id).await?;
         let (spec, data, mime, width, height) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -255,10 +250,6 @@ async fn select(
         })
         .await??;
         let visual = !output.images.is_empty();
-        ensure!(
-            !visual || vision,
-            "PDF needs image input. Current model cannot view pages; try text mode for text layers"
-        );
         ensure!(
             visual || !output.text.is_empty(),
             "No text layer in selection; use visual mode with a vision model"
@@ -308,7 +299,7 @@ fn audio_clip(bytes: Vec<u8>, start: u64, end: Option<u64>) -> Result<(Vec<u8>, 
     audio::prepare(bytes, start as f64 / 1000., end.map(|v| v as f64 / 1000.))
 }
 
-pub(crate) async fn hydrate(files: &Attachments, messages: &mut [Message]) -> Result<()> {
+pub(crate) async fn hydrate(files: &Attachments, messages: &mut [Message], edge: Option<u32>) -> Result<()> {
     for message in messages {
         for part in &mut message.media {
             let id = part.attachment;
@@ -323,30 +314,48 @@ pub(crate) async fn hydrate(files: &Attachments, messages: &mut [Message]) -> Re
                 source => {
                     files.published(id).await?;
                     if let Some(bytes) = files.media_cache.get(id, &source) {
-                        part.data = Some(STANDARD.encode(bytes));
-                        continue;
-                    }
-                    let data = files.bytes(id).await?;
-                    tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-                        match source {
-                            Source::Image(spec) => Ok(image_input(&data, &spec)?.0),
-                            Source::Audio { start_ms, end_ms, .. } => {
-                                Ok(audio_clip(data, start_ms, end_ms)?.0)
+                        bytes
+                    } else {
+                        let data = files.bytes(id).await?;
+                        let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                            match source {
+                                Source::Image(spec) => Ok(image_input(&data, &spec)?.0),
+                                Source::Audio { start_ms, end_ms, .. } => {
+                                    Ok(audio_clip(data, start_ms, end_ms)?.0)
+                                }
+                                Source::Pdf { page } => {
+                                    pdf::prepare(data, Some(&page.to_string()), "visual")?
+                                        .images
+                                        .pop()
+                                        .context("Missing PDF page")
+                                }
+                                Source::Attachment => unreachable!(),
                             }
-                            Source::Pdf { page } => pdf::prepare(data, Some(&page.to_string()), "visual")?
-                                .images
-                                .pop()
-                                .context("Missing PDF page"),
-                            Source::Attachment => unreachable!(),
-                        }
-                    })
-                    .await??
+                        })
+                        .await??;
+                        files.media_cache.insert(part, bytes.clone());
+                        bytes
+                    }
                 }
             };
-            part.data = Some(STANDARD.encode(&bytes));
-            if !part.source.is_default() {
-                files.media_cache.insert(part, bytes);
-            }
+            // Only alter the outbound projection. A later turn may allow full detail.
+            let bytes = if let Some(edge) =
+                edge.filter(|&n| !part.source.audio() && part.width.max(part.height) > n)
+            {
+                let (bytes, mime, w, h) = tokio::task::spawn_blocking(move || {
+                    let img = attachments::decode_image(&bytes)?;
+                    attachments::encode_image(img.resize(edge, edge, image::imageops::FilterType::Lanczos3))
+                })
+                .await??;
+                ensure!(bytes.len() <= unum_proto::client::MAX_IMAGE_BYTES, "Resized image too large");
+                part.mime = mime.into();
+                part.width = w;
+                part.height = h;
+                bytes
+            } else {
+                bytes
+            };
+            part.data = Some(STANDARD.encode(bytes));
         }
     }
     Ok(())
@@ -370,9 +379,7 @@ mod tests {
         let args =
             json!({"id":photo.id,"image":{"region":{"x":20,"y":5,"width":800,"height":400},"detail":"low"}});
         assert!(serde_json::from_value::<Read>(json!({"id":photo.id,"path":"test.png"})).is_err());
-        assert!(
-            select(&files, serde_json::from_value(args.clone())?, true, true, &mut m.media).await.is_err()
-        );
+        assert!(select(&files, serde_json::from_value(args.clone())?, true, &mut m.media).await.is_err());
         let chat = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO conversations(owner_id,id,title,created_at,updated_at) VALUES($1,$2,'media',0,0)",
@@ -384,31 +391,36 @@ mod tests {
         for id in [photo.id, audio.id] {
             Attachments::publish(&mut *db.pool.acquire().await?, db.owner, chat, id).await?;
         }
-        assert!(
-            select(&files, serde_json::from_value(args.clone())?, false, true, &mut m.media).await.is_err()
-        );
         let clip = json!({"id":audio.id,"audio":{"start":0.45,"end":0.55}});
-        assert!(
-            select(&files, serde_json::from_value(clip.clone())?, true, false, &mut m.media).await.is_err()
-        );
+        assert!(select(&files, serde_json::from_value(clip.clone())?, false, &mut m.media).await.is_err());
         assert!(m.media.is_empty());
-        select(&files, serde_json::from_value(args)?, true, true, &mut m.media).await?;
-        select(&files, serde_json::from_value(clip)?, false, true, &mut m.media).await?;
+        select(&files, serde_json::from_value(args)?, true, &mut m.media).await?;
+        select(&files, serde_json::from_value(clip)?, true, &mut m.media).await?;
         assert!(files.media_cache.get(photo.id, &m.media[0].source).is_some());
         files.media_cache.remove(photo.id);
         files.media_cache.remove(audio.id);
         let saved = serde_json::to_string(&m)?;
         let mut restored: Message = serde_json::from_str(&saved)?;
-        hydrate(&files, std::slice::from_mut(&mut restored)).await?;
+        hydrate(&files, std::slice::from_mut(&mut restored), None).await?;
         assert_eq!(serde_json::to_string(&restored)?, saved);
         let payload = |i: usize| STANDARD.decode(restored.media[i].data.as_ref().unwrap());
         let img = image::load_from_memory(&payload(0)?)?;
         assert_eq!((img.width(), img.height()), (512, 256));
         assert_eq!(&payload(1)?[..4], b"RIFF");
+        let mut retry = m.clone();
+        hydrate(&files, std::slice::from_mut(&mut retry), Some(318)).await?;
+        let resized = &retry.media[0];
+        assert_eq!((resized.width, resized.height), (318, 159));
+        let img = image::load_from_memory(&STANDARD.decode(resized.data.as_ref().unwrap())?)?;
+        assert_eq!((img.width(), img.height()), (318, 159));
+        assert_eq!(retry.media[1].data, restored.media[1].data);
+        let mut later = m.clone();
+        hydrate(&files, std::slice::from_mut(&mut later), None).await?;
+        assert_eq!(later.media[0].data, restored.media[0].data);
         assert_eq!(files.bytes(photo.id).await?, source);
         files.remove(photo.id).await?;
         assert!(files.media_cache.get(photo.id, &m.media[0].source).is_none());
-        assert!(hydrate(&files, std::slice::from_mut(&mut m)).await.is_err());
+        assert!(hydrate(&files, std::slice::from_mut(&mut m), None).await.is_err());
         Ok(())
     }
     #[test]

@@ -1,6 +1,7 @@
 //! Shared LLM interface and message types.
 pub mod catalog;
 pub(crate) mod effort;
+mod image_errors;
 mod native;
 mod openai_chat;
 mod retry;
@@ -107,10 +108,10 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
         return Err(retry::Transient { status, after }.into());
     }
     let body = resp.text().await.unwrap_or_default().to_ascii_lowercase();
-    if status.is_client_error()
-        && let Ok(value) = serde_json::from_str::<Value>(&body)
-    {
-        check_refusal(value.get("error").unwrap_or(&value))?;
+    let parsed = if status.is_client_error() { serde_json::from_str::<Value>(&body).ok() } else { None };
+    let error = parsed.as_ref().map(|v| v.get("error").unwrap_or(v));
+    if let Some(error) = error {
+        check_refusal(error)?;
     }
     if status.as_u16() == 413
         || [
@@ -135,15 +136,12 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
     {
         return Err(AudioUnsupported.into());
     }
-    if status.is_client_error()
-        && ["image", "vision", "multimodal", "image_url", "unsupported content"]
-            .iter()
-            .any(|s| body.contains(s))
-        && ["not support", "unsupported", "does not accept", "invalid", "only text", "cannot"]
-            .iter()
-            .any(|s| body.contains(s))
-    {
-        return Err(ImagesUnsupported.into());
+    if status.is_client_error() {
+        let message = match error {
+            Some(e) => e["message"].as_str().or_else(|| e.as_str()).unwrap_or_default(),
+            None => &body,
+        };
+        image_errors::check(message)?;
     }
     if status.is_client_error()
         && ["effort", "thinkinglevel", "thinking_level", "thinking level"].iter().any(|s| body.contains(s))
@@ -336,7 +334,17 @@ impl std::fmt::Display for AudioUnsupported {
 }
 impl std::error::Error for AudioUnsupported {}
 
-/// A model rejected an image. The turn is retried without images.
+#[derive(Debug)]
+pub struct ImageEdgeLimit(pub u32);
+
+impl std::fmt::Display for ImageEdgeLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image dimensions exceed the limit of {} pixels", self.0)
+    }
+}
+impl std::error::Error for ImageEdgeLimit {}
+
+/// The model explicitly rejects image input.
 #[derive(Debug)]
 pub struct ImagesUnsupported;
 impl std::fmt::Display for ImagesUnsupported {
@@ -383,7 +391,7 @@ impl Message {
             image.data = None;
         }
     }
-    /// Replaces images with a note for models that cannot see them.
+    /// Notes that this request omits the attached images.
     pub fn omit_visuals(&mut self) {
         let m = self;
         let count = m.media.iter().filter(|p| !p.source.audio()).count();
@@ -391,7 +399,7 @@ impl Message {
             return;
         }
         let note = format!(
-            "[{} image(s) attached; this model cannot view images. Refer to the attached file metadata above instead.]",
+            "[{} image(s) attached; images were not sent with this request. Refer to the attached file metadata above instead.]",
             count
         );
         m.content = Some(match m.content.take().filter(|c| !c.is_empty()) {

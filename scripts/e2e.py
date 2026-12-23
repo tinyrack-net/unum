@@ -452,7 +452,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     processed = next(e['file'] for e in cycle if e['type']=='assistant_attachment')
     _, read = await chat(token, script(call('file_read', {'id':processed['id']}), '@say done'), cid)
     check(outputs(read).strip() == 'DEEP', 'copy, transform, republish, and read across sessions')
-    png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    png = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAADElEQVR4nGNgGHgAAACEAAE8pntZAAAAAElFTkSuQmCC'
     _, send = await chat(token, script(
         call('env_exec', {'env':ENV, 'cmd':f'echo {png} | base64 -d > /workspace/visible.png'}),
         call('file_send', {'files':[{'env':ENV,'path':'/workspace/visible.png'}]}), '@say count={{images}}'), other,
@@ -462,6 +462,14 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, inspect = await chat(token, script(call('file_read', {'id':photo['id']}), '@say count={{images}}'), other)
     check(answer(inspect)=='count=1' and not any(e['type']=='assistant_attachment' for e in inspect),
           'explicit image read adds model input without resending the file')
+    provider = (await c.get(f'{BASE}/api/settings/providers', headers=h)).json()['default_id']
+    pin = {'mode':'pinned', 'provider':provider, 'model':'mock-image-limit'}
+    async with Chat(token) as ch:
+        await ch.open()
+        for mode, expected in [('limited', '[6]'), ('text-only', '[]'), ('normal', '[8]')]:
+            events = await ch.turn(script(call('file_read', {'id':photo['id'], 'image':{'detail':'original'}}),
+                                          '@say ' + mode), selection=pin)
+            check(answer(events) == expected, f'image retry {mode}: {answer(events)!r} vs {expected}')
     batch = [{"name": "한글.txt", "text": "hello"}, {"path": "sub/deep/file.txt"}, {"id": sent["id"]}]
     _, ev = await chat(token, script(call("file_send", {"files": batch}), "@say done"), cid)
     delivered = [e["file"] for e in ev if e["type"] == "assistant_attachment"]

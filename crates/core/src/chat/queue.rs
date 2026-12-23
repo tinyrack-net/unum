@@ -647,7 +647,7 @@ mod tests {
         let content = last.content.as_ref().unwrap();
         assert!(content.find("image.png").unwrap() < content.find("new.txt").unwrap());
         assert!(content.find("new.txt").unwrap() < content.find("first.txt").unwrap());
-        crate::media::hydrate(&files, &mut history).await?;
+        crate::media::hydrate(&files, &mut history, None).await?;
         assert!(history.last().unwrap().media[0].data.is_some());
         let timeline = files.timeline().await?;
         assert_eq!(timeline.transfers.len(), 4);

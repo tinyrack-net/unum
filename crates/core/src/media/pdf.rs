@@ -10,7 +10,6 @@ use unum_proto::client::{MAX_FILE_BYTES, MAX_IMAGE_BYTES};
 const MAX_PAGES: usize = 8;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_PAGE_CHARS: usize = 64_000;
-const MAX_EDGE: u32 = 1536;
 
 // No disk cache, host fonts, external binaries or network imports. Limit
 // concurrent instances as well as the allocation budget inside each guest.
@@ -103,7 +102,7 @@ pub(super) fn prepare(bytes: Vec<u8>, pages: Option<&str>, format: &str) -> Resu
         let mut remaining = MAX_IMAGE_BYTES;
         for &n in &pages {
             let page = doc
-                .render_page(n - 1, 144, MAX_EDGE)
+                .render_page(n - 1, 144, super::AUTO_EDGE)
                 .with_context(|| format!("Cannot render PDF page {n}"))?;
             let mut png = Vec::new();
             PngEncoder::new(&mut png).write_image(

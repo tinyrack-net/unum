@@ -46,6 +46,7 @@ message is obvious). `GET /v1/models` lists `mock-model` and `mock-other`.
 """
 
 import argparse
+import base64
 import hashlib
 import http.server
 from mock_native import native
@@ -103,7 +104,7 @@ def plan(body: dict) -> tuple[str, list, dict]:
         "images": str(sum(p.get("type") == "image_url" and
                           p["image_url"]["url"].startswith("data:image/")
                           for p in content if isinstance(p, dict))),
-        "fallback": str("this model cannot view images" in text_of(content)),
+        "fallback": str("images were not sent with this request" in text_of(content)),
         "outs": tool_outputs,
         "tools": ",".join(sorted(t["function"]["name"] for t in body.get("tools") or [])),
         "prev": prev,
@@ -222,6 +223,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         verb, (rest,), ctx = plan(body)
         if body.get("model") == "mock-text-only" and ctx.get("images") != "0":
             return self.send_json(400, {"error": "model does not support images"})
+        if body.get('model') == 'mock-image-limit' and verb == 'say':
+            # Inspect actual PNG dimensions, not the tool's (original) metadata.
+            images = [base64.b64decode(p['image_url']['url'].split(',', 1)[1])
+                      for p in body['messages'][-1]['content'] if isinstance(p, dict) and p.get('type') == 'image_url']
+            widths = [int.from_bytes(data[16:20], 'big') for data in images]
+            if rest == 'limited' and any(w > 6 for w in widths):
+                return self.send_json(400, {'error': {'type': 'invalid_request_error',
+                    'message': 'messages.155.content.2.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 6 pixels'}})
+            if rest == 'text-only' and widths:
+                return self.send_json(400, {'error': 'model does not support images'})
+            rest = str(widths)
         stream = bool(body.get("stream"))
         chunks: list[tuple[float, dict]] = []  # (delay before, delta)
         finish = "stop"
