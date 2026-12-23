@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -336,6 +337,40 @@ void main() {
   });
 
   for (final width in [390.0, 1280.0]) {
+    testWidgets('secondary click opens one project menu at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final session = _Session()
+        ..stage = AppStage.ready
+        ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+        ..projects = [
+          Project.fromJson({'id': 'p', 'name': 'Workspace', 'env': 'box', 'path': '/project'}),
+        ]
+        ..conversations = [
+          ConversationSummary.fromJson({'id': 'c', 'title': 'Chat', 'created_at': 1, 'updated_at': 1}),
+        ];
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: HomeShell(session: session, location: Routes.chat, child: HomeShell.menuButton),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (width < 600) {
+        await t.tap(find.byType(TRAppShellTrigger));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.text('Workspace'), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await t.pumpAndSettle();
+      expect(find.text('Delete project'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Delete project'), findsNothing);
+    });
+
     testWidgets('only project actions preselect a project for new chats at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);

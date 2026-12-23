@@ -1056,21 +1056,23 @@ class _ItemActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!_mobile(context)) {
-      return TRContextMenu(
-        skipTraversal: true,
-        menuChildren: actions,
-        onOpen: () => onMenuChanged?.call(true),
-        onClose: () => onMenuChanged?.call(false),
-        child: child,
-      );
-    }
-    void show() {
-      HapticFeedback.selectionClick();
-      TRAdaptiveActions.show(context, actions, label: label);
-    }
-
-    return GestureDetector(onLongPress: show, onSecondaryTap: show, child: child);
+    // Use the same secondary-click target even in a narrow desktop window.
+    // Compact touch gestures still open the labelled action sheet.
+    return TRContextMenu(
+      skipTraversal: true,
+      menuChildren: actions,
+      onOpen: () => onMenuChanged?.call(true),
+      onClose: () => onMenuChanged?.call(false),
+      child: _mobile(context)
+          ? GestureDetector(
+              onLongPress: () {
+                HapticFeedback.selectionClick();
+                TRAdaptiveActions.show(context, actions, label: label);
+              },
+              child: child,
+            )
+          : child,
+    );
   }
 }
 
