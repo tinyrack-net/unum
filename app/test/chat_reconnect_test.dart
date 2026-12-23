@@ -185,6 +185,64 @@ void main() {
   }
 
   for (final width in [390.0, 1280.0]) {
+    testWidgets('dock and history agree on the first layout after a draft changes at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot([
+        for (var i = 0; i < 12; i++) ...[UserItem('old $i'), AssistantItem('reply $i')],
+      ]);
+      await t.pumpAndSettle();
+      double gap() => t.getTopLeft(find.byType(TRChatComposer)).dy - t.getTopLeft(find.text('old 11')).dy;
+      final initial = gap();
+      _composer(t).controller!.text = 'one\ntwo\nthree\nfour';
+      for (var i = 0; i < 20; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        expect(gap(), closeTo(initial, 1), reason: 'dock frame $i');
+      }
+      await t.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('consecutive short pages glide without jumping at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot([
+        for (var i = 0; i < 12; i++) ...[UserItem('old $i'), AssistantItem('reply $i')],
+      ]);
+      await t.pumpAndSettle();
+      _composer(t).onSend('first');
+      socket.frames
+        ..add(const AssistantStart())
+        ..add(const AssistantDelta('small'))
+        ..add(const TurnDone());
+      await t.pumpAndSettle();
+      double y(String s) => t.getTopLeft(find.text(s)).dy;
+      final first = y('first');
+      _composer(t).onSend('second');
+      await t.pump();
+      expect(y('first'), closeTo(first, 1));
+      var last = y('second');
+      final travel = last - first;
+      expect(travel, greaterThan(50));
+      for (var i = 0; i < 40; i++) {
+        if (i == 3) {
+          socket.frames
+            ..add(const AssistantStart())
+            ..add(const AssistantDelta('partial'));
+        }
+        await t.pump(const Duration(milliseconds: 16));
+        final current = y('second');
+        expect(last - current, inInclusiveRange(-0.5, travel * .25), reason: 'send frame $i');
+        last = current;
+      }
+      expect(last, closeTo(first, 1));
+      await t.pumpWidget(const SizedBox());
+    });
     testWidgets('live page survives resize, editor growth, reconnect and completion at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);

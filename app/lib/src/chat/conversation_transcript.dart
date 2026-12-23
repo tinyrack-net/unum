@@ -51,7 +51,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.loadOlder,
     this.running = false,
     this.online = false,
-    this.pageTurn,
+    this.pages,
     this.activity,
     this.responder,
     this.conversation,
@@ -73,7 +73,7 @@ class _ConversationTranscript extends StatefulWidget {
   final bool seeking;
   final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
-  final int? pageTurn;
+  final _PageRange? pages;
   final TurnActivity? activity;
   final RequestResponder? responder;
   final String? conversation;
@@ -291,6 +291,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
               item is _ImageItem ||
               item is _AttachmentItem,
         );
+    final pages = widget.session.pageTurns.value ? widget.pages : null;
     var turn = widget.turnStart - 1;
     final answer = <String>[];
     final savedPods = <String, PodSummary>{};
@@ -306,12 +307,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         savedPods[saved.id] = saved;
       }
       final prev = i > 0 ? items[i - 1] : null;
-      final anchored = item is _UserItem && turn == widget.pageTurn && widget.session.pageTurns.value;
+      final anchored = item is _UserItem && turn == pages?.last;
       if (prev != null) {
         // The floating header is transparent. Keep the previous turn outside
         // the viewport while the new prompt rests at the normal top inset.
         final gap = _gap(prev, item);
-        children.add(SizedBox(height: anchored && gap < padding.top ? padding.top : gap));
+        // Moving the reserved viewport must not shrink the preceding gap.
+        final pageBreak = item is _UserItem && pages != null && turn >= pages.first && turn <= pages.last;
+        children.add(SizedBox(height: pageBreak && gap < padding.top ? padding.top : gap));
       }
       if (identical(item, widget.snapshotStart)) split = children.length;
       if (anchored) anchorIndex = children.length;
