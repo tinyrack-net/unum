@@ -204,6 +204,36 @@ void main() {
     session.dispose();
   });
 
+  testWidgets('a slow healthy probe and a brief outage stay silent', (tester) async {
+    SharedPreferences.setMockInitialValues({'core.url': _url, 'core.token': _token});
+    final session = AppSession.demo();
+    addTearDown(session.dispose);
+    Future<http.Response>? response;
+    final backend = _Backend(probe: () => response);
+    await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
+    final healthy = await backend.client.get(Uri.parse('$_url/api/status'));
+    final pending = Completer<http.Response>();
+    response = pending.future;
+    session.checkConnection();
+    await tester.pump(const Duration(seconds: 3));
+    expect(session.recovery.busy, isTrue);
+    expect(session.recovery.showNotice, isFalse);
+    pending.complete(healthy);
+    await tester.pump();
+    expect(session.recovery.active, isFalse);
+
+    response = Future.value(_html(503));
+    session.checkConnection();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1900));
+    expect(session.recovery.showNotice, isFalse);
+    response = null;
+    await session.recovery.retry();
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.recovery.active, isFalse);
+    expect(session.recovery.showNotice, isFalse);
+  });
+
   testWidgets('outage covers but preserves a draft, then restores it on retry', (tester) async {
     SharedPreferences.setMockInitialValues({'core.url': _url, 'core.token': _token});
     final session = AppSession.demo();
@@ -223,7 +253,15 @@ void main() {
     await tester.pump();
     expect(session.recovery.active, isTrue);
     expect(session.recovery.blocked, isFalse);
-    await tester.pump(const Duration(seconds: 10));
+    final notice = find.text(currentMessages.connectionReconnecting);
+    expect(notice, findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    expect(notice, findsOneWidget);
+    expect(DefaultTextStyle.of(tester.element(notice)).style.decoration, isNot(TextDecoration.underline));
+    expect(find.byType(TRAlert), findsOneWidget);
+    expect(find.text('draft'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 8));
+    expect(notice, findsNothing);
     await tester.pump();
     expect(find.text('draft'), findsNothing);
     expect(find.text('Sign out'), findsOneWidget);

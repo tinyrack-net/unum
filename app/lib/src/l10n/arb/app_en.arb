@@ -903,6 +903,7 @@
   "chatFailed": "Failed",
   "chatCancelled": "Cancelled",
   "chatNotAllowed": "Not allowed",
+  "connectionReconnecting": "Reconnecting to server…",
   "chatOfflineReconnecting": "Offline · reconnecting",
   "chatDropFiles": "Drop files here",
   "chatDropDescription": "Attach files to this conversation",

@@ -7,12 +7,16 @@ class Recovery extends ChangeNotifier {
   Recovery(this._probe);
   final Future<bool> Function() _probe;
   static const _delays = [3, 5, 10, 15, 30];
-  Timer? _tick, _grace;
+  Timer? _tick, _grace, _noticeDelay;
   AppLifecycleListener? _lifecycle;
   int _generation = 0, _index = 0;
   bool active = false, blocked = false, busy = false;
   int seconds = 0;
   bool _paused = false;
+
+  // A failed request only triggers a check. Wait for a failed probe AND
+  // a sustained interruption before announcing an outage.
+  bool get showNotice => active && !blocked && _index > 0 && _noticeDelay == null;
 
   void start({bool immediate = false}) {
     if (active) return;
@@ -30,6 +34,10 @@ class Recovery extends ChangeNotifier {
       },
     );
     if (!immediate) {
+      _noticeDelay = Timer(const Duration(seconds: 2), () {
+        _noticeDelay = null;
+        if (showNotice) notifyListeners();
+      });
       _grace = Timer(const Duration(seconds: 10), () {
         blocked = true;
         notifyListeners();
@@ -80,6 +88,8 @@ class Recovery extends ChangeNotifier {
     _generation++;
     _tick?.cancel();
     _grace?.cancel();
+    _noticeDelay?.cancel();
+    _noticeDelay = null;
     _lifecycle?.dispose();
     _lifecycle = null;
     _index = seconds = 0;

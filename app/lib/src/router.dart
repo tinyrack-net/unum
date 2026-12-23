@@ -789,13 +789,23 @@ class RecoveryLayer extends StatelessWidget {
           ),
           if (blocked)
             Overlay.wrap(child: _Unreachable(session: session))
-          else if (active)
-            SafeArea(
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: TRBadge(
-                  variant: TRStatusVariant.warning,
-                  child: Text(context.l10n.chatOfflineReconnecting),
+          else if (active && recovery.showNotice)
+            IgnorePointer(
+              child: TRSurface.overlay(
+                child: SafeArea(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: TRMeasurements.headerHeight),
+                      child: IntrinsicWidth(
+                        child: TRAlert(
+                          variant: TRStatusVariant.info,
+                          icon: const TRSpinner(),
+                          title: Text(context.l10n.connectionReconnecting),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
