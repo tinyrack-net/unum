@@ -533,10 +533,20 @@ void main() {
     _composer(tester).controller!.text = 'one\ntwo\nthree';
     await tester.pumpAndSettle();
     expect(tester.getBottomLeft(footer).dy, lessThan(tester.getTopLeft(composer).dy));
-    socket.frames.add(const QueueChanged(1, true, [QueuedMessage('q', 'next')]));
+    final tail = tester.getRect(footer);
+    final extent = position.maxScrollExtent;
+    const queued = [QueuedMessage('q', 'next')];
+    for (final state in const [QueueChanged(1, true, queued), QueueChanged(2, false, [])]) {
+      socket.frames.add(state);
+      await tester.pumpAndSettle();
+      expect(_queuePill, state.paused ? findsOneWidget : findsNothing);
+      expect(tester.getRect(footer), tail);
+      expect(position.maxScrollExtent, extent);
+    }
+    socket.frames.add(const QueueChanged(3, true, queued));
     await tester.pumpAndSettle();
     final top = tester.getTopLeft(find.byType(QueuePanel)).dy;
-    expect(tester.getBottomLeft(footer).dy, lessThan(top));
+    expect(tester.getRect(footer), tail);
     final before = tester.getRect(composer);
     await tester.dragFrom(const Offset(390, 180), const Offset(0, 110));
     await tester.pumpAndSettle();
@@ -713,7 +723,7 @@ void main() {
     final reply = find.byType(ReplyActions).last;
     final tail = tester.getRect(reply);
     final extent = scroll.position.maxScrollExtent;
-    expect(tail.bottom, lessThan(tester.getRect(agents).top));
+    expect(tail.bottom, lessThan(editor.top));
     await tester.tap(agents);
     await tester.pump();
     await tester.pump(TRMotion.normal ~/ 2);

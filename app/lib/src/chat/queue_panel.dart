@@ -99,14 +99,14 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
         TRLayoutGap.surface +
         QueuePanel.gap;
     final height = (visible - TRMeasurements.measureLg).clamp(minimum, TRMeasurements.measureLg);
-    return TextFieldTapRegion(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Flexible(
-            child: _MeasuredReveal(
-              extent: widget.revealExtent,
+    return _MeasuredReveal(
+      extent: widget.revealExtent,
+      child: TextFieldTapRegion(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
               child: TRDisclosureRegion(
                 open: _expanded,
                 child: Column(
@@ -135,33 +135,33 @@ class _QueuePanelState extends State<QueuePanel> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          ),
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: QueuePanel.gap,
-            runSpacing: QueuePanel.gap,
-            children: [
-              if (_hasQueue)
-                pill(
-                  _Panel.queue,
-                  '${queue.paused ? l.chatQueuePaused : l.chatQueue} · ${queue.pending.length}',
-                  queue.paused ? LucideIcons.circlePause : LucideIcons.listOrdered,
-                  queue.pending.length,
-                  warning: queue.paused,
-                ),
-              if (widget.agents != null)
-                pill(
-                  _Panel.agents,
-                  widget.awaitingApproval
-                      ? '${l.agentsActive('${widget.activeCount}')} · ${l.statusWaiting}'
-                      : l.agentsActive('${widget.activeCount}'),
-                  widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
-                  widget.activeCount,
-                  warning: widget.awaitingApproval,
-                ),
-            ],
-          ),
-        ],
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: QueuePanel.gap,
+              runSpacing: QueuePanel.gap,
+              children: [
+                if (_hasQueue)
+                  pill(
+                    _Panel.queue,
+                    '${queue.paused ? l.chatQueuePaused : l.chatQueue} · ${queue.pending.length}',
+                    queue.paused ? LucideIcons.circlePause : LucideIcons.listOrdered,
+                    queue.pending.length,
+                    warning: queue.paused,
+                  ),
+                if (widget.agents != null)
+                  pill(
+                    _Panel.agents,
+                    widget.awaitingApproval
+                        ? '${l.agentsActive('${widget.activeCount}')} · ${l.statusWaiting}'
+                        : l.agentsActive('${widget.activeCount}'),
+                    widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
+                    widget.activeCount,
+                    warning: widget.awaitingApproval,
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -361,7 +361,8 @@ class QueueEditor extends StatelessWidget {
 /// Read after dock layout, before laying out history in the same frame.
 class QueueRevealExtent {
   _RenderReveal? _box;
-  double get height => _box?.height ?? 0;
+  // The composer column adds one gap only while this panel is present.
+  double get height => _box == null ? 0 : _box!.height + QueuePanel.gap;
 }
 
 class _MeasuredReveal extends SingleChildRenderObjectWidget {

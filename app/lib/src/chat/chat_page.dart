@@ -1810,8 +1810,8 @@ class _ViewportLayout extends MultiChildLayoutDelegate {
     positionChild(_Pane.dock, Offset(0, bottom));
     final jump = layoutChild(_Pane.jump, bounds);
     positionChild(_Pane.jump, Offset(0, bottom - jump.height));
-    // The jump button clears the full dock, but the animated list and its gap
-    // float over history. Only the pills and editor reserve scroll space.
+    // The jump button clears the full dock. Both the pills and their expanded
+    // list float over history without changing its scroll extent.
     final overlay = revealExtent.height;
     layoutChild(
       _Pane.history,
