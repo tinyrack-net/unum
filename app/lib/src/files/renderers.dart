@@ -7,7 +7,9 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:highlight/highlight.dart' as syntax;
+
+import '../code_highlighter.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -372,7 +374,7 @@ class _DocumentState extends State<_Document> {
         code: text,
         wrap: wrap,
         language: languages[p.file.extension],
-        highlighter: _highlight(context.tinyrackTheme),
+        highlighter: codeHighlighter(context.tinyrackTheme),
       ),
     );
   }
@@ -592,22 +594,3 @@ class _DocumentState extends State<_Document> {
     );
   }
 }
-
-TRCodeHighlighter _highlight(TinyrackThemeData colors) => (request) async {
-  final nodes = syntax.highlight.parse(request.code, language: request.language).nodes;
-  if (nodes == null) return null;
-  TextSpan span(syntax.Node n) => TextSpan(
-    text: n.value,
-    children: n.children?.map(span).toList(),
-    style: TextStyle(
-      color: switch (n.className) {
-        'keyword' || 'type' || 'attr' => colors.infoForeground,
-        'string' || 'regexp' => colors.successForeground,
-        'number' || 'literal' => colors.warningForeground,
-        'comment' => colors.textMuted,
-        _ => null,
-      },
-    ),
-  );
-  return TRCodeHighlightResult(span: TextSpan(children: nodes.map(span).toList()));
-};

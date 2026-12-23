@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../code_highlighter.dart';
 import '../control_sizes.dart';
 import '../text_roles.dart';
 import 'chat_layout.dart';
@@ -227,6 +228,7 @@ class CodeBlock extends StatelessWidget {
     this.language,
     this.copyLabel,
     this.maxLines = 30,
+    this.transcript = false,
     this.wrap = false,
     super.key,
   });
@@ -235,6 +237,7 @@ class CodeBlock extends StatelessWidget {
   final String? language;
   final String? copyLabel;
   final int maxLines;
+  final bool transcript;
 
   /// Wrap long lines instead of scrolling. Used for command output, where
   /// a horizontal scroll hides most of the line.
@@ -252,35 +255,40 @@ class CodeBlock extends StatelessWidget {
     final lines = capped.split('\n');
     final preview = lines.take(lineLimit).join('\n');
     final truncated = preview.length < text.length;
-    return TRCodeBlock(
-      code: preview,
-      language: language,
-      wrap: wrap,
-      footer: Row(
-        spacing: TRLayoutGap.action,
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          if (truncated)
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TRButton(
-                  appearance: AppAction.auxiliary,
-                  uiSize: UnumSize.secondary(context),
-                  onPressed: () => showTRViewer<void>(context: context, builder: (_) => _FullText(text)),
-                  child: Text(
-                    capped == text
-                        ? context.l10n.chatMoreLines((lines.length - lineLimit).toString())
-                        : context.l10n.chatViewFullText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+    final footer = transcript && !truncated
+        ? null
+        : Row(
+            spacing: TRLayoutGap.action,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (truncated)
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TRButton(
+                      appearance: AppAction.auxiliary,
+                      uiSize: UnumSize.secondary(context),
+                      onPressed: () => showTRViewer<void>(context: context, builder: (_) => _FullText(text)),
+                      child: Text(
+                        capped == text
+                            ? context.l10n.chatMoreLines((lines.length - lineLimit).toString())
+                            : context.l10n.chatViewFullText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-          CopyIconButton(text: text, label: copyLabel),
-        ],
-      ),
+              if (!transcript) CopyIconButton(text: text, label: copyLabel),
+            ],
+          );
+    if (!transcript) return TRCodeBlock(code: preview, language: language, wrap: wrap, footer: footer);
+    return TRCodeBlock.embedded(
+      code: preview,
+      highlighter: language != null && preview.length <= 4000 ? codeHighlighter(context.tinyrackTheme) : null,
+      language: language,
+      wrap: wrap,
+      footer: footer,
     );
   }
 }

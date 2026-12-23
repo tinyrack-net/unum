@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/action_facts.dart';
 import 'package:unum_app/src/chat/chat_layout.dart';
 import 'package:unum_app/src/chat/chat_markdown.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
@@ -37,6 +38,40 @@ void main() {
   });
 
   for (final width in [390.0, 1024.0]) {
+    testWidgets('plain tool fields align and mask page input at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 800);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.dark(),
+          home: const Scaffold(
+            body: Column(
+              children: [
+                ActionDetails(tool: 'env_read_file', arguments: {'path': 'docs/guide.md'}, output: 'Guide'),
+                ActionDetails(
+                  tool: 'browser_type',
+                  arguments: {'ref': 3, 'text': 'sample-input'},
+                  output: 'Done',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Finder text(String s) => find.text(s, findRichText: true);
+      expect(text('Path'), findsNothing);
+      expect(text('docs/guide.md'), findsOneWidget);
+      expect(text('sample-input'), findsNothing);
+      expect(find.byType(TRCodeBlock), findsNothing);
+      expect(t.getTopLeft(text('Element')).dy, t.getTopLeft(text('3')).dy);
+      expect(t.getTopLeft(text('3')).dx, t.getTopLeft(text('••••••')).dx);
+      expect(find.byType(CopyIconButton), findsNothing);
+      expect(find.byType(TRListCard), findsNWidgets(2));
+      expect(text('Input'), findsNWidgets(2));
+    });
     testWidgets('truncated code actions share a rail at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 800);
@@ -70,7 +105,13 @@ void main() {
               session: session,
               items: const [
                 UserItem('Start'),
-                ToolItem('a', 'read', {}, ok: true, output: 'ok'),
+                ToolItem(
+                  'a',
+                  'mcp__bifrost__executeToolCode',
+                  {'code': 'result = []'},
+                  ok: true,
+                  output: 'ok',
+                ),
                 ToolItem('b', 'write', {}, ok: true, output: '  \n'),
                 AssistantItem('# Title\n\nBody\n\n## Next'),
                 UserItem('End'),
@@ -98,20 +139,22 @@ void main() {
         await t.tapAt(rect(tool).center);
         await t.pumpAndSettle();
       }
-      expect(find.byType(TRCodeBlock), findsNothing);
-      expect(find.text('Technical details'), findsNWidgets(2));
-      expect(find.text('View output'), findsOneWidget);
-      await t.tap(find.text('View output'));
-      await t.pumpAndSettle();
-      for (final button in [find.text('Technical details').first, find.text('Technical details').last]) {
-        await t.ensureVisible(button);
-        await t.pumpAndSettle();
-        await t.tap(button);
-        await t.pumpAndSettle();
-      }
-      expect(find.byType(TRCodeBlock), findsNWidgets(3));
-      expect(find.bySemanticsLabel('Copy · Arguments'), findsNWidgets(2));
-      expect(find.bySemanticsLabel('Copy · Results'), findsOneWidget);
+      final blocks = t.widgetList<TRCodeBlock>(find.byType(TRCodeBlock)).toList();
+      expect(blocks.map((b) => b.code), ['result = []', 'ok']);
+      expect(blocks.first.language, 'python');
+      expect(blocks.first.wrap, isFalse);
+      expect(blocks.last.wrap, isTrue);
+      expect(blocks.every((b) => b.embedded), isTrue);
+      expect(find.byType(TRDisclosureButton), findsNothing);
+      expect(find.text('code'), findsNothing);
+      expect(text('Input'), findsOneWidget);
+      expect(text('Results'), findsOneWidget);
+      expect(rect(text('Input')).left, rect(text('Results')).left);
+      expect(rect(text('Input')).left, rect(text('result = []')).left);
+      expect(rect(text('Results')).left, rect(text('ok')).left);
+      expect(rect(text('result = []')).top - rect(text('Input')).bottom, TRLayoutGap.heading);
+      expect(find.bySemanticsLabel('Copy · Arguments'), findsNothing);
+      expect(find.bySemanticsLabel('Copy · Results'), findsNothing);
     });
   }
 }

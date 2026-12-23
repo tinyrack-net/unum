@@ -922,15 +922,7 @@ class _ToolCall extends StatelessWidget {
         _ => context.l10n.chatDone,
       },
       details: SelectionArea(
-        child: ActionDetails(
-          tool: item.name,
-          arguments: item.arguments,
-          output: item.output,
-          logOpen: item.disclosure.logOpen,
-          argumentsOpen: item.disclosure.argumentsOpen,
-          onLogChange: (open) => item.disclosure.logOpen = open,
-          onArgumentsChange: (open) => item.disclosure.argumentsOpen = open,
-        ),
+        child: ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),
       ),
     );
   }

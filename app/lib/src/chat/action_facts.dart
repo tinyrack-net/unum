@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
@@ -83,7 +81,9 @@ class ActionFacts extends StatelessWidget {
         );
       } else {
         for (final (key, value) in rows) {
-          if (facts.runtime && key == l.factCode) {
+          if (history && facts.runtime && key == l.factCode) {
+            fields.add(_TranscriptBlock(value, language: 'javascript'));
+          } else if (facts.runtime && key == l.factCode) {
             fields.add(
               TRDisclosureButton(
                 label: Text(l.factCode),
@@ -121,6 +121,8 @@ class _Facts {
   bool get runtime => tool == 'runtime_run' || tool == 'dry_run';
   String label(String key) => switch (key) {
     'env' when tool.startsWith('env_') || tool.startsWith('file_') || tool == 'shell' => l.projectEnvironment,
+    'ref' when history && tool.startsWith('browser_') => l.factElement,
+    'query' when history => l.factQuery,
     'cwd' => l.factFolder,
     'stdin' => l.factInput,
     'timeout_sec' => l.factTimeout,
@@ -378,65 +380,117 @@ class _Facts {
   }
 }
 
-/// Raw logs stay opt-in. A transport-level success is not a passing test.
+/// The transcript disclosure is the only toggle. Approval facts stay separate.
 class ActionDetails extends StatelessWidget {
-  const ActionDetails({
-    required this.tool,
-    required this.arguments,
-    required this.output,
-    required this.logOpen,
-    required this.argumentsOpen,
-    required this.onLogChange,
-    required this.onArgumentsChange,
-    super.key,
-  });
-  final bool logOpen, argumentsOpen;
-  final ValueChanged<bool> onLogChange, onArgumentsChange;
+  const ActionDetails({required this.tool, required this.arguments, required this.output, super.key});
   final String tool;
   final Object? arguments;
   final String? output;
+
   @override
   Widget build(BuildContext context) {
+    final args = detailArguments(tool, arguments);
+    final key = switch (tool) {
+      'shell' => 'command',
+      'env_exec' => 'cmd',
+      _ => 'code',
+    };
+    final input = <Widget>[];
+    final runtime = tool == 'runtime_run' || tool == 'dry_run';
+    final nested = runtime && args is Map && args['script'] is Map && args[key] == null;
+    final source = nested ? args['script'] : args;
+    if (source is Map && source[key] is String) {
+      final code = source.remove(key) as String;
+      if (nested && source.isEmpty) args.remove('script');
+      if (code.isNotEmpty) {
+        input.add(
+          _TranscriptBlock(
+            code,
+            language: switch (tool) {
+              'mcp__bifrost__executeToolCode' => 'python',
+              'runtime_run' || 'dry_run' => 'javascript',
+              _ => null,
+            },
+          ),
+        );
+      }
+    }
     final l = context.l10n;
-    final shell = tool == 'env_exec' || tool == 'shell';
     final result = output;
-    final exit = tool == 'env_exec' && result != null
-        ? RegExp(r'^exit code (-?\d+)(?:\n|$)').firstMatch(result)?.group(1)
-        : null;
-    final args = shell ? null : detailArguments(tool, arguments);
-    return TRFlowColumn.related(
+    final rows = args == null || (args is Map && args.isEmpty)
+        ? <(String, String)>[]
+        : _Facts(l, tool, true).rows(args).take(41).toList();
+    final hasCode = input.isNotEmpty;
+    final single =
+        rows.length == 1 &&
+        args is Map &&
+        args.length == 1 &&
+        const {'url', 'path', 'query'}.contains(args.keys.first) &&
+        args.values.first is String;
+    if (rows.length > 40 || rows.any((r) => r.$2.length > 500 || r.$2.split('\n').length > 8)) {
+      input.add(ActionFacts(tool: tool, arguments: args, history: true));
+    } else if (rows.isNotEmpty) {
+      input.add(single ? AppText.selectableDetail(rows.single.$2) : _ArgumentRows(rows));
+    }
+    final sections = <Widget>[
+      if (input.isNotEmpty) TRFlowColumn.related(children: [AppText.caption(l.factToolInput), ...input]),
+      if (result != null && result.trim().isNotEmpty)
+        TRFlowColumn.related(
+          children: [
+            AppText.caption(l.scheduleResults),
+            if (!hasCode &&
+                result.length <= 320 &&
+                result.split('\n').length <= 10 &&
+                !result.trimLeft().startsWith(RegExp(r'[\[{]')))
+              AppText.selectableDetail(result)
+            else
+              _TranscriptBlock(result, result: true),
+          ],
+        ),
+    ];
+    return sections.isEmpty ? const SizedBox.shrink() : TRListCard(children: sections);
+  }
+}
+
+class _ArgumentRows extends StatelessWidget {
+  const _ArgumentRows(this.rows);
+  final List<(String, String)> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    return Table(
+      columnWidths: const {
+        0: MinColumnWidth(IntrinsicColumnWidth(), FractionColumnWidth(0.33)),
+        1: FixedColumnWidth(TRLayoutGap.inline),
+      },
       children: [
-        ActionFacts(tool: tool, arguments: arguments, history: true),
-        if (exit != null) AppText.detail('${l.factExit}: $exit'),
-        if (result != null && result.trim().isNotEmpty)
-          TRDisclosureButton(
-            key: const ValueKey('log'),
-            defaultOpen: logOpen,
-            onOpenChange: onLogChange,
-            label: Text(l.factLog),
-            content: CodeBlock(text: result, wrap: true, copyLabel: '${l.commonCopy} · ${l.scheduleResults}'),
-          ),
-        if (!shell)
-          TRDisclosureButton(
-            key: const ValueKey('arguments'),
-            defaultOpen: argumentsOpen,
-            onOpenChange: onArgumentsChange,
-            label: Text(l.factTechnical),
-            content: Builder(
-              builder: (_) => TRFlowColumn.related(
-                children: [
-                  AppText.support(tool),
-                  CodeBlock(
-                    text: const JsonEncoder.withIndent('  ').convert(args),
-                    language: 'json',
-                    wrap: true,
-                    copyLabel: '${l.commonCopy} · ${l.mcpArguments}',
-                  ),
-                ],
-              ),
+        for (final (index, row) in rows.indexed) ...[
+          if (index != 0)
+            const TableRow(
+              children: [
+                SizedBox(height: TRLayoutGap.caption),
+                SizedBox.shrink(),
+                SizedBox.shrink(),
+              ],
             ),
+          TableRow(
+            children: [AppText.support(row.$1), const SizedBox.shrink(), AppText.selectableDetail(row.$2)],
           ),
+        ],
       ],
     );
+  }
+}
+
+class _TranscriptBlock extends StatelessWidget {
+  const _TranscriptBlock(this.text, {this.result = false, this.language});
+  final String text;
+  final bool result;
+  final String? language;
+
+  @override
+  Widget build(BuildContext context) {
+    final json = result && text.trimLeft().startsWith(RegExp(r'[\[{]'));
+    return CodeBlock(text: text, language: json ? 'json' : language, wrap: result, transcript: true);
   }
 }
