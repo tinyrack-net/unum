@@ -311,8 +311,7 @@ class _InspectorState extends State<_Inspector> {
       output: step['output'] as String?,
     );
     final previous = tools[id];
-    item.detailsOpen = previous?.detailsOpen ?? false;
-    item.groupOpen = previous?.groupOpen;
+    if (previous != null) item.disclosure = previous.disclosure;
     return tools[id] = item;
   }
 }

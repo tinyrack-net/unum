@@ -915,6 +915,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _rejected = null;
           _stopping = false;
           _reconcileSend(items, e.turnStart);
+          // A fresh snapshot replaces results, not the reader's disclosure choices.
+          final disclosures = {
+            for (final tool in _items.whereType<_ToolItem>()) (tool.id, tool.name): tool.disclosure,
+          };
           final forms = {
             for (final r in _items.whereType<_RequestItem>())
               if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
@@ -935,6 +939,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
+          for (final tool in _items.whereType<_ToolItem>()) {
+            final previous = disclosures[(tool.id, tool.name)];
+            if (previous != null) tool.disclosure = previous;
+          }
           // Lay out the newest turn first. Keep the same origin while reading
           // a cached page, even if its refresh appends another turn.
           if (_pages != null && _pages?.last != _nextTurn - 1) _pages = null;

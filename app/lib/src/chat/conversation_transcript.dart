@@ -798,7 +798,7 @@ class _ActivityState extends State<_Activity> {
     final steps = widget.steps;
     final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
     final grouped = steps.length > 1 || widget.liveTail;
-    if (active == null || (grouped && !(steps.first.groupOpen ?? steps.first.detailsOpen))) {
+    if (active == null || (grouped && !steps.first.disclosure.expanded)) {
       return _rows('');
     }
     // Time the running call, not the turn: a turn can span hours of waiting
@@ -810,13 +810,14 @@ class _ActivityState extends State<_Activity> {
     final steps = widget.steps;
     final first = steps.first;
     Widget call(_ToolItem step) => _ToolCall(
+      key: ValueKey(step.id),
       item: step,
       duration: duration,
       inGroup: steps.length > 1 || widget.liveTail,
       onChanged: (open) => setState(() {
         widget.onInspect(open);
-        if (steps.length > 1) first.groupOpen = true;
-        step.detailsOpen = open;
+        first.disclosure.groupOpen = steps.length > 1 || widget.liveTail ? true : null;
+        step.disclosure.detailsOpen = open;
       }),
     );
     if (steps.length == 1 && !widget.liveTail) return call(first);
@@ -855,10 +856,10 @@ class _ActivityState extends State<_Activity> {
           : issues.isEmpty
           ? context.l10n.chatDone
           : context.l10n.chatIncomplete,
-      open: first.groupOpen ?? first.detailsOpen,
+      open: first.disclosure.expanded,
       onOpenChange: (open) {
         widget.onInspect(open);
-        setState(() => first.groupOpen = open);
+        setState(() => first.disclosure.groupOpen = open);
       },
       details: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: steps.map(call).toList()),
     );
@@ -867,6 +868,7 @@ class _ActivityState extends State<_Activity> {
 
 class _ToolCall extends StatelessWidget {
   const _ToolCall({
+    super.key,
     required this.item,
     required this.onChanged,
     required this.duration,
@@ -901,7 +903,7 @@ class _ToolCall extends StatelessWidget {
     return TRChatToolDisclosure(
       compact: true,
       compactSuccess: true,
-      open: item.detailsOpen,
+      open: inGroup ? item.disclosure.detailsOpen ?? false : item.disclosure.standaloneOpen,
       onOpenChange: onChanged,
       icon: d.icon,
       label: (item.name == 'read' || item.name == 'env_read_file') && file?.toLowerCase() == 'readme.md'
@@ -917,7 +919,15 @@ class _ToolCall extends StatelessWidget {
         _ => context.l10n.chatDone,
       },
       details: SelectionArea(
-        child: ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),
+        child: ActionDetails(
+          tool: item.name,
+          arguments: item.arguments,
+          output: item.output,
+          logOpen: item.disclosure.logOpen,
+          argumentsOpen: item.disclosure.argumentsOpen,
+          onLogChange: (open) => item.disclosure.logOpen = open,
+          onArgumentsChange: (open) => item.disclosure.argumentsOpen = open,
+        ),
       ),
     );
   }
