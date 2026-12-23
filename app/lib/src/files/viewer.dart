@@ -22,17 +22,21 @@ import 'viewer_info.dart';
 export 'source.dart';
 export 'actions.dart';
 
-typedef _GalleryOrigin = ({AppSession session, String conversation});
+// Resolve the current draft on demand: a viewer can outlive a composer state.
+typedef ViewerAttach = ValueChanged<ChatAttachment>? Function(String conversation);
+typedef _GalleryOrigin = ({AppSession session, String conversation, ViewerAttach? attach});
 
 class ConversationGallery extends InheritedWidget {
   const ConversationGallery({
     required this.session,
     required this.conversation,
     required this.attachments,
+    this.attach,
     required super.child,
     super.key,
   });
   final AppSession session;
+  final ViewerAttach? attach;
   final String? conversation;
   final Iterable<ChatAttachment> Function() attachments;
   @override
@@ -45,7 +49,7 @@ class ConversationGallery extends InheritedWidget {
     if (id != null) {
       // A transcript page is not a gallery. Preview the tapped file immediately
       // and let the conversation index supply all navigation, even for one tile.
-      final origin = (session: scope.session, conversation: id);
+      final origin = (session: scope.session, conversation: id, attach: scope.attach);
       showWorkspacePanel(context, _filePanel([file], 0, origin), bookmark: _bookmark([file], 0, origin));
       return;
     }
@@ -103,7 +107,7 @@ Map<String, dynamic>? _bookmark(List<FileSource> files, int index, [_GalleryOrig
   };
 }
 
-WorkspacePanel restoreFilePanel(AppSession session, Map<String, dynamic> data) {
+WorkspacePanel restoreFilePanel(AppSession session, Map<String, dynamic> data, {ViewerAttach? attach}) {
   final files = [
     for (final item in data['files'] as List)
       FileSource.attachment(session.api, ChatAttachment.fromJson(item as Map<String, dynamic>)),
@@ -114,7 +118,7 @@ WorkspacePanel restoreFilePanel(AppSession session, Map<String, dynamic> data) {
   return _filePanel(
     files,
     index,
-    conversation == null ? null : (session: session, conversation: conversation),
+    conversation == null ? null : (session: session, conversation: conversation, attach: attach),
   );
 }
 
@@ -511,7 +515,24 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
           TRPaneAction(iconOnly: true, label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close),
       ],
     );
+    final origin = widget.origin;
+    final attachment = file.attachmentInfo?.file;
+    final attach = origin?.attach;
     final chrome = ViewerChrome(
+      onAttach:
+          origin != null &&
+              attach != null &&
+              attachment != null &&
+              attachment.removal == null &&
+              attach(origin.conversation) != null
+          ? () {
+              if (!mounted || file != this.file) return;
+              final add = attach(origin.conversation);
+              if (add == null) return;
+              add(attachment);
+              if (widget.toggle == null || widget.expanded) widget.close();
+            }
+          : null,
       header: header,
       gallery: gallery,
       visible: !image || controlsVisible,

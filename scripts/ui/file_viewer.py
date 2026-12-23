@@ -151,6 +151,24 @@ async def main():
                 assert (await (await download.value).path()).read_bytes() == payload
                 await host.get_by_role('button', name='Close', exact=True).first.click()
                 await report.wait_for(timeout=4000)
+                async def attach_preview():
+                    await tools.wait_for(timeout=6000)
+                    box = await tools.bounding_box()
+                    await page.mouse.click(box['x'] + box['width'] / 2, box['y'] - 140, button='right')
+                    action = host.get_by_text('Attach to message', exact=True).or_(host.get_by_label('Attach to message', exact=True)).first
+                    await action.wait_for(timeout=3000)
+                    for scheme in ['dark', 'light']:
+                        await page.emulate_media(color_scheme=scheme)
+                        await page.wait_for_timeout(350)
+                        await page.screenshot(path=OUT / f'{device}-attach-{scheme}.png')
+                    await action.click(timeout=3000)
+                    await page.wait_for_timeout(450)
+                    await page.screenshot(path=OUT / f'{device}-attached.png')
+                if device == 'mobile':
+                    await visit('/c/' + cid)
+                    await report.click(timeout=5000)
+                    await attach_preview()
+                    await tools.wait_for(state='hidden', timeout=4000)
                 if device == 'desktop':
                     await visit('/c/' + cid)
                     # A transient metadata failure must not strand the viewer on
@@ -162,6 +180,7 @@ async def main():
                     await host.get_by_role('banner', name='earliest.txt').wait_for(timeout=4000)
                     await host.get_by_text('First page', exact=False).or_(host.get_by_label('First page', exact=False)).first.wait_for(timeout=5000)
                     await page.screenshot(path=OUT / 'first-page-file.png')
+                    await attach_preview()
                     await tools.get_by_role('button', name='Next file').click(timeout=3000)
                     await host.get_by_role('banner', name='report.csv').wait_for(timeout=4000)
                     await tools.wait_for(timeout=4000)

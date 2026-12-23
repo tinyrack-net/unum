@@ -9,6 +9,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/files/documents.dart';
 import 'package:unum_app/src/files/preview.dart';
+import 'package:unum_app/src/files/renderers.dart';
 import 'package:unum_app/src/files/text_blocks.dart';
 import 'package:unum_app/src/files/viewer.dart';
 import 'package:unum_app/src/files/viewer_find.dart';
@@ -201,6 +202,32 @@ void main() {
     ));
   });
   for (final width in [320.0, 390.0, 1280.0]) {
+    testWidgets('archive rows and background fill the preview at $width', (tester) async {
+      await tester.binding.setSurfaceSize(Size(width, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final archive = Archive()..addFile(ArchiveFile.string('folder/test.txt', 'hello'));
+      final preview = await loadPreview(
+        FileSource.memory('test.zip', Uint8List.fromList(ZipEncoder().encode(archive))),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(body: PreviewBody(preview: preview)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final list = find.byType(ListView);
+      final bounds = tester.getRect(list);
+      final row = tester.getRect(find.byType(TRNavigationRow));
+      expect(bounds.topLeft, Offset.zero);
+      expect(bounds.width, width);
+      expect(bounds.bottom, tester.getTopLeft(find.byType(TRViewerToolbar)).dy);
+      expect(row.topLeft, bounds.topLeft);
+      expect(row.width, bounds.width);
+      expect(find.ancestor(of: list, matching: find.byType(TRSurface)), findsWidgets);
+    });
+
     testWidgets('open, switch source and close at $width', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));

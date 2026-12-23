@@ -55,8 +55,6 @@ class _RunItem extends _Item {
 class _ToolDisclosure {
   bool? groupOpen;
   bool? detailsOpen;
-  bool logOpen = false;
-  bool argumentsOpen = false;
 
   bool get expanded => groupOpen ?? detailsOpen ?? false;
   // The live one-call group becomes a standalone row when the reply starts.

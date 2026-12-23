@@ -31,8 +31,9 @@ class ViewerGallery {
 /// What the viewer shell lends every renderer: the file header, the gallery
 /// and whether immersive content has hidden the chrome.
 class ViewerChrome {
-  const ViewerChrome({this.header, this.gallery, this.visible = true, this.toggle});
+  const ViewerChrome({this.header, this.gallery, this.onAttach, this.visible = true, this.toggle});
   final Widget? header;
+  final VoidCallback? onAttach;
   final ViewerGallery? gallery;
   final bool visible;
 
@@ -82,6 +83,12 @@ class ViewerScaffold extends StatelessWidget {
     Widget content = ColoredBox(color: context.tinyrackTheme.surfaceMuted, child: body);
     final motion = gallery?.motion;
     if (swipe && motion != null) content = motion.viewport(gallery!.index, preview, content);
+    if (chrome?.onAttach case final attach?) {
+      content = TRContextMenu(
+        menuChildren: [TRMenuItem(onPressed: attach, child: Text(l.chatAttachToMessage))],
+        child: content,
+      );
+    }
     final galleryActions = <TRViewerAction>[
       if (gallery != null) ...[
         TRViewerAction(

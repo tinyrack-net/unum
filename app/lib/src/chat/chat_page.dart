@@ -1258,6 +1258,22 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void submitCredential(String request, Map<String, String> fields) =>
       _respond(request, (conn) => conn.submitCredential(request, fields));
 
+  Iterable<_RequestItem> get _pendingRequests =>
+      _items.whereType<_RequestItem>().where((item) => item.state is RequestPending);
+  bool get _secureEntry => _pendingRequests.any(
+    (item) => switch (item.request) {
+      BrowserHelpRequest() ||
+      VerificationRequest() ||
+      CredentialRequest() ||
+      McpConnectRequest(auth: 'token') => true,
+      _ => false,
+    },
+  );
+  bool get _canAttach => _editing == null && !_secureEntry && !_needsModel && !widget.session.isDemo;
+
+  ValueChanged<ChatAttachment>? _viewerAttach(String conversation) =>
+      mounted && _open == conversation && _canAttach ? _draft.addReference : null;
+
   @override
   Widget build(BuildContext context) {
     // Bind callbacks to the owner, not to the mutable socket selection.
@@ -1268,7 +1284,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       onSave: id == null ? null : (value) => _store.savePanel(id, value),
       restore: (data) => data.containsKey('runs')
           ? _restoreInspector(widget.session, _approvalNeeded, data)
-          : restoreFilePanel(widget.session, data),
+          : restoreFilePanel(widget.session, data, attach: _viewerAttach),
       child: Builder(
         builder: (context) {
           openDemoFile(widget.session, context);
@@ -1287,16 +1303,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         profiles.where((a) => a.id == _profiles?.defaultId).firstOrNull;
     final waiting = _loading && _items.isEmpty;
     final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
-    final pendingRequests = _items.whereType<_RequestItem>().where((item) => item.state is RequestPending);
+    final pendingRequests = _pendingRequests;
     final browserHelp = pendingRequests.any((item) => item.request is BrowserHelpRequest);
-    final secureEntry =
-        browserHelp ||
-        pendingRequests.any(
-          (item) => switch (item.request) {
-            VerificationRequest() || CredentialRequest() || McpConnectRequest(auth: 'token') => true,
-            _ => false,
-          },
-        );
+    final secureEntry = _secureEntry;
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
@@ -1327,7 +1336,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final floating = !empty && !_needsModel;
     final ready =
         _sending == null && _adding == null && _synced && !missingProject && (!queueing || _open != null);
-    final canAttach = _editing == null && !secureEntry && !_needsModel && !widget.session.isDemo;
+    final canAttach = _canAttach;
     final canSend = ready && _draft.ready;
     final choices = !secureEntry && !queueing && canSend && !_input.value.composing.isValid
         ? suggestions(_input.text)
@@ -1428,6 +1437,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           session: widget.session,
                           items: _rejected == null ? _items : [..._items, _rejected!.item, _rejected!.error],
                           onAttach: canAttach ? _draft.addReference : null,
+                          viewerAttach: _viewerAttach,
                           sending: _sending?.item,
                           rejected: _rejected?.item,
                           userActions: _userActions,

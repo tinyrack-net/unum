@@ -6,10 +6,10 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
-import '../widgets.dart' show pageMaxWidth;
-
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:highlight/highlight.dart' as syntax;
+
+import '../code_highlighter.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -247,40 +247,30 @@ class _ArchiveState extends State<_Archive> {
             ? const Center(child: TRSpinner())
             : items.isEmpty
             ? Center(child: AppText.secondary(context.l10n.viewerEmpty))
-            : Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: pageMaxWidth),
-                  child: ListView.builder(
-                    padding: const EdgeInsets.all(TRLayoutGap.pageInset),
-                    itemCount: items.length,
-                    itemBuilder: (context, i) {
-                      final item = items[i];
-                      final folder = item.name.endsWith('/');
-                      final path = item.name.split('/').where((s) => s.isNotEmpty).toList();
-                      return TRSurface(
-                        child: TRNavigationRow.staticContent(
-                          label: Text(
-                            path.lastOrNull ?? item.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          description: path.length > 1
-                              ? Text(
-                                  path.take(path.length - 1).join('/'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                )
-                              : null,
-                          leading: Icon(
-                            folder ? LucideIcons.folder : LucideIcons.file,
-                            color: folder ? context.tinyrackTheme.warning : context.tinyrackTheme.textMuted,
-                          ),
-                          trailing: folder ? null : AppText.support(byteLabel(item.size)),
-                        ),
-                      );
-                    },
-                  ),
+            : TRSurface(
+                child: ListView.builder(
+                  padding: EdgeInsets.zero,
+                  itemCount: items.length,
+                  itemBuilder: (context, i) {
+                    final item = items[i];
+                    final folder = item.name.endsWith('/');
+                    final path = item.name.split('/').where((s) => s.isNotEmpty).toList();
+                    return TRNavigationRow.staticContent(
+                      label: Text(path.lastOrNull ?? item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      description: path.length > 1
+                          ? Text(
+                              path.take(path.length - 1).join('/'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : null,
+                      leading: Icon(
+                        folder ? LucideIcons.folder : LucideIcons.file,
+                        color: folder ? context.tinyrackTheme.warning : context.tinyrackTheme.textMuted,
+                      ),
+                      trailing: folder ? null : AppText.support(byteLabel(item.size)),
+                    );
+                  },
                 ),
               ),
       );
@@ -384,7 +374,7 @@ class _DocumentState extends State<_Document> {
         code: text,
         wrap: wrap,
         language: languages[p.file.extension],
-        highlighter: _highlight(context.tinyrackTheme),
+        highlighter: codeHighlighter(context.tinyrackTheme),
       ),
     );
   }
@@ -604,22 +594,3 @@ class _DocumentState extends State<_Document> {
     );
   }
 }
-
-TRCodeHighlighter _highlight(TinyrackThemeData colors) => (request) async {
-  final nodes = syntax.highlight.parse(request.code, language: request.language).nodes;
-  if (nodes == null) return null;
-  TextSpan span(syntax.Node n) => TextSpan(
-    text: n.value,
-    children: n.children?.map(span).toList(),
-    style: TextStyle(
-      color: switch (n.className) {
-        'keyword' || 'type' || 'attr' => colors.infoForeground,
-        'string' || 'regexp' => colors.successForeground,
-        'number' || 'literal' => colors.warningForeground,
-        'comment' => colors.textMuted,
-        _ => null,
-      },
-    ),
-  );
-  return TRCodeHighlightResult(span: TextSpan(children: nodes.map(span).toList()));
-};

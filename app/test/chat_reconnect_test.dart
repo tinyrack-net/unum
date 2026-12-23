@@ -1489,9 +1489,12 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('technical details stay open when output arrives and the live group ends', (tester) async {
+  testWidgets('tool input stays visible when output arrives and the live group ends', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
-    socket.snapshot(const [UserItem('inspect'), ToolItem('a', 'env_list_dir', {})], running: true);
+    socket.snapshot(const [
+      UserItem('inspect'),
+      ToolItem('a', 'env_list_dir', {'path': 'docs/guide'}),
+    ], running: true);
     Future<void> frame() async {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -1504,18 +1507,19 @@ void main() {
     await frame();
     await tester.tap(rows.at(1));
     await frame();
-    await tester.tap(find.text('Technical details'));
+    final input = find.text('docs/guide', findRichText: true).hitTestable();
+    final output = find.text('directory listing', findRichText: true).hitTestable();
+    expect(input, findsOneWidget);
+    expect(output, findsNothing);
+    socket.frames.add(const ToolResultEvent('a', true, 'directory listing'));
     await frame();
-    expect(find.text('env_list_dir').hitTestable(), findsOneWidget);
-    socket.frames.add(const ToolResultEvent('a', true, 'result'));
-    await frame();
-    expect(find.text('env_list_dir').hitTestable(), findsOneWidget);
-    await tester.tap(find.text('View output'));
-    await frame();
+    expect(input, findsOneWidget);
+    expect(output, findsOneWidget);
     socket.frames.add(const AssistantDelta('Done'));
     await frame();
-    expect(find.text('env_list_dir').hitTestable(), findsOneWidget);
-    expect(tester.widget<TRDisclosureButton>(find.byKey(const ValueKey('log'))).defaultOpen, isTrue);
+    expect(input, findsOneWidget);
+    expect(output, findsOneWidget);
+    expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
