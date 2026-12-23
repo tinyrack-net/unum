@@ -118,7 +118,7 @@
   "updateLater": "あとで",
   "updateInstall": "更新",
   "updateCheck": "更新を確認",
-  "updateCurrent": "最新版です。",
+  "updateCurrent": "利用可能なアップデートはありません。",
   "updateFailed": "更新の確認またはインストールに失敗しました。後でもう一度お試しください。",
   "updateDownloading": "ダウンロード中…",
   "updateProgress": "ダウンロード中 · {percent}%",

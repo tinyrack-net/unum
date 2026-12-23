@@ -19,25 +19,62 @@ class UpdateRelease {
   final int size;
   final String hash;
 
-  static UpdateRelease? parse(Map<String, dynamic> json, String installed, String suffix) {
+  static String? _stableVersion(Map<String, dynamic> json) {
     if (json['draft'] != false || json['prerelease'] != false) return null;
     final tag = json['tag_name'] as String;
-    if (!RegExp(r'^v\d+\.\d+\.\d+$').hasMatch(tag)) return null;
-    final version = tag.substring(1);
-    final current = installed.split('+').first.split('.').map(int.parse).toList();
-    final next = version.split('.').map(int.parse).toList();
-    if (current.length != 3) return null;
+    return RegExp(r'^v\d+\.\d+\.\d+$').hasMatch(tag) ? tag.substring(1) : null;
+  }
+
+  static int _compare(String a, String b) {
+    final left = a.split('.');
+    final right = b.split('.');
     for (var i = 0; i < 3; i++) {
-      if (next[i] > current[i]) break;
-      if (next[i] < current[i] || i == 2) return null;
+      final diff = int.parse(left[i]).compareTo(int.parse(right[i]));
+      if (diff != 0) return diff;
     }
+    return 0;
+  }
+
+  // Unum publishes increasing stable versions. Walk newer pages first, not
+  // just /latest: platform packages can finish after the next server ships.
+  static Future<UpdateRelease?> newest(
+    String installed,
+    String suffix,
+    Future<List<Map<String, dynamic>>> Function(int page) fetchPage,
+  ) async {
+    final current = installed.split('+').first;
+    for (var page = 1; ; page++) {
+      final releases = await fetchPage(page);
+      final stable = <({String version, Map<String, dynamic> json})>[
+        for (final json in releases)
+          if (_stableVersion(json) case final version?) (version: version, json: json),
+      ]..sort((a, b) => _compare(b.version, a.version));
+      for (final item in stable) {
+        if (_compare(item.version, current) <= 0) return null;
+        final update = _asset(item.json, item.version, suffix);
+        if (update != null) return update;
+      }
+      if (releases.length < pageSize) return null;
+    }
+  }
+
+  static const pageSize = 30;
+
+  static UpdateRelease? parse(Map<String, dynamic> json, String installed, String suffix) {
+    final version = _stableVersion(json);
+    if (version == null || _compare(version, installed.split('+').first) <= 0) return null;
+    return _asset(json, version, suffix);
+  }
+
+  static UpdateRelease? _asset(Map<String, dynamic> json, String version, String suffix) {
+    final tag = 'v$version';
     final name = 'unum-$version-$suffix';
     final url = Uri.https('github.com', '/tinyrack-net/unum/releases/download/$tag/$name');
     // A server release can be published before this platform's upload finishes.
     final matches = (json['assets'] as List).where((a) => a['name'] == name).toList();
     if (matches.isEmpty) return null;
     final asset = matches.single;
-    if (asset['state'] != null && asset['state'] != 'uploaded') return null;
+    if (asset['state'] != 'uploaded') return null;
     final digest = asset['digest'] as String;
     final size = asset['size'] as int;
     if (!RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(digest) ||

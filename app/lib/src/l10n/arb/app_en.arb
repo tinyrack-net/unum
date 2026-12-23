@@ -120,7 +120,7 @@
   "updateLater": "Not now",
   "updateInstall": "Update",
   "updateCheck": "Check for updates",
-  "updateCurrent": "Unum is up to date.",
+  "updateCurrent": "No updates available.",
   "updateFailed": "Could not check or install the update. Try again later.",
   "updateDownloading": "Downloading…",
   "updateProgress": "Downloading · {percent}%",

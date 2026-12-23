@@ -118,7 +118,7 @@
   "updateLater": "나중에",
   "updateInstall": "업데이트",
   "updateCheck": "업데이트 확인",
-  "updateCurrent": "최신 버전입니다.",
+  "updateCurrent": "업데이트가 없습니다.",
   "updateFailed": "업데이트 확인 또는 설치에 실패했습니다. 나중에 다시 시도해 주세요.",
   "updateDownloading": "다운로드 중…",
   "updateProgress": "다운로드 중 · {percent}%",
