@@ -46,6 +46,18 @@ fn prompt_follows_policy() {
 }
 
 #[test]
+fn prompt_does_not_advertise_denied_siblings() {
+    let mut p = Policy::default();
+    p.rules.insert("*".into(), Decision::Deny);
+    p.rules.insert("chats_search".into(), Decision::Auto);
+    p.rules.insert("instructions_write".into(), Decision::Ask);
+    let i = Instructions { enabled: true, agent_edit: true, ..Default::default() };
+    let prompt = Prepared::prepare(&access(&FeatureSettings::default(), &p, &i)).instructions();
+    assert!(prompt.contains("chats_search") && prompt.contains("instructions_write"));
+    assert!(!prompt.contains("chats_read") && !prompt.contains("instructions_read"));
+}
+
+#[test]
 fn instruction_tools_need_enabled_instructions_and_agent_edit() {
     let settings = FeatureSettings { notes: Access::Off };
     let mut p = Policy::default();

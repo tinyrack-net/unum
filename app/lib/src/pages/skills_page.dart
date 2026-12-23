@@ -1,4 +1,5 @@
 import '../resource_actions.dart';
+import 'agent_permissions.dart';
 import '../action_roles.dart';
 import '../command_lane.dart';
 
@@ -68,18 +69,15 @@ class _SkillsSettingsState extends State<SkillsSettings>
   void reload() => _load();
   late final CoreApi _api = widget.session.api;
   List<SkillSummary>? _skills;
-  String? _access;
+
   @override
   AppSession get session => widget.session;
-  static final _accessKey = Object(), _importKey = Object();
-  int _accessVersion = 0;
-  bool get _changingAccess => commandActive(_accessKey);
-
+  static final _importKey = Object();
   @override
   void initState() {
     super.initState();
     _skills = widget.session.queries.peek(Queries.skills);
-    _access = widget.session.queries.peek(Queries.skillAccess);
+
     watchResources(widget.session, {'skills'}, () async {
       if (commandBusy || refreshing) throw const RetryResource();
       await _load();
@@ -89,26 +87,7 @@ class _SkillsSettingsState extends State<SkillsSettings>
   }
 
   Future<void> _load() => refreshParts((version) async {
-    final before = _accessVersion;
-    await Future.wait([
-      readPart(version, () => session.queries.fetch(Queries.skills), (value) => _skills = value),
-      readPart(
-        version,
-        () => session.queries.fetch(Queries.skillAccess),
-        (value) => _access = value,
-        valid: () => !_changingAccess && before == _accessVersion,
-      ),
-    ]);
-  });
-
-  Future<void> _setAccess(String access) => writeResource(_accessKey, () async {
-    await _api.setSkillAccess(access);
-    if (!mounted) return;
-    session.queries.invalidate([Queries.skillAccess]);
-    setState(() {
-      _accessVersion++;
-      _access = access;
-    });
+    await readPart(version, () => session.queries.fetch(Queries.skills), (value) => _skills = value);
   });
 
   Future<void> _toggle(SkillSummary s, bool enabled) => writeResource(s.id, () async {
@@ -165,24 +144,14 @@ class _SkillsSettingsState extends State<SkillsSettings>
       error: error,
       retry: () => reconcile(_load),
       children: [
-        if (_access != null || error == null)
-          TRSettingsGroup(
-            children: [
-              if (_access == null)
-                TRNavigationRow.staticContent(
-                  label: Text(context.l10n.skillsLetUnumManageSkills),
-                  description: Text(context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval),
-                  trailing: const LoadingRegion(child: loadingSwitch),
-                )
-              else
-                TRNavigationRow.toggle(
-                  label: Text(context.l10n.skillsLetUnumManageSkills),
-                  description: Text(context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval),
-                  checked: _access == 'read_write',
-                  onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'read_write' : 'read'),
-                ),
-            ],
-          ),
+        TRSettingsGroup(
+          children: [
+            TRNavigationRow(
+              label: Text(context.l10n.permSkills),
+              onPressed: () => openPermissions(context, session, true),
+            ),
+          ],
+        ),
         ...settingsCollection(
           items: skills,
           error: error,

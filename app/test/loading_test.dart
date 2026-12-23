@@ -90,8 +90,17 @@ class _Api implements CoreApi {
     return (<Note>[], false);
   }
 
-  final access = Completer<String>();
   final rows = Completer<List<SkillSummary>>();
+  int accessReads = 0;
+  @override
+  Future<String> skillAccess() async {
+    if (++accessReads == 1) throw const ApiException(503, 'Offline');
+    return 'read';
+  }
+
+  @override
+  Future<ToolPolicy> policy() async => ToolPolicy(mode: 'ask', rules: {'skill:*': 'deny'});
+
   final environments = <Completer<List<EnvInfo>>>[];
   final folders = Completer<List<String>>();
   final searches = <String>[];
@@ -120,9 +129,6 @@ class _Api implements CoreApi {
     files.add(Completer<FileTimeline>());
     return files.last.future;
   }
-
-  @override
-  Future<String> skillAccess() => access.future;
 
   @override
   Future<List<SkillSummary>> skills() => rows.future;
@@ -363,19 +369,34 @@ void main() {
     expect(find.text('No files exchanged yet.'), findsOneWidget);
   });
 
-  testWidgets('independent skill sections settle separately and failures stop loading', (tester) async {
+  testWidgets('Skills opens global permissions and retries a failed access read', (t) async {
+    final session = _Session();
+    session.api.rows.complete([]);
+    await t.pumpWidget(_app(SkillsSettings(session: session)));
+    await t.pumpAndSettle();
+    expect(session.api.accessReads, 0);
+    await t.tap(find.text('Skill permissions'));
+    await t.pumpAndSettle();
+    expect(find.text('Could not load permissions'), findsOneWidget);
+    expect(find.byType(TRSelect<String>), findsNothing);
+    await t.tap(find.text('Retry'));
+    await t.pumpAndSettle();
+    expect(session.api.accessReads, 2);
+    expect(find.text('Could not load permissions'), findsNothing);
+    expect(t.widget<TRSelect<String>>(find.byKey(const ValueKey('skill:*'))).value, 'deny');
+  });
+
+  testWidgets('skill permissions remain accessible during loading and after list failure', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(SkillsSettings(session: session)));
-    expect(find.byType(LoadingRegion), findsNWidgets(2));
-    session.api.access.complete('read');
-    await tester.pump();
-    await tester.pump();
+    expect(find.text('Skill permissions'), findsOneWidget);
     expect(find.byType(LoadingRegion), findsOneWidget);
     session.api.rows.completeError(const ApiException(500, 'Load failed'));
     await tester.pumpAndSettle();
     expect(find.byType(TRSkeleton), findsNothing);
     expect(find.text('Retry'), findsOneWidget);
-    expect(find.byType(TRSwitch), findsOneWidget);
+    expect(find.byType(TRSwitch), findsNothing);
+    expect(find.text('Skill permissions'), findsOneWidget);
   });
 
   for (final width in [390.0, 800.0]) {

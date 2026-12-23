@@ -291,7 +291,8 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.files => [l.filesRetention],
       SettingsCategory.archive => [l.archiveRetention, l.manageArchive],
       SettingsCategory.policy => [
-        l.policyAdvancedPermissions,
+        l.permTools,
+        l.permSkills,
         l.policyAsk,
         l.policyAllowAll,
         l.policyNeverAllow,
@@ -327,7 +328,8 @@ class SettingsCategoryList extends StatelessWidget {
         l.customInstructions,
         l.instructionsEnable,
         l.instructionsAgentEdit,
-        l.policyAdvancedPermissions,
+        l.permTools,
+        l.permSkills,
       ],
     };
     // Match the words people see in page introductions, not only the product

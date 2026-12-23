@@ -11,6 +11,8 @@ import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/settings_framework.dart';
 
+import 'permission_test_helpers.dart';
+
 class _Session implements AppSession {
   @override
   final activity = ActivityStore();
@@ -29,6 +31,23 @@ class _Api implements CoreApi {
   Completer<void>? write;
   bool offline = false;
   final writes = <ToolPolicy>[];
+
+  @override
+  Future<String> skillAccess() async => 'read_write';
+
+  @override
+  Future<List<SkillSummary>> skills() async => [
+    for (final source in ['user', 'system'])
+      SkillSummary.fromJson({
+        'id': source,
+        'name': 'review-$source',
+        'description': 'Review code',
+        'enabled': true,
+        'source': source,
+        'files': [],
+        'updated_at': 1,
+      }),
+  ];
 
   @override
   Future<ToolPolicy> policy() async {
@@ -56,6 +75,33 @@ Widget _app(Widget body) => MaterialApp(
 );
 
 void main() {
+  testWidgets('global skill exceptions preserve tool restrictions and limit system skills', (t) async {
+    final session = _Session();
+    const tools = {'*': 'deny', 'env_exec': 'auto', 'service:s:*': 'ask'};
+    session.api.current = ToolPolicy(mode: 'smart', rules: tools, revision: 9);
+    await t.pumpWidget(_app(PolicySettings(session: session)));
+    await t.pumpAndSettle();
+    await pressPermission(t, 'Skill permissions');
+    expect(find.byKey(const ValueKey('*')), findsNothing);
+    await pressPermission(t, 'Set all');
+    await pressPermission(t, 'Off');
+    expect(permissionControl(t, 'skill:*').value, 'deny');
+    await t.enterText(find.byType(EditableText), 'review');
+    await t.pumpAndSettle();
+    expect(permissionControl(t, 'skill:system').items.map((i) => i.value), ['inherit', 'ask', 'deny']);
+    await setPermission(t, 'skill:user', 'auto');
+    await reviewPermissions(t, 2);
+    expect(session.api.writes, isEmpty);
+    await pressPermission(t, 'Apply');
+    expect(session.api.writes.single.toJson(), {
+      'mode': 'smart',
+      'rules': {...tools, 'skill:*': 'deny', 'skill:user': 'auto'},
+      'revision': 9,
+    });
+    expect(permissionControl(t, 'skill:user').value, 'auto');
+    expect(find.text('Apply (2)'), findsNothing);
+  });
+
   for (final fails in [false, true]) {
     testWidgets(
       'Policy save blocks duplicate writes and supersedes late refresh ${fails ? 'failure' : 'success'}',
@@ -136,11 +182,6 @@ void main() {
   testWidgets('Reset returns Ask without exceptions to Allow all only after confirmation', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(PolicySettings(session: session)));
-    await tester.pumpAndSettle();
-    final advanced = find.text('Advanced permissions');
-    await tester.ensureVisible(advanced);
-    await tester.pumpAndSettle();
-    await tester.tap(advanced);
     await tester.pumpAndSettle();
     final reset = find.text('Allow all and clear rules');
     await tester.ensureVisible(reset);

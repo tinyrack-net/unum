@@ -17,6 +17,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'permission_test_helpers.dart';
+
 class _Session implements AppSession {
   @override
   final activity = ActivityStore();
@@ -49,6 +51,9 @@ class _Api implements CoreApi {
 
   @override
   Future<List<McpServerInfo>> mcpServers() async => [];
+
+  @override
+  Future<List<PodSummary>> capsuleLibrary() async => [];
 
   Completer<void>? saving;
   int writesToInstructions = 0;
@@ -107,7 +112,14 @@ class _Api implements CoreApi {
 
   @override
   Future<ToolPolicy> policy() async => ToolPolicy(
-    rules: {'env_*': 'ask', 'env_ex*': 'deny', 'env_write_file': 'auto', 'custom': 'deny'},
+    rules: {
+      'env_*': 'ask',
+      'env_ex*': 'deny',
+      'env_write_file': 'auto',
+      'custom': 'deny',
+      'skill:*': 'deny',
+      'skill:review': 'ask',
+    },
     mode: 'auto',
   );
 
@@ -623,8 +635,11 @@ void main() {
     expect(find.text('Allow all'), findsOneWidget);
     expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup)).value, 'auto');
     expect(find.textContaining('each capsule'), findsOneWidget);
-    expect(find.textContaining('separate consent'), findsOneWidget);
-    expect(find.textContaining('Schedule changes'), findsOneWidget);
+    expect(find.textContaining('unless a rule requires approval or blocks'), findsOneWidget);
+    expect(
+      find.textContaining('Browser execution and schedule changes still require consent'),
+      findsOneWidget,
+    );
     final surface = tester.getRect(
       find.ancestor(of: find.byType(TRRadioGroup), matching: find.byType(TRSettingsForm)),
     );
@@ -661,40 +676,40 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      TRSelect<String> control(int i) => tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).at(i));
       expect(find.byType(TRRadioGroup), findsOneWidget);
-      await tester.ensureVisible(find.textContaining('Advanced permissions'));
+      expect(find.text('Skill permissions'), findsOneWidget);
+      await pressPermission(tester, 'Tool permissions');
+      expect(find.byKey(const ValueKey('skill:*')), findsNothing);
+      expect(permissionControl(tester, '*').value, 'inherit');
+      await setPermission(tester, '*', 'deny');
+      await tester.enterText(find.byType(EditableText), 'env_exec');
       await tester.pumpAndSettle();
-      await tester.tap(find.textContaining('Advanced permissions'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Allow all ignores'), findsOneWidget);
-      expect(find.text('Save capsule'), findsOneWidget);
-      final details = find.byType(TRDisclosureRow);
-      expect(details, findsOneWidget);
-      expect(find.descendant(of: details, matching: find.byType(TRSettingsForm)), findsNothing);
-      expect(find.descendant(of: details, matching: find.byType(TRListCard)), findsNothing);
-      expect(control(0).value, 'inherit');
-      expect(control(1).value, 'auto'); // exact rule
-      expect(control(2).value, 'inherit');
-      final change = control(0).onValueChange!;
-      change('inherit');
+      await setPermission(tester, 'env_exec', 'auto');
+      await reviewPermissions(tester, 2);
+      await pressPermission(tester, 'Cancel');
       expect(session.api.writes, isEmpty);
-      change('ask');
-      change('auto');
+      await reviewPermissions(tester, 2);
+      await tester.tap(find.text('Apply'));
       await tester.pump();
-      expect(session.api.writes.single.rules['custom'], 'deny');
-      expect(session.api.writes.single.rules['env_exec'], 'ask');
-      expect(control(0).enabled, isFalse);
-      expect(control(0).value, 'inherit');
+      await tester.pump(const Duration(milliseconds: 500));
+      final next = session.api.writes.single;
+      expect(next.rules, {...(await session.api.policy()).rules, '*': 'deny', 'env_exec': 'auto'});
+      expect(permissionControl(tester, '*').enabled, isFalse);
       if (fail) {
         session.api.response.completeError(const ApiException(500, 'Not saved'));
       } else {
-        session.api.response.complete(session.api.writes.single);
+        session.api.response.complete(next);
       }
       await tester.pumpAndSettle();
-      expect(control(0).enabled, isTrue);
-      expect(control(0).value, fail ? 'inherit' : 'ask');
-      if (fail) expect(find.textContaining('Could not save permission'), findsOneWidget);
+      expect(permissionControl(tester, '*').enabled, isTrue);
+      expect(permissionControl(tester, 'env_exec').value, 'auto');
+      expect(find.text('Apply (2)'), fail ? findsOneWidget : findsNothing);
+      if (fail) {
+        expect(find.textContaining('Not saved'), findsOneWidget);
+        expect(session.queries.peek(Queries.policy)!.rules.containsKey('*'), isFalse);
+      } else {
+        expect(session.queries.peek(Queries.policy), isNull);
+      }
     });
   }
 }

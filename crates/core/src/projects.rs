@@ -271,7 +271,7 @@ pub fn front_matter(md: &str) -> BTreeMap<String, String> {
 }
 
 impl ProjectContext {
-    pub async fn load(hub: &Environments, project: &Project) -> Self {
+    pub async fn load(hub: &Environments, project: &Project, include_skills: bool) -> Self {
         let mut ctx = ProjectContext::default();
         for file in ["AGENTS.md", "CLAUDE.md"] {
             let path = join(&project.path, file);
@@ -279,6 +279,9 @@ impl ProjectContext {
                 ctx.instructions = Some((path, text));
                 break;
             }
+        }
+        if !include_skills {
+            return ctx;
         }
         for base in [".agents/skills", ".claude/skills"] {
             let root = join(&project.path, base);
@@ -305,7 +308,7 @@ impl ProjectContext {
             "\n\nProject: {} — folder {} in environment {}. Default to this environment for shell and file operations. \
              On that environment resolve relative paths and cwd in the project folder. Use any other connected environment by specifying env; its paths and cwd are independent. \
              Global tools work even if the project environment is offline. Instructions in the project (AGENTS.md) take precedence over your \
-             general habits. Follow nested AGENTS.md files too. env_exec output includes them for \
+             general habits. Follow nested AGENTS.md files too. Shell output includes them for \
              directories down to the specified cwd, not paths inside the shell command.\n",
             project.name, project.path, project.env
         );

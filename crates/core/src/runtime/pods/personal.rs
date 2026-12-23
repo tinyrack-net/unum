@@ -54,12 +54,14 @@ fn enabled(name: &str, notes: Access, schedules: Access) -> bool {
 }
 
 pub(super) async fn names(app: &UserScope, policy: &Policy, write: bool) -> Result<Vec<String>> {
+    let skills = skill_tools::Permissions::new(policy, SkillAccess::Read).catalog(&app.skills).await?;
     let notes = app.store.features().await?.notes;
     let schedules = scheduler::settings(&app.store.db).await?.access;
     Ok(READ
         .iter()
         .chain(WRITE)
         .copied()
+        .filter(|name| !skill_tools::is_skill_tool(name) || skills.readable())
         .filter(|name| permitted(policy, write, name, &Value::Null) && enabled(name, notes, schedules))
         .map(str::to_owned)
         .collect())
@@ -130,6 +132,7 @@ pub(super) async fn call(
     let db = &app.store.db;
     let current = app.store.policy().await?;
     ensure!(permitted(&current, write, name, &args), UNAVAILABLE);
+    let skills = skill_tools::Permissions::new(&current, SkillAccess::Read);
     match name {
         "notes_search" | "notes_read" | "notes_write" | "notes_delete" => {
             features::personal_note(app, name, &args).await
@@ -142,18 +145,17 @@ pub(super) async fn call(
         "conversation_list" => Ok(json!(app.conversations.list().await?)),
         "archive_list" => Ok(json!(app.conversations.archived().await?.conversations)),
         "conversation_read" | "archive_read" => transcript(app, &args, name == "archive_read").await,
-        "skill_list" => Ok(json!(
-            app.skills
-                .list()
-                .await?
-                .into_iter()
-                .filter(|s| s.enabled)
-                .map(|s| json!({"name":s.name,"description":s.description,"revision":s.revision}))
-                .collect::<Vec<_>>()
-        )),
-        "skill_tree" | "skill_read" => {
-            Ok(Value::String(skill_tools::call(&app.skills, SkillAccess::Read, name, &args).await?))
+        "skill_list" => {
+            let catalog = skills.catalog(&app.skills).await?;
+            ensure!(catalog.readable(), UNAVAILABLE);
+            Ok(json!(
+                catalog
+                    .summaries()
+                    .map(|s| json!({"name":s.name,"description":s.description,"revision":s.revision}))
+                    .collect::<Vec<_>>()
+            ))
         }
+        "skill_tree" | "skill_read" => Ok(Value::String(skills.call(&app.skills, name, &args).await?)),
         "schedule_list" | "schedule_history" => {
             ensure!(scheduler::settings(db).await?.access != Access::Off, UNAVAILABLE);
             // Never serialize action definitions, prompts, run outputs or notification destinations.
@@ -200,7 +202,7 @@ mod tests {
             assert!(permitted(&p, true, name, &Value::Null));
             for d in [Decision::Ask, Decision::Deny] {
                 p.rules.insert(name.into(), d);
-                assert_eq!(permitted(&p, true, name, &Value::Null), d == Decision::Ask);
+                assert!(!permitted(&p, true, name, &Value::Null));
             }
         }
         assert!(!enabled("notes_delete", Access::Read, Access::ReadWrite));

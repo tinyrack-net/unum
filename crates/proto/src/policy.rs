@@ -24,7 +24,7 @@ pub struct Policy {
     pub rules: BTreeMap<String, Decision>,
     /// Turn-local restrictions, never persisted or accepted from clients.
     #[serde(skip)]
-    pub ceilings: BTreeMap<String, Decision>,
+    pub ceilings: Vec<BTreeMap<String, Decision>>,
     /// Parent identity for refreshing restrictions during detached work.
     #[serde(skip)]
     pub delegated_by: Option<uuid::Uuid>,
@@ -36,7 +36,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             delegated_by: None,
-            ceilings: BTreeMap::new(),
+            ceilings: Vec::new(),
             rules: BTreeMap::new(),
             mode: Mode::Auto,
             revision: 0,

@@ -423,11 +423,11 @@ class _InstructionsPageState extends State<InstructionsPage>
               ),
             ],
           ),
-          AgentPermissions(
+          PermissionLinks(
             session: widget.session,
-            rules: rules,
+            policy: ToolPolicy(mode: 'auto', rules: rules),
             disabled: saving,
-            onChanged: (v) => setState(() => rules = v),
+            onProfile: (v) => setState(() => rules = v.rules),
           ),
           if (!creating)
             TRSettingsGroup(

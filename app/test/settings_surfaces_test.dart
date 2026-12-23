@@ -188,7 +188,7 @@ void main() {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
       'instructions_page': 'Danger',
-      'agent_permissions': 'Select',
+      'permission_editor': 'Select Menu',
       'chat_settings_page': 'Select',
       'local_server_settings': 'Select',
       'archive_page': 'Danger Danger Menu RetentionChoice',

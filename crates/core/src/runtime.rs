@@ -138,7 +138,7 @@ pub fn specs() -> Vec<ToolSpec> {
     let names = json!({"type":"array","items":string});
     let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
-    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":"Exact tool names allowed in tools.call(name, args). Inline browser.document() requires browser_snapshot, not browser.document. For clicks declare [\"browser_snapshot\",\"browser_click\"]; for typing [\"browser_snapshot\",\"browser_type\"]. Saved capsules use their manifest."});
+    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":"Exact tool names allowed in tools.call(name, args). Saved capsules use their manifest."});
     run["tests"] = string.clone();
     run["tool"] = string.clone();
     run["capsule"] = string.clone();
@@ -173,7 +173,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["url"],
         ),
         (
-            "Run JavaScript code mode or a saved capsule. Inline: declare calls and use await tools.call(name,args). Read runtime skill first.",
+            "Run JavaScript code mode or a saved capsule. Inline: declare calls and use await tools.call(name,args).",
             run,
             vec![],
         ),
@@ -182,11 +182,7 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"library":{"type":"boolean"}}),
             vec![],
         ),
-        (
-            "Create an empty capsule. Read capsule-development first.",
-            json!({"capsule":string}),
-            vec!["capsule"],
-        ),
+        ("Create an empty capsule.", json!({"capsule":string}), vec!["capsule"]),
         ("Inspect capsule manifest, revision and file paths", json!({"capsule":string}), vec!["capsule"]),
         (
             "Create or replace a file immediately",
@@ -214,7 +210,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view under tool policy. Browser execution requires separate owner consent. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants. Use capsule_preview for offline tests. Read the capsule-development skill before writing code.",
+            "Save a capsule view under tool policy. Browser execution requires separate owner consent. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -284,6 +280,11 @@ struct Capsule {
     storage: BTreeMap<String, Value>,
 }
 async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
+    // Downloads and script outputs publish files just like a direct file_send.
+    ensure!(
+        name != "file_send" || turn.policy.delegated_by.is_none(),
+        "delegated file publishing unavailable"
+    );
     let current = turn.current_policy().await?;
     let decision = crate::policy::decide(&current, name, None, false, false, &Value::Null);
     ensure!(decision != Decision::Deny, "policy denies {name}");

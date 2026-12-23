@@ -88,10 +88,23 @@ Future<bool> confirmDiscard(BuildContext context) =>
 // caller that opened the prompt may act on the result. Scope to the navigator
 // used by showTRAlertDialog, not the process or an individual button.
 final _confirming = Expando<bool>('pending confirmation');
+Future<bool> confirmChange(
+  BuildContext context, {
+  required String title,
+  required String action,
+  String? description,
+}) => _confirm(context, title: title, action: action, description: description, destructive: false);
 Future<bool> confirmDanger(
   BuildContext context, {
   required String title,
   required String action,
+  String? description,
+}) => _confirm(context, title: title, action: action, description: description, destructive: true);
+Future<bool> _confirm(
+  BuildContext context, {
+  required String title,
+  required String action,
+  required bool destructive,
   String? description,
 }) async {
   if (!context.mounted) return false;
@@ -117,7 +130,11 @@ Future<bool> confirmDanger(
             onPressed: () => answer(c, false),
             child: Text(c.l10n.commonCancel),
           ),
-          TRButton(intent: AppAction.destructive, onPressed: () => answer(c, true), child: Text(action)),
+          TRButton(
+            intent: destructive ? AppAction.destructive : AppAction.commit,
+            onPressed: () => answer(c, true),
+            child: Text(action),
+          ),
         ],
       ),
     );

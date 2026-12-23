@@ -1599,7 +1599,7 @@
   "policySmart": "Smart",
   "policySmartDescription": "Handle routine tasks automatically. List and read capsules and save new ones without asking. Ask for each capsule before editing it, and before risky actions like deleting skills.",
   "policyAllowAll": "Allow all",
-  "policyAllowAllDescription": "Run actions without asking, even those set to “Ask first”. Blocks still apply. Running capsules in the browser requires separate consent. Schedule changes still require confirmation.",
+  "policyAllowAllDescription": "Run without asking unless a rule requires approval or blocks the action. Browser execution and schedule changes still require consent.",
   "policyFilesWorkspaces": "Files & workspaces",
   "policyRunCommands": "Run commands",
   "policyCreateOrReplaceFiles": "Create or replace files",
@@ -1635,7 +1635,7 @@
   "policyResetToAllowAll": "Switch to Allow all and remove all exceptions, including blocks and service rules. Device and service switches won’t change.",
   "policyResetAction": "Allow all and clear rules",
   "policyWhenShouldUnumAsk": "When should Unum ask?",
-  "policyAppliesToAllChatsChangesSaveAutomatically": "Applies to all chats. Changes save automatically.",
+  "policyAppliesToAllChatsChangesSaveAutomatically": "This mode saves automatically and applies to tools without a rule.",
   "policyAdvancedPermissions": "Advanced permissions",
   "policyExceptionCount": "{count, plural, =1{1 exception} other{{count} exceptions}}",
   "@policyExceptionCount": {
@@ -1645,11 +1645,11 @@
       }
     }
   },
-  "policyExceptionsDescription": "Exceptions take priority, except that Allow all ignores “Ask first”. Blocks still apply. Manage services in MCP services. Disabled features stay off.",
+  "policyExceptionsDescription": "Even in Allow all, Ask first and Deny rules apply.",
   "policyPreviousExceptions": "Previous exceptions",
   "policyAll": " (all)",
   "policyServicePermission": "Service permission",
-  "policyServiceRulesDescription": "Individual actions take priority. Allow all ignores “Ask first” but respects blocks.",
+  "policyServiceRulesDescription": "Individual actions take priority, even in Allow all.",
   "policyReportedAsReadOnly": "Reported as read-only",
   "projectAProjectIsAFolderInAn": "Project chats start in the project folder and use its AGENTS.md and skills. All enabled tools and environments remain available.",
   "projectNoEnvironmentIsConnectedAddASandbox": "No environment is connected. Add a sandbox or connect a computer in Settings → Environments.",
@@ -2481,5 +2481,96 @@
   "alertSaveFailed": "Could not save notification settings.",
   "alertCompletedBody": "Your response is ready.",
   "alertFailedBody": "A task failed or was interrupted.",
-  "alertWaitingBody": "Unum needs your input to continue."
+  "alertWaitingBody": "Unum needs your input to continue.",
+  "permTools": "Tool permissions",
+  "permSkills": "Skill permissions",
+  "permDefault": "Overall default",
+  "permNewTools": "Applies to new tools too. Shell commands can access files independently of file tools.",
+  "permNewSkills": "Also applies to new skills. Reading a skill does not grant access to its tools.",
+  "permMode": "Approval mode",
+  "permAllow": "Allow",
+  "permAsk": "Ask first",
+  "permDeny": "Deny",
+  "permWrite": "Read and write",
+  "permRead": "Read only",
+  "permOff": "Off",
+  "permInherited": "Default · {value}",
+  "@permInherited": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "permSearchTools": "Search by tool name, ID or service",
+  "permSearchSkills": "Search by skill name, ID or group",
+  "permAll": "All",
+  "permAvailable": "Available",
+  "permDenied": "Denied",
+  "permExceptions": "Exceptions",
+  "permBulk": "Set all",
+  "permResults": "Set results ({count})",
+  "@permResults": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "permClear": "Clear exceptions",
+  "permGroup": "Group default",
+  "permSummary": "{available} of {total} available",
+  "@permSummary": {
+    "placeholders": {
+      "available": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "permMore": "Show remaining ({count})",
+  "@permMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "permApply": "Apply ({count})",
+  "@permApply": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "permConfirm": "Apply permission changes?",
+  "permReview": "Rules changed: {count} · Items affected: {affected}. Changes apply across chats.",
+  "@permReview": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "affected": {
+        "type": "int"
+      }
+    }
+  },
+  "permSystem": "System skills can only be read or turned off.",
+  "permSystemSkills": "System skills",
+  "permUserSkills": "User skills",
+  "permProjectSkills": "Project skills",
+  "permDisabled": "Disabled in Skills",
+  "permUnrestricted": "Use global policy",
+  "permProfileReview": "These changes only affect this draft. Save the agent to apply them.",
+  "permListAgents": "List subagents",
+  "permWait": "Wait for results",
+  "permPause": "Pause",
+  "permResume": "Resume",
+  "permPreview": "Preview",
+  "permTime": "Check the time",
+  "permQuestion": "Ask a question",
+  "permCredential": "Request credentials"
 }

@@ -46,6 +46,38 @@ impl Route {
 }
 
 impl McpTurn {
+    // env_list is also a discovery surface, including its legacy full listing
+    // in code. Match raw names to unambiguous routes, not normalized aliases.
+    pub(crate) fn filter_inventory(
+        &self,
+        envs: &mut [unum_proto::hub::EnvInfo],
+        snapshot: &crate::policy::Policy,
+        current: &crate::policy::Policy,
+    ) {
+        use crate::policy::{Decision, decide};
+        let mut allowed = std::collections::HashSet::new();
+        for (name, route) in &self.local {
+            let key = route.key();
+            if [snapshot, current]
+                .into_iter()
+                .all(|p| decide(p, name, Some(&key), false, false, &Value::Null) != Decision::Deny)
+            {
+                allowed.insert((route.env.as_str(), route.server.as_str(), route.tool.as_str()));
+            }
+        }
+        for env in envs {
+            env.mcp_tools.retain(|server, tools| {
+                tools.retain(|tool| allowed.contains(&(env.name.as_str(), server.as_str(), tool.as_str())));
+                !tools.is_empty()
+            });
+            env.mcp_servers.retain_mut(|server| {
+                let Some(tools) = env.mcp_tools.get(&server.name) else { return false };
+                server.tools = tools.len();
+                true
+            });
+        }
+    }
+
     pub async fn add_local(&mut self, hub: &Environments) -> Result<()> {
         let mut candidates = std::collections::BTreeMap::new();
         for env in hub.list().await? {
@@ -83,6 +115,49 @@ impl McpTurn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inventory_excludes_denied_unknown_and_revoked_routes() {
+        use crate::policy::{Decision, Policy};
+        use serde_json::json;
+        let mut turn = McpTurn {
+            access: unum_proto::mcp::McpAccess::Use,
+            local: Default::default(),
+            routes: Default::default(),
+            specs: vec![],
+            read_only: Default::default(),
+        };
+        let mut p = Policy::default();
+        p.rules.insert("*".into(), Decision::Deny);
+        for tool in ["read", "write"] {
+            let route = Route {
+                env: "pc".into(),
+                server: "s".into(),
+                tool: tool.into(),
+                generation: uuid::Uuid::new_v4(),
+            };
+            if tool == "read" {
+                p.rules.insert(route.key(), Decision::Auto);
+            }
+            turn.local.insert(route.name(), route);
+        }
+        let mut envs: Vec<unum_proto::hub::EnvInfo> = serde_json::from_value(json!([{
+            "name":"pc", "display_name":"pc", "description":"", "enabled":true, "provider":"node", "state":"connected",
+            "mcp_tools":{"s":["read","write"],"other":["unknown"]},
+            "mcp_servers":[{"name":"s","transport":"stdio","state":"ready","tools":2}]
+        }])).unwrap();
+        turn.filter_inventory(&mut envs, &p, &p);
+        assert_eq!(envs[0].mcp_tools["s"], ["read"]);
+        assert_eq!(envs[0].mcp_tools.len(), 1);
+        assert_eq!(envs[0].mcp_servers[0].tools, 1);
+        let mut current = p.clone();
+        crate::policy::restrict(
+            &mut current,
+            &std::collections::BTreeMap::from([("envmcp__*".into(), Decision::Deny)]),
+        );
+        turn.filter_inventory(&mut envs, &p, &current);
+        assert!(envs[0].mcp_tools.is_empty() && envs[0].mcp_servers.is_empty());
+    }
+
     #[test]
     fn names_are_bounded_and_environment_specific() {
         let mut r = Route {

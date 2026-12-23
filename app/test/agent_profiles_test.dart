@@ -11,6 +11,8 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 
+import 'permission_test_helpers.dart';
+
 const migrated = AgentProfile(
   id: 'a',
   name: 'Original',
@@ -49,6 +51,17 @@ void main() {
     addTearDown(() => t.binding.setSurfaceSize(null));
     final session = DemoSession('settings.agents', '/settings/agents/a', AppStage.ready);
     session.backend.resources['/api/agents'] = profiles.toJson();
+    session.backend.resources['/api/skills'] = [
+      {
+        'id': 'review',
+        'name': 'review',
+        'description': 'Review code',
+        'source': 'user',
+        'enabled': true,
+        'files': [],
+        'updated_at': 1,
+      },
+    ];
     session.backend.resources['/api/mcp'] = [
       {
         'id': 's',
@@ -75,13 +88,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    Future<void> press(String text) async {
-      final target = find.text(text).last;
-      await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
-      await t.pumpAndSettle();
-      await t.tap(target);
-      await t.pumpAndSettle();
-    }
+    Future<void> press(String label) => pressPermission(t, label);
 
     await press('Let other agents assign work to this agent');
     await press('Save');
@@ -95,18 +102,29 @@ void main() {
     await t.pumpAndSettle();
     await press('Use the system default model');
     await press('Use as the default agent');
-    await press('Advanced permissions');
-    for (final entry in {
-      'subagent_run': 'inherit',
-      'subagent_spawn': 'ask',
-      'service:s': 'deny',
-      'service:s:72656164': 'ask',
-    }.entries) {
-      final control = t.widget<TRSelect<String>>(find.byKey(ValueKey(entry.key)));
-      expect(control.items.map((i) => i.value), ['inherit', 'ask', 'deny']);
-      control.onValueChange!(entry.value);
-      await t.pumpAndSettle();
-    }
+    await press('Tool permissions');
+    await setPermission(t, '*', 'deny');
+    await press('Subagents');
+    await setPermission(t, 'subagent_run', 'inherit');
+    expect(
+      permissionControl(t, 'subagent_spawn').items.singleWhere((i) => i.value == 'auto').label,
+      'Use global policy',
+    );
+    await setPermission(t, 'subagent_spawn', 'auto');
+    await press('Calendar');
+    await setPermission(t, 'service:s:*', 'deny');
+    await setPermission(t, 'service:s:72656164', 'ask');
+    await reviewPermissions(t, 5);
+    await press('Apply');
+    await press('Skill permissions');
+    expect(find.byKey(const ValueKey('*')), findsNothing);
+    await setPermission(t, 'skill:*', 'deny');
+    await t.enterText(find.byType(EditableText), 'review');
+    await t.pumpAndSettle();
+    await setPermission(t, 'skill:review', 'auto');
+    await reviewPermissions(t, 2);
+    await press('Apply');
+    expect((await session.api.agents()).agents.single.toJson(), migrated.toJson());
     await press('Save');
     final data = await session.api.agents();
     expect(data.agents.first.toJson(), migrated.toJson());
@@ -121,8 +139,11 @@ void main() {
     expect(copy.allowSubagent, isTrue);
     expect(copy.permissions, {
       'unavailable': 'ask',
-      'subagent_spawn': 'ask',
-      'service:s': 'deny',
+      '*': 'deny',
+      'skill:*': 'deny',
+      'skill:review': 'auto',
+      'subagent_spawn': 'auto',
+      'service:s:*': 'deny',
       'service:s:72656164': 'ask',
     });
     await press('Original');

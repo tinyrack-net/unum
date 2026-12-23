@@ -287,7 +287,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_type",
-            "Type text into a field (replacing its content), optionally pressing Enter. Never type secrets. Use browser_fill_secret or browser_enter_code.",
+            "Type text into a field (replacing its content), optionally pressing Enter. Never type secrets.",
             json!({"type": "object", "properties": {
                 "ref": r, "text": {"type": "string"}, "submit": {"type": "boolean"}
             }, "required": ["ref", "text"]}),
@@ -340,7 +340,20 @@ pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
-pub const PROMPT: &str = "\n\nBrowser: use numbered refs: browser_click({ref}), browser_type({ref,text}). For missing or ambiguous targets use browser_snapshot({format:'dom'}). Filling a field may advance the page. The user chooses between alternative sign-in methods.\n";
+pub fn prompt(catalog: &crate::catalog::Catalog) -> String {
+    let mut text = String::from("\n\nBrowser: use numbered refs.");
+    for (name, hint) in [
+        ("browser_click", " browser_click({ref})."),
+        ("browser_type", " browser_type({ref,text}). Filling a field may advance the page."),
+        ("browser_snapshot", " For missing or ambiguous targets use browser_snapshot({format:'dom'})."),
+    ] {
+        if catalog.contains(name) {
+            text.push_str(hint);
+        }
+    }
+    text.push_str(" The user chooses between alternative sign-in methods.\n");
+    text
+}
 
 // Parent ref rather than indentation keeps the output linear even on deep pages.
 fn render_outline(rows: &Value) -> Result<String> {
