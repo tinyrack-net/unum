@@ -48,11 +48,30 @@ class ChatDraftStore {
     _write(_historyKey, _history.isEmpty ? null : {'key': _historyKey, 'values': _history}, _next);
   }
 
+  // One desktop panel per login. Store references only, never file bytes or transcripts.
+  static const _panelKey = 'desktop:panel';
+  Map<String, dynamic>? _panel;
+  Map<String, dynamic>? get panel => _panel;
+  void savePanel(Map<String, dynamic>? value) {
+    _panel = value;
+    _write(_panelKey, value, _next);
+  }
+
   Future<void> load() async {
     try {
       final rows = await _db?.load();
       if (!_closed && rows != null) {
         _saved.addAll(rows);
+        final panel = _saved.remove(_panelKey);
+        if (panel != null) {
+          try {
+            final bytes = _box.decrypt(nacl.EncryptedMessage.fromList(base64Decode(panel)));
+            final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+            if (data.remove('key') == _panelKey) _panel = data;
+          } catch (_) {
+            // A stale panel must not interfere with drafts or search history.
+          }
+        }
         final raw = _saved.remove(_historyKey);
         if (raw != null) {
           final data =

@@ -50,25 +50,33 @@ void main() {
 
     final a = await session(namespace);
     const edit = TextEditingValue(text: '한글🙂', selection: TextSelection(baseOffset: 2, extentOffset: 0));
+    const panel = {'selected': 'sample', 'conversation': 'original', 'ratio': 0.47, 'expanded': false};
+    a.savePanel(panel);
     a.saveSearches(['한글', 'build']);
     a.get(null, null).edit(edit);
     a.get('chat', null).submit('pending');
     await a.close();
     final b = await session('other-$namespace');
+    expect(b.panel, isNull);
     expect(b.recentSearches, isEmpty);
     expect(b.get(null, null).empty, isTrue);
     final restored = await session(namespace);
+    expect(restored.panel, panel);
+    restored.savePanel(null);
     expect(restored.recentSearches, ['한글', 'build']);
     expect(restored.get(null, null).value, edit);
     expect(restored.get('chat', null).value.text, 'pending');
     restored.delete('chat', null);
     await restored.close();
     final reopened = await session(namespace);
+    expect(reopened.panel, isNull);
+    reopened.savePanel(panel);
     expect(reopened.get('chat', null).empty, isTrue);
     expect(reopened.get(null, null).value, edit);
     await reopened.close(clear: true);
     final signedOut = await session(namespace);
     expect(signedOut.get(null, null).empty, isTrue);
+    expect(signedOut.panel, isNull);
     expect(signedOut.recentSearches, isEmpty);
   });
 

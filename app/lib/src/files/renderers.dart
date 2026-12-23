@@ -358,6 +358,16 @@ class _DocumentState extends State<_Document> {
     );
   }
 
+  // Fill short documents without bounding the scroll extent of long ones.
+  Widget _documentViewport(Widget child) => LayoutBuilder(
+    builder: (_, box) => SingleChildScrollView(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: box.maxHeight),
+        child: child,
+      ),
+    ),
+  );
+
   Widget code(String text) {
     final original = identical(text, source);
     if (!(original ? rawSimple : formattedBlocks.simple)) {
@@ -368,9 +378,9 @@ class _DocumentState extends State<_Document> {
         itemBuilder: (context, i) => AppText.selectableCode(lines.text(i)),
       );
     }
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(TRLayoutGap.pageInset),
-      child: TRCodeBlock(
+    return _documentViewport(
+      TRCodeBlock(
+        framed: false,
         code: text,
         wrap: wrap,
         language: languages[p.file.extension],
@@ -388,12 +398,12 @@ class _DocumentState extends State<_Document> {
     if (!hasPreview || raw) return code(source);
     switch (p.kind) {
       case FileKind.markdown:
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(TRLayoutGap.pageInset),
-          child: TRCard(
-            padding: TRCardPadding.lg,
-            semanticContainer: false,
-            child: ChatMarkdown(source, localOnly: true),
+        return _documentViewport(
+          TRSurface(
+            child: Padding(
+              padding: const EdgeInsets.all(TRLayoutGap.pageInset),
+              child: ChatMarkdown(source, localOnly: true),
+            ),
           ),
         );
       case FileKind.table:
@@ -409,31 +419,23 @@ class _DocumentState extends State<_Document> {
                 key: ValueKey((htmlDocument, Theme.of(context).brightness)),
                 dark: Theme.of(context).brightness == Brightness.dark,
                 document: htmlDocument,
-                fallback: Align(
-                  alignment: Alignment.topCenter,
-                  child: Padding(
+                fallback: TRSurface(
+                  child: ListView.separated(
                     padding: const EdgeInsets.all(TRLayoutGap.pageInset),
-                    child: TRCard(
-                      semanticContainer: false,
-                      padding: TRCardPadding.lg,
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
-                        itemCount: blocks.length,
-                        itemBuilder: (context, i) {
-                          final b = blocks[i];
-                          return TRText.selectable(
-                            (b.tag == 'li' ? '• ' : '') + b.text,
-                            variant: switch (b.tag) {
-                              'h1' => TRTextVariant.headingLg,
-                              'h2' || 'h3' => TRTextVariant.headingMd,
-                              'pre' => TRTextVariant.code,
-                              _ => TRTextVariant.body,
-                            },
-                          );
+                    separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
+                    itemCount: blocks.length,
+                    itemBuilder: (context, i) {
+                      final b = blocks[i];
+                      return TRText.selectable(
+                        (b.tag == 'li' ? '• ' : '') + b.text,
+                        variant: switch (b.tag) {
+                          'h1' => TRTextVariant.headingLg,
+                          'h2' || 'h3' => TRTextVariant.headingMd,
+                          'pre' => TRTextVariant.code,
+                          _ => TRTextVariant.body,
                         },
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -581,16 +583,6 @@ class _DocumentState extends State<_Document> {
           ],
         );
       }
-      final prose = hasPreview && !raw && (p.kind == FileKind.html || p.kind == FileKind.markdown);
-      body = Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: prose ? TRMeasurements.overlayWidthMd + TRMeasurements.measureLg : pageMaxWidth,
-          ),
-          child: body,
-        ),
-      );
     }
     return ViewerScaffold(
       chrome: widget.chrome,

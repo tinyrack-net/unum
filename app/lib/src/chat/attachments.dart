@@ -537,7 +537,7 @@ class _AttachmentTileState extends State<_AttachmentTile> {
         child: TRCard.media(child: preview),
       );
     }
-    void open() => viewFile(context, source, gallery: widget.gallery);
+    void open() => ConversationGallery.open(context, source, widget.gallery);
     return Actions(
       actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => open())},
       child: TRContextMenu(

@@ -1159,7 +1159,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   Widget build(BuildContext context) => FileWorkspace(
-    key: ValueKey(widget.conversationId),
+    key: ObjectKey(_store),
+    saved: widget.fromSearch ? null : _store.panel,
+    onSave: widget.fromSearch ? null : _store.savePanel,
+    restore: (data) => data.containsKey('runs')
+        ? _restoreInspector(widget.session, _approvalNeeded, data)
+        : restoreFilePanel(widget.session, data),
     child: Builder(
       builder: (context) {
         openDemoFile(widget.session, context);

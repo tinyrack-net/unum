@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
-import '../widgets.dart' show pageMaxWidth;
+
 import '../text_roles.dart';
 import 'file_layout.dart';
 import 'text_blocks.dart';
@@ -310,37 +310,31 @@ class _DocumentMatchesState extends State<DocumentMatches> {
     const center = ValueKey('active-line');
     final line = search.line;
     final top = TRViewerFrame.overlayExtentOf(context);
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: pageMaxWidth),
-        child: search.length != 0 && search.matches.isEmpty
-            ? Center(child: AppText.secondary(context.l10n.viewerNoMatch))
-            : SelectionArea(
-                child: CustomScrollView(
-                  controller: scroll,
-                  center: center,
-                  slivers: [
-                    SliverPadding(
-                      padding: FileDocumentLayout.lineInsets,
-                      sliver: SliverList.builder(
-                        itemCount: line,
-                        itemBuilder: (context, i) => row(context, line - i - 1),
-                      ),
-                    ),
-                    SliverPadding(
-                      key: center,
-                      padding: FileDocumentLayout.activeLineInsets(top),
-                      sliver: SliverList.builder(
-                        itemCount: search.starts.length - line,
-                        itemBuilder: (context, i) => row(context, line + i),
-                      ),
-                    ),
-                  ],
+    return search.length != 0 && search.matches.isEmpty
+        ? Center(child: AppText.secondary(context.l10n.viewerNoMatch))
+        : SelectionArea(
+            child: CustomScrollView(
+              controller: scroll,
+              center: center,
+              slivers: [
+                SliverPadding(
+                  padding: FileDocumentLayout.lineInsets,
+                  sliver: SliverList.builder(
+                    itemCount: line,
+                    itemBuilder: (context, i) => row(context, line - i - 1),
+                  ),
                 ),
-              ),
-      ),
-    );
+                SliverPadding(
+                  key: center,
+                  padding: FileDocumentLayout.activeLineInsets(top),
+                  sliver: SliverList.builder(
+                    itemCount: search.starts.length - line,
+                    itemBuilder: (context, i) => row(context, line + i),
+                  ),
+                ),
+              ],
+            ),
+          );
   }
 }
 

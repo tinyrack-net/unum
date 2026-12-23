@@ -77,6 +77,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/conversations", get(list_conversations))
         .route("/conversations/page", get(conversation_page))
         .route("/conversations/{id}/items", get(transcript_page))
+        .route("/conversations/{id}/files", get(conversation_files))
         .route("/conversations/{id}/summary", get(conversation_summary))
         .route("/conversations/archived", get(list_archived))
         .route("/conversations/retention", put(set_retention))
@@ -1855,6 +1856,14 @@ async fn discard_attachment(
     app.attachments.discard(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+async fn conversation_files(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Vec<unum_proto::client::Attachment>> {
+    Ok(Json(app.attachments.gallery(id).await?))
+}
+
 async fn file_timeline(
     State(app): State<AppState>,
     _: Authed,
