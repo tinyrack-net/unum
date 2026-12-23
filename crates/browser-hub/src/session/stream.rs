@@ -26,7 +26,8 @@ const SHARP_EVERY: Duration = Duration::from_millis(1000);
 const SHARP_MAX: Duration = Duration::from_secs(8);
 /// Capturing a picture makes Chromium repeat a few screencast frames.
 const ECHO: Duration = Duration::from_millis(300);
-const ECHO_FRAMES: usize = 4;
+/// Frames that keep coming for this long are movement, such as a video.
+const MOVING: Duration = Duration::from_millis(800);
 const MAX_INPUT: usize = 16 * 1024;
 
 /// Follows focus through open shadow roots.
@@ -484,7 +485,8 @@ impl Session {
         let mut sharp: Option<(Vec<u8>, Instant)> = None;
         // Newest frame withheld while a sharp picture is shown.
         let mut held: Option<Vec<u8>> = None;
-        let mut held_count = 0;
+        // First and latest frame of the current uninterrupted run.
+        let mut run = (Instant::now(), Instant::now());
         let mut due = None;
         let mut every = SHARP_EVERY;
         loop {
@@ -498,10 +500,8 @@ impl Session {
                     due = None;
                     // Only echoes of the last capture arrived: nothing changed.
                     if held.take().is_some_and(|frame| sharp.is_some() && frame == low) {
-                        held_count = 0;
                         continue;
                     }
-                    held_count = 0;
                     let (width, height, _) = *live.size.lock().unwrap();
                     let started = Instant::now();
                     let shot = cdp.call_timeout("Page.captureScreenshot",
@@ -534,14 +534,14 @@ impl Session {
                     let dense = live.size.lock().unwrap().2 > 1.;
                     let acted = *live.acted.lock().unwrap();
                     let now = Instant::now();
+                    run = (if now - run.1 > REST { now } else { run.0 }, now);
                     if let Some((_, at)) = &sharp
                         && acted < *at
-                        && held_count < ECHO_FRAMES
+                        && now - run.0 < MOVING
                     {
                         // An echo, a blinking caret or a small update: keep the
                         // sharp picture and replace it with another sharp one.
                         held = Some(data);
-                        held_count += 1;
                         due = Some((*at + ECHO.max(every.saturating_sub(SHARP_EVERY))).max(now + REST));
                     } else if width > 0 && height > 0 {
                         // Movement: show it now, sharpen once it rests.
@@ -549,7 +549,6 @@ impl Session {
                         low = data;
                         sharp = None;
                         held = None;
-                        held_count = 0;
                         every = SHARP_EVERY;
                         due = dense.then_some(now + REST);
                     }
