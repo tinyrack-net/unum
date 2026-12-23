@@ -13,6 +13,8 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright
 
+from panel_state import wait_panel_closed
+
 BASE = sys.argv[1]
 OUT = Path(sys.argv[2])
 
@@ -187,15 +189,7 @@ async def main():
                     await page.screenshot(path=OUT / 'live-gallery.png')
                     await host.get_by_role('button', name='Close', exact=True).first.click()
                     await tools.wait_for(state='hidden', timeout=4000)
-                    # Reload after the asynchronous IndexedDB close has committed.
-                    await page.wait_for_function('''async key => {
-                      const request = indexedDB.open('unum_chat_drafts');
-                      const db = await new Promise(resolve => request.onsuccess = () => resolve(request.result));
-                      const rows = db.transaction('drafts').objectStore('drafts').getAll();
-                      db.close();
-                      return await new Promise(resolve => rows.onsuccess = () =>
-                        resolve(rows.result.some(r => r.key === key && r.json === null)));
-                    }''', arg=':desktop:panel:' + cid, timeout=5000)
+                    await wait_panel_closed(page, cid)
                     await visit('/c/' + cid)
                     await report.wait_for(timeout=4000)
                     assert await tools.count() == 0
