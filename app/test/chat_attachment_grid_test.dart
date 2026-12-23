@@ -10,7 +10,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/attachments.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/core_client.dart';
-import 'package:unum_app/src/files/actions.dart';
+import 'package:unum_app/src/files/viewer.dart';
+import 'package:unum_app/src/files/viewer_controls.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
@@ -22,6 +23,9 @@ const removed = ChatAttachment('d', 'removed.txt', 'text/plain', 1, null, null, 
 
 class _Api extends CoreApi {
   _Api() : super(const CoreConfig(baseUrl: 'http://localhost'));
+  @override
+  Future<List<ChatAttachment>> conversationFiles(String id) async => const [first, second];
+
   final reads = <String>[];
   final discarded = <String>[];
 
@@ -212,6 +216,48 @@ void main() {
     expect(api.discarded, isEmpty);
     expect(api.reads, isEmpty);
   });
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('viewer attaches the selected gallery file at $width', (t) async {
+      final session = _Session();
+      addTearDown(session.dispose);
+      final draft = DraftAttachments(session.api);
+      addTearDown(draft.dispose);
+      await t.binding.setSurfaceSize(Size(width, 800));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        _app(
+          FileWorkspace(
+            child: ConversationGallery(
+              session: session,
+              conversation: 'chat',
+              attach: (id) => id == 'chat' ? draft.addReference : null,
+              attachments: () => const [first],
+              child: AttachmentGrid(session.api, const [first], onAttach: draft.addReference),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tapAt(t.getCenter(find.byType(FileThumbnail).first));
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pumpAndSettle();
+      final viewer = find.byType(ViewerScaffold);
+      if (width < 600) {
+        await t.longPress(viewer);
+      } else {
+        await t.tap(viewer, buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+      }
+      await t.pumpAndSettle();
+      await t.tap(find.text('Attach to message'));
+      await t.pumpAndSettle();
+      final attached = draft.take().single;
+      expect(attached.id, second.id);
+      expect(attached.isReference, isTrue);
+      expect(viewer, width < 600 ? findsNothing : findsOneWidget);
+    });
+  }
 
   testWidgets('referenced images use a thumbnail without claiming or reading the original', (t) async {
     final api = _Api();
