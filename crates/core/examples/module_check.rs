@@ -95,7 +95,17 @@ impl Fixture {
                         }
                         let wait = Duration::from_millis(data["wait"].as_u64().unwrap_or(400));
                         let mut got = vec![];
-                        while let Ok(Some(message)) = tokio::time::timeout(wait, stream.output.recv()).await {
+                        while let Ok(message) = tokio::time::timeout(wait, stream.output.recv()).await {
+                            let Some(message) = message else {
+                                // The stream closed its output; let it finish its cleanup.
+                                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                                    while !stream.task.is_finished() {
+                                        tokio::time::sleep(Duration::from_millis(5)).await;
+                                    }
+                                })
+                                .await;
+                                break;
+                            };
                             got.push(message);
                             if got.len() >= 40 {
                                 break;

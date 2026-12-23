@@ -25,10 +25,11 @@ class BrowserTextInput with TextInputClient {
   bool get attached => _connection?.attached ?? false;
   bool get composing => _composing.isNotEmpty;
 
-  void open(int viewId, {required bool multiline, required bool private}) {
+  /// Returns whether this made a new connection.
+  bool open(int viewId, {required bool multiline, required bool private}) {
     if (attached && _kind == (multiline, private)) {
       _connection!.show();
-      return;
+      return false;
     }
     _connection?.close();
     _kind = (multiline, private);
@@ -48,6 +49,7 @@ class BrowserTextInput with TextInputClient {
     _connection!
       ..setEditingState(_value)
       ..show();
+    return true;
   }
 
   /// Places the platform's text element and IME candidates over the page.

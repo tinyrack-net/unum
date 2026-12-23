@@ -82,6 +82,9 @@ struct Live {
     size: StdMutex<(u32, u32, f64)>,
     point: StdMutex<(f64, f64)>,
     typed: StdMutex<Typed>,
+    /// While Chromium captures a dense picture it misplaces pointer input, so
+    /// the two take turns. True while a button or finger is down.
+    pointer: tokio::sync::Mutex<bool>,
     /// Last input that can change the page, unlike hovering.
     acted: StdMutex<Instant>,
 }
@@ -126,6 +129,7 @@ impl Session {
                 size: StdMutex::new((0, 0, 1.)),
                 point: StdMutex::new((0., 0.)),
                 typed: StdMutex::default(),
+                pointer: Default::default(),
                 acted: StdMutex::new(Instant::now()),
             };
             (live, lease.stream, first)
@@ -251,6 +255,18 @@ impl Session {
                 | StreamInput::Pointer { phase: PointerPhase::Move, button: PointerButton::None, .. }
         ) {
             *live.acted.lock().unwrap() = Instant::now();
+        }
+        let mut pointer = match &command.input {
+            StreamInput::Pointer { .. } | StreamInput::Touch { .. } | StreamInput::Wheel { .. } => {
+                Some(live.pointer.lock().await)
+            }
+            _ => None,
+        };
+        if let (Some(down), StreamInput::Pointer { phase, .. } | StreamInput::Touch { phase, .. }) =
+            (pointer.as_deref_mut(), &command.input)
+            && *phase != PointerPhase::Move
+        {
+            *down = *phase == PointerPhase::Down;
         }
         match command.input {
             StreamInput::Ack => {
@@ -502,10 +518,16 @@ impl Session {
                     if held.take().is_some_and(|frame| sharp.is_some() && frame == low) {
                         continue;
                     }
+                    let pointer = live.pointer.lock().await;
+                    if *pointer {
+                        due = Some(Instant::now() + REST);
+                        continue;
+                    }
                     let (width, height, _) = *live.size.lock().unwrap();
                     let started = Instant::now();
                     let shot = cdp.call_timeout("Page.captureScreenshot",
-                        json!({"format":"jpeg","quality":80}), Duration::from_secs(5)).await;
+                        json!({"format":"jpeg","quality":80}), Duration::from_secs(2)).await;
+                    drop(pointer);
                     let data = shot.ok().and_then(|s| STANDARD.decode(s["data"].as_str()?).ok());
                     let resized = (width, height) != { let s = live.size.lock().unwrap(); (s.0, s.1) };
                     // Input during the capture makes it stale; its frames follow.

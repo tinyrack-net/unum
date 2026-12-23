@@ -19,6 +19,7 @@
 
 import os
 import sys
+import time
 
 import httpx
 import pyotp
@@ -287,6 +288,26 @@ settled = len(again.frames)
 again.send(wait=2500)
 check(again.frames[-1][0]['sharp'] and all(e['sharp'] for e, _ in again.frames[settled:]),
       'a resting page stays sharp instead of pulsing')
+# Earlier steps scrolled the page; the targets below assume the top.
+again.send(('wheel', dict(x=.5, y=.05, dx=0, dy=-2000, modifiers=0)), wait=700)
+missed = 0
+for i in range(60):
+    # Typing changes the page; its capture follows about 220 ms later. Sweep
+    # the next tap across that moment, acknowledging frames meanwhile.
+    y, top = ((.14, .1), (.39, .34))[i % 2]
+    # Keep the text short: the page prints it, and a long line would zoom it out.
+    again.send(text('z') if i % 4 < 2 else key('Backspace'), wait=2)
+    until = time.time() + .16 + i % 20 * .01
+    while time.time() < until:
+        again.send(wait=2)
+    again.send(*tap(.5, y), wait=2)
+    until = time.time() + .5
+    hit = False
+    while not hit and time.time() < until:
+        again.send(wait=10)
+        hit = bool(again.page['field']) and abs(again.page['field'][0] - top) < .02
+    missed += not hit
+check(missed == 0, f'taps during sharpening hit their target ({missed} of 60 missed)')
 d.send(*mouse(.5, .5))
 check('elsewhere' in (d.end or {}).get('error', ''), 'the older connection stops')
 again.send(*tap(.5, .6))

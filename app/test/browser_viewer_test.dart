@@ -219,6 +219,27 @@ void main() {
     await t.pump(const Duration(seconds: 1));
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('a phone keyboard that fails to appear is requested again once', (t) async {
+    final hub = await _open(t, size: const Size(390, 844));
+    hub.page(editable: true);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    int shows() => t.testTextInput.log.where((c) => c.method == 'TextInput.show').length;
+    int hides() => t.testTextInput.log.where((c) => c.method == 'TextInput.hide').length;
+    final (shown, hidden) = (shows(), hides());
+    await t.pump(const Duration(milliseconds: 2600));
+    // The first request succeeds late, just as it is being repeated.
+    t.view.viewInsets = const FakeViewPadding(bottom: 336);
+    await t.pump(const Duration(milliseconds: 50));
+    t.view.viewInsets = FakeViewPadding.zero;
+    await t.pump(const Duration(milliseconds: 200));
+    expect((shows(), hides()), (shown + 1, hidden + 1));
+    // A physical keyboard never covers the page: do not keep cycling.
+    await t.pump(const Duration(seconds: 5));
+    expect((shows(), hides()), (shown + 1, hidden + 1));
+    await t.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('keys go to the page, and input follows a site change', (t) async {
     final hub = await _open(t);
     await t.sendKeyEvent(LogicalKeyboardKey.tab);

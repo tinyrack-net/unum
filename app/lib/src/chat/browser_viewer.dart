@@ -85,7 +85,8 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   Timer? _tapFade;
   DateTime _tappedAt = DateTime(0);
   bool _covered = false;
-  Timer? _dismissed;
+  Timer? _dismissed, _reveal, _reopen, _settling;
+  bool _revived = false;
 
   @override
   void initState() {
@@ -99,7 +100,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   void dispose() {
     if (kIsWeb) unawaited(BrowserContextMenu.enableContextMenu());
     WidgetsBinding.instance.removeObserver(this);
-    for (final timer in [_resize, _flush, _tapFade, _dismissed]) {
+    for (final timer in [_resize, _flush, _tapFade, _dismissed, _reveal, _reopen, _settling]) {
       timer?.cancel();
     }
     _text.close();
@@ -118,9 +119,15 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     if (covered == _covered) return;
     _covered = covered;
     _dismissed?.cancel();
+    if (covered) _reveal?.cancel();
     if (covered || !_keyboard) return;
     _dismissed = Timer(const Duration(milliseconds: 400), () {
       if (!mounted || !_keyboard) return;
+      // The previous field's keyboard finished closing after this one opened.
+      if (_settling?.isActive ?? false) {
+        _ensureShown();
+        return;
+      }
       setState(() => _keyboard = false);
       _syncKeyboard();
     });
@@ -191,12 +198,33 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     if (!mounted) return;
     final before = _text.attached;
     if (_focus.hasFocus && (_keyboard || !_touchLayout)) {
-      _text.open(View.of(context).viewId, multiline: _page.multiline, private: _page.private);
+      final opened = _text.open(View.of(context).viewId, multiline: _page.multiline, private: _page.private);
+      if (opened && _covered) {
+        _settling?.cancel();
+        _settling = Timer(const Duration(milliseconds: 1200), () {});
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) => _placeInput());
+      _ensureShown();
     } else if (_text.attached) {
       _text.close();
     }
     if (_text.attached != before) setState(() {});
+  }
+
+  /// Android can believe its keyboard is already open and ignore the request.
+  /// Hiding it first clears that. Once per tap: a physical keyboard never
+  /// covers the page.
+  void _ensureShown() {
+    if (!_touchLayout || _covered || _revived || (_reveal?.isActive ?? false)) return;
+    _reveal = Timer(const Duration(milliseconds: 2500), () {
+      if (!mounted || _covered || !_keyboard || !_text.attached || _text.composing) return;
+      _revived = true;
+      _text.close();
+      // Separate from the wait: a late keyboard must not cancel reopening.
+      _reopen = Timer(const Duration(milliseconds: 150), () {
+        if (mounted) _syncKeyboard();
+      });
+    });
   }
 
   void _placeInput() {
@@ -325,6 +353,10 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     if (e.kind == PointerDeviceKind.touch) {
       final known = _fingers.remove(e.pointer) != null;
       _tappedAt = phase == 'up' && _tap != null ? DateTime.now() : DateTime(0);
+      if (phase == 'up' && _tap != null) {
+        _revived = false;
+        if (_keyboard && !_covered) _ensureShown();
+      }
       // Tapping the focused field again reopens a dismissed keyboard.
       if (_page.field case (final top, final bottom) when _tap != null && _touchLayout && !_keyboard) {
         final (_, y) = _at(e.localPosition);
