@@ -155,6 +155,11 @@ def select(files):
                 continue
             if "/chat/" in f:
                 tasks.add("flutter:chat")
+                if p.stem.startswith("request_") or p.stem in {"action_facts", "capsule_approval"}:
+                    tasks.update(["flutter:request_forms", "flutter:approval_decision", "flutter:schedule_facts", "flutter:transcript_surface",
+                                  "flutter:ui_contracts", "ui-requests", "capture:chat.approval"])
+                    tasks.update("capture:chat.request." + kind for kind in
+                                 ("questions", "subscriptions", "command", "schedule", "message", "credential", "form", "link", "ledger"))
                 if p.stem in {"conversation_transcript", "streaming_reply", "transcript_extent", "transcript_scroll", "chat_layout"}:
                     tasks.update(["flutter:chat_reconnect", "flutter:transcript_scroll", "flutter:transcript_surface",
                                   "capture:chat.waiting", "capture:chat.running"])

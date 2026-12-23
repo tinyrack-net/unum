@@ -38,7 +38,9 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     ),
     'device_location' => (LucideIcons.mapPin, l.activityCheckYourLocation),
     'env_list' => (LucideIcons.server, l.activityFindAvailableWorkspaces),
-    'env_exec' => (LucideIcons.squareTerminal, l.activityRunAWorkspaceCommand),
+    'read' => (LucideIcons.fileText, l.factRead),
+    'write' => (LucideIcons.filePen, l.factWriting),
+    'shell' || 'env_exec' => (LucideIcons.squareTerminal, l.activityRunAWorkspaceCommand),
     'schedule_list' ||
     'schedule_get' ||
     'schedule_history' => (LucideIcons.calendarClock, l.activityCheckSchedules),
@@ -119,6 +121,11 @@ Object? detailArguments(String name, Object? value) {
           'x_api_key',
           'token',
           'access_token',
+          'client_secret',
+          'id_token',
+          'proxy_authorization',
+          'private_key',
+          'passphrase',
           'refresh_token',
         }.contains(field);
     return MapEntry(key, sensitive ? '••••••' : detailArguments(name, v));

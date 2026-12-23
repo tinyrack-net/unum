@@ -155,6 +155,8 @@ class DemoBackend implements LocalBackend {
       'chat.capsule' => 'Counter',
       'chat.request.ledger' => '가계부 · 월별 지출 분석',
       'chat.long' => 'Release review: desktop and mobile updates, accessibility checks, deployment schedule and final approval for the next production rollout',
+      'chat.request.subscriptions' || 'chat.request.schedule' => '주간 구독 보고서',
+      'chat.request.message' => '업무 보고',
       _ => 'Release review',
     }),
     if (scenario == 'chat.activity') ...[
@@ -216,9 +218,13 @@ class DemoBackend implements LocalBackend {
                   AssistantItem('**#$i** · ${'Report ' * 30}'),
                 ],
               UserItem(
-                scenario == 'chat.request.ledger'
-                    ? '가계부에 월별 지출을 비교하는 차트를 추가해 줘. 카테고리별로 골라서 볼 수 있으면 좋겠어.'
-                    : 'Review the release checklist.',
+                switch (scenario) {
+                  'chat.request.ledger' => '가계부에 월별 지출을 비교하는 차트를 추가해 줘. 카테고리별로 골라서 볼 수 있으면 좋겠어.',
+                  'chat.request.subscriptions' => '매주 구독 이메일을 정리해 줘. 어떤 메일을 포함할지 먼저 물어봐 줘.',
+                  'chat.request.schedule' => '매주 월요일 아침 9시에 구독 보고서를 만들어 줘.',
+                  'chat.request.message' => '민수에게 주간 업무 보고를 보내 줘.',
+                  _ => 'Review the release checklist.',
+                },
                 route: scenario == 'chat.setup.custom'
                     ? const TurnModel(
                         'demo',
@@ -245,7 +251,7 @@ class DemoBackend implements LocalBackend {
                 const RequestItem(
                   'review',
                   ApprovalRequest(
-                    tool: 'read',
+                    tool: 'env_read_file',
                     arguments: {'path': 'README.md'},
                     summary: 'Read README.md',
                     rememberChat: true,

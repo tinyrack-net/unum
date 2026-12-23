@@ -9,6 +9,12 @@ class Plan(unittest.TestCase):
         for task in ("capture:model.create", "capture:model.edit", "flutter:provider_submission", "ui-flows-phone"):
             self.assertIn(task, tasks)
 
+    def test_decision_cards(self):
+        for name in ("request_questions", "request_approval", "request_forms", "request_link", "action_facts"):
+            tasks = select([f"app/lib/src/chat/{name}.dart"])
+            for task in ("flutter:approval_decision", "flutter:request_forms", "ui-requests", "capture:chat.request.schedule"):
+                self.assertIn(task, tasks)
+
     def test_docs(self):
         self.assertEqual(select(["README.md", "AGENTS.md"]), [])
 

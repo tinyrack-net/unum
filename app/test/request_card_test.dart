@@ -1,3 +1,4 @@
+import 'package:unum_app/src/chat/chat_markdown.dart' show CopyIconButton;
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
@@ -298,7 +299,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Allow once'), findsOneWidget);
-    await tester.tap(find.byType(TRMenu));
+    await tester.tap(find.descendant(of: find.byType(TRMenu), matching: find.byType(TRButton)).last);
     await tester.pumpAndSettle();
     expect(responses.replies, isEmpty);
     await tester.tap(find.text('Allow this action in this chat'));
@@ -317,7 +318,7 @@ void main() {
     expect(responses.replies, ['deny:req']);
     await tester.pumpWidget(approval('env_exec', args, state: const RequestDenied()));
     await tester.pumpAndSettle();
-    expect(find.text('Allow'), findsNothing);
+    expect(find.text('Run once'), findsNothing);
     expect(find.textContaining('Denied'), findsOneWidget);
   });
 
@@ -328,11 +329,12 @@ void main() {
     expect(tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, cmd);
     await tester.pumpWidget(approval('env_exec', {...args, 'cwd': '/workspace', 'stdin': 'example'}));
     final preview = tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code;
-    expect(preview, contains('echo last'));
-    expect(preview, contains('/workspace'));
-    expect(preview, contains('example'));
+    expect(preview, cmd);
+    expect(find.text('/workspace', findRichText: true), findsOneWidget);
+    expect(find.text('example', findRichText: true), findsOneWidget);
+    expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, cmd);
     expect(responses.replies, isEmpty);
-    await tester.tap(find.text('Allow'));
+    await tester.tap(find.text('Run once'));
     expect(responses.replies, ['allow:req']);
   });
 
@@ -414,7 +416,11 @@ void main() {
       ],
     }) as QuestionsRequest;
 
-    Future<_Answers> pump(WidgetTester tester, {RequestState state = const RequestPending()}) async {
+    Future<_Answers> pump(
+      WidgetTester tester, {
+      RequestState state = const RequestPending(),
+      QuestionsRequest? questions,
+    }) async {
       final answers = _Answers();
       await tester.pumpWidget(
         MaterialApp(
@@ -422,7 +428,7 @@ void main() {
           theme: TinyrackTheme.light(),
           home: Scaffold(
             body: SingleChildScrollView(
-              child: RequestCard(id: 'q', request: request, state: state, responder: answers),
+              child: RequestCard(id: 'q', request: questions ?? request, state: state, responder: answers),
             ),
           ),
         ),
@@ -430,11 +436,13 @@ void main() {
       return answers;
     }
 
-    testWidgets('one at a time with tabs; answers are sent once, in order', (tester) async {
+    testWidgets('explicit steps send once in order, including an empty final answer', (tester) async {
       final answers = await pump(tester);
       expect(find.text('Which emails?'), findsOneWidget);
       expect(find.text('Deliver how?'), findsNothing);
       expect(find.text('1 of 3'), findsOneWidget);
+      expect(find.byType(TRChatRequestSteps), findsNothing);
+      expect(find.text('Previous'), findsNothing);
       // Several options plus a typed answer; Next waits for an answer.
       final next = find.widgetWithText(TRButton, 'Next');
       expect(tester.widget<TRButton>(next).onPressed, isNull);
@@ -444,21 +452,35 @@ void main() {
       await tester.pump();
       await tester.tap(next);
       await tester.pump();
-      // A single choice moves on by itself.
+      expect(find.text('2 of 3'), findsOneWidget);
       expect(find.text('Deliver how?'), findsOneWidget);
       await tester.tap(find.text('Email'));
       await tester.pump();
+      expect(find.text('Deliver how?'), findsOneWidget);
+      await tester.tap(find.text('Email'));
+      await tester.pump();
+      expect(find.text('Skip'), findsOneWidget);
+      await tester.tap(find.text('Email'));
+      await tester.pump();
+      await tester.tap(next);
+      await tester.pump();
       expect(find.text('Anything else?'), findsOneWidget);
-      // Go back freely and change an earlier answer.
-      await tester.tap(find.bySemanticsLabel('Deliver how?'));
+      await tester.tap(find.text('Previous'));
       await tester.pump();
       expect(find.text('Deliver how?'), findsOneWidget);
       await tester.tap(find.text('Chat'));
       await tester.pump();
-      expect(find.text('Anything else?'), findsOneWidget);
+      await tester.tap(next);
+      await tester.pump();
+      expect(find.text('3 of 3'), findsOneWidget);
+      expect(find.text('Skip'), findsNothing);
+      expect(find.text('Skip and send'), findsNothing);
+      expect(
+        tester.getRect(find.widgetWithText(TRButton, 'Send')).height,
+        tester.getRect(find.widgetWithText(TRButton, 'Previous')).height,
+      );
       expect(answers.sent, isEmpty);
-      // Skipping the last open question sends everything.
-      await tester.tap(find.text('Skip'));
+      await tester.tap(find.text('Send'));
       await tester.pump();
       expect(answers.sent, hasLength(1));
       final sent = answers.sent.single;
@@ -478,7 +500,59 @@ void main() {
       expect(answers.dismissed, isEmpty);
     });
 
-    testWidgets('answered, it reads as one line of answers', (tester) async {
+    testWidgets('skipped steps stay editable and Next never jumps past a saved draft', (tester) async {
+      final answers = await pump(tester);
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label));
+        await tester.pump();
+      }
+
+      await tap('Shopping');
+      await tap('Skip');
+      await tap('Email');
+      await tap('Next');
+      await tester.enterText(find.byType(EditableText), 'No ads');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(answers.sent, isEmpty);
+      await tap('Previous');
+      await tap('Previous');
+      expect(tester.widget<TRChatRequestOptions>(find.byType(TRChatRequestOptions)).selected, isEmpty);
+      await tap('News');
+      await tap('Next');
+      expect(find.text('Deliver how?'), findsOneWidget);
+      await tap('Next');
+      expect(find.text('No ads'), findsOneWidget);
+      expect(answers.sent, isEmpty);
+      await tap('Send');
+      final sent = answers.sent.single;
+      expect(sent.first.selected, [1]);
+      expect(sent[1].selected, [1]);
+      expect(sent.last.other, 'No ads');
+    });
+
+    testWidgets('one nonlegacy choice waits for Send and replaces a typed answer', (tester) async {
+      final answers = await pump(
+        tester,
+        questions: const QuestionsRequest([
+          Question(question: 'Tea?', options: ['Tea', 'Coffee'], other: true),
+        ]),
+      );
+      expect(find.text('1 of 1'), findsNothing);
+      await tester.enterText(find.byType(EditableText), 'Water');
+      await tester.pump();
+      await tester.tap(find.text('Coffee'));
+      await tester.pump();
+      expect(answers.sent, isEmpty);
+      expect(find.text('Water'), findsNothing);
+      final send = tester.widget<TRButton>(find.widgetWithText(TRButton, 'Send')).onPressed!;
+      send();
+      send();
+      expect(answers.sent.single.single.selected, [1]);
+      expect(answers.sent.single.single.other, isNull);
+    });
+
+    testWidgets('answered questions expand in order without input controls', (tester) async {
       await pump(
         tester,
         state: RequestState.fromJson({
@@ -493,7 +567,20 @@ void main() {
           ],
         }),
       );
-      expect(find.text('3 questions · News, Bills · Skipped · No ads'), findsOneWidget);
+      await tester.tap(find.text('3 questions · Answered'));
+      await tester.pumpAndSettle();
+      final labels = ['Which emails?', 'News, Bills', 'Deliver how?', 'Skipped', 'Anything else?', 'No ads'];
+      final positions = labels.map((label) => tester.getTopLeft(find.text(label)).dy).toList();
+      expect(positions, orderedEquals(positions.toList()..sort()));
+      expect(find.byType(TRChatRequestOptions), findsNothing);
+      expect(find.byType(TRButton), findsNothing);
+    });
+
+    testWidgets('incomplete historical replies never reopen the form', (tester) async {
+      await pump(tester, state: const RequestReplied([]));
+      expect(find.text('3 questions · Answered'), findsOneWidget);
+      expect(find.byType(TRDisclosureButton), findsNothing);
+      expect(find.byType(TRChatRequestOptions), findsNothing);
       expect(find.byType(TRButton), findsNothing);
     });
 

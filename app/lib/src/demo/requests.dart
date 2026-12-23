@@ -17,12 +17,51 @@ const demoRequests = <String, AgentRequest>{
     Question(question: 'How should the report reach you?', options: ['In this chat', 'By email']),
     Question(question: 'Anything to leave out?', other: true),
   ]),
+  'subscriptions': QuestionsRequest([
+    Question(
+      question: '어떤 구독 메일을 포함할까요?',
+      options: ['쇼핑 및 프로모션', '뉴스레터 및 미디어', 'SNS 및 커뮤니티 알림', '앱 및 서비스 업데이트', '거의 읽지 않는 구독'],
+      multiple: true,
+      other: true,
+    ),
+    Question(question: '보고서를 어떻게 받아볼까요?', options: ['이 채팅에서 확인', '이메일로 받기']),
+    Question(question: '제외할 발신자가 있나요?', other: true),
+  ]),
   'ledger': ledgerRequest,
+  'schedule': ApprovalRequest(
+    tool: 'schedule_create',
+    summary: '',
+    arguments: {
+      'task': {
+        'name': '주간 구독 보고서',
+        'trigger': {
+          'frequency': 'weekly',
+          'weekdays': [1],
+          'time': '09:00',
+          'timezone': 'Asia/Seoul',
+          'date': '2030-01-07',
+        },
+        'action': {'type': 'agent', 'prompt': '지난주 구독 이메일을 정리해 주세요.'},
+        'notify': 'always',
+      },
+      'next_run': '2030-01-07T00:00:00Z',
+    },
+  ),
+  'message': ApprovalRequest(
+    tool: 'mcp__mail__send_message',
+    action: 'Mail · Send message',
+    summary: '',
+    arguments: {'to': 'minsu@example.test', 'subject': '주간 업무 보고', 'body': '이번 주 작업 내역을 정리해서 보내드립니다.'},
+  ),
   'command': ApprovalRequest(
     tool: 'env_exec',
-    arguments: {'env': 'sandbox-1', 'cmd': 'flutter test --coverage\nscripts/check'},
+    arguments: {
+      'env': 'sandbox-1',
+      'cmd': 'flutter test --coverage\nscripts/check',
+      'cwd': '/workspace',
+      'timeout_sec': 120,
+    },
     summary: '',
-    rememberChat: true,
   ),
   'credential': CredentialRequest(
     name: 'GitHub',

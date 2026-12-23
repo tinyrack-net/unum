@@ -116,6 +116,13 @@ extension LocalizedMessages on AppLocalizations {
     'choose a model' => setupNoModel,
     'The model declined to respond for safety reasons. Review your request and the conversation context.' =>
       errorModelRefusal,
+    'HTTP 429' ||
+    'HTTP 429 Too Many Requests' ||
+    '429 · Too many requests' ||
+    '429 Too many requests' ||
+    '429 Too Many Requests' ||
+    'Too many requests' ||
+    'LLM returned 429 Too Many Requests. Try again later.' => errorTooManyRequests,
     'the LLM server did not answer' => errorModelTimeout,
     'current password is wrong' || 'wrong password' => authWrongPassword,
     'password must be at least 8 characters' => setupShort,
