@@ -97,7 +97,8 @@ void main() {
       ),
     );
     final inputs = find.byType(EditableText);
-    for (final input in [inputs.first, inputs.last]) {
+    await t.enterText(inputs.first, 'test@example.test');
+    for (final input in [inputs.at(1), inputs.last]) {
       await t.enterText(input, 'test-only');
     }
     await t.tap(find.text('Continue'));
@@ -105,7 +106,7 @@ void main() {
     expect(find.text('Finish setup'), findsOneWidget);
     expect(await t.binding.handlePopRoute(), isTrue);
     await t.pumpAndSettle();
-    expect(t.widget<EditableText>(inputs.first).controller.text, 'test-only');
+    expect(t.widget<EditableText>(inputs.at(1)).controller.text, 'test-only');
   });
 
   test('server defaults are ready without loading models or toggling presets', () {
@@ -205,6 +206,41 @@ void main() {
     expect(find.textContaining('Could not reach Unum'), findsNothing);
   });
   for (final mode in ['mixed', 'oidc']) {
+    testWidgets('first $mode admin needs OIDC and code, not a local signup', (tester) async {
+      final initial = status(false, mode);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: LoginPage(
+            config: config,
+            status: initial,
+            onSignedIn: (_) => fail('unexpected login'),
+            onOidc: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsNothing);
+      expect(find.text('Continue with Example ID'), findsOneWidget);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: SetupPage(
+            config: config,
+            status: initial,
+            setupTicket: 'mock',
+            localCode: 'mock',
+            onDone: (_) => fail('unexpected setup'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Finish setup'), findsOneWidget);
+      expect(find.text('Email'), findsNothing);
+      expect(find.text('Password'), findsNothing);
+    });
     testWidgets('login controls respect $mode', (tester) async {
       var started = false;
       await tester.pumpWidget(
@@ -220,7 +256,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(EditableText), mode == 'mixed' ? findsNWidgets(2) : findsNothing);
+      expect(find.byType(EditableText), mode == 'mixed' ? findsNWidgets(3) : findsNothing);
       await tester.tap(find.text('Continue with Example ID'));
       expect(started, isTrue);
     });
@@ -292,7 +328,8 @@ void main() {
       await tester.pumpAndSettle();
       final submit = find.widgetWithText(TRButton, 'Sign in');
       final before = tester.getRect(submit);
-      final field = find.byType(EditableText).first;
+      await tester.enterText(find.byType(EditableText).first, 'test@example.test');
+      final field = find.byType(EditableText).at(1);
       for (final value in ['example', '']) {
         await tester.enterText(field, value);
         await tester.pumpAndSettle();

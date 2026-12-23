@@ -2,11 +2,11 @@ use super::*;
 use crate::features::notes::Notes;
 use axum::extract::Query;
 use unum_proto::features::*;
-pub(super) async fn settings(State(app): State<AppState>, _: Authed) -> ApiResult<FeatureSettings> {
+pub(super) async fn settings(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<FeatureSettings> {
     Ok(Json(app.store.features().await?))
 }
 pub(super) async fn configure(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(patch): Json<FeaturePatch>,
 ) -> ApiResult<FeatureSettings> {
@@ -15,11 +15,11 @@ pub(super) async fn configure(
     app.store.set_features(&s).await?;
     Ok(Json(s))
 }
-fn scope(app: &App, q: NoteScope) -> Notes<'_> {
+fn scope(app: &UserScope, q: NoteScope) -> Notes<'_> {
     Notes { db: &app.store.db, project: q.project_id }
 }
 pub(super) async fn search(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Query(q): Query<NoteScope>,
     Json(req): Json<SearchNotes>,
@@ -27,7 +27,7 @@ pub(super) async fn search(
     Ok(Json(scope(&app, q).search(req).await.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?))
 }
 pub(super) async fn read(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Query(q): Query<NoteScope>,
     Path(id): Path<Uuid>,
@@ -43,7 +43,7 @@ fn conflict() -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "Note changed or unavailable. Reopen it before retrying.")
 }
 pub(super) async fn write(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Query(q): Query<NoteScope>,
     Json(req): Json<WriteNote>,
@@ -57,7 +57,7 @@ pub(super) async fn write(
     ))
 }
 pub(super) async fn delete(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Query(q): Query<NoteScope>,
     Path(id): Path<Uuid>,

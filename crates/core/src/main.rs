@@ -1,5 +1,9 @@
 //! Unum server. Shell operations go through paired envd; scripts run in fresh QuickJS contexts.
 
+mod suspension;
+mod tenants;
+use tenants::{Accounts, UserScope};
+const PRIMARY: uuid::Uuid = uuid::Uuid::from_u128(0x40008000000000000001);
 mod agent;
 mod api;
 mod attachments;
@@ -86,9 +90,10 @@ pub struct Args {
 }
 
 pub struct App {
+    accounts: Arc<Accounts>,
     diagnostics: diagnostics::Diagnostics,
-    auth: api::oidc::Auth,
-    pub args: Args,
+    auth: Arc<api::oidc::Auth>,
+    pub args: Arc<Args>,
     /// Context windows and image support learned per model.
     pub models: llm::catalog::Catalog,
     pub store: Store,
@@ -101,9 +106,9 @@ pub struct App {
     pub vault: Vault,
     pub browsers: browser::Browsers,
     pub devices: devices::Devices,
-    pub projects: projects::Projects,
+
     /// One-time code required to run first-run setup. Printed to the logs.
-    pub setup_code: String,
+    pub setup_code: Arc<str>,
 }
 
 fn main() -> Result<()> {
@@ -156,7 +161,7 @@ async fn serve() -> Result<()> {
     // Migrate delegation before the notes API can replace the old feature settings.
     store.agent_profiles().await?;
     let auth = api::oidc::Auth::load()?;
-    store.apply_auth_policy(auth.password(), auth.identity()).await?;
+    let accounts = Accounts::load(&store, &auth).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {
         Some(code) if !code.is_empty() => code.to_uppercase(),
         _ => store::new_setup_code(),
@@ -172,19 +177,19 @@ async fn serve() -> Result<()> {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
     let conversations = chat::Conversations::load(db.clone()).await?;
-    let env_events = conversations.sidebar.clone();
-    hub.on_change(move || env_events.collection_changed("envs"));
-    let vault_events = conversations.sidebar.clone();
-    vault.on_change(move || vault_events.collection_changed("vault"));
+    let env_events = db.clone();
+    hub.on_owner_change(move |owner| env_events.scoped(owner).changed("envs"));
+    let vault_events = db.clone();
+    vault.on_owner_change(move |owner| vault_events.scoped(owner).changed("vault"));
     let runtime = Arc::new(runtime::Resources::new(&args.data_dir, db.clone()).await?);
     let app = Arc::new(App {
-        diagnostics: diagnostics::Diagnostics::default(),
-        auth,
+        accounts,
+        diagnostics: Default::default(),
+        auth: Arc::new(auth),
         models: llm::catalog::Catalog::load(db.clone()).await?,
         hub,
         vault: vault.clone(),
         store,
-        projects: projects::Projects::new(db.clone(), conversations.sidebar.clone()),
         conversations,
         attachments: attachments::Attachments::new(db.clone(), runtime.store.clone()),
         runtime,
@@ -198,44 +203,18 @@ async fn serve() -> Result<()> {
             browser_vault,
             std::time::Duration::from_secs(args.browser_idle_secs),
         ),
-        setup_code,
-        args,
+        setup_code: setup_code.into(),
+        args: Arc::new(args),
     });
 
-    let changes = tokio::sync::broadcast::Sender::new(1);
-    let expiry_changes = changes.clone();
-    let cleanup = app.clone();
-    tokio::spawn(async move {
-        loop {
-            match cleanup.conversations.expire_archives().await {
-                Ok(0) => (),
-                Ok(_) => {
-                    let _ = expiry_changes.send(());
-                }
-                Err(e) => tracing::warn!("archive cleanup: {e}"),
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            if let Err(e) = cleanup.attachments.expire().await {
-                tracing::warn!("attachment cleanup: {e}");
-            }
-        }
-    });
-    // Resumes from rows still unextracted after any restart.
-    let indexing = app.store.db.clone();
-    tokio::spawn(async move {
-        match chat::search::backfill(&indexing).await {
-            Ok(0) => (),
-            Ok(n) => tracing::info!("indexed {n} transcript entries for search"),
-            Err(e) => tracing::warn!("transcript search backfill: {e}"),
-        }
-    });
+    app.start_maintenance();
     let setup_for_app = app.setup_code.clone();
     let listen = listener.local_addr()?;
     tokio::spawn(scheduler::worker(app.clone()));
-    let router = api::router(app, changes);
+    let router = api::router(app);
     if desktop {
         use std::io::Write;
-        println!("UNUM_READY {}", if needs_setup { setup_for_app.as_str() } else { "-" });
+        println!("UNUM_READY {}", if needs_setup { setup_for_app.as_ref() } else { "-" });
         std::io::stdout().flush()?;
     }
     info!(addr = %listen, "unum-server listening");

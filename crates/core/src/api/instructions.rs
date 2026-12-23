@@ -2,7 +2,7 @@ use super::*;
 use unum_proto::agents::AgentProfiles;
 use unum_proto::instructions::{Diagnostics, Instructions, Prompt};
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes() -> Router {
     Router::new()
         .route("/agents", get(read).put(save))
         .route("/diagnostics", axum::routing::put(enable))
@@ -14,11 +14,11 @@ pub(super) fn routes() -> Router<AppState> {
             response
         }))
 }
-async fn read(State(app): State<AppState>, _: Authed) -> ApiResult<AgentProfiles> {
+async fn read(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<AgentProfiles> {
     Ok(Json(app.store.agent_profiles().await?))
 }
 async fn save(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(value): Json<AgentProfiles>,
 ) -> ApiResult<AgentProfiles> {
@@ -33,11 +33,15 @@ async fn save_profiles(store: &Store, value: AgentProfiles) -> ApiResult<AgentPr
         }
     })
 }
-async fn enable(State(app): State<AppState>, Authed(s): Authed, Json(d): Json<Diagnostics>) -> StatusCode {
+async fn enable(
+    Extension(app): Extension<AppState>,
+    Authed(s): Authed,
+    Json(d): Json<Diagnostics>,
+) -> StatusCode {
     app.diagnostics.set(s.id, d.enabled);
     StatusCode::NO_CONTENT
 }
-async fn preview(State(app): State<AppState>, Authed(s): Authed) -> ApiResult<Prompt> {
+async fn preview(Extension(app): Extension<AppState>, Authed(s): Authed) -> ApiResult<Prompt> {
     let check = || {
         if app.diagnostics.enabled(s.id) {
             Ok(())

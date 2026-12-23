@@ -23,7 +23,7 @@ async def main():
     async with httpx.AsyncClient(base_url=BASE + '/api/') as c:
         url = (await c.get('status')).json()['llm_defaults']['base_url']
         assert 'host.docker.internal' in url
-        auth = {'password': '00000000', 'device_name': 'instructions'}
+        auth = {'email': 'admin@localhost.invalid', 'password': '00000000', 'device_name': 'instructions'}
         token = (await c.post('setup', json={**auth, 'setup_code': CODE,
                  "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']
         other = (await c.post('auth/login', json=auth)).raise_for_status().json()['token']
@@ -207,7 +207,7 @@ async def main():
                 (await c.put(key, json={**current, 'agents': [*current['agents'], reviewer]})).raise_for_status()
 
                 def picker(agent, model):
-                    return host.get_by_role('button', name=f'Agent and model · {agent}: {model}', exact=True).last
+                    return host.get_by_role('button', name=re.compile('^'+re.escape(f'This chat · {agent} · {model}')+r'( · Set for this chat)?$')).last
 
                 async def choose(label):
                     option = re.compile('^' + re.escape(label) + r'\b')
@@ -216,9 +216,11 @@ async def main():
                 await visit('/')
                 await picker('Unum', 'mock-model').click()
                 await capture('agent-picker')
+                await host.get_by_role('button', name=re.compile('^Agent')).last.click()
                 await choose('Reviewer')
-                await picker('Reviewer', 'mock-other').click()
+                await host.get_by_role('button', name=re.compile(r'^Model.*mock-other')).last.click()
                 await choose('mock-model')
+                await page.keyboard.press('Escape')
                 await picker('Reviewer', 'mock-model').wait_for()
                 await host.get_by_role('textbox').last.click()
                 await page.wait_for_timeout(200)  # Flutter attaches its text input after focus.

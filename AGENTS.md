@@ -17,9 +17,8 @@ Read `README.md` for the architecture. Keep these invariants:
 * Server persistence must work without PVCs: structured state in SQLite or
   PostgreSQL, objects in local storage or S3, deployment keys supplied by
   secrets. In external mode, no required writes to the container filesystem.
-  Users operate all environments. Bundle one envd with Compose and Kubernetes;
-  pair it once. Never provision, restart, back up, reset or destroy user
-  environments. Unlink only revokes pairing. No multi-replica support. Test
+  Users operate all environments. Never provision, restart, back up, reset
+  or destroy user environments. Unlink only revokes pairing. No multi-replica support. Test
   restart with a fresh filesystem; do not assume multi-replica coordination.
 * Running envd grants full shell access as the OS user. Never enable it remotely.
 * Deployment maintenance exception: only when the operator explicitly requests

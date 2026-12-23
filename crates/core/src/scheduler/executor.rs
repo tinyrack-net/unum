@@ -1,7 +1,19 @@
 use super::*;
 use crate::{chat, llm::LlmClient};
 use unum_proto::client::{TranscriptItem, TurnModel};
-async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static str, String)> {
+type Admission = tokio::sync::watch::Receiver<bool>;
+fn cancelled() -> (&'static str, String) {
+    ("cancelled", "Account disabled".into())
+}
+async fn execute(
+    app: &Arc<UserScope>,
+    id: &str,
+    d: &Definition,
+    active: &Admission,
+) -> Result<(&'static str, String)> {
+    if !app.is_active() || active.has_changed()? {
+        return Ok(cancelled());
+    }
     let deadline = timeout(d.timeout_minutes)?;
     let project = match d.project_id {
         Some(pid) => match app.projects.get(pid).await? {
@@ -69,26 +81,46 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         devices: app.devices.clone(),
         project,
     };
+    if !app.is_active() || active.has_changed()? {
+        return Ok(cancelled());
+    }
     chat::prepare_turn(&conv, text, None, route, true, vec![]).await?;
-    sqlx::query("UPDATE scheduled_runs SET conversation=$1 WHERE id=$2")
-        .bind(conv.id.to_string())
-        .bind(id)
-        .execute(&app.store.db.pool)
-        .await?;
+    sqlx::query(
+        "UPDATE scheduled_runs SET conversation=$1 WHERE id=$2 AND owner_id=$3 \
+                 AND EXISTS (SELECT 1 FROM conversations WHERE owner_id=$3 AND id=$1 AND scheduled=1)",
+    )
+    .bind(conv.id.to_string())
+    .bind(id)
+    .bind(app.store.db.owner.to_string())
+    .execute(&app.store.db.pool)
+    .await?;
     app.store.db.changed("schedules");
+    // A claim can race suspension. Always finish a prepared conversation,
+    // including if the account has already been re-enabled.
+    if !app.is_active() || active.has_changed()? {
+        conv.stop();
+    }
     let fut = chat::execute_turn(conv.clone(), deps, None, script);
     tokio::pin!(fut);
-    let result = if let Some(limit) = deadline {
-        tokio::select! {
-            r = &mut fut => r,
-            _ = tokio::time::sleep(limit) => {
-                conv.stop();
-                let _ = fut.await;
-                bail!("Execution timed out. Check for partial effects before retrying.")
-            }
+    let mut admission = active.clone();
+    let timeout = async {
+        match deadline {
+            Some(limit) => tokio::time::sleep(limit).await,
+            None => std::future::pending().await,
         }
-    } else {
-        fut.await
+    };
+    let result = tokio::select! {
+        r = &mut fut => r,
+        _ = admission.changed() => {
+            conv.stop();
+            let _ = fut.await;
+            return Ok(cancelled());
+        }
+        _ = timeout => {
+            conv.stop();
+            let _ = fut.await;
+            bail!("Execution timed out. Check for partial effects before retrying.")
+        }
     };
     if conv.needs_attention() {
         return Ok((
@@ -108,22 +140,36 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         .context("No result returned")?;
     Ok(("succeeded", output))
 }
-pub(super) async fn run(app: Arc<App>, id: String, task: String, d: Definition) -> Result<()> {
-    let (state, output) = execute(&app, &id, &d).await.unwrap_or_else(|e| ("failed", format!("{e:#}")));
+pub(super) async fn run(
+    app: Arc<UserScope>,
+    id: String,
+    task: String,
+    d: Definition,
+    active: Admission,
+) -> Result<()> {
+    let result = execute(&app, &id, &d, &active).await;
+    let (state, output) = if !app.is_active() || active.has_changed()? {
+        cancelled()
+    } else {
+        result.unwrap_or_else(|e| ("failed", format!("{e:#}")))
+    };
     let bad = matches!(state, "failed" | "needs_attention" | "blocked");
     let notify = d.notify == Notify::Always || (bad && d.notify == Notify::Failure);
     let mut tx = app.store.db.pool.begin().await?;
-    sqlx::query("UPDATE scheduled_runs SET state=$1,result=$2,finished_at=$3,unread=$4 WHERE id=$5")
+    sqlx::query("UPDATE scheduled_runs SET state=$1,result=$2,finished_at=$3,unread=$4 WHERE id=$5 AND owner_id=$6 AND task_id=$7")
         .bind(state)
         .bind(output.chars().take(32768).collect::<String>())
         .bind(now())
         .bind(i64::from(notify))
         .bind(id)
+        .bind(app.store.db.owner.to_string())
+        .bind(&task)
         .execute(&mut *tx)
         .await?;
     if state == "blocked" {
-        sqlx::query("UPDATE scheduled_tasks SET state='blocked' WHERE id=$1")
+        sqlx::query("UPDATE scheduled_tasks SET state='blocked' WHERE id=$1 AND owner_id=$2")
             .bind(task)
+            .bind(app.store.db.owner.to_string())
             .execute(&mut *tx)
             .await?;
     } else if state != "cancelled" {
@@ -134,13 +180,14 @@ pub(super) async fn run(app: Arc<App>, id: String, task: String, d: Definition) 
                  AND state='active' \
                  THEN 'paused' \
                  ELSE state END \
-                 WHERE id=$1"
+                 WHERE id=$1 AND owner_id=$2"
         } else {
             "UPDATE scheduled_tasks \
                  SET failures=0 \
-                 WHERE id=$1"
+                 WHERE id=$1 AND owner_id=$2"
         })
         .bind(task)
+        .bind(app.store.db.owner.to_string())
         .execute(&mut *tx)
         .await?;
     }

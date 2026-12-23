@@ -34,7 +34,7 @@ pub struct Flow {
 
 #[derive(Default)]
 pub struct Flows {
-    map: Mutex<HashMap<String, Flow>>,
+    map: Mutex<HashMap<(uuid::Uuid, String), Flow>>,
 }
 
 fn random_token(bytes: usize) -> String {
@@ -74,7 +74,7 @@ fn check_url(url: &str, what: &str) -> Result<reqwest::Url> {
 }
 
 impl Flows {
-    pub fn start(&self, req: StartRequest) -> Result<StartResponse> {
+    pub fn start(&self, owner: uuid::Uuid, req: StartRequest) -> Result<StartResponse> {
         let mut url = check_url(&req.authorization_endpoint, "authorization endpoint")?;
         check_url(&req.token_endpoint, "token endpoint")?;
         check_url(&req.resource, "resource")?;
@@ -96,14 +96,14 @@ impl Flows {
         }
         let mut map = self.map.lock().unwrap();
         map.retain(|_, f| f.started.elapsed() < FLOW_TTL);
-        map.insert(state.clone(), Flow { req, verifier, started: Instant::now() });
+        map.insert((owner, state.clone()), Flow { req, verifier, started: Instant::now() });
         Ok(StartResponse { authorize_url: url.to_string(), state })
     }
 
     /// Takes the flow for `state`; a state is good for one attempt only.
-    pub fn take(&self, state: &str) -> Option<Flow> {
+    pub fn take(&self, owner: uuid::Uuid, state: &str) -> Option<Flow> {
         let mut map = self.map.lock().unwrap();
-        map.remove(state).filter(|f| f.started.elapsed() < FLOW_TTL)
+        map.remove(&(owner, state.to_owned())).filter(|f| f.started.elapsed() < FLOW_TTL)
     }
 }
 
@@ -265,28 +265,31 @@ mod tests {
     #[test]
     fn start_builds_a_pkce_url_and_state_is_single_use() {
         let flows = Flows::default();
-        let r = flows.start(start()).unwrap();
+        let owner = uuid::Uuid::new_v4();
+        let r = flows.start(owner, start()).unwrap();
         let url = reqwest::Url::parse(&r.authorize_url).unwrap();
         let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["resource"], "https://mcp.example.com/mcp");
         assert_eq!(q["state"], r.state);
-        assert!(flows.take(&r.state).is_some());
-        assert!(flows.take(&r.state).is_none());
+        assert!(flows.take(uuid::Uuid::new_v4(), &r.state).is_none());
+        assert!(flows.take(owner, &r.state).is_some());
+        assert!(flows.take(owner, &r.state).is_none());
     }
 
     #[test]
     fn rejects_plain_http_endpoints_off_localhost() {
         let mut s = start();
         s.token_endpoint = "http://auth.example.com/token".into();
-        assert!(Flows::default().start(s).is_err());
+        assert!(Flows::default().start(uuid::Uuid::new_v4(), s).is_err());
     }
 
     #[tokio::test]
     async fn finish_checks_the_issuer_first() {
         let flows = Flows::default();
-        let r = flows.start(start()).unwrap();
-        let flow = flows.take(&r.state).unwrap();
+        let owner = uuid::Uuid::new_v4();
+        let r = flows.start(owner, start()).unwrap();
+        let flow = flows.take(owner, &r.state).unwrap();
         let http = reqwest::Client::new();
         let wrong = FinishRequest {
             state: r.state.clone(),

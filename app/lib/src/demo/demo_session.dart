@@ -482,7 +482,25 @@ class DemoBackend implements LocalBackend {
     return reply(_localConfig(name));
   }
 
+  final _accounts = <_Json>[
+    {
+      'id': 'demo',
+      'email': 'alex@example.test',
+      'display_name': 'Alex Kim',
+      'role': 'admin',
+      'status': 'active',
+    },
+    {
+      'id': 'demo-2',
+      'email': 'jules@example.test',
+      'display_name': 'Jules Lee',
+      'role': 'user',
+      'status': 'active',
+    },
+  ];
   late final resources = <String, Object>{
+    '/api/me': _accounts.first,
+    '/api/admin/users': _accounts,
     '/api/status': status,
     '/api/envs': envs,
     '/api/projects': projects,
@@ -685,6 +703,28 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
+    if (method == 'PATCH' && (path == '/api/me' || path.startsWith('/api/admin/users/'))) {
+      final user = path == '/api/me'
+          ? _accounts.first
+          : _accounts.singleWhere((user) => user['id'] == request.url.pathSegments.last);
+      user.addAll(body());
+      return reply(user);
+    }
+    if (method == 'POST' && path == '/api/admin/users') {
+      final input = body();
+      final user = <String, dynamic>{
+        'id': 'demo-${_accounts.length + 1}',
+        'status': 'active',
+        for (final key in ['email', 'display_name', 'role']) key: input[key],
+      };
+      _accounts.add(user);
+      return reply(user);
+    }
+    if (path.startsWith('/api/admin/users/')) {
+      if (method == 'POST' && path.endsWith('/password-reset')) return reply({'code': 'demo-only'});
+      if (method == 'DELETE' && path.endsWith('/sessions')) return http.Response('', 204, request: request);
+    }
+    if (method == 'POST' && path == '/api/auth/reset') return http.Response('', 204, request: request);
     if (scenario == 'chat.new' &&
         envs.any((e) => e['name'] == 'sandbox-1' && e['enabled'] == true && e['state'] == 'connected')) {
       String prefix(String parent) => parent == '/' ? '/' : '$parent/';

@@ -94,11 +94,13 @@ impl Store {
     async fn initialize_agents(&self) -> Result<String> {
         let mut tx = self.db.pool.begin().await?;
         let previous: Option<String> =
-            sqlx::query_scalar("DELETE FROM settings WHERE key = 'agents' RETURNING value")
+            sqlx::query_scalar("DELETE FROM settings WHERE owner_id = $1 AND key = 'agents' RETURNING value")
+                .bind(self.db.owner.to_string())
                 .fetch_optional(&mut *tx)
                 .await?;
         let features: Option<String> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'features'")
+            sqlx::query_scalar("SELECT value FROM settings WHERE owner_id = $1 AND key = 'features'")
+                .bind(self.db.owner.to_string())
                 .fetch_optional(&mut *tx)
                 .await?;
         let mut enabled = true;
@@ -106,8 +108,9 @@ impl Store {
             let mut settings: serde_json::Value = serde_json::from_str(&raw)?;
             if let Some(old) = settings.as_object_mut().and_then(|v| v.remove("subagents")) {
                 enabled = old["enabled"].as_bool().context("Invalid delegation setting")?;
-                sqlx::query("UPDATE settings SET value = $1 WHERE key = 'features'")
+                sqlx::query("UPDATE settings SET value = $1 WHERE owner_id = $2 AND key = 'features'")
                     .bind(settings.to_string())
+                    .bind(self.db.owner.to_string())
                     .execute(&mut *tx)
                     .await?;
             }
@@ -128,10 +131,12 @@ impl Store {
             profiles.revision = profiles.revision.checked_add(1).context("Agent revision exhausted")?;
             profiles
         } else {
-            let old: Option<String> =
-                sqlx::query_scalar("DELETE FROM settings WHERE key = 'instructions' RETURNING value")
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let old: Option<String> = sqlx::query_scalar(
+                "DELETE FROM settings WHERE owner_id = $1 AND key = 'instructions' RETURNING value",
+            )
+            .bind(self.db.owner.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
             initial_profiles(old.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default())
         };
         if !enabled {
@@ -142,9 +147,10 @@ impl Store {
         validate(&initial)?;
         let raw = serde_json::to_string(&initial)?;
         let result = sqlx::query(
-            "INSERT INTO settings (key, value) VALUES ('agent_profiles', $1) ON CONFLICT (key) DO NOTHING",
+            "INSERT INTO settings (key, value, owner_id) VALUES ('agent_profiles', $1, $2) ON CONFLICT (owner_id, key) DO NOTHING",
         )
         .bind(&raw)
+        .bind(self.db.owner.to_string())
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -158,7 +164,8 @@ impl Store {
     }
 
     async fn agent_snapshot(&self) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar("SELECT value FROM settings WHERE key = 'agent_profiles'")
+        Ok(sqlx::query_scalar("SELECT value FROM settings WHERE owner_id = $1 AND key = 'agent_profiles'")
+            .bind(self.db.owner.to_string())
             .fetch_optional(&self.db.pool)
             .await?)
     }
@@ -184,12 +191,14 @@ impl Store {
         value.revision = current.revision.checked_add(1).context("Agent revision exhausted")?;
         // Compare the exact text read, not a reserialization. This is a CAS
         // even across independent Store handles on either database backend.
-        let result =
-            sqlx::query("UPDATE settings SET value = $1 WHERE key = 'agent_profiles' AND value = $2")
-                .bind(serde_json::to_string(&value)?)
-                .bind(raw)
-                .execute(&self.db.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE settings SET value = $1 WHERE owner_id = $3 AND key = 'agent_profiles' AND value = $2",
+        )
+        .bind(serde_json::to_string(&value)?)
+        .bind(raw)
+        .bind(self.db.owner.to_string())
+        .execute(&self.db.pool)
+        .await?;
         ensure!(result.rows_affected() == 1, AgentRevisionConflict);
         self.db.changed("instructions");
         Ok(value)
@@ -254,6 +263,23 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use unum_proto::agents::AgentModel;
+
+    #[tokio::test]
+    async fn legacy_instructions_and_profile_revisions_are_owner_local() -> Result<()> {
+        let primary = Store::new(Db::connect("sqlite::memory:").await?);
+        let other = primary.scoped(Uuid::new_v4());
+        sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
+            .bind(other.db.owner.to_string()).execute(&other.db.pool).await?;
+        primary
+            .put("instructions", &Instructions { content: "private".into(), ..Default::default() })
+            .await?;
+        let initial = other.agent_profiles().await?;
+        assert_ne!(other.instructions().await?.content, "private");
+        assert_eq!(primary.instructions().await?.content, "private");
+        primary.set_agent_profiles(primary.agent_profiles().await?).await?;
+        assert_eq!(other.agent_profiles().await?, initial);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn role_migration_is_atomic_and_runs_once() -> Result<()> {
@@ -327,8 +353,9 @@ mod tests {
             (r#"{"enabled":false,"content":"private"}"#, false),
         ] {
             let store = Store::new(Db::connect("sqlite::memory:").await?);
-            sqlx::query("INSERT INTO settings (key,value) VALUES ('instructions',$1)")
+            sqlx::query("INSERT INTO settings (key,value, owner_id) VALUES ('instructions',$1, $2)")
                 .bind(legacy)
+                .bind(store.db.owner.to_string())
                 .execute(&store.db.pool)
                 .await?;
             let other = Store::new(store.db.clone());

@@ -39,12 +39,27 @@ pub struct Environments(AppState);
 struct App {
     registry: Registry,
     conns: Conns,
-    pairing: tokio::sync::Mutex<()>,
+    pairing: Arc<tokio::sync::Mutex<()>>,
 }
 
 type AppState = Arc<App>;
 
 impl App {
+    fn scoped(&self, owner: uuid::Uuid) -> AppState {
+        Arc::new(Self {
+            registry: self.registry.scoped(owner),
+            conns: self.conns.scoped(owner),
+            pairing: self.pairing.clone(),
+        })
+    }
+
+    fn require_active(&self) -> Result<(), ApiError> {
+        if !self.conns.is_active() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "inactive account".into()));
+        }
+        Ok(())
+    }
+
     async fn info_with_parent(&self, rec: &EnvRecord) -> Result<EnvInfo> {
         let parent = match &rec.wsl {
             Some(wsl) => self.registry.get(&wsl.parent_env).await?,
@@ -115,6 +130,7 @@ impl App {
     }
 
     async fn record(&self, name: &str) -> Result<EnvRecord, ApiError> {
+        self.require_active()?;
         self.registry
             .get(name)
             .await?
@@ -124,8 +140,12 @@ impl App {
 
 impl Environments {
     /// Install the server's single metadata invalidation hook before serving requests.
-    pub fn on_change(&self, notify: impl Fn() + Send + Sync + 'static) {
-        assert!(self.0.conns.on_change.set(Box::new(notify)).is_ok());
+    pub fn on_owner_change(&self, notify: impl Fn(uuid::Uuid) + Send + Sync + 'static) {
+        self.0.conns.on_change(notify);
+    }
+
+    pub fn scoped(&self, owner: uuid::Uuid) -> Self {
+        Self(self.0.scoped(owner))
     }
 
     pub async fn open(
@@ -137,7 +157,11 @@ impl Environments {
         if let Some(token) = initial_token.filter(|s| !s.is_empty()) {
             registry.seed(token).await?;
         }
-        Ok(Self(Arc::new(App { registry, conns: Conns::default(), pairing: tokio::sync::Mutex::new(()) })))
+        Ok(Self(Arc::new(App { registry, conns: Conns::new(registry::PRIMARY), pairing: Arc::default() })))
+    }
+    /// Only drop the transport. Pairings and user-operated daemons are untouched.
+    pub fn set_account_active(&self, active: bool) {
+        self.0.conns.set_active(active);
     }
     pub fn routes<S: Clone + Send + Sync + 'static>(&self) -> Router<S> {
         Router::new().route(unum_proto::envd::ENVD_PATH, get(envd_connect)).with_state(self.0.clone())
@@ -146,6 +170,7 @@ impl Environments {
         Ok(self.all().await?.into_iter().filter(|e| e.enabled).collect())
     }
     pub async fn all(&self) -> Result<Vec<EnvInfo>> {
+        self.0.require_active()?;
         let records = self.0.registry.list().await?;
         Ok(records
             .iter()
@@ -163,6 +188,8 @@ impl Environments {
     pub async fn create(&self, req: &CreateEnvRequest) -> Result<CreateEnvResponse> {
         let app = &self.0;
 
+        let _guard = app.pairing.lock().await;
+        app.require_active()?;
         registry::validate_name(&req.name).map_err(ApiError::bad_request)?;
         let token = registry::new_token();
         if req.provider != ProviderKind::Node {
@@ -189,7 +216,7 @@ impl Environments {
             token: token.clone(),
             mcp_servers: vec![],
         };
-        app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
+        app.registry.insert(&rec).await.map_err(ApiError::bad_request)?;
         app.conns.changed();
         Ok(CreateEnvResponse { env: app.info_with_parent(&rec).await?, pairing_token: Some(token) })
     }
@@ -424,13 +451,21 @@ async fn envd_connect(
     Query(q): Query<ConnectQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let rec = app.record(&q.name).await?;
-    let expected = format!("Bearer {}", rec.token);
-    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
-        return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid environment token".into()));
+    let unauthorized = || ApiError(StatusCode::UNAUTHORIZED, "invalid environment token".into());
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| !t.is_empty())
+        .ok_or_else(unauthorized)?;
+    let (owner, rec) = app.registry.authenticate(&q.name, token).await?.ok_or_else(unauthorized)?;
+    let app = app.scoped(owner);
+    let mut active = app.conns.subscribe();
+    if !*active.borrow() {
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "inactive account".into()));
     }
     let mut response = ws.max_frame_size(48 * 1024 * 1024).on_upgrade(move |socket| async move {
-        if let Err(e) = envd_session(app, rec, socket).await {
+        if let Err(e) = envd_session(app, rec, socket, &mut active).await {
             warn!("envd session ended: {e:#}");
         }
     });
@@ -442,9 +477,14 @@ async fn envd_connect(
     Ok(response)
 }
 
-async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Result<()> {
+async fn envd_session(
+    app: AppState,
+    rec: EnvRecord,
+    socket: WebSocket,
+    active: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     let (mut sink, mut stream) = socket.split();
-    let hello = match stream.next().await {
+    let hello = match tokio::select! {biased; _=active.changed()=>return Ok(()), frame=stream.next()=>frame} {
         Some(Ok(Message::Text(t))) => match serde_json::from_str::<EnvdToHub>(&t)? {
             EnvdToHub::Hello(h) => h,
             _ => bail!("expected hello"),
@@ -465,21 +505,27 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
         }
         let managed = hello.mcp_config;
         let servers = hello.mcp_servers.clone();
-        let conn = app.conns.register(&rec.name, hello, tx);
+        let conn = app.conns.register(&rec.name, hello, tx, active)?;
         if managed {
             app.remember_servers(&rec.name, &rec.token, servers).await;
         }
         conn
     };
-    let writer = tokio::spawn(async move {
+    let mut closed = conn.closed.subscribe();
+    let writer = async move {
         while let Some(msg) = rx.recv().await {
             let text = serde_json::to_string(&msg)?;
             sink.send(Message::Text(text.into())).await?;
         }
         anyhow::Ok(())
-    });
-
-    while let Some(msg) = stream.next().await {
+    };
+    tokio::pin!(writer);
+    while let Some(msg) = tokio::select! {
+        biased;
+        _ = closed.wait_for(|v| *v) => None,
+        _ = &mut writer => None,
+        frame = stream.next() => frame,
+    } {
         let text = match msg {
             Ok(Message::Text(t)) => t,
             Ok(Message::Close(_)) | Err(_) => break,
@@ -492,8 +538,11 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
                     warn!(env = %rec.name, "rejected MCP catalog: {e:#}");
                     break;
                 }
-                conn.replace_catalog(conn::Catalog { tools: mcp, servers: mcp_servers.clone() });
                 let _guard = app.pairing.lock().await;
+                if *conn.closed.borrow() {
+                    break;
+                }
+                conn.replace_catalog(conn::Catalog { tools: mcp, servers: mcp_servers.clone() });
                 app.remember_servers(&rec.name, &rec.token, mcp_servers).await;
                 app.conns.changed();
             }
@@ -502,8 +551,19 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
             Err(e) => warn!(env = %rec.name, "bad frame: {e}"),
         }
     }
-    writer.abort();
     app.conns.unregister(&rec.name, conn.generation);
     info!(env = %rec.name, "envd disconnected");
+    Ok(())
+}
+
+#[tokio::test]
+async fn scoped_hub_never_seeds_deployment_pairing() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let token = registry::new_token();
+    let primary = Environments::open(tmp.path().into(), None, Some(&token)).await?;
+    let id = uuid::Uuid::new_v4();
+    let secondary = primary.scoped(id);
+    assert_eq!(primary.all().await?.len(), 1);
+    assert!(secondary.all().await?.is_empty());
     Ok(())
 }

@@ -7,13 +7,13 @@ async fn only_the_advertising_connection_receives_calls() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let hub = Environments::open(tmp.path().into(), None, None).await?;
     let (changes, mut events) = mpsc::unbounded_channel();
-    hub.on_change(move || changes.send(()).unwrap());
+    hub.on_owner_change(move |_| changes.send(()).unwrap());
     hub.create(&CreateEnvRequest { name: "desktop".into(), provider: ProviderKind::Node, wsl: None }).await?;
     let hello: Hello = serde_json::from_value(
         json!({"env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp":[{"server":"demo","name":"echo","schema":{"type":"object"}}]}),
     )?;
     let (tx, mut rx) = mpsc::channel(1);
-    let conn = hub.0.conns.register("desktop", hello.clone(), tx.clone());
+    let conn = hub.0.conns.register("desktop", hello.clone(), tx.clone(), &hub.0.conns.subscribe())?;
     let (generation, tools) = hub.mcp_catalog("desktop").unwrap();
     assert_eq!(tools, hello.mcp);
     let call = || hub.mcp_call("desktop", generation, "demo", "echo", json!({"value":42}));
@@ -34,7 +34,7 @@ async fn only_the_advertising_connection_receives_calls() -> Result<()> {
         assert!(call().await.is_err());
     }
     let refreshed = hub.mcp_catalog("desktop").unwrap().0;
-    let newer = hub.0.conns.register("desktop", hello, tx);
+    let newer = hub.0.conns.register("desktop", hello, tx, &hub.0.conns.subscribe())?;
     // Pair, connect, disable, enable, reconnect. Stale disconnects must be silent.
     for _ in 0..5 {
         events.try_recv()?;
@@ -74,12 +74,17 @@ async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> 
         hub.mcp_settings("desktop").await.err().and_then(status),
         Some(StatusCode::SERVICE_UNAVAILABLE)
     );
-    let legacy = hub.0.conns.register("desktop", Hello { mcp_config: false, ..hello.clone() }, tx.clone());
+    let legacy = hub.0.conns.register(
+        "desktop",
+        Hello { mcp_config: false, ..hello.clone() },
+        tx.clone(),
+        &hub.0.conns.subscribe(),
+    )?;
     assert_eq!(hub.mcp_settings("desktop").await.err().and_then(status), Some(StatusCode::CONFLICT));
     assert!(hub.all().await?[0].mcp_servers.is_empty());
     hub.0.conns.unregister("desktop", legacy.generation);
 
-    let conn = hub.0.conns.register("desktop", hello.clone(), tx);
+    let conn = hub.0.conns.register("desktop", hello.clone(), tx, &hub.0.conns.subscribe())?;
     hub.0.remember_servers("desktop", &token, hello.mcp_servers.clone()).await;
     let info = &hub.all().await?[0];
     assert!(info.mcp_config);
@@ -126,5 +131,69 @@ async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> 
     // A stale token cannot overwrite the record.
     hub.0.remember_servers("desktop", "old-token", vec![]).await;
     assert_eq!(hub.all().await?[0].mcp_servers.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_scoped_pairings_connections_and_suspension() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = Environments::open(tmp.path().into(), None, None).await?;
+    let id = uuid::Uuid::new_v4();
+    let other = root.scoped(id);
+    let (tx, mut changes) = mpsc::unbounded_channel();
+    root.on_owner_change(move |owner| tx.send(owner).unwrap());
+    let node = CreateEnvRequest { name: "pc".into(), provider: ProviderKind::Node, wsl: None };
+    let child = CreateEnvRequest {
+        name: "linux".into(),
+        provider: ProviderKind::Node,
+        wsl: Some(unum_proto::hub::WslOrigin {
+            parent_env: "pc".into(),
+            distribution: "Ubuntu".into(),
+            version: 2,
+        }),
+    };
+    root.create(&node).await?;
+    assert_eq!(changes.try_recv()?, registry::PRIMARY);
+    assert!(other.create(&child).await.is_err());
+    let token = other.create(&node).await?.pairing_token.unwrap();
+    assert_eq!(changes.try_recv()?, id);
+    assert_eq!(root.0.registry.authenticate("pc", &token).await?.unwrap().0, id);
+    assert!(other.create(&node).await.is_err());
+    for (hub, label) in [(&root, "first"), (&other, "second")] {
+        hub.set_details(
+            "pc",
+            unum_proto::hub::EnvDetails { display_name: label.into(), description: String::new() },
+        )
+        .await?;
+        hub.create(&child).await?;
+        assert!(hub.get("linux").await?.display_name.starts_with(label));
+    }
+    let hello = |host: &str| {
+        serde_json::from_value::<Hello>(
+            json!({"env_name":"pc", "envd_version":"1", "os":"test", "hostname":host}),
+        )
+    };
+    let (tx, mut rx) = mpsc::channel(1);
+    let first = &root.0.conns;
+    let second = &other.0.conns;
+    first.register("pc", hello("first")?, tx.clone(), &first.subscribe())?;
+    let stale = second.subscribe();
+    let conn = second.register("pc", hello("second")?, tx.clone(), &stale)?;
+    assert_eq!(other.get("pc").await?.hostname.as_deref(), Some("second"));
+    let mut pending = Box::pin(conn.call(Op::McpGet, Duration::from_secs(30)));
+    tokio::select! { _ = &mut pending => panic!("not yet answered"), msg = rx.recv() => assert!(msg.is_some()) }
+    root.scoped(id).set_account_active(false);
+    assert!(tokio::time::timeout(Duration::from_secs(1), pending).await?.is_err());
+    assert!(other.mcp_catalog("pc").is_none());
+    assert!(other.get("pc").await.is_err());
+    assert!(second.register("pc", hello("inactive")?, tx.clone(), &second.subscribe()).is_err());
+    other.set_account_active(true);
+    assert!(second.register("pc", hello("stale")?, tx.clone(), &stale).is_err());
+    second.register("pc", hello("new")?, tx, &second.subscribe())?;
+    second.unregister("pc", conn.generation);
+    assert_eq!(other.get("pc").await?.hostname.as_deref(), Some("new"));
+    other.delete("pc").await?;
+    assert!(root.0.registry.authenticate("pc", &token).await?.is_none());
+    assert_eq!(root.get("pc").await?.hostname.as_deref(), Some("first"));
     Ok(())
 }

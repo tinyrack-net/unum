@@ -44,6 +44,7 @@ class ChatDraftStore {
   List<String> _history = const [];
   List<String> get recentSearches => _history;
   void saveSearches(Iterable<String> values) {
+    if (_closed) return;
     _history = List.unmodifiable(values.take(5));
     _write(_historyKey, _history.isEmpty ? null : {'key': _historyKey, 'values': _history}, _next);
   }
@@ -53,6 +54,7 @@ class ChatDraftStore {
   Map<String, dynamic>? _panel;
   Map<String, dynamic>? get panel => _panel;
   void savePanel(Map<String, dynamic>? value) {
+    if (_closed) return;
     _panel = value;
     _write(_panelKey, value, _next);
   }
@@ -120,7 +122,7 @@ class ChatDraftStore {
 
   void created(ChatDraft source, String id) => _move(source, _key(id, null));
   void _move(ChatDraft source, String key) {
-    if (_closed || source._removed || source._key == key) return;
+    if (_closed || source._store != this || source._removed || source._key == key) return;
     final old = source._key;
     _live.remove(old);
     _live[key] = source.._key = key;
@@ -162,6 +164,8 @@ class ChatDraftStore {
     }
     _live.clear();
     _saved.clear();
+    _history = const [];
+    _panel = null;
     try {
       if (clear) await _db?.clear(through: _next);
     } catch (_) {

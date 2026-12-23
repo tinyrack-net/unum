@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
+import 'local_scope.dart';
 import 'chat/drafts.dart';
 import 'activity.dart';
 import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
@@ -72,7 +73,22 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   final SettingsStore _store;
   bool developer = false;
   final mobilePreview = ValueNotifier(false);
-  static const _developerKey = 'developer.server';
+  String? _accountId;
+  String? get accountId => _accountId;
+  String get preferenceScope => localScope(config!, accountId: _accountId);
+  String get _developerKey => 'developer.$preferenceScope';
+
+  Future<void> _identify(CoreConfig login) async {
+    try {
+      final me = await api.me();
+      if (identical(config, login)) _accountId = me.id;
+    } on ApiException {
+      // Older servers have no /me. Fall back to this login alone: never
+      // restore another login's local permissions by server URL.
+    } on TypeError {
+      // Non-account metadata cannot establish an account identity either.
+    }
+  }
 
   static final _preview = Query((api) => api.previewPrompt());
   String? get cachedPrompt => developer ? queries.peek(_preview) : null;
@@ -132,7 +148,9 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   Future<void> _forgetDeveloper() async {
     developer = false;
     mobilePreview.value = false;
-    await (await SharedPreferences.getInstance()).remove(_developerKey);
+    if (config?.token == null) return;
+    final key = _developerKey;
+    await (await SharedPreferences.getInstance()).remove(key);
   }
 
   /// This device's features and its connection to the server.
@@ -159,6 +177,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _queries = null;
     _restoringDiagnostics = null;
     _environmentNames.clear();
+    _accountId = null;
+    developer = false;
     _api = null;
     activity.connect(null);
     _archiving.clear();
@@ -379,8 +399,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         _handledCallback = true;
         return await signInOidc(proof: _callback);
       }
-      if (!s.configured && !s.oidcOnly) return _set(AppStage.setup);
+      if (!s.configured && !s.oidcSetup) return _set(AppStage.setup);
       if (c.token == null) return await _loggedOut();
+      await _identify(c);
+      if (opening != _attempt) return;
       try {
         final q = queries;
         final folders = await q.fetch(Queries.projects);
@@ -470,7 +492,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   Future<void> _loggedOut() async {
     await _forgetDeveloper();
-    if (status!.oidcOnly && !signedOut) return signInOidc();
+    if ((status!.oidcOnly || status!.oidcSetup) && !signedOut) return signInOidc();
     _set(AppStage.login);
   }
 
@@ -575,6 +597,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     signedOut = false;
     if (config!.local) device.server?.setupCode = null;
     setupTicket = null;
+    if (status case final s? when !s.configured) status = ServerStatus.afterSetup(s);
     final next = config!.withToken(token);
     await _store.save(next);
     config = next;
@@ -582,6 +605,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     projects = null;
     conversationError = null;
     conversations = null;
+    await _identify(c);
+    if (!identical(config, c)) return;
     await drafts.load();
     if (!identical(config, c)) return;
     _enter(c);
@@ -592,7 +617,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     device.link.onOffline = () {
       if (identical(config, c)) checkConnection();
     };
-    device.computer?.signedIn(c);
+    device.computer?.signedIn(c, accountId: accountId);
     _set(AppStage.ready);
   }
 
@@ -622,6 +647,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _set(AppStage.loading);
     recovery.reset();
     device.link.onOffline = null;
+    final forgetting = _forgetDeveloper();
     final next = c.withToken(null);
     config = next;
     conversations = null;
@@ -632,7 +658,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     error = expired ? currentMessages.errorExpired : null;
     await Future.wait([
       _store.save(next),
-      _forgetDeveloper(),
+      forgetting,
       if (device.computer != null) device.computer!.signedOut(),
     ]);
     if (ending != _attempt) return;
@@ -1230,7 +1256,11 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     // The device connection follows the signed-in session.
     activity.connect(!isDemo && s == AppStage.ready ? api : null);
     final signedIn = !isDemo && s == AppStage.ready ? config : null;
-    device.link.connectTo(signedIn, host: signedIn?.local == true ? device.server : null);
+    device.link.connectTo(
+      signedIn,
+      accountId: accountId,
+      host: signedIn?.local == true ? device.server : null,
+    );
     notifyListeners();
   }
 }

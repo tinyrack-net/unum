@@ -1,6 +1,6 @@
 //! Personal data only. A Capsule has no turn, interactive approvals or generic dispatcher.
 use crate::{
-    App, features,
+    UserScope, features,
     policy::{self, Decision, Policy},
     scheduler, skill_tools,
 };
@@ -53,7 +53,7 @@ fn enabled(name: &str, notes: Access, schedules: Access) -> bool {
     }
 }
 
-pub(super) async fn names(app: &App, policy: &Policy, write: bool) -> Result<Vec<String>> {
+pub(super) async fn names(app: &UserScope, policy: &Policy, write: bool) -> Result<Vec<String>> {
     let notes = app.store.features().await?.notes;
     let schedules = scheduler::settings(&app.store.db).await?.access;
     Ok(READ
@@ -91,7 +91,7 @@ fn messages(items: Vec<TranscriptItem>, start: usize) -> Value {
     json!({"items":items,"before":(start > 0).then_some(start)})
 }
 
-async fn transcript(app: &App, args: &Value, archived: bool) -> Result<Value> {
+async fn transcript(app: &UserScope, args: &Value, archived: bool) -> Result<Value> {
     let id = id(args)?;
     let limit = number(args, "limit", 50)?;
     ensure!((1..=200).contains(&limit), "limit must be 1..200");
@@ -103,26 +103,14 @@ async fn transcript(app: &App, args: &Value, archived: bool) -> Result<Value> {
     }
     // The chat page API requires an exclusive cursor even for the latest page.
     // Don't open a socket, instantiate a runtime or mark anything as read.
-    let count = sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT item_count FROM conversations WHERE id=$1 AND archived_at IS NULL AND scheduled=0",
-    )
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT item_count FROM conversations WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL AND scheduled=0",
+    ).bind(app.store.db.owner.to_string())
     .bind(id.to_string())
     .fetch_optional(&app.store.db.pool)
     .await?
     .context("conversation not found")?;
-    let end = match count {
-        Some(n) => usize::try_from(n)?,
-        None => {
-            // Legacy rows store the entire transcript in a JSON array.
-            let raw = sqlx::query_scalar::<_, String>(
-                "SELECT items FROM conversations WHERE id=$1 AND archived_at IS NULL AND scheduled=0",
-            )
-            .bind(id.to_string())
-            .fetch_one(&app.store.db.pool)
-            .await?;
-            serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&raw)?.len()
-        }
-    };
+    let end = usize::try_from(count)?;
     let before = number(args, "before", end)?.min(end);
     let mut page = app.conversations.transcript(id, before, limit).await?.context("conversation changed")?;
     // The UI expands to whole turns, but a Capsule page must respect its limit.
@@ -130,7 +118,13 @@ async fn transcript(app: &App, args: &Value, archived: bool) -> Result<Value> {
     Ok(messages(page.items.split_off(skip), page.item_start + skip))
 }
 
-pub(super) async fn call(app: &App, policy: &Policy, write: bool, name: &str, args: Value) -> Result<Value> {
+pub(super) async fn call(
+    app: &UserScope,
+    policy: &Policy,
+    write: bool,
+    name: &str,
+    args: Value,
+) -> Result<Value> {
     ensure!(permitted(policy, write, name, &args), UNAVAILABLE);
     ensure!(args.is_object() && args.to_string().len() <= 64 * 1024, "invalid personal tool arguments");
     let db = &app.store.db;
@@ -180,8 +174,9 @@ pub(super) async fn call(app: &App, policy: &Policy, write: bool, name: &str, ar
             let id = id(&args)?;
             // Only published personal files, never drafts, staged outputs or arbitrary object keys.
             let chat = sqlx::query_scalar::<_, String>(
-                "SELECT conversation_id FROM file_transfers WHERE file_id=$1 LIMIT 1",
+                "SELECT conversation_id FROM file_transfers WHERE owner_id=$1 AND file_id=$2 LIMIT 1",
             )
+            .bind(app.store.db.owner.to_string())
             .bind(id.to_string())
             .fetch_optional(&db.pool)
             .await?

@@ -303,6 +303,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn suspension_stops_live_and_detached_work_and_blocks_cold_admission() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let coordinator = Coordinator::default();
+        let a = chats.create("a", None).await?;
+        let b = chats.create("b", None).await?;
+        start(&a).await?;
+        start(&b).await?;
+        let (_, _, detached) = register(&a, &coordinator)?;
+        a.finish(Some(TurnOutcome::Completed)).await?;
+        chats.suspend();
+        assert!(*detached.borrow() && *b.stop_signal().borrow());
+        assert!(register(&b, &coordinator).is_err());
+        let cold = chats.create("cold", None).await?;
+        assert!(start(&cold).await.is_err());
+        chats.resume();
+        assert!(*detached.borrow() && *b.stop_signal().borrow());
+        start(&cold).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn stop_and_individual_cancel_do_not_wake_or_cross_conversations() -> Result<()> {
         let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
         let coordinator = Coordinator::default();

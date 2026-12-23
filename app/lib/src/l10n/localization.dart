@@ -124,7 +124,11 @@ extension LocalizedMessages on AppLocalizations {
     'Too many requests' ||
     'LLM returned 429 Too Many Requests. Try again later.' => errorTooManyRequests,
     'the LLM server did not answer' => errorModelTimeout,
-    'current password is wrong' || 'wrong password' => authWrongPassword,
+    'current password is wrong' || 'wrong password' => authCurrentPasswordWrong,
+    'invalid display name' => accountInvalidName,
+    'invalid email' => authInvalidEmail,
+    'email already in use' => accountDuplicateEmail,
+    'invalid or expired reset code' => authInvalidReset,
     'password must be at least 8 characters' => setupShort,
     'session not found' => errorSession,
     'unexpected answer' => errorResponse,

@@ -208,7 +208,7 @@ pub(super) fn render(data: &[u8]) -> Result<RgbaImage> {
 mod tests {
     use super::*;
     use crate::{
-        attachments::{Attachments, thumbnail},
+        attachments::{Attachments, Objects},
         db::Db,
     };
     use std::sync::Arc;
@@ -236,10 +236,13 @@ mod tests {
             assert_eq!(image.get_pixel(42, 40)[3], 0, "{name}");
             assert_eq!(image.get_pixel(252, 40)[3], 255, "{name}");
             assert_eq!(a.bytes(id).await?, data);
-            assert_eq!(a.store.get(&thumbnail::key(id)).await?.bytes().await?, png);
+            assert_eq!(
+                a.store.get(&Objects::new(a.db.owner, id, false).thumbnail).await?.bytes().await?,
+                png
+            );
             assert!(a.discard(id).await?);
             assert!(a.thumbnail(id).await.is_err());
-            assert!(a.store.head(&thumbnail::key(id)).await.is_err());
+            assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
         }
         Ok(())
     }

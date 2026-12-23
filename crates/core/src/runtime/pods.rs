@@ -470,23 +470,30 @@ fn source_row(row: sqlx::any::AnyRow) -> Result<PodSource> {
     })
 }
 
-async fn create(conn: &mut sqlx::AnyConnection, source: PodSource, consent: bool) -> Result<PodSummary> {
+async fn create(
+    owner: &str,
+    conn: &mut sqlx::AnyConnection,
+    source: PodSource,
+    consent: bool,
+) -> Result<PodSummary> {
     check_title(&source.title)?;
     check_card(source.description.as_deref(), source.icon.as_deref(), source.color.as_deref())?;
     validate_source(&source.code, &source.files)?;
     if !super::project::view_tools(&source.files)?.is_empty() {
         ensure!(super::project::ident(&source.id), "use a short capsule name for tools");
     }
-    let reserved = sqlx::query("INSERT INTO capsule_ids(id) VALUES($1) ON CONFLICT(id) DO NOTHING")
-        .bind(&source.id)
-        .execute(&mut *conn)
-        .await?;
+    let reserved =
+        sqlx::query("INSERT INTO capsule_ids(owner_id,id) VALUES($1,$2) ON CONFLICT(owner_id,id) DO NOTHING")
+            .bind(owner)
+            .bind(&source.id)
+            .execute(&mut *conn)
+            .await?;
     ensure!(reserved.rows_affected() == 1, Changed);
     summary(
         sqlx::query(
-            "INSERT INTO capsule_projects(id,title,code,files,browser,description,icon,color) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+            "INSERT INTO capsule_projects(owner_id,id,title,code,files,browser,description,icon,color) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
         RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
-        )
+        ).bind(owner)
         .bind(source.id)
         .bind(source.title)
         .bind(source.code)
@@ -504,6 +511,7 @@ async fn create(conn: &mut sqlx::AnyConnection, source: PodSource, consent: bool
 // backends, including SQLite without SELECT FOR UPDATE. Agent saves only guard
 // revision; management also requires the exact data generation the owner saw.
 async fn lock_pod(
+    owner: &str,
     conn: &mut sqlx::AnyConnection,
     id: &str,
     revision: i64,
@@ -511,12 +519,13 @@ async fn lock_pod(
 ) -> Result<()> {
     ensure!((1..i64::MAX).contains(&revision), "invalid capsule revision");
     let query = if let Some(generation) = generation {
-        sqlx::query("UPDATE capsule_projects SET title=title WHERE id=$1 AND revision=$2 AND generation=$3")
+        sqlx::query("UPDATE capsule_projects SET title=title WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4").bind(owner)
             .bind(id)
             .bind(revision)
             .bind(generation)
     } else {
-        sqlx::query("UPDATE capsule_projects SET title=title WHERE id=$1 AND revision=$2")
+        sqlx::query("UPDATE capsule_projects SET title=title WHERE owner_id=$1 AND id=$2 AND revision=$3")
+            .bind(owner)
             .bind(id)
             .bind(revision)
     };
@@ -527,6 +536,7 @@ async fn lock_pod(
 
 // Card changes invalidate stale edits without rewriting source or resetting grants.
 async fn update_card(
+    owner: &str,
     conn: &mut sqlx::AnyConnection,
     id: &str,
     title: String,
@@ -537,11 +547,11 @@ async fn update_card(
     check_title(&title)?;
     check_card(description.as_deref(), icon.as_deref(), color.as_deref())?;
     summary(sqlx::query(
-        "UPDATE capsule_projects SET title=$1,description=COALESCE($3,description),
-        icon=COALESCE($4,icon),color=COALESCE($5,color),revision=revision+1 WHERE id=$2
+        "UPDATE capsule_projects SET title=$2,description=COALESCE($4,description),
+        icon=COALESCE($5,icon),color=COALESCE($6,color),revision=revision+1 WHERE owner_id=$1 AND id=$3
         RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
-        CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history WHERE id=$2) THEN 1 ELSE 0 END AS has_history",
-    )
+        CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history WHERE owner_id=$1 AND id=$3) THEN 1 ELSE 0 END AS has_history",
+    ).bind(owner)
     .bind(title)
     .bind(id)
     .bind(description)
@@ -553,6 +563,7 @@ async fn update_card(
 // Caller holds the current row lock. Only code edits and restores enter history;
 // permission and card changes do not consume any of the ten slots.
 async fn replace(
+    owner: &str,
     conn: &mut sqlx::AnyConnection,
     source: PodSource,
     has_view: bool,
@@ -564,10 +575,12 @@ async fn replace(
         validate_source(&source.code, &source.files)?;
         // An existing tool-only capsule may have a larger legacy KV store.
         // Never accept a conversion that would make that store unwritable.
-        let storage: String = sqlx::query_scalar("SELECT storage FROM capsule_projects WHERE id=$1")
-            .bind(&source.id)
-            .fetch_one(&mut *conn)
-            .await?;
+        let storage: String =
+            sqlx::query_scalar("SELECT storage FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+                .bind(owner)
+                .bind(&source.id)
+                .fetch_one(&mut *conn)
+                .await?;
         ensure!(storage.len() <= MAX_STORAGE, "existing storage exceeds the interactive capsule limit");
         if !super::project::view_tools(&source.files)?.is_empty() {
             ensure!(super::project::ident(&source.id), "use a short capsule name for tools");
@@ -575,29 +588,31 @@ async fn replace(
     }
     // A first web revision may extend an existing tool-only capsule.
     // Its automation can only gain a view through a reviewed capsule_save.
-    sqlx::query("INSERT INTO capsule_ids(id) VALUES($1) ON CONFLICT(id) DO NOTHING")
+    sqlx::query("INSERT INTO capsule_ids(owner_id,id) VALUES($1,$2) ON CONFLICT(owner_id,id) DO NOTHING")
+        .bind(owner)
         .bind(&source.id)
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "INSERT INTO capsule_history(id,revision,title,description,icon,color,code,files,has_view)
-        SELECT id,revision,title,description,icon,color,code,files,has_view FROM capsule_projects WHERE id=$1",
-    )
+        "INSERT INTO capsule_history(owner_id,id,revision,title,description,icon,color,code,files,has_view)
+        SELECT owner_id,id,revision,title,description,icon,color,code,files,has_view FROM capsule_projects WHERE owner_id=$1 AND id=$2",
+    ).bind(owner)
     .bind(&source.id)
     .execute(&mut *conn)
     .await?;
     sqlx::query(
-        "DELETE FROM capsule_history WHERE id=$1 AND revision NOT IN
-        (SELECT revision FROM capsule_history WHERE id=$1 ORDER BY revision DESC LIMIT 9)",
+        "DELETE FROM capsule_history WHERE owner_id=$1 AND id=$2 AND revision NOT IN
+        (SELECT revision FROM capsule_history WHERE owner_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 9)",
     )
+    .bind(owner)
     .bind(&source.id)
     .execute(&mut *conn)
     .await?;
     summary(
         sqlx::query(
-            "UPDATE capsule_projects SET title=$1,code=$2,files=$3,has_view=$5,description=COALESCE($7,description),icon=COALESCE($8,icon),color=COALESCE($9,color),internet=0,browser=$6,personal_data=0,revision=revision+1
-        WHERE id=$4 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
-        )
+            "UPDATE capsule_projects SET title=$2,code=$3,files=$4,has_view=$6,description=COALESCE($8,description),icon=COALESCE($9,icon),color=COALESCE($10,color),internet=0,browser=$7,personal_data=0,revision=revision+1
+        WHERE owner_id=$1 AND id=$5 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
+        ).bind(owner)
         .bind(source.title)
         .bind(source.code)
         .bind(serde_json::to_string(&source.files)?)
@@ -613,7 +628,7 @@ async fn replace(
 impl Resources {
     pub(crate) async fn pods(&self) -> Result<Vec<PodSummary>> {
         sqlx::query("SELECT id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
-    CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history h WHERE h.id=capsule_projects.id) THEN 1 ELSE 0 END AS has_history FROM capsule_projects ORDER BY title,id")
+    CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history h WHERE h.owner_id=$1 AND h.id=capsule_projects.id) THEN 1 ELSE 0 END AS has_history FROM capsule_projects WHERE owner_id=$1 ORDER BY title,id").bind(self.db.owner.to_string())
             .fetch_all(&self.db.pool)
             .await?
             .into_iter()
@@ -624,7 +639,7 @@ impl Resources {
     pub(crate) async fn pod_source(&self, id: &str) -> Result<PodSource> {
         check_existing_id(id)?;
         source_row(
-            sqlx::query("SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE id=$1")
+            sqlx::query("SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string())
                 .bind(id)
                 .fetch_optional(&self.db.pool)
                 .await?
@@ -689,7 +704,7 @@ impl Resources {
         let base = if revision == 0 {
             None
         } else {
-            let row=sqlx::query("SELECT id,title,description,icon,color,revision,code,files,epoch FROM capsule_projects WHERE id=$1")
+            let row=sqlx::query("SELECT id,title,description,icon,color,revision,code,files,epoch FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string())
                 .bind(id).fetch_optional(&self.db.pool).await?.context(Changed)?;
             epoch = Some(row.try_get("epoch")?);
             let old = source_row(row)?;
@@ -749,20 +764,23 @@ impl Resources {
         epoch: Option<&str>,
     ) -> Result<PodSummary> {
         check_id(&source.id)?;
+        let owner = self.db.owner.to_string();
         let mut tx = self.db.pool.begin().await?;
         let saved = if source.revision == 0 {
-            create(&mut tx, source, consent).await?
+            create(&owner, &mut tx, source, consent).await?
         } else {
-            lock_pod(&mut tx, &source.id, source.revision, None).await?;
+            lock_pod(&owner, &mut tx, &source.id, source.revision, None).await?;
             // Tool-only projects may be removed and recreated at the same revision.
             if let Some(expected) = epoch {
-                let actual: String = sqlx::query_scalar("SELECT epoch FROM capsule_projects WHERE id=$1")
-                    .bind(&source.id)
-                    .fetch_one(&mut *tx)
-                    .await?;
+                let actual: String =
+                    sqlx::query_scalar("SELECT epoch FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+                        .bind(&owner)
+                        .bind(&source.id)
+                        .fetch_one(&mut *tx)
+                        .await?;
                 ensure!(actual == expected, Changed);
             }
-            replace(&mut tx, source, true, consent).await?
+            replace(&owner, &mut tx, source, true, consent).await?
         };
         tx.commit().await?;
         self.db.changed("capsules");
@@ -783,25 +801,31 @@ impl Resources {
             | PodManage::Delete { revision, generation }
             | PodManage::Restore { revision, generation, .. } => (*revision, *generation),
         };
+        let owner = self.db.owner.to_string();
         let mut tx = self.db.pool.begin().await?;
-        lock_pod(&mut tx, id, revision, Some(generation)).await?;
+        lock_pod(&owner, &mut tx, id, revision, Some(generation)).await?;
         ensure!(
             matches!(&change, PodManage::Restore { .. } | PodManage::Metadata { .. })
-                || sqlx::query_scalar::<_, i64>("SELECT has_view FROM capsule_projects WHERE id=$1")
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await?
+                || sqlx::query_scalar::<_, i64>(
+                    "SELECT has_view FROM capsule_projects WHERE owner_id=$1 AND id=$2"
+                )
+                .bind(&owner)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?
                     == 1,
             "use automation settings"
         );
         let result = match change {
-            PodManage::Rename { title, .. } => Some(update_card(&mut tx, id, title, None, None, None).await?),
+            PodManage::Rename { title, .. } => {
+                Some(update_card(&owner, &mut tx, id, title, None, None, None).await?)
+            }
             PodManage::Metadata { title, description, icon, color, .. } => {
-                Some(update_card(&mut tx, id, title, description, icon, color).await?)
+                Some(update_card(&owner, &mut tx, id, title, description, icon, color).await?)
             }
             PodManage::Duplicate { title, .. } => {
                 let mut source = source_row(
-                    sqlx::query("SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE id=$1")
+                    sqlx::query("SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(&owner)
                         .bind(id)
                         .fetch_one(&mut *tx)
                         .await?,
@@ -810,20 +834,27 @@ impl Resources {
                 if let Some(title) = title {
                     source.title = title;
                 }
-                Some(create(&mut tx, source, consent).await?)
+                Some(create(&owner, &mut tx, source, consent).await?)
             }
             PodManage::Delete { .. } => {
                 // Also cover directly seeded rows that bypassed create().
-                sqlx::query("INSERT INTO capsule_ids(id) VALUES($1) ON CONFLICT(id) DO NOTHING")
+                sqlx::query(
+                    "INSERT INTO capsule_ids(owner_id,id) VALUES($1,$2) ON CONFLICT(owner_id,id) DO NOTHING",
+                )
+                .bind(&owner)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                // Cascades history. The durable reservation contains the ID alone.
+                sqlx::query("DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+                    .bind(&owner)
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
-                // Cascades history. The durable reservation contains the ID alone.
-                sqlx::query("DELETE FROM capsule_projects WHERE id=$1").bind(id).execute(&mut *tx).await?;
                 None
             }
             PodManage::Restore { source_revision, .. } => {
-                let row=sqlx::query("SELECT id,title,description,icon,color,revision,code,files,has_view FROM capsule_history WHERE id=$1 AND revision=$2")
+                let row=sqlx::query("SELECT id,title,description,icon,color,revision,code,files,has_view FROM capsule_history WHERE owner_id=$1 AND id=$2 AND revision=$3").bind(&owner)
                     .bind(id).bind(source_revision).fetch_optional(&mut *tx).await?.context(Changed)?;
                 let has_view = row.try_get::<i64, _>("has_view")? == 1;
                 // Unlike a save patch, a historical snapshot replaces even empty fields.
@@ -831,7 +862,7 @@ impl Resources {
                 source.description.get_or_insert_default();
                 source.icon.get_or_insert_default();
                 source.color.get_or_insert_default();
-                Some(replace(&mut tx, source, has_view, consent).await?)
+                Some(replace(&owner, &mut tx, source, has_view, consent).await?)
             }
         };
         tx.commit().await?;
@@ -842,9 +873,9 @@ impl Resources {
     pub(crate) async fn pod_history(&self, id: &str) -> Result<Vec<PodRevision>> {
         check_existing_id(id)?;
         let rows = sqlx::query(
-            "SELECT revision,title,description,icon,color FROM capsule_projects WHERE id=$1 UNION ALL
-            SELECT revision,title,description,icon,color FROM capsule_history WHERE id=$1 ORDER BY revision DESC",
-        )
+            "SELECT revision,title,description,icon,color FROM capsule_projects WHERE owner_id=$1 AND id=$2 UNION ALL
+            SELECT revision,title,description,icon,color FROM capsule_history WHERE owner_id=$1 AND id=$2 ORDER BY revision DESC",
+        ).bind(self.db.owner.to_string())
         .bind(id)
         .fetch_all(&self.db.pool)
         .await?;
@@ -866,9 +897,9 @@ impl Resources {
         check_existing_id(id)?;
         source_row(
             sqlx::query(
-                "SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE id=$1 AND revision=$2 UNION ALL
-            SELECT id,title,description,icon,color,revision,code,files FROM capsule_history WHERE id=$1 AND revision=$2",
-            )
+                "SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 UNION ALL
+            SELECT id,title,description,icon,color,revision,code,files FROM capsule_history WHERE owner_id=$1 AND id=$2 AND revision=$3",
+            ).bind(self.db.owner.to_string())
             .bind(id)
             .bind(revision)
             .fetch_optional(&self.db.pool)
@@ -909,8 +940,8 @@ impl Resources {
             ensure!(browser_files(&source.files).is_some(), "missing browser files");
         }
         let result = sqlx::query(
-            "UPDATE capsule_projects SET internet=$1,browser=COALESCE($2,browser),personal_data=$3,revision=revision+1 WHERE id=$4 AND revision=$5 AND has_view=1",
-        )
+            "UPDATE capsule_projects SET internet=$2,browser=COALESCE($3,browser),personal_data=$4,revision=revision+1 WHERE owner_id=$1 AND id=$5 AND revision=$6 AND has_view=1",
+        ).bind(self.db.owner.to_string())
         .bind(i64::from(change.internet))
         .bind(change.browser.map(i64::from))
         .bind(i64::from(change.personal_data))
@@ -926,23 +957,38 @@ impl Resources {
     pub(crate) async fn pod_browser(&self, id: &str, revision: i64) -> Result<PodBrowser> {
         check_id(id)?;
         // Read consent, versions and exact assets together, without executing server.js.
-        let row = sqlx::query("SELECT revision,generation,browser,files FROM capsule_projects WHERE id=$1")
-            .bind(id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let row = sqlx::query(
+            "SELECT revision,generation,browser,files FROM capsule_projects WHERE owner_id=$1 AND id=$2",
+        )
+        .bind(self.db.owner.to_string())
+        .bind(id)
+        .fetch_one(&self.db.pool)
+        .await?;
         ensure!(row.try_get::<i64, _>("revision")? == revision, Changed);
         ensure!(row.try_get::<i64, _>("browser")? == 1, "browser not permitted");
         let files = serde_json::from_str(row.try_get("files")?)?;
         browser_bundle(files, revision, row.try_get("generation")?)
     }
 
+    fn check_scope(&self, app: &crate::UserScope) -> Result<()> {
+        ensure!(
+            app.is_active()
+                && app.owner == self.db.owner
+                && app.owner == app.store.db.owner
+                && app.owner == app.runtime.db.owner,
+            Changed
+        );
+        Ok(())
+    }
+
     pub(crate) async fn run_pod(
         &self,
-        app: &crate::App,
+        app: &crate::UserScope,
         id: &str,
         input: PodInput,
         policy: &crate::policy::Policy,
     ) -> Result<PodView> {
+        self.check_scope(app)?;
         let (mut snapshot, req) = self.prepare_pod_with_policy(id, input, policy).await?;
         let out = grants::execute(app, id, &mut snapshot, req).await?;
         self.finish_pod(id, snapshot, out).await
@@ -966,11 +1012,13 @@ impl Resources {
     // The browser route is owner-authenticated. Do not execute server.js or
     // advance the local generation for external subresource requests.
     async fn check_internet(&self, id: &str, revision: i64, generation: i64) -> Result<()> {
-        let row =
-            sqlx::query("SELECT revision,generation,browser,internet FROM capsule_projects WHERE id=$1")
-                .bind(id)
-                .fetch_one(&self.db.pool)
-                .await?;
+        let row = sqlx::query(
+            "SELECT revision,generation,browser,internet FROM capsule_projects WHERE owner_id=$1 AND id=$2",
+        )
+        .bind(self.db.owner.to_string())
+        .bind(id)
+        .fetch_one(&self.db.pool)
+        .await?;
         ensure!(
             row.try_get::<i64, _>("revision")? == revision
                 && row.try_get::<i64, _>("generation")? == generation,
@@ -979,18 +1027,19 @@ impl Resources {
         ensure!(
             row.try_get::<i64, _>("browser")? == 1
                 && row.try_get::<i64, _>("internet")? == 1
-                && can_fetch(&crate::store::Store::new(self.db.clone()).policy().await?),
+                && can_fetch(&self.db.policy().await?),
             "internet not permitted"
         );
         Ok(())
     }
     pub(crate) async fn pod_http(
         &self,
-        app: &crate::App,
+        app: &crate::UserScope,
         id: &str,
         input: PodHttpInput,
         access: Access<'_>,
     ) -> Result<PodHttpOutput> {
+        self.check_scope(app)?;
         check_id(id)?;
         if matches!(access, Access::Browser) && input.request.path.starts_with("https://") {
             let PodHttpInput { revision, generation, request } = input;
@@ -1040,8 +1089,8 @@ impl Resources {
         // A single statement snapshots both versions. Don't hold a connection
         // while the disposable child runs.
         let row = sqlx::query(
-            "SELECT code,files,revision,generation,storage,internet,browser,db_image,personal_data FROM capsule_projects WHERE id=$1 AND has_view=1",
-        )
+            "SELECT code,files,revision,generation,storage,internet,browser,db_image,personal_data FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=1",
+        ).bind(self.db.owner.to_string())
         .bind(id)
         .fetch_optional(&self.db.pool)
         .await?
@@ -1074,7 +1123,7 @@ impl Resources {
                     "expected API path"
                 );
                 if snapshot.internet {
-                    let policy = crate::store::Store::new(self.db.clone()).policy().await?;
+                    let policy = self.db.policy().await?;
                     snapshot.internet = can_fetch(&policy);
                 }
             }
@@ -1099,8 +1148,8 @@ impl Resources {
         }
         let next = s.generation.checked_add(1).context("capsule generation overflow")?;
         let updated = sqlx::query(
-            "UPDATE capsule_projects SET generation=$1 WHERE id=$2 AND revision=$3 AND generation=$4 AND personal_data=1 AND has_view=1",
-        )
+            "UPDATE capsule_projects SET generation=$2 WHERE owner_id=$1 AND id=$3 AND revision=$4 AND generation=$5 AND personal_data=1 AND has_view=1",
+        ).bind(self.db.owner.to_string())
         .bind(next)
         .bind(id)
         .bind(s.revision)
@@ -1124,8 +1173,8 @@ impl Resources {
         // again: readers and tools could have observed the intermediate generation.
         if read_only || (claimed && out.pod_db.is_none() && out.storage == storage) {
             let current: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM capsule_projects WHERE id=$1 AND revision=$2 AND generation=$3",
-            )
+                "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4",
+            ).bind(self.db.owner.to_string())
             .bind(id)
             .bind(revision)
             .bind(generation)
@@ -1141,8 +1190,8 @@ impl Resources {
             // Even a local-only no-op must consume the submitted generation.
             let next = generation.checked_add(1).context("capsule generation overflow")?;
             let updated = sqlx::query(
-                "UPDATE capsule_projects SET storage=$1,generation=$2,db_image=COALESCE($3,db_image) WHERE id=$4 AND revision=$5 AND generation=$6",
-            )
+                "UPDATE capsule_projects SET storage=$2,generation=$3,db_image=COALESCE($4,db_image) WHERE owner_id=$1 AND id=$5 AND revision=$6 AND generation=$7",
+            ).bind(self.db.owner.to_string())
             .bind(data)
             .bind(next)
             .bind(out.pod_db)
@@ -1162,13 +1211,48 @@ impl Resources {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::Arc;
 
     async fn resources() -> Result<Resources> {
-        Ok(Resources {
-            db: crate::db::Db::connect("sqlite::memory:").await?,
-            store: Arc::new(object_store::memory::InMemory::new()),
-        })
+        Resources::memory().await
+    }
+
+    #[tokio::test]
+    async fn same_id_has_independent_history_state_and_reservations() -> Result<()> {
+        let primary = resources().await?;
+        let other = primary.test_user().await?;
+        primary.put_pod(source("demo"), false).await?;
+        assert!(other.pods().await?.is_empty());
+        assert!(other.pod_source("demo").await.is_err());
+        assert!(other.pod_history("demo").await.is_err());
+        assert!(
+            other.manage_pod("demo", PodManage::Delete { revision: 1, generation: 0 }, false).await.is_err()
+        );
+        let mut second = source("demo");
+        second.code = "// other".into();
+        other.put_pod(second, false).await?;
+        for r in [&primary, &other] {
+            let mut edit = r.pod_source("demo").await?;
+            edit.code = "// changed".into();
+            r.put_pod(edit, false).await?;
+        }
+        assert_eq!(primary.pod_revision("demo", 1).await?.code, source("demo").code);
+        assert_eq!(other.pod_revision("demo", 1).await?.code, "// other");
+        let snap = other.snapshot("demo").await?;
+        other
+            .commit_capsule(
+                "demo",
+                &snap.generation,
+                &BTreeMap::from([("k".into(), json!(1))]),
+                Some("image"),
+            )
+            .await?;
+        assert!(primary.snapshot("demo").await?.storage.is_empty());
+        assert!(primary.snapshot("demo").await?.db_image.is_empty());
+        primary.manage_pod("demo", PodManage::Delete { revision: 2, generation: 0 }, false).await?;
+        assert!(primary.put_pod(source("demo"), false).await.is_err());
+        assert_eq!(other.pod_history("demo").await?.len(), 2);
+        assert_eq!(other.snapshot("demo").await?.db_image, "image");
+        Ok(())
     }
 
     fn source(id: &str) -> PodSource {

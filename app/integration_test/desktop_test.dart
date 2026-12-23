@@ -88,6 +88,7 @@ void main() {
     final defaults = status['llm_defaults'] as Map<String, dynamic>;
     final token =
         (await _post('/api/setup', {
+              'email': 'admin@example.test',
               'setup_code': 'DEV-SETUP',
               'password': '00000000',
               'device_name': 'Test PC',
@@ -370,12 +371,13 @@ for line in sys.stdin:
     await t.tap(find.text('Run a server on this computer'));
     await _until(t, () => session.stage == AppStage.setup);
     await t.pumpAndSettle();
-    expect(find.text('Create a password'), findsOneWidget);
+    expect(find.text('Create an administrator account'), findsOneWidget);
     expect(server.shared, isFalse);
     expect(server.backend, BrowserBackend.disabled);
     expect(server.browser, isEmpty);
     expect(session.device.computer!.enabled, isFalse);
-    for (final f in [find.byType(EditableText).first, find.byType(EditableText).last]) {
+    await t.enterText(find.byType(EditableText).first, 'admin@example.test');
+    for (final f in [find.byType(EditableText).at(1), find.byType(EditableText).last]) {
       await t.enterText(f, 'desktop-test-only');
     }
     for (final label in ['Continue', 'Finish setup']) {

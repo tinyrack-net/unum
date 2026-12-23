@@ -66,7 +66,13 @@ async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write:
     Ok(out.result)
 }
 
-async fn search(app: &crate::App, policy: &Policy, write: bool, q: Value, caller: &str) -> Result<Value> {
+async fn search(
+    app: &crate::UserScope,
+    policy: &Policy,
+    write: bool,
+    q: Value,
+    caller: &str,
+) -> Result<Value> {
     ensure!(q.is_object(), "invalid search");
     let query = q
         .get("query")
@@ -95,7 +101,7 @@ async fn search(app: &crate::App, policy: &Policy, write: bool, q: Value, caller
     Ok(json!({"matches":matches}))
 }
 pub(super) async fn execute(
-    app: &crate::App,
+    app: &crate::UserScope,
     id: &str,
     s: &mut Snapshot,
     mut req: Execution,
@@ -116,15 +122,15 @@ pub(super) async fn execute(
             };
             ensure!(n < 4, "Capsule call limit");
             let active: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM capsule_projects WHERE id=$1 AND revision=$2 AND generation=$3",
-            )
+                "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4",
+            ).bind(r.db.owner.to_string())
             .bind(id)
             .bind(s.revision)
             .bind(s.generation)
             .fetch_one(&r.db.pool)
             .await?;
-            ensure!(active == 1, Changed);
-            let policy = crate::store::Store::new(r.db.clone()).policy().await?;
+            ensure!(active == 1 && app.is_active(), Changed);
+            let policy = app.store.policy().await?;
             let reply = match frame {
                 Frame::Fetch(f) if s.internet && can_fetch(&policy) => {
                     ensure!(

@@ -1032,9 +1032,57 @@ pub struct SetupCheck {
     pub setup_code: String,
 }
 
+/// Public directory entry. Passwords, reset codes and session data are separate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub status: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateAccount {
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub password: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPatch {
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub role: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilePatch {
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PasswordResetCode {
+    pub code: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ResetPasswordRequest {
+    pub email: String,
+    pub code: String,
+    pub password: String,
+}
+
 /// `POST /api/setup` (public, requires the setup code from the server logs).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetupRequest {
+    pub email: String,
     pub permission_mode: Option<crate::policy::Mode>,
     pub setup_ticket: Option<String>,
     pub setup_code: String,
@@ -1058,6 +1106,7 @@ pub struct LlmModelsRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
+    pub email: String,
     pub password: String,
     pub device_name: String,
 }
@@ -1279,4 +1328,12 @@ fn goal_wire_contract() {
         let change = json!({"type":"goal_changed", "goal":goal});
         assert_eq!(to_value(from_value::<CoreToClient>(change.clone()).unwrap()).unwrap(), change);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn auth_requests_require_email() {
+    let body = serde_json::json!({"password":"", "device_name":"test", "setup_code":""});
+    assert!(serde_json::from_value::<SetupRequest>(body.clone()).is_err());
+    assert!(serde_json::from_value::<LoginRequest>(body).is_err());
 }

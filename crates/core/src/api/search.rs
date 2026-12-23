@@ -9,7 +9,7 @@ use sqlx::Row;
 use unum_proto::client::{SearchHit, SearchPage, SearchQuery, SearchScope, SearchScope::*};
 
 pub(super) async fn search(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Query(query): Query<SearchQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -22,7 +22,7 @@ pub(super) async fn search(
     Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(page)))
 }
 
-async fn collect(app: &App, query: SearchQuery) -> anyhow::Result<SearchPage> {
+async fn collect(app: &UserScope, query: SearchQuery) -> anyhow::Result<SearchPage> {
     let mut result = SearchPage::default();
     let phrase = normalize(&query.q);
     for mut page in windows(&query, &phrase) {
@@ -48,7 +48,7 @@ fn windows<'a>(query: &SearchQuery, phrase: &'a str) -> impl Iterator<Item = Win
         .map(move |kind| Window::new(kind, phrase, if scope == All { 4 } else { 25 }, offset))
 }
 
-async fn scan(app: &App, page: &mut Window<'_>) -> anyhow::Result<()> {
+async fn scan(app: &UserScope, page: &mut Window<'_>) -> anyhow::Result<()> {
     let db = &app.store.db;
     match page.kind {
         Chat => chats(db, page).await?,
@@ -91,16 +91,18 @@ async fn metadata(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     }
     let sql = match page.kind {
         Project => {
-            "SELECT id,name AS title,env || ': ' || path AS detail FROM projects ORDER BY updated_at DESC,id"
+            "SELECT id,name AS title,env || ': ' || path AS detail FROM projects WHERE owner_id=$1 ORDER BY updated_at DESC,id"
         }
         Capsule => {
-            "SELECT id,title,CASE WHEN title=id THEN description WHEN description='' THEN id ELSE id || ' · ' || description END AS detail FROM capsule_projects ORDER BY title,id"
+            "SELECT id,title,CASE WHEN title=id THEN description WHEN description='' THEN id ELSE id || ' · ' || description END AS detail FROM capsule_projects WHERE owner_id=$1 ORDER BY title,id"
         }
-        Schedule => "SELECT id,definition FROM scheduled_tasks ORDER BY updated_at DESC,id",
-        Mcp => "SELECT id,title,name AS detail FROM mcp_servers ORDER BY updated_at DESC,id",
+        Schedule => "SELECT id,definition FROM scheduled_tasks WHERE owner_id=$1 ORDER BY updated_at DESC,id",
+        Mcp => {
+            "SELECT id,title,name AS detail FROM mcp_servers WHERE owner_id=$1 ORDER BY updated_at DESC,id"
+        }
         _ => unreachable!(),
     };
-    let mut rows = sqlx::query(sql).fetch(&db.pool);
+    let mut rows = sqlx::query(sql).bind(db.owner.to_string()).fetch(&db.pool);
     while let Some(row) = rows.try_next().await? {
         let (title, detail, project) = if page.kind == Schedule {
             let task: TaskName = serde_json::from_str(&row.try_get::<String, _>("definition")?)?;
@@ -259,15 +261,19 @@ async fn documents(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
         sqlx::query(
             "SELECT a.id,a.name AS title,c.title AS detail,c.project_id FROM attachments a
             JOIN conversations c ON c.id=a.conversation_id
-            WHERE a.removal='' AND c.archived_at IS NULL AND c.scheduled=0
+            WHERE a.owner_id=$1 AND c.owner_id=$1 AND a.removal='' AND c.archived_at IS NULL AND c.scheduled=0
             ORDER BY a.created_at DESC,a.id",
         )
     } else if page.needle.is_empty() {
-        sqlx::query("SELECT id,title,'' AS detail,project_id FROM notes ORDER BY updated_at DESC,id")
+        sqlx::query(
+            "SELECT id,title,'' AS detail,project_id FROM notes WHERE owner_id=$1 ORDER BY updated_at DESC,id",
+        )
     } else {
-        sqlx::query("SELECT id,title,content,'' AS detail,project_id FROM notes ORDER BY updated_at DESC,id")
+        sqlx::query(
+            "SELECT id,title,content,'' AS detail,project_id FROM notes WHERE owner_id=$1 ORDER BY updated_at DESC,id",
+        )
     };
-    let mut rows = query.fetch(&db.pool);
+    let mut rows = query.bind(db.owner.to_string()).fetch(&db.pool);
     while let Some(row) = rows.try_next().await? {
         let mut hit =
             page.item(row.try_get("id")?, row.try_get("title")?, row.try_get("detail")?, project(&row)?);
@@ -295,10 +301,10 @@ fn record(item: &MessageText, hit: &mut SearchHit, index: usize, terms: &[&str])
 async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     if page.needle.is_empty() {
         let mut rows = sqlx::query(
-            "SELECT id,title,project_id FROM conversations WHERE archived_at IS NULL AND scheduled=0
+            "SELECT id,title,project_id FROM conversations WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0
             ORDER BY updated_at DESC,created_at DESC,id",
         )
-        .fetch(&db.pool);
+        .bind(db.owner.to_string()).fetch(&db.pool);
         while let Some(row) = rows.try_next().await? {
             if page.metadata(
                 row.try_get::<String, _>("id")?,
@@ -318,7 +324,7 @@ async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     let sql = format!(
         "SELECT c.id,c.title,c.project_id,e.position,e.payload FROM conversations c
         LEFT JOIN conversation_entries e ON e.conversation_id=c.id AND {filter}
-        WHERE c.archived_at IS NULL AND c.scheduled=0
+        WHERE c.owner_id=$1 AND c.archived_at IS NULL AND c.scheduled=0
         ORDER BY c.updated_at DESC,c.created_at DESC,c.id,e.position DESC"
     );
     // Only generated placeholders enter the SQL; terms are bound.
@@ -409,7 +415,7 @@ mod tests {
                 27 => "sky blue red",
                 _ => "other",
             };
-            sqlx::query("INSERT INTO notes(id,title,content,revision,created_at,updated_at) VALUES ($1,$2,'blue and red',1,1,$3)")
+            sqlx::query("INSERT INTO notes(owner_id,id,title,content,revision,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001',$1,$2,'blue and red',1,1,$3)")
                 .bind(format!("{i:02}")).bind(title).bind(i/2).execute(&db.pool).await?;
         }
         for (offset, ids, more) in [
@@ -435,10 +441,10 @@ mod tests {
     #[tokio::test]
     async fn metadata_projects_only_public_fields() -> anyhow::Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
-        sqlx::query(r#"INSERT INTO scheduled_tasks(id,definition,state,revision,next_at,created_at,updated_at) VALUES ('t','{"name":"red blue","action":"hidden"}','active',1,1,1,1)"#).execute(&db.pool).await?;
-        sqlx::query("INSERT INTO mcp_servers(id,title,name,url,auth,enabled,source,created_at,updated_at) VALUES ('m','red','blue','https://hidden','none',1,'user',1,1)").execute(&db.pool).await?;
-        sqlx::query("INSERT INTO projects(id,name,env,path,created_at,updated_at) VALUES ('p','red','env','/blue',1,1)").execute(&db.pool).await?;
-        sqlx::query("INSERT INTO capsule_projects(id,title,code,storage,description) VALUES ('ledger','red blue','hidden','hidden','expenses')")
+        sqlx::query(r#"INSERT INTO scheduled_tasks(owner_id,id,definition,state,revision,next_at,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','t','{"name":"red blue","action":"hidden"}','active',1,1,1,1)"#).execute(&db.pool).await?;
+        sqlx::query("INSERT INTO mcp_servers(owner_id,id,title,name,url,auth,enabled,source,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','m','red','blue','https://hidden','none',1,'user',1,1)").execute(&db.pool).await?;
+        sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','p','red','env','/blue',1,1)").execute(&db.pool).await?;
+        sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,storage,description) VALUES ('00000000-0000-4000-8000-000000000001','ledger','red blue','hidden','hidden','expenses')")
             .execute(&db.pool)
             .await?;
         assert_eq!(find(&db, Capsule, "ledger").await?[0].title, "red blue");
@@ -454,6 +460,7 @@ mod tests {
     async fn matches_only_visible_text_in_both_storage_formats() -> anyhow::Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES ($1,$2,'test','env','/test',1,1)").bind(db.owner.to_string()).bind(project.to_string()).execute(&db.pool).await?;
         let items = json!([
             {"type":"user","text":"Écho 한국어"},
             {"type":"tool","output":"secret", "arguments":{"text":"secret"}},
@@ -464,18 +471,18 @@ mod tests {
             {"type":"assistant","text":"south"}
         ]);
         for id in ["first", "second", "archived", "scheduled"] {
-            sqlx::query("INSERT INTO conversations(id,title,project_id,created_at,updated_at,history_count,item_count,archived_at,scheduled)
-                VALUES ($1,'週末',$2,1,1,1,7,$3,$4)")
+            sqlx::query("INSERT INTO conversations(owner_id,id,title,project_id,created_at,updated_at,history_count,item_count,archived_at,scheduled)
+                VALUES ('00000000-0000-4000-8000-000000000001',$1,'週末',$2,1,1,1,7,$3,$4)")
                 .bind(id).bind(project.to_string())
                 .bind((id=="archived").then_some(2_i64)).bind(i64::from(id=="scheduled"))
                 .execute(&db.pool).await?;
-            sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES ($1,$1,'résumé.pdf','application/pdf',20,1)")
+            sqlx::query("INSERT INTO attachments(owner_id,id,conversation_id,name,mime,size,created_at) VALUES ('00000000-0000-4000-8000-000000000001',$1,$1,'résumé.pdf','application/pdf',20,1)")
                 .bind(id).execute(&db.pool).await?;
             for (i, item) in items.as_array().unwrap().iter().enumerate() {
-                sqlx::query("INSERT INTO conversation_entries(conversation_id,stream,position,payload) VALUES ($1,'items',$2,$3)")
+                sqlx::query("INSERT INTO conversation_entries(owner_id,conversation_id,stream,position,payload) VALUES ('00000000-0000-4000-8000-000000000001',$1,'items',$2,$3)")
                     .bind(id).bind(i as i64).bind(item.to_string()).execute(&db.pool).await?;
             }
-            sqlx::query(r#"INSERT INTO conversation_entries(conversation_id,stream,position,payload) VALUES ($1,'history',0,'{"type":"assistant","text":"secret"}')"#).bind(id).execute(&db.pool).await?;
+            sqlx::query(r#"INSERT INTO conversation_entries(owner_id,conversation_id,stream,position,payload) VALUES ('00000000-0000-4000-8000-000000000001',$1,'history',0,'{"type":"assistant","text":"secret"}')"#).bind(id).execute(&db.pool).await?;
         }
         assert!(find(&db, Chat, "secret").await?.is_empty());
         assert!(find(&db, Chat, "north south").await?.is_empty());
@@ -499,7 +506,7 @@ mod tests {
     async fn note_body_is_literal_and_offset_counts_only_matches() -> anyhow::Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         for i in 0..54_i64 {
-            sqlx::query("INSERT INTO notes(id,title,content,revision,created_at,updated_at) VALUES ($1,'Title',$2,1,1,$3)")
+            sqlx::query("INSERT INTO notes(owner_id,id,title,content,revision,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001',$1,'Title',$2,1,1,$3)")
                 .bind(i.to_string()).bind(if i%2==0 {"안녕 %_"} else {"안녕 x"}).bind(i).execute(&db.pool).await?;
         }
         for (skip, remaining, len, more) in

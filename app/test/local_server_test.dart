@@ -141,6 +141,7 @@ cat >/dev/null
     expect((await post('setup/check', {'setup_code': 'bad'})).statusCode, 403);
     expect((await post('setup/check', {'setup_code': code})).statusCode, 200);
     final setup = await post('setup', {
+      'email': 'admin@localhost.invalid',
       'setup_code': code,
       'password': 'test-only-password',
       'device_name': 'test',
@@ -217,6 +218,7 @@ cat >/dev/null
       headers: {'content-type': 'application/json'},
       body: jsonEncode({
         'setup_code': server.setupCode,
+        'email': 'demo@example.test',
         'password': 'test-only-password',
         'device_name': 'test',
         'provider': {

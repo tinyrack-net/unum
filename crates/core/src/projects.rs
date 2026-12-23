@@ -113,19 +113,23 @@ impl Projects {
     }
 
     pub async fn list(&self) -> Result<Vec<Project>> {
-        let rows =
-            sqlx::query("SELECT id, name, env, path, created_at, updated_at FROM projects ORDER BY name")
+        let rows = sqlx::query(
+            "SELECT id, name, env, path, created_at, updated_at FROM projects WHERE owner_id=$1 ORDER BY name",
+        )
+        .bind(self.db.owner.to_string())
                 .fetch_all(&self.db.pool)
                 .await?;
         rows.iter().map(from_row).collect()
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Project>> {
-        let row =
-            sqlx::query("SELECT id, name, env, path, created_at, updated_at FROM projects WHERE id = $1")
-                .bind(id.to_string())
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let row = sqlx::query(
+            "SELECT id, name, env, path, created_at, updated_at FROM projects WHERE id = $1 AND owner_id=$2",
+        )
+        .bind(id.to_string())
+        .bind(self.db.owner.to_string())
+        .fetch_optional(&self.db.pool)
+        .await?;
         row.as_ref().map(from_row).transpose()
     }
 
@@ -154,13 +158,14 @@ impl Projects {
         let id = Uuid::new_v4();
         let now = now() as i64;
         sqlx::query(
-            "INSERT INTO projects (id, name, env, path, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)",
+            "INSERT INTO projects (id, name, env, path, created_at, updated_at, owner_id) VALUES ($1, $2, $3, $4, $5, $5, $6)",
         )
         .bind(id.to_string())
         .bind(name)
         .bind(&req.env)
         .bind(&path)
         .bind(now)
+        .bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await
         .map_err(|e| {
@@ -179,13 +184,15 @@ impl Projects {
         if name.is_empty() || name.chars().count() > 80 {
             bail!("the name must be 1 to 80 characters");
         }
-        let result =
-            sqlx::query("UPDATE projects SET name = $2, updated_at = $3 WHERE id = $1 AND name <> $2")
-                .bind(id.to_string())
-                .bind(name)
-                .bind(now() as i64)
-                .execute(&self.db.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE projects SET name = $2, updated_at = $3 WHERE id = $1 AND name <> $2 AND owner_id=$4",
+        )
+        .bind(id.to_string())
+        .bind(name)
+        .bind(now() as i64)
+        .bind(self.db.owner.to_string())
+        .execute(&self.db.pool)
+        .await?;
         if result.rows_affected() > 0 {
             self.sidebar.projects_changed();
         }
@@ -196,13 +203,15 @@ impl Projects {
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
         // Explicitly count notes that would otherwise disappear via ON DELETE CASCADE.
         let mut tx = self.db.pool.begin().await?;
-        let notes = sqlx::query("DELETE FROM notes WHERE project_id=$1")
+        let notes = sqlx::query("DELETE FROM notes WHERE project_id=$1 AND owner_id=$2")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        let n = sqlx::query("DELETE FROM projects WHERE id = $1")
+        let n = sqlx::query("DELETE FROM projects WHERE id = $1 AND owner_id=$2")
             .bind(id.to_string())
+            .bind(self.db.owner.to_string())
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -356,6 +365,33 @@ pub async fn nested_instructions(hub: &Environments, project: &Project, cwd: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn project_folders_and_conversation_parents_are_owner_bound() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let owner = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'other@example.test','Other','user','active')")
+            .bind(owner.to_string()).execute(&db.pool).await?;
+        let chats = crate::chat::Conversations::load(db.clone()).await?;
+        let other = chats.scoped(owner);
+        let a = Projects::new(db.clone(), chats.sidebar.clone());
+        let b = Projects::new(db.scoped(owner), other.sidebar.clone());
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        for (id, account) in [(first, db.owner), (second, owner)] {
+            sqlx::query("INSERT INTO projects(id,name,env,path,created_at,updated_at,owner_id) VALUES($1,'project','env','/',0,0,$2)")
+                .bind(id.to_string()).bind(account.to_string()).execute(&db.pool).await?;
+        }
+        assert_eq!(a.list().await?.len(), 1);
+        assert_eq!(b.list().await?[0].id, second);
+        assert!(b.get(first).await?.is_none());
+        assert!(b.rename(first, "not mine").await?.is_none());
+        assert!(!b.delete(first).await?);
+        assert_eq!(a.get(first).await?.unwrap().name, "project");
+        assert!(other.create("bad", Some(first)).await.is_err());
+        other.create("ok", Some(second)).await?;
+        Ok(())
+    }
 
     #[test]
     fn defaults_are_local_to_the_target_host() {

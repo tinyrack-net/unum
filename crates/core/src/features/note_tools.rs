@@ -71,7 +71,7 @@ pub(super) async fn call(tool: Tool, turn: &Turn<'_>, args: &Value) -> Result<St
 }
 
 // Deletion is available to authorized Pod requests only, not the agent registry.
-pub(crate) async fn personal_note(app: &crate::App, name: &str, args: &Value) -> Result<Value> {
+pub(crate) async fn personal_note(app: &crate::UserScope, name: &str, args: &Value) -> Result<Value> {
     let _guard = app.store.features_lock.lock().await;
     let access = app.store.features().await?.notes;
     anyhow::ensure!(access != Access::Off, "notes disabled");

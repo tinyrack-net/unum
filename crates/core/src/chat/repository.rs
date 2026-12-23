@@ -38,13 +38,12 @@ impl TryFrom<ConversationPageQuery> for PageRequest {
     }
 }
 
-/// Single-server ownership today. Keep project selection separate from authorization:
-/// a project is a filter, not a tenant boundary.
+/// A project is a filter, not a tenant boundary. Only startup recovery is global.
 pub(super) struct ConversationRepository(pub(super) Db);
 
 macro_rules! interrupted_ids {
     () => {
-        "SELECT id FROM conversations WHERE running <> 0 AND archived_at IS NULL"
+        "SELECT owner_id,id FROM conversations WHERE running <> 0 AND archived_at IS NULL"
     };
 }
 
@@ -55,8 +54,8 @@ pub(super) enum Recovery {
 }
 
 impl ConversationRepository {
-    pub(super) async fn interrupted(&self) -> Result<Vec<String>> {
-        Ok(sqlx::query_scalar(interrupted_ids!()).fetch_all(&self.0.pool).await?)
+    pub(super) async fn interrupted(&self) -> Result<Vec<(String, String)>> {
+        Ok(sqlx::query_as(interrupted_ids!()).fetch_all(&self.0.pool).await?)
     }
 
     pub(super) async fn load(
@@ -65,12 +64,12 @@ impl ConversationRepository {
     ) -> Result<Option<(Stored, entries::Progress, ConversationActivity, Option<Recovery>)>> {
         let mut tx = self.0.pool.begin().await?;
         let Some(row) = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports, goal FROM conversations WHERE id=$1 AND archived_at IS NULL",
+            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports, goal FROM conversations WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL",
         )
-        .bind(id.to_string())
+        .bind(id.to_string()).bind(self.0.owner.to_string())
         .fetch_optional(&mut *tx)
         .await? else { return Ok(None) };
-        let (mut stored, mut progress) = entries::decode(&mut tx, &row).await?;
+        let (mut stored, mut progress) = entries::decode(&mut tx, self.0.owner, &row).await?;
         tx.commit().await?;
         let status = activity_from(&row, id)?;
         // Old records can contain an unfinished delegation even without the running bit.
@@ -104,8 +103,8 @@ impl ConversationRepository {
     pub(super) async fn list(&self) -> Result<Vec<ConversationSummary>> {
         let rows = sqlx::query(
             "SELECT id, title, created_at, updated_at, project_id FROM conversations \
-             WHERE archived_at IS NULL AND scheduled=0 ORDER BY updated_at DESC, created_at DESC, id",
-        )
+             WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0 ORDER BY updated_at DESC, created_at DESC, id",
+        ).bind(self.0.owner.to_string())
         .fetch_all(&self.0.pool)
         .await?;
         rows.iter().map(summary_from).collect()
@@ -114,9 +113,10 @@ impl ConversationRepository {
     pub(super) async fn summary(&self, id: Uuid) -> Result<Option<ConversationSummary>> {
         sqlx::query(
             "SELECT id, title, created_at, updated_at, project_id FROM conversations \
-             WHERE id=$1 AND archived_at IS NULL AND scheduled=0",
+             WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL AND scheduled=0",
         )
         .bind(id.to_string())
+        .bind(self.0.owner.to_string())
         .fetch_optional(&self.0.pool)
         .await?
         .as_ref()
@@ -126,9 +126,9 @@ impl ConversationRepository {
 
     pub(super) async fn project_count(&self, project: Uuid) -> Result<i64> {
         Ok(sqlx::query_scalar(
-            "SELECT COUNT(*) FROM conversations WHERE project_id=$1 AND archived_at IS NULL AND scheduled=0",
+            "SELECT COUNT(*) FROM conversations WHERE project_id=$1 AND owner_id=$2 AND archived_at IS NULL AND scheduled=0",
         )
-        .bind(project.to_string())
+        .bind(project.to_string()).bind(self.0.owner.to_string())
         .fetch_one(&self.0.pool)
         .await?)
     }
@@ -139,7 +139,7 @@ impl ConversationRepository {
             ($scope:literal, $seek:expr, $limit:literal) => {
                 concat!(
                     "SELECT id, title, created_at, updated_at, project_id FROM conversations ",
-                    "WHERE archived_at IS NULL AND scheduled=0 AND ",
+                    "WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0 AND ",
                     $scope,
                     $seek,
                     " ORDER BY updated_at DESC, created_at DESC, id LIMIT ",
@@ -166,12 +166,12 @@ impl ConversationRepository {
             };
         }
         let sql = match (project.is_some(), after.is_some()) {
-            (false, false) => page_sql!("project_id IS NULL", "", "$1"),
-            (false, true) => page_sql!("project_id IS NULL", seek!("$1", "$2", "$3"), "$4"),
-            (true, false) => page_sql!("project_id=$1", "", "$2"),
-            (true, true) => page_sql!("project_id=$1", seek!("$2", "$3", "$4"), "$5"),
+            (false, false) => page_sql!("project_id IS NULL", "", "$2"),
+            (false, true) => page_sql!("project_id IS NULL", seek!("$2", "$3", "$4"), "$5"),
+            (true, false) => page_sql!("project_id=$2", "", "$3"),
+            (true, true) => page_sql!("project_id=$2", seek!("$3", "$4", "$5"), "$6"),
         };
-        let mut query = sqlx::query(sql);
+        let mut query = sqlx::query(sql).bind(self.0.owner.to_string());
         if let Some(project) = project {
             query = query.bind(project.to_string());
         }
@@ -197,9 +197,9 @@ impl ConversationRepository {
 
     pub(super) async fn project_ids(&self, project: Uuid) -> Result<Vec<Uuid>> {
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM conversations WHERE project_id=$1 AND archived_at IS NULL AND scheduled=0",
+            "SELECT id FROM conversations WHERE project_id=$1 AND owner_id=$2 AND archived_at IS NULL AND scheduled=0",
         )
-        .bind(project.to_string())
+        .bind(project.to_string()).bind(self.0.owner.to_string())
         .fetch_all(&self.0.pool)
         .await?;
         ids.into_iter().map(|id| Ok(id.parse()?)).collect()
@@ -223,9 +223,10 @@ async fn recovery_uses_partial_index_with_many_idle_rows() -> Result<()> {
     let db = Db::connect("sqlite::memory:").await?;
     sqlx::query(
         "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<100000) \
-         INSERT INTO conversations(id,title,created_at,updated_at) \
-         SELECT printf('00000000-0000-4000-8000-%012d',i),'cold',0,0 FROM ids",
+         INSERT INTO conversations(id,title,created_at,updated_at,owner_id) \
+         SELECT printf('00000000-0000-4000-8000-%012d',i),'cold',0,0,$1 FROM ids",
     )
+    .bind(db.owner.to_string())
     .execute(&db.pool)
     .await?;
     let plan = sqlx::query(concat!("EXPLAIN QUERY PLAN ", interrupted_ids!())).fetch_all(&db.pool).await?;
@@ -268,6 +269,8 @@ mod page_tests {
         let db = Db::connect("sqlite::memory:").await?;
         let project = Uuid::new_v4();
         let other = Uuid::new_v4();
+        seed_project(&db, project).await?;
+        seed_project(&db, other).await?;
         let id = Uuid::from_u128;
         for (n, created, updated, scope) in [
             (1, 1, 4, None),
@@ -280,10 +283,10 @@ mod page_tests {
             (8, 1, 9, None),
             (9, 1, 9, Some(project)),
         ] {
-            sqlx::query("INSERT INTO conversations (id,title,created_at,updated_at,project_id,item_count,scheduled,archived_at) \
-                VALUES ($1,'cold',$2,$3,$4,1,$5,$6)")
+            sqlx::query("INSERT INTO conversations (id,title,created_at,updated_at,project_id,item_count,scheduled,archived_at,owner_id) \
+                VALUES ($1,'cold',$2,$3,$4,1,$5,$6,$7)")
                 .bind(id(n).to_string()).bind(created).bind(updated).bind(scope.map(|p| p.to_string()))
-                .bind(i64::from(n == 8)).bind((n == 9).then_some(10_i64)).execute(&db.pool).await?;
+                .bind(i64::from(n == 8)).bind((n == 9).then_some(10_i64)).bind(db.owner.to_string()).execute(&db.pool).await?;
         }
         let chats = Conversations::load(db.clone()).await?;
         assert_eq!(chats.list().await?.len(), 7);

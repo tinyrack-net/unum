@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use unum_proto::mcp::{McpAccess, McpStatus};
 
 use crate::{
-    App, agent,
+    UserScope, agent,
     catalog::Catalog,
     mcp, mcp_tools,
     policy::{self, Decision, Policy},
@@ -21,7 +21,7 @@ fn permitted(policy: &Policy, name: &str, key: &str, args: &Value) -> bool {
         .all(|service| policy::decide(policy, name, service, false, false, args) == Decision::Auto)
 }
 
-pub(super) async fn names(app: &App, policy: &Policy, write: bool) -> Result<Vec<String>> {
+pub(super) async fn names(app: &UserScope, policy: &Policy, write: bool) -> Result<Vec<String>> {
     if !write {
         return Ok(Vec::new());
     }
@@ -39,7 +39,13 @@ pub(super) async fn names(app: &App, policy: &Policy, write: bool) -> Result<Vec
     Ok(names)
 }
 
-pub(super) async fn call(app: &App, policy: &Policy, write: bool, name: &str, args: Value) -> Result<Value> {
+pub(super) async fn call(
+    app: &UserScope,
+    policy: &Policy,
+    write: bool,
+    name: &str,
+    args: Value,
+) -> Result<Value> {
     ensure!(write && name.starts_with("mcp__"), UNAVAILABLE);
     let raw = args.to_string();
     ensure!(raw.len() <= 64 * 1024, "tool arguments too large");
@@ -83,6 +89,7 @@ pub(super) async fn call(app: &App, policy: &Policy, write: bool, name: &str, ar
             && target == tool,
         UNAVAILABLE
     );
+    ensure!(app.is_active(), UNAVAILABLE);
     let output = app
         .mcp
         .call_tool(live, tool, args, None)

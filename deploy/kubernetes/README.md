@@ -1,4 +1,6 @@
-# Single-user Kubernetes deployment
+# Trusted-user Kubernetes deployment
+
+**Private deployments for trusted users only. Do not expose as a public service.**
 
 Build the Compose images and use Kustomize `images` to point at your own registry or load the three images (`unum-server`, `unum-browser`, `unum-sandbox`) into your cluster. Use a dedicated namespace with a NetworkPolicy-capable CNI. No PVC, Docker socket, operator, or Kubernetes API access is required. The single Chromium Pod accepts CDP only from the server Pod. Do not expose port 9222. The runtime must support unprivileged user namespaces and a compatible seccomp profile; if RuntimeDefault blocks Chromium, install an approved Localhost profile and configure it in the overlay. Never disable the Chromium sandbox. Check the browser egress policy against your CNI, node and internal address ranges before use.
 

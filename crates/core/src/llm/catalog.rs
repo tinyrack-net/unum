@@ -9,8 +9,12 @@
 use crate::db::Db;
 use anyhow::Result;
 use sqlx::Row;
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use unum_proto::client::WindowSource;
+use uuid::Uuid;
 
 /// Window used when nothing else is known. Small enough to be safe and to
 /// compact early rather than overflow.
@@ -26,16 +30,27 @@ pub struct ModelInfo {
     pub efforts: Option<Vec<String>>,
 }
 
+type Cache = HashMap<(Uuid, String), ModelInfo>;
+
 pub struct Catalog {
     db: Db,
-    cache: Mutex<HashMap<String, ModelInfo>>,
+    cache: Arc<Mutex<Cache>>,
 }
 
 impl Catalog {
+    pub fn scoped(&self, owner: Uuid) -> Self {
+        Self { db: self.db.scoped(owner), cache: self.cache.clone() }
+    }
+
+    /// One startup scan hydrates every account for synchronous lookups.
+    /// Entries are partitioned by the persisted owner, not the loading handle.
     pub async fn load(db: Db) -> Result<Self> {
-        let rows = sqlx::query("SELECT key, window_size, output_limit, vision, efforts FROM model_catalog")
-            .fetch_all(&db.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT m.owner_id, m.key, m.window_size, m.output_limit, m.vision, m.efforts \
+             FROM accounts a JOIN model_catalog m ON m.owner_id = a.id",
+        )
+        .fetch_all(&db.pool)
+        .await?;
         let cache = rows
             .iter()
             .map(|r| {
@@ -48,20 +63,23 @@ impl Catalog {
                 let efforts = r
                     .get::<Option<String>, _>("efforts")
                     .map(|v| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect());
-                (r.get::<String, _>("key"), ModelInfo { window, output, vision, efforts })
+                Ok((
+                    (r.get::<String, _>("owner_id").parse()?, r.get::<String, _>("key")),
+                    ModelInfo { window, output, vision, efforts },
+                ))
             })
-            .collect();
-        Ok(Self { db, cache: Mutex::new(cache) })
+            .collect::<Result<Cache>>()?;
+        Ok(Self { db, cache: Arc::new(Mutex::new(cache)) })
     }
 
     pub fn get(&self, key: &str) -> ModelInfo {
-        self.cache.lock().unwrap().get(key).cloned().unwrap_or_default()
+        self.cache.lock().unwrap().get(&(self.db.owner, key.to_owned())).cloned().unwrap_or_default()
     }
 
     async fn write(&self, key: &str, info: ModelInfo) -> Result<()> {
         sqlx::query(
-            "INSERT INTO model_catalog (key, window_size, vision, updated_at, output_limit, efforts) VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (key) DO UPDATE SET window_size = excluded.window_size, vision = excluded.vision, \
+            "INSERT INTO model_catalog (key, window_size, vision, updated_at, output_limit, efforts, owner_id) VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (owner_id,key) DO UPDATE SET window_size = excluded.window_size, vision = excluded.vision, \
              updated_at = excluded.updated_at, output_limit = excluded.output_limit, efforts = excluded.efforts",
         )
         .bind(key)
@@ -70,6 +88,7 @@ impl Catalog {
         .bind(crate::chat::now() as i64)
         .bind(info.output.map(|n| n as i64))
         .bind(info.efforts.map(|v| v.join(",")))
+        .bind(self.db.owner.to_string())
         .execute(&self.db.pool)
         .await?;
         Ok(())
@@ -83,7 +102,7 @@ impl Catalog {
         for (key, window, output) in entries {
             let changed = {
                 let mut cache = self.cache.lock().unwrap();
-                let info = cache.entry(key.clone()).or_default();
+                let info = cache.entry((self.db.owner, key.clone())).or_default();
                 let prior = info.clone();
                 info.window = window.or(info.window);
                 info.output = output;
@@ -100,7 +119,7 @@ impl Catalog {
     pub async fn record_vision(&self, key: &str, vision: bool) -> Result<()> {
         let info = {
             let mut cache = self.cache.lock().unwrap();
-            let info = cache.entry(key.to_owned()).or_default();
+            let info = cache.entry((self.db.owner, key.to_owned())).or_default();
             if info.vision == Some(vision) {
                 return Ok(());
             }
@@ -119,7 +138,7 @@ impl Catalog {
             let Some(efforts) = efforts else { continue };
             let info = {
                 let mut cache = self.cache.lock().unwrap();
-                let info = cache.entry(key.clone()).or_default();
+                let info = cache.entry((self.db.owner, key.clone())).or_default();
                 if info.efforts.as_ref() == Some(&efforts) {
                     continue;
                 }
@@ -228,6 +247,13 @@ mod tests {
         assert_eq!(c.resolve("k", "claude-x", None), (500_000, WindowSource::Provider));
         assert_eq!(c.resolve("k", "claude-x", Some(64_000)), (64_000, WindowSource::Configured));
         c.record_vision("k", false).await?;
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
+            .bind(other.to_string()).execute(&db.pool).await?;
+        assert_eq!(c.scoped(other).get("k"), ModelInfo::default());
+        c.scoped(other).record_vision("k", true).await?;
+        assert_eq!(c.scoped(other).get("k").vision, Some(true));
+        assert_eq!(c.get("k").vision, Some(false));
         drop(c);
         // A restart keeps what was learned.
         let c = Catalog::load(Db::connect(&url).await?).await?;
@@ -235,6 +261,7 @@ mod tests {
             c.get("k"),
             ModelInfo { window: Some(500_000), output: Some(64_000), vision: Some(false), efforts: None }
         );
+        assert_eq!(c.scoped(other).get("k").vision, Some(true));
         assert_eq!(c.get("other").output, Some(32000));
         let _ = std::fs::remove_dir_all(dir);
         Ok(())

@@ -17,6 +17,14 @@ class _Api extends Fake implements CoreApi {
   final online = Completer<List<OnlineDevice>>();
 
   @override
+  Future<AccountInfo> me() async => AccountInfo.fromJson({
+    'id': 'me',
+    'email': 'me@example.test',
+    'display_name': 'Me',
+    'role': 'user',
+    'status': 'active',
+  });
+  @override
   Future<List<SessionInfo>> sessions() => signedIn.future;
 
   @override

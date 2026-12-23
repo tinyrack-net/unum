@@ -95,10 +95,18 @@ class ServerStatus {
 
   final String name;
   final String version;
+  ServerStatus.afterSetup(ServerStatus original)
+    : configured = true,
+      name = original.name,
+      version = original.version,
+      authMode = original.authMode,
+      oidcName = original.oidcName,
+      llmDefaults = original.llmDefaults;
   final bool configured;
   final String authMode;
   final String? oidcName;
   bool get oidcOnly => authMode == 'oidc';
+  bool get oidcSetup => !configured && authMode != 'password';
   final LlmDefaults llmDefaults;
 }
 
@@ -236,6 +244,22 @@ class OnlineDevice {
   final String name;
   final String appVersion;
   final String? updateState;
+}
+
+enum AccountRole { admin, user }
+
+enum AccountStatus { active, disabled }
+
+class AccountInfo {
+  AccountInfo.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      email = json['email'] as String,
+      displayName = json['display_name'] as String,
+      role = AccountRole.values.byName(json['role'] as String),
+      status = AccountStatus.values.byName(json['status'] as String);
+  final String id, email, displayName;
+  final AccountRole role;
+  final AccountStatus status;
 }
 
 class SessionInfo {
@@ -840,6 +864,7 @@ class CoreApi {
   Future<String> setup({
     String permissionMode = 'auto',
     required String setupCode,
+    required String email,
     required String password,
     PutLlmProvider? provider,
     required bool useServerKey,
@@ -851,6 +876,7 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({
           'setup_code': setupCode,
+          'email': email,
           'permission_mode': permissionMode,
           'setup_ticket': ?setupTicket,
           'password': password,
@@ -864,12 +890,12 @@ class CoreApi {
   }
 
   /// Returns the session token.
-  Future<String> login({required String password, required String deviceName}) async {
+  Future<String> login({required String email, required String password, required String deviceName}) async {
     final body = await _json(
       _http.post(
         config.http('/api/auth/login'),
         headers: _headers,
-        body: jsonEncode({'password': password, 'device_name': deviceName}),
+        body: jsonEncode({'email': email, 'password': password, 'device_name': deviceName}),
       ),
     ) as Map<String, dynamic>;
     return body['token'] as String;
@@ -889,6 +915,75 @@ class CoreApi {
         )
         .timeout(const Duration(seconds: 15)),
   ) as Map<String, dynamic>;
+
+  Future<void> resetPassword({required String email, required String code, required String password}) =>
+      _json(
+        _http.post(
+          config.http('/api/auth/reset'),
+          headers: _headers,
+          body: jsonEncode({'email': email, 'code': code, 'password': password}),
+        ),
+      );
+
+  Future<AccountInfo> _account(Future<http.Response> response) async =>
+      AccountInfo.fromJson(await _json(response) as Map<String, dynamic>);
+
+  Future<AccountInfo> me() => _account(_metadata(config.http('/api/me')));
+  Future<AccountInfo> updateProfile({required String email, required String displayName}) => _account(
+    _http.patch(
+      config.http('/api/me'),
+      headers: _headers,
+      body: jsonEncode({'email': email, 'display_name': displayName}),
+    ),
+  );
+  Future<List<AccountInfo>> users() async {
+    final body = await _json(_metadata(config.http('/api/admin/users')));
+    return (body as List).cast<Map<String, dynamic>>().map(AccountInfo.fromJson).toList();
+  }
+
+  Future<AccountInfo> createUser({
+    required String email,
+    required String displayName,
+    required AccountRole role,
+    required String password,
+  }) => _account(
+    _http.post(
+      config.http('/api/admin/users'),
+      headers: _headers,
+      body: jsonEncode({
+        'email': email,
+        'display_name': displayName,
+        'role': role.name,
+        'password': password,
+      }),
+    ),
+  );
+  Future<AccountInfo> updateUser(
+    String id, {
+    String? email,
+    String? displayName,
+    AccountRole? role,
+    AccountStatus? status,
+  }) => _account(
+    _http.patch(
+      config.http('/api/admin/users/$id'),
+      headers: _headers,
+      body: jsonEncode({
+        'email': ?email,
+        'display_name': ?displayName,
+        'role': ?role?.name,
+        'status': ?status?.name,
+      }),
+    ),
+  );
+  Future<void> revokeUserSessions(String id) =>
+      _json(_http.delete(config.http('/api/admin/users/$id/sessions'), headers: _headers));
+  Future<String> issueResetCode(String id) async {
+    final body = await _json(
+      _http.post(config.http('/api/admin/users/$id/password-reset'), headers: _headers),
+    ) as Map<String, dynamic>;
+    return body['code'] as String;
+  }
 
   Future<void> logout() => _json(_http.post(config.http('/api/auth/logout'), headers: _headers));
 

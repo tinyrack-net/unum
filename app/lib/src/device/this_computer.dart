@@ -14,13 +14,14 @@ import 'mcp_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core_client.dart';
+import '../local_scope.dart';
 import 'feature.dart';
 import 'wsl_discovery.dart';
 
 enum EnvdState { off, starting, running, failed }
 
-/// The pairing and the user's decision are scoped to a server, not a login
-/// token. Only explicit consent for this server can enable full access.
+/// Pairings, consent and WSL choices belong to a single account. Never adopt
+/// old server-only grants: their owner cannot be determined.
 class ThisComputer extends ChangeNotifier {
   static String get envdPath =>
       p.join(p.dirname(Platform.resolvedExecutable), Platform.isWindows ? 'envd.exe' : 'envd');
@@ -28,9 +29,7 @@ class ThisComputer extends ChangeNotifier {
 
   late SharedPreferences _prefs;
   CoreConfig? _config;
-  String get _key => _config!.local
-      ? 'device.this_computer.local'
-      : 'device.this_computer.full.${CoreConfig.normalize(_config!.baseUrl)}';
+  late String _key;
   bool? _choice;
   bool get needsConsent => bundled && _choice == null;
   bool get enabled => _choice == true;
@@ -51,7 +50,7 @@ class ThisComputer extends ChangeNotifier {
   String _guestKey(String id) => '$_key.wsl.$id';
   Map<String, dynamic> _saved(String id) =>
       jsonDecode(_prefs.getString(_guestKey(id)) ?? '{}') as Map<String, dynamic>;
-  bool wslEnabled(String id) => _saved(id)['enabled'] != false;
+  bool wslEnabled(String id) => _config != null && _saved(id)['enabled'] != false;
   EnvdState wslState(String id) => _guests[id]?.state ?? EnvdState.off;
   String? wslError(String id) => _errors[id] ?? _guests[id]?.error;
 
@@ -62,8 +61,16 @@ class ThisComputer extends ChangeNotifier {
     }
   }
 
-  void signedIn(CoreConfig config) {
+  void signedIn(CoreConfig config, {String? accountId}) {
+    final key = 'device.this_computer.v2.${localScope(config, accountId: accountId)}';
+    if (_config != null) {
+      if (_key == key && _config!.token == config.token) return;
+      // Invalidate pending pairings and detach children synchronously, even
+      // when a new login replaces the old one without an intervening logout.
+      unawaited(signedOut());
+    }
     _config = config;
+    _key = key;
     final saved = jsonDecode(_prefs.getString(_key) ?? '{}') as Map;
     name = saved['env'] as String?;
     _token = saved['token'] as String?;
@@ -94,29 +101,33 @@ class ThisComputer extends ChangeNotifier {
 
   /// Only called from a local UI action. Off keeps the pairing for next time.
   Future<void> setEnabled(bool on) async {
-    final config = _config!;
+    final config = _config;
+    if (config == null) return;
     final key = _key;
-    if (!on) await stop();
+    final stopping = on ? null : stop();
+    final epoch = _epoch;
+    bool stale() => _config != config || epoch != _epoch;
+    if (stopping != null) await stopping;
     if (on) {
       final api = CoreApi(config);
       final envs = await api.envs();
-      if (_config != config) return;
+      if (stale()) return;
       if (_token == null || !envs.any((e) => e.name == name && e.provider == 'node')) {
         final candidate = environmentName(Platform.localHostname, envs.map((e) => e.name).toSet());
         final created = await api.createEnv(name: candidate, provider: 'node');
-        if (_config != config) return;
+        if (stale()) return;
         if (created.pairingToken == null) {
           throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
         }
         await _prefs.remove('$key.mcp.native');
-        if (_config != config) return;
+        if (stale()) return;
         name = candidate;
         _token = created.pairingToken;
       }
     }
-    if (_config != config) return;
+    if (stale()) return;
     await _prefs.setString(key, jsonEncode({'env': name, 'token': _token, 'enabled': on}));
-    if (_config != config) return;
+    if (stale()) return;
     _choice = on;
     if (on) {
       _launch();
@@ -213,6 +224,7 @@ class ThisComputer extends ChangeNotifier {
         }
         if (epoch != _epoch) return;
         await _prefs.remove('$_key.mcp.${d.id}');
+        if (epoch != _epoch) return;
         final current = jsonDecode(_prefs.getString(key) ?? '{}') as Map;
         await _prefs.setString(
           key,
@@ -229,7 +241,7 @@ class ThisComputer extends ChangeNotifier {
         distribution: d,
         mcp: await _mcpPath(prefs['token'] as String, d.id),
       );
-      if (epoch != _epoch || _guests.containsKey(d.id)) return;
+      if (epoch != _epoch || !wslEnabled(d.id) || _guests.containsKey(d.id)) return;
       _guests[d.id] = guest;
       await guest.start();
     } catch (e) {

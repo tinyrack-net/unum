@@ -18,8 +18,8 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) async fn load(db: &Db, id: Uuid) -> Result<Self> {
         let Some(row) =
-            sqlx::query("SELECT revision,paused,pending FROM conversation_queues WHERE conversation_id=$1")
-                .bind(id.to_string())
+            sqlx::query("SELECT revision,paused,pending FROM conversation_queues WHERE conversation_id=$1 AND owner_id=$2")
+                .bind(id.to_string()).bind(db.owner.to_string())
                 .fetch_optional(&db.pool)
                 .await?
         else {
@@ -39,11 +39,12 @@ impl Queue {
             pending: self.pending.clone(),
         }
     }
-    async fn write(&mut self, conn: &mut sqlx::AnyConnection, id: Uuid) -> Result<()> {
+    async fn write(&mut self, conn: &mut sqlx::AnyConnection, owner: Uuid, id: Uuid) -> Result<()> {
         self.revision += 1;
-        sqlx::query("INSERT INTO conversation_queues(conversation_id,revision,paused,pending) VALUES ($1,$2,$3,$4) ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision, paused=excluded.paused, pending=excluded.pending")
-            .bind(id.to_string()).bind(self.revision as i64).bind(i64::from(self.paused)).bind(serde_json::to_string(&self.pending)?)
+        let result=sqlx::query("INSERT INTO conversation_queues(conversation_id,revision,paused,pending,owner_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision, paused=excluded.paused, pending=excluded.pending WHERE conversation_queues.owner_id=excluded.owner_id")
+            .bind(id.to_string()).bind(self.revision as i64).bind(i64::from(self.paused)).bind(serde_json::to_string(&self.pending)?).bind(owner.to_string())
             .execute(conn).await?;
+        ensure!(result.rows_affected() == 1, "Conversation unavailable");
         Ok(())
     }
 }
@@ -69,20 +70,25 @@ impl Promotion {
         }
         Ok(())
     }
-    pub(super) async fn write(&mut self, conn: &mut sqlx::AnyConnection, chat: Uuid) -> Result<bool> {
+    pub(super) async fn write(
+        &mut self,
+        conn: &mut sqlx::AnyConnection,
+        owner: Uuid,
+        chat: Uuid,
+    ) -> Result<bool> {
         let mut uploads = false;
-        self.queue.write(conn, chat).await?;
+        self.queue.write(conn, owner, chat).await?;
         for entry in &self.entries {
             let TranscriptItem::User { attachments, .. } = &entry.item else { unreachable!() };
             for file in attachments {
                 if entry.attachment_refs.contains(&file.id) {
                     // A reference can expire or be deleted while waiting in the queue.
-                    crate::attachments::Attachments::visible(conn, chat, file.id).await?;
+                    crate::attachments::Attachments::visible(conn, owner, chat, file.id).await?;
                     continue;
                 }
                 uploads = true;
-                sqlx::query("UPDATE attachments SET conversation_id=$1,queued_for=NULL,created_at=$2 WHERE id=$3 AND queued_for=$1 AND removal='' RETURNING id")
-                    .bind(chat.to_string()).bind(now() as i64).bind(file.id.to_string()).fetch_one(&mut *conn).await?;
+                sqlx::query("UPDATE attachments SET conversation_id=$1,queued_for=NULL,created_at=$2 WHERE id=$3 AND owner_id=$4 AND queued_for=$1 AND removal='' RETURNING id")
+                    .bind(chat.to_string()).bind(now() as i64).bind(file.id.to_string()).bind(owner.to_string()).fetch_one(&mut *conn).await?;
             }
         }
         Ok(uploads)
@@ -142,7 +148,7 @@ impl Conversation {
         })
     }
     async fn commit_queue(&self, mut tx: sqlx::Transaction<'_, sqlx::Any>, mut queue: Queue) -> Result<()> {
-        queue.write(&mut tx, self.id).await?;
+        queue.write(&mut tx, self.db.owner, self.id).await?;
         tx.commit().await?;
         self.with(|st| self.publish_queue(st, queue));
         Ok(())
@@ -170,10 +176,11 @@ impl Conversation {
         let digest = hex::encode(Sha256::digest(payload));
         let mut tx = self.db.pool.begin().await?;
         let existing = sqlx::query_scalar::<_, String>(
-            "SELECT digest FROM queue_receipts WHERE conversation_id=$1 AND id=$2",
+            "SELECT digest FROM queue_receipts WHERE conversation_id=$1 AND id=$2 AND owner_id=$3",
         )
         .bind(self.id.to_string())
         .bind(id.to_string())
+        .bind(self.db.owner.to_string())
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(previous) = existing {
@@ -185,12 +192,20 @@ impl Conversation {
                 && queue.pending.iter().map(|m| m.text.len()).sum::<usize>() + text.len() <= 1024 * 1024,
             "Queue is full"
         );
-        let attachments =
-            crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, &attachment_refs, true).await?;
-        sqlx::query("INSERT INTO queue_receipts(conversation_id,id,digest) VALUES ($1,$2,$3)")
+        let attachments = crate::attachments::Attachments::reserve(
+            &mut tx,
+            self.db.owner,
+            self.id,
+            &ids,
+            &attachment_refs,
+            true,
+        )
+        .await?;
+        sqlx::query("INSERT INTO queue_receipts(conversation_id,id,digest,owner_id) VALUES ($1,$2,$3,$4)")
             .bind(self.id.to_string())
             .bind(id.to_string())
             .bind(digest)
+            .bind(self.db.owner.to_string())
             .execute(&mut *tx)
             .await?;
         queue.sessions.insert(id, session);
@@ -268,9 +283,9 @@ impl Conversation {
                     if item.attachment_refs.contains(&file.id) {
                         continue;
                     }
-                    sqlx::query("UPDATE attachments SET queued_for=NULL WHERE id=$1 AND queued_for=$2")
+                    sqlx::query("UPDATE attachments SET queued_for=NULL WHERE id=$1 AND queued_for=$2 AND owner_id=$3")
                         .bind(file.id.to_string())
-                        .bind(self.id.to_string())
+                        .bind(self.id.to_string()).bind(self.db.owner.to_string())
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -401,14 +416,21 @@ impl Conversation {
         }
         attempt
     }
-    pub(crate) fn wake_queue(self: &Arc<Self>, app: &Arc<crate::App>) {
-        if !self.ready() && !self.report_ready() {
+    pub(crate) fn wake_queue(self: &Arc<Self>, app: &Arc<crate::UserScope>) {
+        let active = app.active.subscribe();
+        if app.owner != self.db.owner || !*active.borrow() || (!self.ready() && !self.report_ready()) {
             return;
         }
         let (conv, app) = (self.clone(), app.clone());
         tokio::spawn(async move {
+            if active.has_changed().unwrap_or(true) {
+                return;
+            }
             match conv.next_turn(crate::api::queue_deps(&app, &conv)).await {
                 Ok(Some((mut deps, session))) => {
+                    if active.has_changed().unwrap_or(true) {
+                        conv.stop();
+                    }
                     deps.session = session;
                     let _ = execute_turn(conv, deps, None, None).await;
                 }
@@ -688,7 +710,8 @@ mod tests {
         enqueue(&c, "now", true).await?;
         let held = enqueue(&c, "held", true).await?;
         c.queue_change(Uuid::nil(), 3, QueueAction::BeginEdit, Some(held), None, None).await?;
-        sqlx::query("INSERT INTO settings (key,value) VALUES ('chat_settings','invalid')")
+        sqlx::query("INSERT INTO settings (key,value,owner_id) VALUES ('chat_settings','invalid',$1)")
+            .bind(db.owner.to_string())
             .execute(&db.pool)
             .await?;
         assert!(db.chat_settings().await.is_err());

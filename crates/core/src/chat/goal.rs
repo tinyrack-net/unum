@@ -86,11 +86,14 @@ impl Conversation {
 
     async fn write_goal(&self, _guard: &tokio::sync::MutexGuard<'_, ()>, goal: Option<Goal>) -> Result<()> {
         ensure!(!self.with(|st| st.deleted), "Conversation deleted");
-        let result = sqlx::query("UPDATE conversations SET goal=$1 WHERE id=$2 AND archived_at IS NULL")
-            .bind(goal.as_ref().map(serde_json::to_string).transpose()?)
-            .bind(self.id.to_string())
-            .execute(&self.db.pool)
-            .await?;
+        let result = sqlx::query(
+            "UPDATE conversations SET goal=$1 WHERE id=$2 AND owner_id=$3 AND archived_at IS NULL",
+        )
+        .bind(goal.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(self.id.to_string())
+        .bind(self.db.owner.to_string())
+        .execute(&self.db.pool)
+        .await?;
         ensure!(result.rows_affected() == 1, "Conversation no longer available");
         self.with(|st| self.publish_goal(st, goal));
         Ok(())

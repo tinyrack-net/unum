@@ -1,0 +1,140 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+import '../command_lane.dart';
+import '../core_client.dart';
+import '../editor.dart';
+import '../l10n/localization.dart';
+import '../widgets.dart';
+
+String roleLabel(AppLocalizations l, AccountRole role) =>
+    role == AccountRole.admin ? l.accountAdmin : l.accountUser;
+String statusLabel(AppLocalizations l, AccountStatus status) =>
+    status == AccountStatus.active ? l.statusActive : l.accountDisabled;
+
+class AccountEditor extends StatefulWidget {
+  const AccountEditor({required this.api, required this.account, required this.profile, super.key});
+  final CoreApi api;
+  final AccountInfo? account;
+  final bool profile;
+  @override
+  State<AccountEditor> createState() => _AccountEditorState();
+}
+
+class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorSubmission {
+  late final _original = widget.account;
+  late final _email = TextEditingController(text: _original?.email);
+  late final _name = TextEditingController(text: _original?.displayName);
+  final _password = TextEditingController();
+  late AccountRole _role = _original?.role ?? AccountRole.user;
+  late AccountStatus _status = _original?.status ?? AccountStatus.active;
+  @override
+  void dispose() {
+    _email.dispose();
+    _name.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  @override
+  String? validateSubmission() {
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_email.text.trim())) {
+      return context.l10n.authInvalidEmail;
+    }
+    final name = _name.text.trim();
+    if (name.isEmpty || name.runes.length > 80) return context.l10n.accountInvalidName;
+    if (_original == null && _password.text.runes.length < 8) return context.l10n.setupShort;
+    return null;
+  }
+
+  @override
+  Future<void> writeSubmission() async {
+    final account = _original;
+    final email = _email.text.trim(), name = _name.text.trim();
+    if (widget.profile) {
+      await widget.api.updateProfile(email: email, displayName: name);
+    } else if (account == null) {
+      await widget.api.createUser(email: email, displayName: name, role: _role, password: _password.text);
+    } else {
+      await widget.api.updateUser(
+        account.id,
+        email: email == account.email ? null : email,
+        displayName: name == account.displayName ? null : name,
+        role: _role == account.role ? null : _role,
+        status: _status == account.status ? null : _status,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return AppEditor(
+      title: Text(
+        widget.profile
+            ? l.accountProfile
+            : _original == null
+            ? l.accountCreate
+            : l.accountEdit,
+      ),
+      busy: submitting,
+      fields: {_email: _original?.email ?? '', _name: _original?.displayName ?? '', _password: ''},
+      changed:
+          _role != (_original?.role ?? AccountRole.user) ||
+          _status != (_original?.status ?? AccountStatus.active),
+      primaryAction: submitAction(_original == null ? l.accountCreate : l.commonSave),
+      content: TRFlowColumn.fields(
+        children: [
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                label: l.authEmail,
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
+                autofocus: true,
+              ),
+              TRTextField(label: l.environmentDisplayName, controller: _name),
+              if (_original == null)
+                TRTextField(
+                  label: l.authPassword,
+                  controller: _password,
+                  obscureText: true,
+                  helperText: l.setupLength,
+                ),
+              if (!widget.profile)
+                TRSelect<AccountRole>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: l.accountRole,
+                  width: double.infinity,
+                  value: _role,
+                  items: [
+                    for (final role in AccountRole.values)
+                      TRSelectItem(value: role, label: roleLabel(l, role)),
+                  ],
+                  onValueChange: (role) {
+                    if (role != null) setState(() => _role = role);
+                  },
+                ),
+              if (!widget.profile && _original != null)
+                TRSelect<AccountStatus>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: l.accountStatus,
+                  width: double.infinity,
+                  value: _status,
+                  items: [
+                    for (final status in AccountStatus.values)
+                      TRSelectItem(value: status, label: statusLabel(l, status)),
+                  ],
+                  onValueChange: (status) {
+                    if (status != null) setState(() => _status = status);
+                  },
+                ),
+            ],
+          ),
+          if (submissionError case final error?) ErrorAlert(error),
+        ],
+      ),
+    );
+  }
+}

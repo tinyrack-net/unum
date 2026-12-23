@@ -83,20 +83,44 @@ pub(crate) fn controls() -> [ToolSpec; 3] {
     ]
 }
 
-#[derive(Default)]
+type Jobs = HashMap<(Uuid, Uuid), watch::Sender<bool>>;
+
 pub struct Coordinator {
-    jobs: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
+    owner: Uuid,
+    jobs: Arc<Mutex<Jobs>>,
+}
+impl Default for Coordinator {
+    fn default() -> Self {
+        Self { owner: crate::PRIMARY, jobs: Default::default() }
+    }
 }
 impl Coordinator {
+    pub(crate) fn scoped(&self, owner: Uuid) -> Self {
+        Self { owner, jobs: self.jobs.clone() }
+    }
     pub(crate) fn register(&self, id: Uuid, cancel: watch::Sender<bool>) {
-        self.jobs.lock().unwrap().insert(id, cancel);
+        self.jobs.lock().unwrap().insert((self.owner, id), cancel);
     }
     pub fn cancel(&self, id: Uuid) -> bool {
         let jobs = self.jobs.lock().unwrap();
-        let Some(cancel) = jobs.get(&id) else { return false };
+        let Some(cancel) = jobs.get(&(self.owner, id)) else { return false };
         cancel.send_replace(true);
         true
     }
+}
+
+#[test]
+fn coordinator_isolates_matching_run_ids() {
+    let a = Coordinator::default();
+    let b = a.scoped(Uuid::new_v4());
+    let id = Uuid::new_v4();
+    let (tx, rx) = watch::channel(false);
+    a.register(id, tx);
+    assert!(!b.cancel(id));
+    let (tx, other) = watch::channel(false);
+    b.register(id, tx);
+    assert!(b.cancel(id) && *other.borrow() && !*rx.borrow());
+    assert!(a.cancel(id) && *rx.borrow());
 }
 
 pub struct Worker<'a> {
@@ -109,7 +133,7 @@ pub struct Worker<'a> {
 }
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
-        self.coordinator.jobs.lock().unwrap().remove(&self.id);
+        self.coordinator.jobs.lock().unwrap().remove(&(self.coordinator.owner, self.id));
         self.update(|run| {
             run.status = Status::Cancelled;
             run.finished_at = Some(now());
@@ -262,6 +286,7 @@ pub(crate) struct Target {
 
 /// Resolve all selectors and models before registering or starting any job.
 async fn plan(turn: &Turn<'_>, args: &Value) -> Result<Vec<(Task, Target)>> {
+    ensure!(turn.store.subagents.owner == turn.store.db.owner, "Invalid subagent scope");
     ensure!(turn.policy.delegated_by.is_none() && !turn.conv.unattended(), "Delegation unavailable");
     let Batch { tasks } = serde_json::from_value(args.clone())?;
     validate(&tasks)?;
@@ -356,6 +381,7 @@ pub(crate) async fn spawn(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
         .iter()
         .map(|r| json!({"id":r.id,"agent":r.task.agent,"title":r.task.title,"status":r.status}))
         .collect();
+    ensure!(app.is_active(), "Account disabled");
     let jobs = conv.register_background(runs, &turn.store.subagents)?;
     // Registration and handing off ownership have no intervening cancellation point.
     launch(conv, deps, jobs, targets);
@@ -410,6 +436,7 @@ async fn checkpoint(conv: &Conversation, dirty: &AtomicBool) {
 pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value) -> Result<String> {
     let turn = parent.turn;
     let tasks = plan(turn, args).await?;
+    ensure!(turn.server.is_active(), "Account disabled");
     let coordinator = &turn.store.subagents;
     let dirty = AtomicBool::new(false);
     let mut runs = Vec::with_capacity(tasks.len());

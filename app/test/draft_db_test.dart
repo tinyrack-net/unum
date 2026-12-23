@@ -56,11 +56,18 @@ void main() {
     a.get(null, null).edit(edit);
     a.get('chat', null).submit('pending');
     await a.close();
+    a.savePanel(panel);
+    a.saveSearches(['late']);
+    expect(a.panel, isNull);
+    expect(a.recentSearches, isEmpty);
     final b = await session('other-$namespace');
     expect(b.panel, isNull);
     expect(b.recentSearches, isEmpty);
     expect(b.get(null, null).empty, isTrue);
     final restored = await session(namespace);
+    // A late creation callback must not re-home an old login's draft.
+    b.created(restored.get(null, null), 'new');
+    expect(b.get('new', null).empty, isTrue);
     expect(restored.panel, panel);
     restored.savePanel(null);
     expect(restored.recentSearches, ['한글', 'build']);

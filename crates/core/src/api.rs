@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     Extension, Json, Router,
     extract::{
-        FromRequestParts, Path, State,
+        FromRequestParts, Path,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{StatusCode, request::Parts},
@@ -35,27 +35,27 @@ use unum_proto::{
 use uuid::Uuid;
 
 use crate::{
-    App,
+    UserScope,
     chat::{self, Conversation},
     llm::LlmClient,
     store::{Session, Store},
 };
 
+pub(crate) mod accounts;
 mod instructions;
 pub(crate) mod oidc;
 mod providers;
-type AppState = Arc<App>;
-// Per-router: every authenticated chat socket belongs to the same owner.
-type ConversationChanges = broadcast::Sender<()>;
+type AppState = Arc<UserScope>;
+
 mod note_api;
 mod schedules;
 mod search;
 
-pub fn router(app: AppState, changes: ConversationChanges) -> Router {
+pub fn router(app: Arc<crate::App>) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
-    let (context_updates, _) = tokio::sync::watch::channel(());
-    let notify = context_updates.clone();
+
     let api = Router::new()
+        .merge(accounts::routes())
         .route("/status", get(status))
         .route("/setup", post(setup))
         .route("/setup/check", post(check_setup))
@@ -164,7 +164,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         // Notify all open devices only after a successful context-affecting write.
         .layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
-                let notify = notify.clone();
+                let scope = req.extensions().get::<AppState>().cloned();
                 async move {
                     let changed = !req.method().is_safe()
                         && matches!(
@@ -181,8 +181,11 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
                             )
                         );
                     let response = next.run(req).await;
-                    if changed && response.status().is_success() {
-                        notify.send_replace(());
+                    if changed
+                        && response.status().is_success()
+                        && let Some(app) = scope
+                    {
+                        app.context_updates().send_replace(());
                     }
                     response
                 }
@@ -191,7 +194,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/oauth/callback", get(oauth_callback))
-        .route("/ws", get(ws_handler).layer(Extension(context_updates)))
+        .route("/ws", get(ws_handler))
         .route("/ws/subagents/{conversation}/{id}", get(subagent_ws))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
         .merge(app.hub.routes())
@@ -199,9 +202,8 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .fallback_service(web)
         // Native and web clients may be served from another origin. Auth is
         // bearer-token based, so permissive CORS does not expose cookies.
-        .layer(Extension(changes))
+        .layer(axum::middleware::from_fn_with_state(app, authorize))
         .layer(CorsLayer::very_permissive())
-        .with_state(app)
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +244,7 @@ impl Authed {
     async fn optional(store: &Store, token: Option<&str>) -> Result<Option<Self>, ApiError> {
         let Some(token) = token else { return Ok(None) };
         store
-            .authenticate(token)
+            .resolve(token)
             .await
             .map(|session| session.map(Self))
             .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "session service unavailable"))
@@ -256,19 +258,63 @@ impl Authed {
     }
 }
 
-impl FromRequestParts<AppState> for Authed {
+// The only HTTP boundary that creates a user scope. No identity from a
+// path, request body or token prefix is trusted. Public endpoints handle
+// setup/SSO against the directory and never inherit a caller-selected owner.
+async fn authorize(
+    axum::extract::State(root): axum::extract::State<Arc<crate::App>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, ApiError> {
+    let path = req.uri().path();
+    if !path.starts_with("/api/")
+        && path != "/ws"
+        && !path.starts_with("/ws/")
+        && path != unum_proto::device::DEVICE_PATH
+        && path != "/oauth/callback"
+    {
+        return Ok(next.run(req).await);
+    }
+    let public = matches!(
+        path,
+        "/api/status"
+            | "/api/setup"
+            | "/api/setup/check"
+            | "/api/auth/login"
+            | "/api/auth/reset"
+            | "/oauth/callback"
+    ) || path.starts_with("/api/auth/oidc/");
+    let discovery = path == "/api/llm/models";
+    let (mut parts, body) = req.into_parts();
+    let scope = if public || (discovery && bearer(&parts).is_none()) {
+        root.for_owner(crate::PRIMARY)
+    } else {
+        let Authed(session) = Authed::required(&root.store, bearer(&parts).as_deref()).await?;
+        let scope = root.for_owner(session.owner);
+        if !scope.is_active() {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "account disabled"));
+        }
+        parts.extensions.insert(session);
+        scope
+    };
+    parts.extensions.insert(scope);
+    Ok(next.run(axum::extract::Request::from_parts(parts, body)).await)
+}
+impl<S: Send + Sync> FromRequestParts<S> for Authed {
     type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
-        Self::required(&app.store, bearer(parts).as_deref()).await
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        parts
+            .extensions
+            .get::<Session>()
+            .cloned()
+            .map(Self)
+            .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))
     }
 }
-
-impl axum::extract::OptionalFromRequestParts<AppState> for Authed {
+impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Authed {
     type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Option<Self>, ApiError> {
-        Self::optional(&app.store, bearer(parts).as_deref()).await
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, ApiError> {
+        Ok(parts.extensions.get::<Session>().cloned().map(Self))
     }
 }
 
@@ -282,7 +328,7 @@ fn bearer(parts: &Parts) -> Option<String> {
     header.or_else(|| parts.uri.query().and_then(|q| url_param(q, "token")))
 }
 
-fn url_param(query: &str, key: &str) -> Option<String> {
+pub(crate) fn url_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
         (k == key).then(|| v.to_string())
@@ -310,7 +356,7 @@ async fn configured(store: &Store) -> Result<bool, ApiError> {
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "session service unavailable"))
 }
 
-async fn status(State(app): State<AppState>) -> ApiResult<ServerStatus> {
+async fn status(Extension(app): Extension<AppState>) -> ApiResult<ServerStatus> {
     Ok(Json(ServerStatus {
         auth: app.auth.status.clone(),
         name: app.args.server_name.clone(),
@@ -325,7 +371,7 @@ async fn status(State(app): State<AppState>) -> ApiResult<ServerStatus> {
     }))
 }
 
-fn check_setup_code(app: &App, code: &str) -> Result<(), ApiError> {
+fn check_setup_code(app: &UserScope, code: &str) -> Result<(), ApiError> {
     let normalize = |s: &str| s.trim().to_uppercase().replace(['-', ' '], "");
     if normalize(code) != normalize(&app.setup_code) {
         return Err(ApiError::new(
@@ -342,7 +388,7 @@ fn same_endpoint(a: &str, b: &str) -> bool {
 }
 
 fn setup_provider(
-    app: &App,
+    app: &UserScope,
     mut input: PutLlmProvider,
     use_server_key: bool,
 ) -> Result<(crate::store::Provider, Option<PutSecret>), ApiError> {
@@ -362,12 +408,12 @@ fn setup_provider(
     providers::prepare(Uuid::new_v4(), input, None)
 }
 
-async fn chat_settings(State(app): State<AppState>, _: Authed) -> ApiResult<ChatSettings> {
+async fn chat_settings(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<ChatSettings> {
     Ok(Json(app.store.db.chat_settings().await?))
 }
 
 async fn patch_chat_settings(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(patch): Json<ChatSettingsPatch>,
 ) -> ApiResult<ChatSettings> {
@@ -377,11 +423,15 @@ async fn patch_chat_settings(
     Ok(Json(app.store.db.patch_chat_settings(patch).await?))
 }
 
-async fn stop_subagent(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<bool> {
+async fn stop_subagent(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<bool> {
     Ok(Json(app.store.subagents.cancel(id)))
 }
 
-async fn check_setup(State(app): State<AppState>, Json(req): Json<SetupCheck>) -> ApiResult<bool> {
+async fn check_setup(Extension(app): Extension<AppState>, Json(req): Json<SetupCheck>) -> ApiResult<bool> {
     if configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
@@ -390,12 +440,20 @@ async fn check_setup(State(app): State<AppState>, Json(req): Json<SetupCheck>) -
     Ok(Json(true))
 }
 
-async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {
+async fn setup(
+    Extension(app): Extension<AppState>,
+    Json(req): Json<SetupRequest>,
+) -> ApiResult<AuthResponse> {
+    let _guard = app.accounts.write.lock().await;
     if configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
     check_setup_code(&app, &req.setup_code)?;
-    app.auth.check_setup(req.setup_ticket.as_deref())?;
+    let identity = app.auth.check_setup(req.setup_ticket.as_deref())?;
+    let email = identity.as_ref().map_or(req.email.trim(), |profile| profile.email.as_str());
+    if !accounts::valid_email(email) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid email"));
+    }
     let connections = if let Some(provider) = req.provider {
         let (mut p, secret) = setup_provider(&app, provider, req.use_server_key)?;
         if let Some(secret) = secret {
@@ -407,26 +465,27 @@ async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> Ap
     };
     if let Err(e) = app
         .store
-        .setup(app.auth.password().then_some(req.password.as_str()), &connections, req.permission_mode)
+        .setup(
+            email,
+            identity.as_ref(),
+            identity.is_none().then_some(req.password.as_str()),
+            &connections,
+            req.permission_mode,
+        )
         .await
     {
         providers::discard(&app, connections.selected().and_then(|p| p.credential)).await;
         return Err(ApiError::new(StatusCode::BAD_REQUEST, e));
     }
-    let (session, token) = app
-        .store
-        .create_session(
-            &req.device_name,
-            if app.auth.password() { None } else { app.auth.identity().map(str::to_owned) },
-        )
-        .await?;
+    app.auth.finish_setup();
+    let (session, token) = app.store.create_session(&req.device_name, identity.map(|p| p.key)).await?;
     info!(device = %session.name, "first-run setup completed");
     let view = session_view(&session, session.id);
     Ok(Json(AuthResponse { token, session: view }))
 }
 
 async fn llm_models(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     authed: Option<Authed>,
     Json(req): Json<LlmModelsRequest>,
 ) -> ApiResult<Vec<String>> {
@@ -449,7 +508,7 @@ async fn llm_models(
     })
 }
 
-async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
+async fn list_models(app: &UserScope, client: LlmClient) -> ApiResult<Vec<String>> {
     let models = tokio::time::timeout(Duration::from_secs(20), client.models())
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
@@ -462,22 +521,37 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
     Ok(Json(models.into_iter().map(|m| m.id).collect()))
 }
 
-async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
+async fn login(
+    Extension(app): Extension<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> ApiResult<AuthResponse> {
     app.auth.require_password()?;
     if !configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is not set up yet"));
     }
-    if !app.store.verify_password(&req.password).await {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "wrong password"));
+    let directory = app.accounts.clone();
+    let _guard = directory.write.lock().await;
+    let user = accounts::by_email(&directory.db, &req.email).await?;
+    let target = match user {
+        Some(a) if a.status == "active" => Some(app.for_owner(a.id)),
+        _ => None,
+    };
+    if let Some(target) = target
+        && target.is_active()
+        && target.store.verify_password(&req.password).await
+    {
+        let (session, token) = target.store.create_session(&req.device_name, None).await?;
+
+        info!(device = %session.name, "signed in");
+        let view = session_view(&session, session.id);
+        return Ok(Json(AuthResponse { token, session: view }));
     }
-    let (session, token) = app.store.create_session(&req.device_name, None).await?;
-    info!(device = %session.name, "signed in");
-    let view = session_view(&session, session.id);
-    Ok(Json(AuthResponse { token, session: view }))
+    drop(_guard);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid email or password"))
 }
 
-async fn logout(State(app): State<AppState>, Authed(s): Authed) -> Result<StatusCode, ApiError> {
+async fn logout(Extension(app): Extension<AppState>, Authed(s): Authed) -> Result<StatusCode, ApiError> {
     app.store.delete_session(s.id).await?;
     app.diagnostics.set(s.id, false);
     app.devices.drop_session(s.id);
@@ -485,12 +559,13 @@ async fn logout(State(app): State<AppState>, Authed(s): Authed) -> Result<Status
 }
 
 async fn change_password(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
     app.auth.require_password()?;
-    if !app.store.verify_password(&req.current_password).await {
+    let _guard = app.accounts.write.lock().await;
+    if !app.is_active() || !app.store.verify_password(&req.current_password).await {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "current password is wrong"));
     }
     app.store
@@ -500,12 +575,15 @@ async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_sessions(State(app): State<AppState>, Authed(s): Authed) -> ApiResult<Vec<SessionView>> {
+async fn list_sessions(
+    Extension(app): Extension<AppState>,
+    Authed(s): Authed,
+) -> ApiResult<Vec<SessionView>> {
     Ok(Json(app.store.sessions().await.iter().map(|x| session_view(x, s.id)).collect()))
 }
 
 async fn delete_session(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
@@ -521,12 +599,12 @@ async fn delete_session(
 // ---------------------------------------------------------------------------
 // Paired environments
 
-async fn list_envs(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
+async fn list_envs(Extension(app): Extension<AppState>, _: Authed) -> Result<Response, ApiError> {
     Ok(Json(app.hub.all().await?).into_response())
 }
 
 async fn set_env_details(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
     Json(mut body): Json<unum_proto::hub::EnvDetails>,
@@ -546,7 +624,7 @@ async fn set_env_details(
 }
 
 async fn set_env_enabled(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
     Json(body): Json<unum_proto::hub::EnvEnabled>,
@@ -555,15 +633,16 @@ async fn set_env_enabled(
 }
 
 async fn create_env(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(req): Json<CreateEnvRequest>,
 ) -> Result<Response, ApiError> {
-    Ok(Json(app.hub.create(&req).await?).into_response())
+    let created = app.hub.create(&req).await?;
+    Ok(Json(created).into_response())
 }
 
 async fn delete_env(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -600,7 +679,7 @@ async fn resolve_home(app: &AppState, env: &unum_proto::hub::EnvInfo) -> Result<
 
 /// Local MCP launch settings. Pairing an environment already grants shell access.
 async fn env_mcp(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> ApiResult<unum_proto::envd::LocalMcpConfig> {
@@ -616,7 +695,7 @@ fn hub_error(e: anyhow::Error) -> ApiError {
 }
 
 async fn update_env_mcp(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
     Json(change): Json<unum_proto::envd::LocalMcpUpdate>,
@@ -624,13 +703,17 @@ async fn update_env_mcp(
     app.hub.update_mcp(&name, change).await.map(Json).map_err(hub_error)
 }
 
-async fn env_home(State(app): State<AppState>, _: Authed, Path(name): Path<String>) -> ApiResult<String> {
+async fn env_home(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> ApiResult<String> {
     let env = app.hub.get(&name).await?;
     Ok(Json(resolve_home(&app, &env).await?))
 }
 
 async fn search_env_dirs(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<FolderSearch>,
@@ -654,7 +737,7 @@ async fn search_env_dirs(
 
 /// Folders of a directory in an environment, for choosing a project folder.
 async fn list_env_dir(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<DirQuery>,
@@ -841,6 +924,28 @@ async fn estimate_usage(
     crate::agent::usage(&deps.turn(conv)).await.map_err(|e| format!("{e:#}"))
 }
 
+// Dropping a JoinHandle detaches the task. A revoked transport must instead
+// abort its writer, preview and live forwarder, even during a pending send.
+struct SocketTask(tokio::task::JoinHandle<()>);
+impl SocketTask {
+    fn spawn(f: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(tokio::spawn(f))
+    }
+}
+impl Drop for SocketTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+struct EditLease(Uuid, Option<std::sync::Weak<Conversation>>);
+impl Drop for EditLease {
+    fn drop(&mut self) {
+        if let Some(c) = self.1.as_ref().and_then(std::sync::Weak::upgrade) {
+            c.release_queue_edit(self.0);
+        }
+    }
+}
+
 /// A projection is private to the socket (a model choice may still be unsent).
 /// Rebuild the fixed prompt from current tools and instructions, reusing the
 /// conversation's tokenized history. Never hold up Stop or publish a projection
@@ -853,8 +958,8 @@ fn preview_context(
     selection: Option<ModelSelection>,
     request_id: Option<u64>,
     revision: u64,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> SocketTask {
+    SocketTask::spawn(async move {
         let result = match resolve_model(&app, conv.as_deref(), selection).await {
             Ok((llm_for, route)) => {
                 estimate_usage(&app, conv.as_deref(), project, route.agent_id, llm_for).await
@@ -875,7 +980,7 @@ fn preview_context(
 }
 
 async fn mark_read(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(body): Json<unum_proto::client::ReadConversation>,
@@ -888,10 +993,37 @@ async fn mark_read(
     Err(ApiError::new(StatusCode::NOT_FOUND, "conversation not found"))
 }
 
+// Long-lived transports must not outlive a revoked login or disabled account.
+async fn guarded(app: AppState, id: Uuid, work: impl Future<Output = ()>) {
+    let mut active = app.active.subscribe();
+    let mut revoked = app.store.revocations.subscribe();
+    let valid = || async {
+        matches!(
+            sqlx::query("SELECT 1 FROM sessions WHERE id=$1 AND owner_id=$2")
+                .bind(id.to_string())
+                .bind(app.owner.to_string())
+                .fetch_optional(&app.store.db.pool)
+                .await,
+            Ok(Some(_))
+        )
+    };
+    if !app.is_active() || !valid().await {
+        return;
+    }
+    tokio::pin!(work);
+    loop {
+        tokio::select! {biased;
+            _=active.changed()=>return,
+            _=revoked.changed()=>if !valid().await{return;},
+            _=&mut work=>return,
+        }
+    }
+}
+
 /// Read-only inspector. A dropped socket never cancels work or answers a request.
 async fn subagent_ws(
-    State(app): State<AppState>,
-    _: Authed,
+    Extension(app): Extension<AppState>,
+    Authed(session): Authed,
     Path((conversation, id)): Path<(Uuid, Uuid)>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -901,94 +1033,103 @@ async fn subagent_ws(
         Some(live) => live,
         None => (conv.saved_run(id).await?.ok_or_else(missing)?, tokio::sync::watch::channel(()).1),
     };
-    Ok(ws.on_upgrade(move |mut socket| async move {
-        loop {
-            let (run, mut changes) = snapshot;
-            let Ok(text) = serde_json::to_string(&run) else { break };
-            if socket.send(Message::Text(text.into())).await.is_err() || !run.status.active() {
-                break;
-            }
+    let guard = app.clone();
+    Ok(ws.on_upgrade(move |mut socket| {
+        guarded(guard, session.id, async move {
             loop {
-                tokio::select! {
-                    message = socket.recv() => match message {
-                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                        _ => return,
-                    },
-                    changed = changes.changed() => {
-                        if changed.is_err() { return; }
-                        break;
+                let (run, mut changes) = snapshot;
+                let Ok(text) = serde_json::to_string(&run) else { break };
+                if socket.send(Message::Text(text.into())).await.is_err() || !run.status.active() {
+                    break;
+                }
+                loop {
+                    tokio::select! {
+                        message = socket.recv() => match message {
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                            _ => return,
+                        },
+                        changed = changes.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
                     }
                 }
+                // Bound serialization frequency even for providers streaming one character at a time.
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                let Some(next) = conv.inspect_run(id) else { break };
+                snapshot = next;
             }
-            // Bound serialization frequency even for providers streaming one character at a time.
-            tokio::time::sleep(Duration::from_millis(75)).await;
-            let Some(next) = conv.inspect_run(id) else { break };
-            snapshot = next;
-        }
-        let _ = socket.close().await;
+            let _ = socket.close().await;
+        })
     }))
 }
 
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
 async fn activity_events(
-    State(app): State<AppState>,
-    _: Authed,
+    Extension(app): Extension<AppState>,
+    Authed(session): Authed,
     axum::extract::Query(options): axum::extract::Query<unum_proto::client::ActivityOptions>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.on_upgrade(move |mut socket| async move {
-        let sidebar = &app.conversations.sidebar;
-        let period = Duration::from_secs(20);
-        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        'resync: loop {
-            let Ok((mut event, mut events)) = sidebar.subscribe(options.sparse).await else {
-                warn!("activity snapshot unavailable");
-                return;
-            };
-            loop {
-                let Ok(text) = serde_json::to_string(&event) else { return };
-                if socket.send(Message::Text(text.into())).await.is_err() {
+    let guard = app.clone();
+    ws.on_upgrade(move |mut socket| {
+        guarded(guard, session.id, async move {
+            let sidebar = &app.conversations.sidebar;
+            let period = Duration::from_secs(20);
+            let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            'resync: loop {
+                let Ok((mut event, mut events)) = sidebar.subscribe(options.sparse).await else {
+                    warn!("activity snapshot unavailable");
                     return;
-                }
-                event = loop {
-                    tokio::select! {
-                        _ = heartbeat.tick() => break sidebar.heartbeat(),
-                        frame = socket.recv() => match frame {
-                            None | Some(Err(_) | Ok(Message::Close(_))) => return,
-                            _ => continue,
-                        },
-                        result = events.recv() => match result {
-                            Ok(change) => break change,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue 'resync,
-                            Err(_) => return,
-                        }
-                    }
                 };
+                loop {
+                    let Ok(text) = serde_json::to_string(&event) else { return };
+                    if socket.send(Message::Text(text.into())).await.is_err() {
+                        return;
+                    }
+                    event = loop {
+                        tokio::select! {
+                            _ = heartbeat.tick() => break sidebar.heartbeat(),
+                            frame = socket.recv() => match frame {
+                                None | Some(Err(_) | Ok(Message::Close(_))) => return,
+                                _ => continue,
+                            },
+                            result = events.recv() => match result {
+                                Ok(change) => break change,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue 'resync,
+                                Err(_) => return,
+                            }
+                        }
+                    };
+                }
             }
-        }
+        })
     })
 }
 
 async fn ws_handler(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     Authed(session): Authed,
-    Extension(context_updates): Extension<tokio::sync::watch::Sender<()>>,
-    Extension(changes): Extension<ConversationChanges>,
     axum::extract::Query(options): axum::extract::Query<ChatOptions>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let changes = changes.subscribe();
+    let changes = app.archives().subscribe();
+    let context_updates = app.context_updates().clone();
     ws.on_upgrade(move |socket| {
-        chat_session(
-            app,
+        guarded(
+            app.clone(),
             session.id,
-            socket,
-            changes,
-            context_updates.subscribe(),
-            options.compact_runs,
-            options.paged_items,
+            chat_session(
+                app,
+                session.id,
+                socket,
+                changes,
+                context_updates.subscribe(),
+                options.compact_runs,
+                options.paged_items,
+            ),
         )
     })
 }
@@ -1060,7 +1201,7 @@ async fn chat_session(
     let mut subscribed = false;
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
-    let writer = tokio::spawn(async move {
+    let mut writer = SocketTask::spawn(async move {
         let mut projection = CompactChat::default();
         loop {
             let mut msg = tokio::select! {
@@ -1092,6 +1233,7 @@ async fn chat_session(
     });
 
     let edit_owner = Uuid::new_v4();
+    let mut edit_lease = EditLease(edit_owner, None);
     let release_edit = |c: &Arc<Conversation>| {
         if c.release_queue_edit(edit_owner) {
             c.wake_queue(&app);
@@ -1102,8 +1244,8 @@ async fn chat_session(
     let mut open_failed = false;
     // The project a new conversation (opened with id None) will belong to.
     let mut new_project: Option<Uuid> = None;
-    let mut forward: Option<tokio::task::JoinHandle<()>> = None;
-    let mut preview: Option<tokio::task::JoinHandle<()>> = None;
+    let mut forward: Option<SocketTask> = None;
+    let mut preview: Option<SocketTask> = None;
     let (lagged, mut resync) = mpsc::channel(1);
     loop {
         let Some(Ok(msg)) = (tokio::select! {
@@ -1128,7 +1270,7 @@ async fn chat_session(
         if matches!(input, Ok(ClientToCore::Open { .. } | ClientToCore::Usage { .. }))
             && let Some(task) = preview.take()
         {
-            task.abort();
+            drop(task);
         }
         match input {
             Ok(ClientToCore::Ping) => {
@@ -1138,7 +1280,7 @@ async fn chat_session(
                 changes.borrow_and_update();
                 subscribed = request_id.is_some();
                 if let Some(f) = forward.take() {
-                    f.abort();
+                    drop(f);
                 }
                 if let Some(c) = current.take() {
                     release_edit(&c);
@@ -1254,6 +1396,7 @@ async fn chat_session(
                         opened.revision,
                     ));
                 }
+                edit_lease.1 = Some(Arc::downgrade(&conv));
                 current = Some(conv);
                 open_failed = false;
             }
@@ -1347,7 +1490,7 @@ async fn chat_session(
                     _ => unreachable!(),
                 };
                 if let Some(task) = preview.take() {
-                    task.abort();
+                    drop(task);
                 }
                 let (llm_for, route) = match resolve_model(&app, current.as_deref(), selection).await {
                     Ok(r) => r,
@@ -1366,6 +1509,7 @@ async fn chat_session(
                         Ok(c) => {
                             let _ = out_tx.send(CoreToClient::Created { conversation: c.summary() }).await;
                             forward = Some(follow(c.open().events, out_tx.clone(), lagged.clone()));
+                            edit_lease.1 = Some(Arc::downgrade(&c));
                             current = Some(c.clone());
                             c
                         }
@@ -1444,24 +1588,27 @@ async fn chat_session(
         release_edit(&c);
     }
     if let Some(f) = forward.take() {
-        f.abort();
+        drop(f);
     }
     if let Some(task) = preview {
-        task.abort();
+        drop(task);
     }
     drop(out_tx);
-    let _ = writer.await;
+    let _ = (&mut writer.0).await;
 }
 
 // ---------------------------------------------------------------------------
 // Projects
 
-async fn list_projects(State(app): State<AppState>, _: Authed) -> Result<Json<Vec<Project>>, ApiError> {
+async fn list_projects(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+) -> Result<Json<Vec<Project>>, ApiError> {
     Ok(Json(app.projects.list().await?))
 }
 
 async fn project_conversation_count(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<i64> {
@@ -1469,7 +1616,7 @@ async fn project_conversation_count(
 }
 
 async fn get_project(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Project>, ApiError> {
@@ -1481,7 +1628,7 @@ async fn get_project(
 }
 
 async fn create_project(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(req): Json<PutProject>,
 ) -> Result<Json<Project>, ApiError> {
@@ -1493,7 +1640,7 @@ async fn create_project(
 }
 
 async fn rename_project(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<PutProject>,
@@ -1508,9 +1655,8 @@ async fn rename_project(
 /// Deletes the project and its conversations. Files in the folder are not
 /// touched.
 async fn delete_project(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
-    Extension(changes): Extension<ConversationChanges>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if !app.projects.delete(id).await? {
@@ -1521,19 +1667,22 @@ async fn delete_project(
         app.browsers.close(cid).await;
     }
     app.conversations.delete_project_archives(id).await?;
-    let _ = changes.send(());
+    let _ = app.archives().send(());
     Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------
 // Device capabilities
 
-async fn list_devices(State(app): State<AppState>, _: Authed) -> Json<Vec<unum_proto::device::OnlineDevice>> {
+async fn list_devices(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+) -> Json<Vec<unum_proto::device::OnlineDevice>> {
     Json(app.devices.online())
 }
 
 async fn request_device_update(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<unum_proto::device::DeviceUpdateResponse> {
@@ -1541,8 +1690,12 @@ async fn request_device_update(
     Ok(Json(unum_proto::device::DeviceUpdateResponse { ok: true }))
 }
 
-async fn device_ws(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| device_session(app, session, socket))
+async fn device_ws(
+    Extension(app): Extension<AppState>,
+    Authed(session): Authed,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| guarded(app.clone(), session.id, device_session(app, session, socket)))
 }
 
 /// One app connection offering device capabilities. The first message must
@@ -1566,8 +1719,9 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     app.store.db.changed("sessions");
     // A sign-out can race the initial hello after the HTTP upgrade.
     if !matches!(
-        sqlx::query("SELECT 1 FROM sessions WHERE id=$1")
+        sqlx::query("SELECT 1 FROM sessions WHERE id=$1 AND owner_id=$2")
             .bind(session.id.to_string())
+            .bind(app.owner.to_string())
             .fetch_optional(&app.store.db.pool)
             .await,
         Ok(Some(_))
@@ -1578,7 +1732,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     let devices = app.devices.clone();
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
-    let mut writer = tokio::spawn(async move {
+    let mut writer = SocketTask::spawn(async move {
         while let Some(msg) = rx.recv().await {
             if !devices.may_send_capture(id, &msg) {
                 continue;
@@ -1593,7 +1747,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     loop {
         let msg = tokio::select! {
             m = stream.next() => m,
-            _ = &mut writer => break,
+            _ = &mut writer.0 => break,
         };
         let Some(Ok(msg)) = msg else { break };
         let Message::Text(text) = msg else { continue };
@@ -1625,7 +1779,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     }
     app.devices.disconnect(id);
     app.store.db.changed("sessions");
-    writer.abort();
+    drop(writer);
     info!(device = %session.name, "device offline");
 }
 
@@ -1635,8 +1789,8 @@ fn follow(
     mut events: tokio::sync::broadcast::Receiver<CoreToClient>,
     out: mpsc::Sender<CoreToClient>,
     lagged: mpsc::Sender<()>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> SocketTask {
+    SocketTask::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(ev) => {
@@ -1664,12 +1818,12 @@ struct SkillAccessBody {
     access: SkillAccess,
 }
 
-async fn get_skill_access(State(app): State<AppState>, _: Authed) -> ApiResult<SkillAccessBody> {
+async fn get_skill_access(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<SkillAccessBody> {
     Ok(Json(SkillAccessBody { access: app.store.skill_access().await }))
 }
 
 async fn put_skill_access(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(b): Json<SkillAccessBody>,
 ) -> ApiResult<SkillAccessBody> {
@@ -1681,7 +1835,10 @@ fn bad_request(e: anyhow::Error) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
 }
 
-async fn list_pods(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<unum_proto::pods::PodSummary>> {
+async fn list_pods(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+) -> ApiResult<Vec<unum_proto::pods::PodSummary>> {
     Ok(Json(app.runtime.pods().await?))
 }
 
@@ -1700,7 +1857,7 @@ fn execution_consent(headers: &axum::http::HeaderMap) -> bool {
 }
 async fn import_pod(
     headers: axum::http::HeaderMap,
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(source): Json<unum_proto::pods::PodExport>,
 ) -> ApiResult<unum_proto::pods::PodSummary> {
@@ -1709,7 +1866,7 @@ async fn import_pod(
 
 async fn manage_pod(
     headers: axum::http::HeaderMap,
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     Json(change): Json<unum_proto::pods::PodManage>,
@@ -1721,7 +1878,7 @@ async fn manage_pod(
 }
 
 async fn pod_history(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
@@ -1730,7 +1887,7 @@ async fn pod_history(
 }
 
 async fn pod_revision(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodRevisionQuery>,
@@ -1740,7 +1897,7 @@ async fn pod_revision(
 }
 
 async fn pod_permission(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     Json(change): Json<unum_proto::pods::PodPermission>,
@@ -1751,7 +1908,7 @@ async fn pod_permission(
 
 // Always JSON, never reflect guest status, content type, cookies or HTML onto Unum's origin.
 async fn pod_browser(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodBrowserQuery>,
@@ -1761,7 +1918,7 @@ async fn pod_browser(
 }
 
 async fn pod_browser_http(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     Json(input): Json<unum_proto::pods::PodHttpInput>,
@@ -1775,7 +1932,7 @@ async fn pod_browser_http(
 }
 
 async fn pod_http(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     Json(input): Json<unum_proto::pods::PodHttpInput>,
@@ -1789,7 +1946,7 @@ async fn pod_http(
 }
 
 async fn run_pod(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<String>,
     Json(input): Json<unum_proto::pods::PodInput>,
@@ -1797,18 +1954,18 @@ async fn run_pod(
     Ok(Json(app.runtime.run_pod(&app, &id, input, &app.store.policy().await?).await.map_err(pod_error)?))
 }
 
-async fn list_capsules(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
+async fn list_capsules(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Vec<String>> {
     Ok(Json(app.runtime.schedulable_capsules().await?))
 }
 async fn capsule_info(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     Ok(Json(app.runtime.capsule_info(&name).await.map_err(bad_request)?))
 }
 async fn put_capsule_sources(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
     Json(req): Json<unum_proto::runtime::PutCapsuleSources>,
@@ -1817,7 +1974,7 @@ async fn put_capsule_sources(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn reset_capsule(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -1825,7 +1982,7 @@ async fn reset_capsule(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn uninstall_capsule(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -1837,7 +1994,7 @@ struct UploadQuery {
     name: String,
 }
 async fn upload_attachment(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     axum::extract::Query(q): axum::extract::Query<UploadQuery>,
     data: axum::body::Bytes,
@@ -1849,7 +2006,7 @@ async fn upload_attachment(
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
 }
 async fn download_attachment(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     headers: axum::http::HeaderMap,
@@ -1862,7 +2019,7 @@ async fn download_attachment(
     Ok(app.attachments.stream(&a, &headers).await?)
 }
 async fn attachment_thumbnail(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
@@ -1885,7 +2042,7 @@ async fn attachment_thumbnail(
 }
 
 async fn discard_attachment(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
@@ -1893,7 +2050,7 @@ async fn discard_attachment(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn conversation_files(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Vec<unum_proto::client::Attachment>> {
@@ -1901,13 +2058,13 @@ async fn conversation_files(
 }
 
 async fn file_timeline(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
 ) -> ApiResult<unum_proto::client::FileTimeline> {
     Ok(Json(app.attachments.timeline().await?))
 }
 async fn file_retention(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(policy): Json<unum_proto::client::FileRetention>,
 ) -> Result<StatusCode, ApiError> {
@@ -1915,7 +2072,7 @@ async fn file_retention(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn keep_file(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(request): Json<unum_proto::client::FileKeep>,
@@ -1924,7 +2081,7 @@ async fn keep_file(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn remove_file(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
@@ -1932,20 +2089,24 @@ async fn remove_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_skills(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<SkillSummary>> {
+async fn list_skills(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Vec<SkillSummary>> {
     Ok(Json(app.skills.list().await?))
 }
 
-async fn get_skill(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<Skill> {
+async fn get_skill(Extension(app): Extension<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<Skill> {
     app.skills.get(id).await?.map(Json).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such skill"))
 }
 
-async fn create_skill(State(app): State<AppState>, _: Authed, Json(req): Json<PutSkill>) -> ApiResult<Skill> {
+async fn create_skill(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Json(req): Json<PutSkill>,
+) -> ApiResult<Skill> {
     Ok(Json(app.skills.put(None, req, SkillSource::User).await.map_err(bad_request)?))
 }
 
 async fn update_skill(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<PutSkill>,
@@ -1959,7 +2120,7 @@ struct EnabledBody {
 }
 
 async fn set_skill_enabled(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(b): Json<EnabledBody>,
@@ -1972,7 +2133,7 @@ async fn set_skill_enabled(
 }
 
 async fn delete_skill(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
@@ -1985,7 +2146,11 @@ async fn delete_skill(
 
 /// Body: the zip file itself. An existing skill with the same name is
 /// replaced.
-async fn import_skill(State(app): State<AppState>, _: Authed, body: axum::body::Bytes) -> ApiResult<Skill> {
+async fn import_skill(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    body: axum::body::Bytes,
+) -> ApiResult<Skill> {
     let mut req = crate::skills::import_zip(&body).map_err(bad_request)?;
     let existing = app.skills.by_name(&req.name).await?.map(|s| {
         req.revision = Some(s.summary.revision);
@@ -1995,7 +2160,7 @@ async fn import_skill(State(app): State<AppState>, _: Authed, body: axum::body::
 }
 
 async fn export_skill(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
@@ -2023,12 +2188,12 @@ struct McpAccessBody {
     access: McpAccess,
 }
 
-async fn get_mcp_access(State(app): State<AppState>, _: Authed) -> ApiResult<McpAccessBody> {
+async fn get_mcp_access(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<McpAccessBody> {
     Ok(Json(McpAccessBody { access: app.store.mcp_access().await }))
 }
 
 async fn put_mcp_access(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(b): Json<McpAccessBody>,
 ) -> ApiResult<McpAccessBody> {
@@ -2040,16 +2205,20 @@ fn not_found_mcp() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such server")
 }
 
-async fn list_mcp(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<McpServer>> {
+async fn list_mcp(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Vec<McpServer>> {
     Ok(Json(app.mcp.list().await?))
 }
 
-async fn get_mcp(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<McpServer> {
+async fn get_mcp(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<McpServer> {
     app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
 }
 
 async fn create_mcp(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(req): Json<PutMcpServer>,
 ) -> ApiResult<McpServer> {
@@ -2057,7 +2226,7 @@ async fn create_mcp(
 }
 
 async fn delete_mcp(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
@@ -2065,7 +2234,7 @@ async fn delete_mcp(
 }
 
 async fn set_mcp_enabled(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(b): Json<EnabledBody>,
@@ -2083,7 +2252,7 @@ struct TokenBody {
 
 /// The token goes to the vault; nothing comes back but the server.
 async fn set_mcp_token(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(b): Json<TokenBody>,
@@ -2092,7 +2261,11 @@ async fn set_mcp_token(
     app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
 }
 
-async fn refresh_mcp(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<McpServer> {
+async fn refresh_mcp(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<McpServer> {
     app.mcp.refresh_tools(id).await;
     app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
 }
@@ -2100,7 +2273,7 @@ async fn refresh_mcp(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid
 /// Starts an OAuth sign-in. The redirect URI is derived from the address the
 /// client used to reach this server.
 async fn connect_mcp(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
@@ -2126,9 +2299,16 @@ fn public_base(headers: &axum::http::HeaderMap) -> Option<String> {
 /// Where the authorization server sends the browser back. Finishes the
 /// sign-in in the vault and shows a page that tells the app it is done.
 async fn oauth_callback(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     axum::extract::Query(q): axum::extract::Query<unum_proto::vault::OAuthFinish>,
 ) -> Response {
+    let Some(owner) = app.mcp.pending_owner(&q.state).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let app = app.for_owner(owner);
+    if !app.is_active() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let (ok, message) = match app.mcp.finish_oauth(q).await {
         Ok(s) => (true, format!("{} is connected.", s.title)),
         Err(e) => (false, format!("{e:#}")),
@@ -2158,12 +2338,12 @@ fn html_escape(s: &str) -> String {
 // ---------------------------------------------------------------------------
 // Policy
 
-async fn get_policy(State(app): State<AppState>, _: Authed) -> ApiResult<crate::policy::Policy> {
+async fn get_policy(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<crate::policy::Policy> {
     Ok(Json(app.store.policy().await?))
 }
 
 async fn put_policy(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(policy): Json<crate::policy::Policy>,
 ) -> ApiResult<crate::policy::Policy> {
@@ -2173,12 +2353,12 @@ async fn put_policy(
 // ---------------------------------------------------------------------------
 // Vault (metadata only; values go in and never come back)
 
-async fn list_secrets(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<SecretInfo>> {
+async fn list_secrets(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Vec<SecretInfo>> {
     Ok(Json(app.vault.list().await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}")))?))
 }
 
 async fn create_secret(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Json(req): Json<PutSecret>,
 ) -> ApiResult<SecretInfo> {
@@ -2188,7 +2368,7 @@ async fn create_secret(
 }
 
 async fn replace_secret(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<PutSecret>,
@@ -2202,7 +2382,7 @@ async fn replace_secret(
 }
 
 async fn delete_secret(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
@@ -2213,7 +2393,7 @@ async fn delete_secret(
 // ---------------------------------------------------------------------------
 // Conversations
 
-async fn reset_browser(State(app): State<AppState>, _: Authed) -> Result<StatusCode, ApiError> {
+async fn reset_browser(Extension(app): Extension<AppState>, _: Authed) -> Result<StatusCode, ApiError> {
     // A disconnected client must not interrupt disposal or the final deletion.
     tokio::spawn(async move { app.browsers.reset().await })
         .await
@@ -2222,7 +2402,7 @@ async fn reset_browser(State(app): State<AppState>, _: Authed) -> Result<StatusC
 }
 
 async fn viewer(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     Authed(device): Authed,
     Path((id, request)): Path<(Uuid, Uuid)>,
     Json(packet): Json<unum_proto::browser::ViewerPacket>,
@@ -2244,12 +2424,15 @@ async fn viewer(
     Ok(Json(reply))
 }
 
-async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<ConversationSummary>> {
+async fn list_conversations(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+) -> ApiResult<Vec<ConversationSummary>> {
     Ok(Json(app.conversations.list().await?))
 }
 
 async fn conversation_page(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     axum::extract::Query(query): axum::extract::Query<ConversationPageQuery>,
 ) -> ApiResult<ConversationPage> {
@@ -2258,7 +2441,7 @@ async fn conversation_page(
 }
 
 async fn transcript_page(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     axum::extract::Query(query): axum::extract::Query<unum_proto::client::TranscriptQuery>,
@@ -2278,7 +2461,7 @@ async fn transcript_page(
 }
 
 async fn conversation_summary(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<ConversationSummary> {
@@ -2289,12 +2472,12 @@ async fn conversation_summary(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such conversation"))
 }
 
-async fn list_archived(State(app): State<AppState>, _: Authed) -> ApiResult<ArchiveList> {
+async fn list_archived(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<ArchiveList> {
     Ok(Json(app.conversations.archived().await?))
 }
 
 async fn archived_items(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Vec<TranscriptItem>> {
@@ -2308,48 +2491,45 @@ async fn archived_items(
 }
 
 async fn archive_conversation(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
-    Extension(changes): Extension<ConversationChanges>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if !app.conversations.archive(id).await.map_err(|e| ApiError::new(StatusCode::CONFLICT, e))? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such conversation"));
     }
     app.browsers.close(id).await;
-    let _ = changes.send(());
+    let _ = app.archives().send(());
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn restore_conversation(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
-    Extension(changes): Extension<ConversationChanges>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if !app.conversations.restore(id).await.map_err(|e| ApiError::new(StatusCode::CONFLICT, e))? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such archived conversation"));
     }
-    let _ = changes.send(());
+    let _ = app.archives().send(());
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_retention(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
-    Extension(changes): Extension<ConversationChanges>,
     Json(req): Json<PutArchiveRetention>,
 ) -> Result<StatusCode, ApiError> {
     app.conversations
         .set_archive_days(req.days, req.max_deletions)
         .await
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
-    let _ = changes.send(());
+    let _ = app.archives().send(());
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn branch_conversation(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<unum_proto::client::BranchRequest>,
@@ -2376,7 +2556,7 @@ fn branch_error(err: anyhow::Error) -> ApiError {
 }
 
 async fn regenerate_conversation(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     Authed(session): Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<unum_proto::client::BranchRequest>,
@@ -2420,13 +2600,12 @@ async fn regenerate(
 }
 
 async fn delete_conversation(
-    State(app): State<AppState>,
+    Extension(app): Extension<AppState>,
     _: Authed,
-    Extension(changes): Extension<ConversationChanges>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.conversations.delete(id).await? {
-        let _ = changes.send(());
+        let _ = app.archives().send(());
         app.browsers.close(id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {

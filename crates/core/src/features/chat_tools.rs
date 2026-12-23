@@ -77,9 +77,9 @@ impl Scope<'_> {
     /// Visible chats as `c`, and entries of the current chat before its last compaction.
     fn filter(&self, archived: bool) -> String {
         format!(
-            "c.scheduled=0 {} AND (CAST($1 AS TEXT) IS NULL OR c.project_id IS NULL OR c.project_id=$1)
+            "c.owner_id=$3 AND c.scheduled=0 {} AND (CAST($1 AS TEXT) IS NULL OR c.project_id IS NULL OR c.project_id=$1)
             AND (c.id<>$2 OR e.position < COALESCE((SELECT MAX(position) FROM conversation_entries
-                WHERE conversation_id=$2 AND stream='items' AND checkpoint_offset IS NOT NULL),0))",
+                WHERE owner_id=c.owner_id AND conversation_id=c.id AND stream='items' AND checkpoint_offset IS NOT NULL),0))",
             if archived { "" } else { "AND c.archived_at IS NULL" }
         )
     }
@@ -102,16 +102,19 @@ async fn search(scope: &Scope<'_>, args: SearchArgs) -> Result<Value> {
     ensure!(!terms.is_empty(), "query required");
     ensure!(terms.len() <= 12 && args.query.chars().count() <= 256, "search query too long");
     let limit = args.limit.unwrap_or(10).clamp(1, 30);
-    let (candidates, binds) = candidates(scope.db, &terms, 3);
+    let (candidates, binds) = candidates(scope.db, &terms, 4);
     let sql = format!(
         "SELECT c.id,c.title,c.project_id,c.archived_at,c.updated_at,e.position,e.payload
-        FROM conversation_entries e JOIN conversations c ON c.id=e.conversation_id
+        FROM conversation_entries e JOIN conversations c ON c.owner_id=e.owner_id AND c.id=e.conversation_id
         WHERE {} AND {candidates}
         ORDER BY c.updated_at DESC,c.id,e.position DESC",
         scope.filter(args.include_archived)
     );
     // Only generated placeholders and static SQL enter the query; values are bound.
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&scope.project).bind(&scope.current);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&scope.project)
+        .bind(&scope.current)
+        .bind(scope.db.owner.to_string());
     for b in binds {
         query = query.bind(b);
     }
@@ -201,12 +204,13 @@ async fn read(scope: &Scope<'_>, args: ReadArgs) -> Result<Value> {
     let id = args.conversation.to_string();
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.title,c.project_id,c.item_count FROM conversations c
-        LEFT JOIN conversation_entries e ON e.conversation_id=c.id AND e.stream='items' AND e.position=0
-        WHERE c.id=$3 AND {}",
+        LEFT JOIN conversation_entries e ON e.owner_id=c.owner_id AND e.conversation_id=c.id AND e.stream='items' AND e.position=0
+        WHERE c.id=$4 AND {}",
         scope.filter(true)
     )))
     .bind(&scope.project)
     .bind(&scope.current)
+    .bind(scope.db.owner.to_string())
     .bind(&id)
     .fetch_optional(&scope.db.pool)
     .await?
@@ -214,8 +218,8 @@ async fn read(scope: &Scope<'_>, args: ReadArgs) -> Result<Value> {
     let count: i64 = row.try_get("item_count")?;
     let limit = if id == scope.current {
         // Only the compacted part; the rest is already in context.
-        sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(position) FROM conversation_entries WHERE conversation_id=$1 AND stream='items' AND checkpoint_offset IS NOT NULL")
-            .bind(&id).fetch_one(&scope.db.pool).await?.unwrap_or(0)
+        sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(position) FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items' AND checkpoint_offset IS NOT NULL")
+            .bind(&id).bind(scope.db.owner.to_string()).fetch_one(&scope.db.pool).await?.unwrap_or(0)
     } else {
         count
     };
@@ -225,11 +229,12 @@ async fn read(scope: &Scope<'_>, args: ReadArgs) -> Result<Value> {
     let start = (center - window / 2).max(0);
     let end = (start + window).min(limit);
     let mut rows = sqlx::query(
-        "SELECT position,payload FROM conversation_entries WHERE conversation_id=$1 AND stream='items' AND position>=$2 AND position<$3 ORDER BY position",
+        "SELECT position,payload FROM conversation_entries WHERE conversation_id=$1 AND stream='items' AND position>=$2 AND position<$3 AND owner_id=$4 ORDER BY position",
     )
     .bind(&id)
     .bind(start)
     .bind(end)
+    .bind(scope.db.owner.to_string())
     .fetch(&scope.db.pool);
     let mut items = vec![];
     while let Some(row) = rows.try_next().await? {
@@ -293,10 +298,11 @@ mod tests {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
         let project = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects VALUES($1,'p','env','/',0,0)")
-            .bind(project.to_string())
-            .execute(&db.pool)
-            .await?;
+        let second = Uuid::new_v4();
+        for (id, path) in [(project, "/"), (second, "/other")] {
+            sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES($1,$2,'p','env',$3,0,0)")
+                .bind(db.owner.to_string()).bind(id.to_string()).bind(path).execute(&db.pool).await?;
+        }
         let make = |p: Option<Uuid>, items: Vec<TranscriptItem>| {
             let chats = &chats;
             async move {
@@ -311,7 +317,7 @@ mod tests {
         )
         .await?;
         let local = make(Some(project), vec![user("볼트 key for project")]).await?;
-        let other = make(Some(Uuid::new_v4()), vec![user("볼트 elsewhere")]).await?;
+        let other = make(Some(second), vec![user("볼트 elsewhere")]).await?;
         let checkpoint = Checkpoint {
             covered_until: 1,
             summary: "summary".into(),
@@ -340,9 +346,10 @@ mod tests {
         };
         make(None, vec![tool]).await?;
         for (age, c) in [&global, &local, &other, &current].into_iter().rev().enumerate() {
-            sqlx::query("UPDATE conversations SET updated_at=$1 WHERE id=$2")
+            sqlx::query("UPDATE conversations SET updated_at=$1 WHERE id=$2 AND owner_id=$3")
                 .bind(1000 - age as i64)
                 .bind(c.id.to_string())
+                .bind(db.owner.to_string())
                 .execute(&db.pool)
                 .await?;
         }
@@ -378,6 +385,10 @@ mod tests {
         assert_eq!(archived["results"][0]["archived"], true);
 
         let read_args = |c: Uuid| ReadArgs { conversation: c, around: Some(0), max_chars: None };
+        let foreign_db = db.scoped(Uuid::new_v4());
+        let foreign = Scope { db: &foreign_db, ..scope(None) };
+        assert!(hits(search(&foreign, args("볼트")).await?).is_empty());
+        assert!(read(&foreign, read_args(local.id)).await.is_err());
         let text = read(&scope(Some(project)), read_args(global.id)).await?;
         assert_eq!(text["items"].as_array().unwrap().len(), 2);
         assert!(read(&scope(Some(project)), read_args(other.id)).await.is_err());

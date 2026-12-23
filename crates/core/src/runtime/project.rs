@@ -186,7 +186,7 @@ impl Resources {
     }
     pub(super) async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {
         ensure!(!s.has_view, "use capsule_save for interactive capsules");
-        let changed=sqlx::query("UPDATE capsule_projects SET files=$1,revision=revision+1 WHERE id=$2 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$3")
+        let changed=sqlx::query("UPDATE capsule_projects SET files=$2,revision=revision+1 WHERE owner_id=$1 AND id=$3 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$4").bind(self.db.owner.to_string())
         .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&self.db.pool).await?;
         ensure!(changed.rows_affected() == 1, "capsule changed; read again");
         self.db.changed("capsules");
@@ -237,9 +237,11 @@ impl Resources {
     async fn specs_filtered(&self, isolated: bool) -> Result<Vec<ToolSpec>> {
         let mut specs = Vec::new();
         // Parse manifests without evaluating user code or loading KV and DB.
-        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id,files FROM capsule_projects ORDER BY id")
-            .fetch_all(&self.db.pool)
-            .await?;
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id,files FROM capsule_projects WHERE owner_id=$1 ORDER BY id")
+                .bind(self.db.owner.to_string())
+                .fetch_all(&self.db.pool)
+                .await?;
         for (capsule, raw_files) in rows {
             let files: BTreeMap<String, String> = serde_json::from_str(&raw_files)?;
             if !ident(&capsule) {
@@ -270,7 +272,7 @@ impl Resources {
     }
     pub(super) async fn create_automation(&self, name: &str, epoch: &str) -> Result<Value> {
         ensure!(ident(name), "use 1–26 letters, numbers, hyphens or single internal underscores");
-        let created=sqlx::query("INSERT INTO capsule_projects(id,title,code,files,epoch,has_view) SELECT $1,$1,'',$2,$3,0 WHERE NOT EXISTS(SELECT 1 FROM capsule_ids WHERE id=$1)")
+        let created=sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,files,epoch,has_view) SELECT $1,$2,$2,'',$3,$4,0 WHERE NOT EXISTS(SELECT 1 FROM capsule_ids WHERE owner_id=$1 AND id=$2)").bind(self.db.owner.to_string())
                 .bind(name).bind(serde_json::to_string(&initial_files())?).bind(epoch).execute(&self.db.pool).await?;
         ensure!(created.rows_affected() == 1, "reserved capsule name");
         self.db.changed("capsules");
