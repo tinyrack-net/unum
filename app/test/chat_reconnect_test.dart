@@ -1074,6 +1074,82 @@ void main() {
         w is TRChatToolDisclosure && w.status == TRChatToolStatus.running,
   );
 
+  for (final width in [390.0, 1024.0]) {
+    for (final (prose, reading) in [(true, false), (false, false), (true, true)]) {
+      testWidgets('steady activity slot at $width after prose=$prose reading=$reading', (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = Size(width, 740);
+        addTearDown(t.view.reset);
+        final socket = (await _mount(t, adaptive: true)).sockets.single;
+        final now = DateTime.now();
+        socket.snapshot(
+          [
+            for (var i = 0; i < 14; i++) ...[UserItem('Earlier $i'), AssistantItem('Previous $i')],
+            const UserItem('Inspect'),
+            if (prose) const AssistantItem('I will check the workspace.'),
+          ],
+          running: true,
+          activity: TurnActivity(TurnPhase.generating, 'env_exec', now, now),
+        );
+        await t.pump();
+        for (var i = 0; i < 12; i++) {
+          await t.pump(const Duration(milliseconds: 80));
+        }
+        final pos = t
+            .widgetList<Scrollable>(find.byType(Scrollable))
+            .map((w) => w.controller)
+            .whereType<TranscriptController>()
+            .single
+            .position;
+        expect(pos.extentBefore, greaterThan(0));
+        expect(pos.extentAfter, 0);
+        if (reading) {
+          pos.pointerScroll(-40);
+          await t.pump();
+          expect(pos.extentAfter, 40);
+        }
+        final anchor = prose ? find.byType(StreamingReply).last : find.byType(TRChatUserBubble).last;
+        Finder inside(Finder target) => find.descendant(of: progress, matching: target);
+        final status = inside(find.text('Running'));
+        final title = find.text('Preparing the next action…');
+        expect(title, findsOneWidget);
+        // Compare both horizontal edges, not only row heights. Include the
+        // first frame, before a scroll correction could hide a bad layout.
+        Object geometry() {
+          final row = t.widget(progress);
+          final current = row is TRChatToolDisclosure ? row.label : (row as TRChatStatusRow).label;
+          return (
+            extent: pos.maxScrollExtent,
+            offset: pos.pixels,
+            anchor: t.getTopLeft(anchor),
+            activity: t.getRect(progress),
+            composer: t.getRect(find.byType(TRChatComposer)),
+            leading: t.getCenter(inside(find.byType(TRSpinner))),
+            label: t.getTopLeft(inside(find.text(current))),
+            trailing: t.getRect(status),
+          );
+        }
+
+        final before = geometry();
+        for (final event in const [
+          ToolCallEvent('a', 'env_exec', {}),
+          ToolResultEvent('a', true, 'ok'),
+          ToolCallEvent('b', 'env_exec', {}),
+          ToolResultEvent('b', true, 'ok'),
+        ]) {
+          socket.frames.add(event);
+          // Sample every vsync, including event delivery and the follow animation.
+          for (var frame = 0; frame < 30; frame++) {
+            final ms = frame == 0 ? 0 : 16;
+            await t.pump(Duration(milliseconds: ms));
+            expect(geometry(), before, reason: '${event.runtimeType} frame $frame');
+          }
+          expect(t.widget(progress), isA<TRChatToolDisclosure>());
+        }
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
   testWidgets('send always has one live row, including the first frame and tool gaps', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('previous'), ToolItem('old', 'env_exec', {}, ok: true)]);

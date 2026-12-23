@@ -266,8 +266,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       items.add(_NoticeItem(context.l10n.chatEmptyAnswer));
     }
     final live = widget.running && widget.online && !waiting;
-    // The last visible tool owns progress between calls. Otherwise use the
-    // reserved action rail, even before the first event or during text deltas.
+    // Progress is the future tool row, not part of the preceding markdown.
+    // Keep the same list index, gap and trailing actions before the first call.
     final progress = live && items.lastOrNull is! _ToolItem
         ? _TurnProgress(widget.activity, responding: items.lastOrNull is _AssistantItem)
         : null;
@@ -356,7 +356,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             endsTurn: endsTurn,
             latest: next == null,
             streaming: next == null && live,
-            progress: next == null ? progress : null,
             actions: endsTurn && turn >= 0 && item is _AssistantItem
                 ? _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)
                 : null,
@@ -401,13 +400,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
         savedPods.clear();
       }
-      if (latest && progress != null && item is! _AssistantItem) {
+      if (latest && progress != null) {
         children.add(SizedBox(height: _gap(item, null)));
-        children.add(TRChatResponse(footer: progress));
-      } else if (turn >= 0 &&
+        children.add(progress);
+      }
+      if (turn >= 0 &&
           !(latest && widget.rejected != null) &&
           (widget.responder != null || answer.isNotEmpty) &&
-          item is! _AssistantItem &&
+          (item is! _AssistantItem || (latest && progress != null)) &&
           (latest || items[i + 1] is _UserItem)) {
         children.add(
           TRChatResponse(
@@ -419,11 +419,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
     }
-    if (items.isEmpty && progress != null) children.add(TRChatResponse(footer: progress));
+    if (items.isEmpty && progress != null) children.add(progress);
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
     final rows = <Widget>[
-      for (final c in children) _centered(_hPad(c is _Activity || c is SizedBox ? c : _selectable(c))),
+      for (final c in children)
+        _centered(_hPad(c is _Activity || c is _TurnProgress || c is SizedBox ? c : _selectable(c))),
     ];
     widget.scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
     final start = anchorIndex;
@@ -576,7 +577,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     required bool endsTurn,
     required bool latest,
     required bool streaming,
-    required Widget? progress,
     Widget? actions,
     Widget? userActions,
   }) => switch (item) {
@@ -628,7 +628,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           text: text,
           latest: latest,
           streaming: streaming,
-          progress: progress,
+          separateProgress: streaming,
           complete: endsTurn,
           actions: actions,
           fresh: fresh,
@@ -754,15 +754,7 @@ class _TurnProgress extends StatelessWidget {
       final label = responding && activity == null
           ? l.activityWritingAReply
           : progressLabel(activity, now, messages: l);
-      return Row(
-        spacing: TRLayoutGap.inline,
-        children: [
-          Expanded(
-            child: TRChatStatusRow(label: label, status: TRChatToolStatus.running),
-          ),
-          AppText.support(l.chatRunning),
-        ],
-      );
+      return TRChatStatusRow.preparing(label: label, statusLabel: l.chatRunning);
     },
   );
 }

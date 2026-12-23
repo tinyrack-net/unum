@@ -54,7 +54,7 @@ async def check_background(page, host):
     queue = host.get_by_role('button', name=re.compile(r'^(?:Queued|Message queue|Queue)\D*3\b', re.I))
     agents = host.get_by_role('button', name='Subagents · 2 active')
     latest = host.get_by_role('button', name='Scroll to latest')
-    tail = host.get_by_role('group', name='Running', exact=True).last
+    tail = host.get_by_role('status', name=re.compile(r'^.+, Running$')).last
     composer = host.get_by_role('textbox').last
     stop = host.get_by_role('button', name='Stop', exact=True).last
     for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
