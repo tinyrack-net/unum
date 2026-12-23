@@ -4,6 +4,11 @@ from verify import commands, select
 
 
 class Plan(unittest.TestCase):
+    def test_provider_editor(self):
+        tasks = select(["app/lib/src/pages/provider_dialog.dart"])
+        for task in ("capture:model.create", "capture:model.edit", "flutter:provider_submission", "ui-flows-phone"):
+            self.assertIn(task, tasks)
+
     def test_docs(self):
         self.assertEqual(select(["README.md", "AGENTS.md"]), [])
 
@@ -31,6 +36,13 @@ class Plan(unittest.TestCase):
         for source in ("widgets", "chat/reply_fade", "files/gallery_motion", "chat/streaming_reply"):
             plan = select([f"app/lib/src/{source}.dart"])
             self.assertTrue({"flutter:reduced_motion", "flutter:all"}.intersection(plan), source)
+
+    def test_first_use(self):
+        for file, suite in [("chat/chat_page", "chat_first_use"), ("pages/mcp_editor", "mcp_first_use"),
+                            ("pages/settings_page", "settings_first_search"), ("pages/connect_page", "first_connection"),
+                            ("pages/schedule_editor", "schedule_limits")]:
+            plan = select([f"app/lib/src/{file}.dart"])
+            self.assertTrue({"flutter:" + suite, "flutter:all"}.intersection(plan), file)
 
     def test_ui(self):
         self.assertIn("capture:chat.queue", select(["app/lib/src/chat/queue_panel.dart"]))

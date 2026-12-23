@@ -265,10 +265,10 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
     final ok = await confirmSettingsDanger(
       context,
       title: context.l10n.policyResetPermissions,
-      action: context.l10n.policyResetAction,
+      action: context.l10n.policyResetConfirm,
       description: context.l10n.policyResetToAllowAll,
     );
-    if (ok == true && mounted) await save(p.change(mode: 'auto', rules: {}));
+    if (ok == true && mounted && identical(p, policy)) await save(p.change(mode: 'auto', rules: {}));
   }
 
   @override
@@ -342,7 +342,9 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
                       Align(
                         alignment: AlignmentDirectional.centerStart,
                         child: TRButton(
-                          appearance: AppAction.alternative,
+                          appearance: AppAction.editorRemoval,
+                          intent: AppAction.destructive,
+                          multiline: true,
                           onPressed: commandBusy || (p.mode == 'auto' && p.rules.isEmpty) ? null : _reset,
                           child: Text(context.l10n.policyResetAction),
                         ),

@@ -5,7 +5,6 @@ import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
-import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -467,36 +466,26 @@ class _PairingDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
     final command = 'ENVD_HUB_URL=$host ENVD_NAME=$env ENVD_TOKEN=$token envd';
-    final title = Text(context.l10n.environmentsConnectYourComputer);
+    final title = Text(l.environmentsConnectYourComputer);
     final done = TRButton(
       intent: AppAction.commit,
       onPressed: () => Navigator.pop(context),
-      child: Text(context.l10n.chatDone),
+      child: Text(l.chatDone),
     );
     final content = TRFlowColumn.group(
       children: [
-        TRText(context.l10n.environmentsRunThisOnTheComputerTheToken),
+        TRAlert(
+          variant: TRStatusVariant.warning,
+          title: Text(l.environmentAccessTitle),
+          description: Text(l.environmentsFullShell),
+        ),
+        TRText(l.environmentsRunThisOnTheComputerTheToken),
         CodeBlock(text: command, language: 'bash'),
-        AppText.support(context.l10n.environmentsFullShell),
       ],
     );
     if (inline) return TREditor(title: title, content: content, primaryAction: done);
-    return TRDialog(
-      title: title,
-      content: content,
-      actions: Wrap(
-        spacing: TRLayoutGap.action,
-        children: [
-          TRButton(
-            appearance: AppAction.alternative,
-            onPressed: () => Clipboard.setData(ClipboardData(text: command)),
-            leading: const Icon(LucideIcons.copy),
-            child: Text(context.l10n.commonCopy),
-          ),
-          done,
-        ],
-      ),
-    );
+    return TRDialog(title: title, content: content, actions: done);
   }
 }
