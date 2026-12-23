@@ -1377,20 +1377,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               ],
                             ),
                           )
-                        : ValueListenableBuilder(
-                            valueListenable: _input,
-                            builder: (context, value, _) => _EmptyState(
-                              project: project,
-                              onPick: value.text.isNotEmpty
-                                  ? null
-                                  : (prompt) {
-                                      // A pending tap must never replace an IME draft or a restored message.
-                                      if (mounted && _input.text.isEmpty && !_input.value.composing.isValid) {
-                                        _pickSuggestion(prompt);
-                                      }
-                                    },
-                            ),
-                          )
+                        : _EmptyState(project: project)
                   : // Evicting a focused SelectionArea must not restore focus to the composer.
                     NotificationListener<ScrollMetricsNotification>(
                       onNotification: (notification) {
@@ -2013,7 +2000,7 @@ class ChatBootLoading extends StatelessWidget {
         Expanded(
           child: conversation
               ? const _DelayedReveal(delay: Duration(milliseconds: 150), child: TranscriptLoading())
-              : _EmptyState(onPick: (_) {}, loading: true),
+              : const _EmptyState(),
         ),
         _centered(
           Padding(
@@ -2190,29 +2177,13 @@ class _ChatLocation extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onPick, this.project, this.loading = false});
-  final bool loading;
-
-  final ValueChanged<String>? onPick;
+  const _EmptyState({this.project});
   final Project? project;
-
-  List<(IconData, String, String)> _suggestions(AppLocalizations l) => [
-    (LucideIcons.pencil, l.chatPolish, l.chatPolishPrompt),
-    (LucideIcons.listChecks, l.chatPlan, l.chatPlanPrompt),
-    (LucideIcons.sparkles, l.chatIdeas, l.chatIdeasPrompt),
-  ];
-
-  List<(IconData, String, String)> _projectSuggestions(AppLocalizations l) => [
-    (LucideIcons.bookOpenText, l.chatGetOriented, l.chatSummarizeThisProjectAndItsInstructions),
-    (LucideIcons.folderTree, l.chatExploreFiles, l.chatShowMeHowThisProjectIsOrganized),
-    (LucideIcons.gitBranch, l.chatReviewChanges, l.chatWhatChangedRecentlyInThisProject),
-  ];
 
   @override
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
     final project = this.project;
-    final suggestions = project == null ? _suggestions(context.l10n) : _projectSuggestions(context.l10n);
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(TRLayoutGap.pageInset),
@@ -2237,31 +2208,6 @@ class _EmptyState extends StatelessWidget {
                     AppText.secondary(
                       context.l10n.chatProjectScope(project.name.toString()),
                       align: TRTextAlign.center,
-                    ),
-                  if (onPick != null)
-                    TRActionGroup(
-                      alignment: WrapAlignment.center,
-                      children: [
-                        for (final (icon, label, prompt) in suggestions)
-                          if (loading)
-                            LoadingSlot(
-                              TRButton(
-                                appearance: AppAction.suggestion,
-                                multiline: true,
-                                leading: Icon(icon),
-                                onPressed: null,
-                                child: Text(label),
-                              ),
-                            )
-                          else
-                            TRButton(
-                              appearance: AppAction.suggestion,
-                              multiline: true,
-                              leading: Icon(icon),
-                              onPressed: () => onPick!(prompt),
-                              child: Text(label),
-                            ),
-                      ],
                     ),
                 ],
               ),
