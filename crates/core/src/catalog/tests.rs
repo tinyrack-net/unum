@@ -27,8 +27,7 @@ fn core_is_constant_and_discovery_is_paged() {
     }
     let (large, exposed) = catalog(tools);
     assert_eq!(json!(core), json!(exposed));
-    assert!(!small.index().contains("sample"));
-    assert!(large.index().len() < 3200);
+    assert_eq!(search(&small, json!({"namespace":"capsule.sample99"}))["total"], 0);
     let first = search(&large, json!({}));
     assert_eq!(first["next_cursor"], 30);
     let second = search(&large, json!({"cursor":30}));
@@ -56,6 +55,9 @@ fn exact_execution_is_stateless_and_cannot_escape_the_snapshot() {
     assert_eq!(search(&c, json!({"query":"カプセル"}))["matches"][0]["namespace"], "capsule");
     assert!(search(&c, json!({"query":"nonesuch"}))["hint"].is_string());
     assert!(c.search(&json!({"limit":0})).is_err());
+    assert!(
+        c.search(&json!({"name":"tool_search","arguments":{}})).unwrap_err().to_string().contains("directly")
+    );
 }
 #[test]
 fn oversized_schema_is_not_silently_truncated() {

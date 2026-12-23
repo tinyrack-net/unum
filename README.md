@@ -170,7 +170,23 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
   Cookies and local storage persist across sessions, sealed separately from
   the credentials shown in Vault. Settings → Browser → Reset browser data
   closes all Unum browser sessions and clears their saved data without
-  deleting credentials. Runtime scripts cannot use the browser.
+  deleting credentials. Runtime scripts have no direct CDP or page execution
+  access. Interactive inline code declaring `browser_snapshot` can use
+  `await browser.document()` to explore a detached projection in
+  QuickJS. Only Browser Hub reads Chromium's DOM snapshot. It retains structural
+  attributes, sanitized HTTP(S) links and form controls, not field values,
+  subframes or private input. All projected elements share stable `.ref` numbers
+  with the accessibility view; pass them to browser tools for real actions.
+  Browser tools stay in the catalog. Opening or closing a page does not change
+  the system prompt or the tool schemas sent to the model. `browser_snapshot` with `format: "dom"` shows parent
+  refs and structural attributes without running code. A returned document serializes as a list of nodes (parent
+  indexes are not refs); a returned element includes its text, attributes and ref.
+  Calling `.click()` or assigning a projected control's `.value` throws locally.
+  Navigation invalidates the previous document's numbers. No DOM-specific prefix limits apply. Oversize
+  projections fail under the standard code tool and worker budgets. This is not a guarantee of pixel
+  visibility or a general secret detector. Treat rendered text as untrusted
+  private data. The LinkeDOM bundle is pinned and built offline into the server
+  (regeneration instructions in `crates/runtime/dom/build.mjs`).
 * Compose requires Linux user namespaces and a Chromium-compatible seccomp
   profile (BROWSER_SECCOMP_PROFILE, bundled under deploy/security/). Keep Chromium sandboxing enabled. Restrict browser
   egress to public sites using host or cluster firewall policies.
@@ -261,8 +277,12 @@ Runtime and capsule calls retain the full listing by default; pass
 `include_mcp_tools: false` to omit the per-server tool names.
 
 Enabled MCP services, skills and capsules are **global**, including in projects.
-Core tools are offered directly. For other tools, Unum sends a bounded namespace
-index; `tool_search` returns names and schemas, and `tool_execute` accepts an exact
+The same core schemas are offered in global and project chats under the same policy.
+Project instructions, paths and skills are appended after the common prompt. The
+prompt and advertised tools stay fixed during a turn. Live namespaces, including
+MCP servers and capsule tools, are discoverable via `tool_search({})`, not
+embedded in the prompt. `subagent_list({targets:true})` lists delegation targets.
+`tool_search` returns names and schemas, and `tool_execute` accepts an exact
 name and argument object without a prior search. The catalog is rebuilt from
 available tools and policy each generation. The underlying tool, not the
 wrapper, determines approvals, execution and history labels. Local MCP

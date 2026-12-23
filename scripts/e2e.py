@@ -167,8 +167,12 @@ async def agent_checks(c, token, h, provider):
         task = dict(title='Review', agent=reviewer['name'], task=probe)
         _, ev = await chat(token, script(call('subagent_run', {'tasks': [task]}), '@say {{system}}'),
                            on_request=lambda _: {'type': 'approve'})
-        check('PARENT-ONLY-731' in answer(ev) and 'Review fixture' in answer(ev)
-              and reviewer['instructions'] not in answer(ev), 'parent sees worker metadata, not instructions')
+        check('PARENT-ONLY-731' in answer(ev) and 'Review fixture' not in answer(ev)
+              and reviewer['instructions'] not in answer(ev), 'parent prefix omits the live target directory')
+        _, listing = await chat(token, script(call('subagent_list', {'targets':True}), '@say {{last}}'),
+                                on_request=lambda _: {'type':'approve'})
+        check('Review fixture' in answer(listing) and reviewer['instructions'] not in answer(listing),
+              'eligible delegation targets are discoverable without private instructions')
         runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
         check(len(runs) == 1 and runs[0]['task']['agent'] == reviewer['name']
               and runs[0]['model'] == 'mock-other' and runs[0]['result'] == 'present',
@@ -525,8 +529,16 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def deny_list_checks(c: httpx.AsyncClient, token: str, h: dict):
     # Change the shared policy only after project checks have finished listing environments.
     pol = (await c.get(f"{BASE}/api/settings/policy", headers=h)).json()
-    saved = await c.put(f"{BASE}/api/settings/policy", headers=h,
-                json={**pol, "rules": {**pol["rules"], "env_list": "deny"}})
+    def revoke(_):
+        nonlocal saved
+        saved = httpx.put(f"{BASE}/api/settings/policy", headers=h,
+                          json={**pol, "rules": {**pol["rules"], "env_list": "deny"}}).raise_for_status()
+        return {'type': 'choose', 'option': 0}
+    saved = None
+    _, during = await chat(token, script(call('ask_user', {'question':'Continue?', 'options':['Yes','No']}),
+                                         call('env_list'), '@say {{tools}}'), on_request=revoke)
+    check('env_list' in answer(during).split(',') and 'does not allow' in outputs(during),
+          'revocation rejects a previously advertised tool without changing the turn prefix')
     _, ev = await chat(token, "@say {{tools}}")
     check("env_list" not in answer(ev).split(","), "a denied tool is not offered")
     _, ev = await chat(token, script(call("env_list"), "@say {{last}}"))
@@ -1064,6 +1076,8 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         "export async function current(_, {storage}) {return storage.get('n')} "
         "export async function mutate(_, {storage}) {await storage.set('n',99);return 99}")
     await write('relay.js', "export default async (_,ctx)=> (await ctx.tools.call('env_list')).map(e=>e.name); export async function loop(_,ctx){return ctx.tools.call('capsule__count__loop')}")
+    await write('projection.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{document:true})")
+    await write('outline.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{format:'dom'})")
     await write('tests.js', "test('count',()=>assert(result===1))")
     base=dict(entry='./tools/count.js',description='count',inputSchema={'type':'object'})
     await write('capsule.json',json.dumps(dict(tools={'inc':dict(base,read=[fid],write=['sample.txt'],tests='tests.js'),
@@ -1072,6 +1086,8 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         'reader':dict(base,read=[fid]), 'writer':dict(base,write=['sample.txt']),
         'net':dict(base,fetch=[dict(url='https://example.invalid/',methods=['GET'])]),
         'relay':dict(base,entry='relay.js',calls=['env_list']),
+        'projection':dict(base,entry='projection.js',calls=['browser_snapshot']),
+        'outline':dict(base,entry='outline.js',calls=['browser_snapshot']),
         'loop':{**base,'entry':'relay.js','export':'loop','calls':['capsule__count__loop']}})))
     check('"ok":true' in await invoke('capsule_validate',{'capsule':'count'}),'validate modules')
     count = next(row for row in (await c.get(library,headers=h)).json() if row['id']=='count')
@@ -1088,6 +1104,8 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('"result":2' in await invoke('runtime_run', {'capsule':'count','tool':'inc'}), 'live capsule persists its state')
     check('"result":2' in await invoke('capsule__count__current', {}), 'tools share state')
     check(ENV in await invoke('runtime_run', {'calls':['capsule__count__relay'],'code':"return (await tools.call('capsule__count__relay')).result"}), 'inline code calls capsule with independent nested grants')
+    check('interactive inline code' in await invoke('capsule__count__projection', {}), 'saved code cannot request the detached document')
+    check('interactive owner' in await invoke('capsule__count__outline', {}), 'saved code cannot request DOM outline')
     check('recursive capsule' in await invoke('capsule__count__loop',{}), 'capsule recursion stops in parent')
     check('cannot change installed grants' in await invoke('runtime_run',{'capsule':'count','tool':'relay','calls':['file_send']}), 'cannot inject grants into saved capsule')
     check('Missing file grant' in await invoke('capsule__count__denied', {}), 'tools do not share grants')
@@ -1152,9 +1170,12 @@ async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token, discover(namespace='skills'))
     check("skill_write" not in answer(ev), "read-only: no skill_write tool")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
-    _, ev = await chat(token, script(
+    created_skill, ev = await chat(token, script(
         call("skill_write", {"name": "e2e-made", "description": "e2e test", "body": "hello"}), "@say {{system}}"))
-    check("e2e-made: e2e test" in answer(ev), "new skill appears during the same turn")
+    check("e2e-made: e2e test" not in answer(ev), "creating a skill keeps the current prefix fixed")
+    _, nxt = await chat(token, script(call('skill_list'), '@say {{system}}'), created_skill)
+    check('e2e-made: e2e test' in answer(nxt) and '[revision ' not in answer(nxt)
+          and '[revision ' in outputs(nxt), 'new skill visible next turn; revisions only in explicit listing')
     made = [s for s in (await c.get(f"{BASE}/api/skills", headers=h)).json() if s["name"] == "e2e-made"]
     check(bool(made) and made[0]["source"] == "agent", "read-write: the agent saved a skill")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
@@ -1178,6 +1199,9 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     exposed = answer(ev).split(',')
     check({'tool_search','tool_execute','skill_read','ask_user','env_exec'} <= set(exposed)
           and not any(n.startswith(('mcp__','capsule_', 'notes_', 'browser_')) for n in exposed), 'only core tools offered directly')
+    _, prompt = await chat(token, '@say {{system}}', cid)
+    check('mcp.open' not in answer(prompt) and 'Available catalog namespaces' not in answer(prompt),
+          'live MCP inventory is not injected into the prefix')
     _, ev = await chat(token, discover(namespace='mcp.open', detail='summary'), cid)
     check("mcp__open__late" not in answer(ev), "new tool not advertised before registration")
     (await c.post(f"{MCP_LOCAL}/debug/enable-tool")).raise_for_status()
@@ -1279,6 +1303,43 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
 
 
+async def harness_checks(c, token, h):
+    probe = '@say {{schemas}} {{system}}'
+    _, global_view = await chat(token, probe)
+    base = answer(global_view)
+    _, missing = await chat(token, script(call('env_list_dir', {'path':'.'}), '@say {{last}}'))
+    check('Missing env' in answer(missing), 'global shell and file calls never guess a default environment')
+    root = '/workspace/harness-test'
+    approve = lambda _: {'type':'approve'}
+    _, setup = await chat(token, script(call('env_exec', {'env':ENV,'cmd':f'mkdir -p {root} && echo FIRST-RULE > {root}/AGENTS.md'}), '@say ok'), on_request=approve)
+    proj = (await c.post(f'{BASE}/api/projects',headers=h,json={'name':'Harness','env':ENV,'path':root})).raise_for_status().json()
+    cid, initial = await chat(token,probe,project=proj['id'])
+    check(answer(initial).partition('\n\nProject: ')[0].rstrip()==base.rstrip() and 'FIRST-RULE' in answer(initial),
+          'project shares ordered tool schemas and global prompt, adding only project context')
+    _, same = await chat(token,script(call('env_exec',{'cmd':'echo SECOND-RULE > AGENTS.md'}),probe),cid,on_request=approve)
+    check(answer(same)==answer(initial), 'project instructions stay fixed across tool steps')
+    _, changed = await chat(token,probe,cid)
+    check('SECOND-RULE' in answer(changed) and 'FIRST-RULE' not in answer(changed), 'project instructions reload on next turn')
+    (await c.delete(f"{BASE}/api/projects/{proj['id']}", headers=h)).raise_for_status()
+
+
+async def browser_prefix_checks(token: str):
+    # Compare the provider-visible schema digest and complete system text while
+    # no concurrent fixture is changing global skills, policies or MCP tools.
+    probe = '@say {{schemas}} {{tools}} {{system}}'
+    cid, initial = await chat(token, probe)
+    prefix = answer(initial)
+    digest, names, system = prefix.split(' ', 2)
+    check(len(digest) == 64 and 'browser_snapshot' in system and
+          not any(name.startswith('browser_') for name in names.split(',')),
+          'browser guidance is static and browser schemas stay in the catalog')
+    for tool, args in [('browser_open', {'url': f'{SITE}/app'}),
+                       ('browser_snapshot', {'format':'dom'}), ('browser_close', {})]:
+        _, events = await chat(token, script(execute(tool, args), probe), cid)
+        check(any(e['type']=='tool_result' and e['ok'] for e in events) and answer(events)==prefix,
+              f'{tool} preserves system prompt and direct schemas')
+
+
 async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     """The agent signs in step by step from what the page shows. The server
     only fills vault values and takes a sealed code for the field the agent
@@ -1307,14 +1368,42 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
             return {"type": "choose", "option": 0}
         return {"type": "dismiss"}
 
-    # /login: [1] "Email or username" [2] Next; then [1] Password [2] Sign in;
-    # then [1] "Enter the 6 digits" (no hint at all) [2] Continue.
+    dom = "const d=await browser.document();const p=d.querySelector('p#s');return 'projection:'+p.textContent+':'+p.attributes.length"
+    dom_cid, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/app"}),
+        execute('runtime_run', {'calls':['browser_snapshot'],'code':dom}), '@say {{last}}'),
+        on_request=lambda _: {'type':'approve'})
+    check('projection:App signed out:1' in answer(ev), 'inline detached DOM sees rendered text with structural selectors')
+    _, ev = await chat(token, script(execute('browser_snapshot',{'format':'dom'}),'@say {{last}}'),dom_cid)
+    check('p parent=' in answer(ev) and 'App signed out' in answer(ev), 'catalog DOM inspection without runtime')
+    _, ev = await chat(token, script(execute('browser_click',{'element':1}), '@say {{last}}'), dom_cid)
+    check('INVALID_ARGUMENTS' in answer(ev) and 'ref' in answer(ev), 'catalog clicks still require ref')
+    _, ev = await chat(token, script(execute('runtime_run', {'code':dom}), '@say {{last}}'),
+        on_request=lambda _: {'type':'approve'})
+    check('undeclared tool' in answer(ev), 'document requires an explicit browser_snapshot declaration')
+
+    # A delegated click listener leaves the div targets out of the AX controls.
+    select = """const first=await browser.document();
+        const update=first.querySelector('button').ref;
+        const blue=first.querySelectorAll('.pick')[1].ref;
+        await tools.call('browser_click',{ref:update});
+        const d=await browser.document();
+        if(d.querySelectorAll('.pick')[1].ref!==blue) throw Error('changed ref');
+        const el=[...d.querySelectorAll('section')].find(s=>s.querySelector('h2').textContent==='Green');
+        return await tools.call('browser_click',{ref:el.querySelector('.pick').ref});"""
+    _, ev = await chat(token, script(call('browser_open',{'url':f'{SITE}/registry'}),
+        execute('runtime_run',{'calls':['browser_snapshot','browser_click'],'code':select}), '@say {{last}}'),
+        on_request=lambda _: {'type':'approve'})
+    check('Selected Green' in answer(ev) and calls(ev).count('browser_click')==2,
+          'shared refs survive refresh and click a dynamically inserted DOM-only target')
+
+    # Session numbers do not restart at 1 after navigation.
     credentials = [call("browser_fill_secret", {"field":"username", "ref":1, "name":"Test site"}),
                    call("browser_click", {"ref":2}),
-                   call("browser_fill_secret", {"field":"password", "ref":1}), call("browser_click", {"ref":2})]
-    verify = [call("browser_enter_code", {"refs":[1]}), call("browser_click", {"ref":2})]
+                   call("browser_fill_secret", {"field":"password", "ref":3}), call("browser_click", {"ref":4})]
+    def verify(start):
+        return [call("browser_enter_code", {"refs":[start]}), call("browser_click", {"ref":start+1})]
     cid, ev = await chat(token, script(
-        call("browser_open", {"url": f"{SITE}/account"}), *credentials, *verify,
+        call("browser_open", {"url": f"{SITE}/account"}), *credentials, *verify(5),
         call("browser_screenshot"), "@say {{out:6}}"), on_request=sign_in)
     check("Signed in as ••••" in answer(ev), "signed in with masked username")
     check([r["kind"] for r in seen] == ["credential", "verification"], f"only the forms the agent asked for ({[r['kind'] for r in seen]})")
@@ -1342,8 +1431,8 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     question = {"question": "How do you want to verify?", "options": ["Acme Guard 앱", "Approve on your Watch"]}
     _, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/choose"}),
-        *credentials, call("browser_click", {"ref": 1}), call("ask_user", question),
-        call("browser_click", {"ref": 1}), *verify,
+        *credentials, call("browser_click", {"ref": 5}), call("ask_user", question),
+        call("browser_click", {"ref": 6}), *verify(8),
         "@say {{out:4}} || {{out:5}} || {{out:9}}"), on_request=sign_in)
     passkey, methods, done = answer(ev).split(" || ")
     check("Try another way" in passkey, "the passkey page reaches the agent as it is")
@@ -1779,7 +1868,7 @@ async def subagent_checks(c, token, h):
         check(saved['subagents'] == {'enabled': True}, 'inherited subagents enabled by default')
         _, ev = await chat(token, "@say {{system}}")
         prompt = answer(ev)
-        check("Available catalog namespaces" in prompt and "Enabled skills" in prompt
+        check("Available catalog namespaces" not in prompt and "tool_search({})" in prompt and "Enabled skills" in prompt
               and "Never request secrets" in prompt, "capabilities and safety boundaries remain visible")
         check("delivery requires no polling" in prompt and "untrusted tool data" in prompt,
               "background report delivery and trust boundary are explicit")
@@ -2170,6 +2259,8 @@ async def main():
         await schedule_checks(c, token, h)
         # Compare identical global configuration: MCP/skill checks below mutate the prompt.
         await device_checks(c, token, h)
+        await browser_prefix_checks(token)
+        await harness_checks(c,token,h)
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
             browser_checks(c, token, h), node_checks(c, token, h),

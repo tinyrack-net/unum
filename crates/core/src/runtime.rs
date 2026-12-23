@@ -98,7 +98,7 @@ pub fn specs() -> Vec<ToolSpec> {
     let names = json!({"type":"array","items":string});
     let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
-    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":"Exact tool names allowed in tools.call(name, args). Declare before running inline code; saved capsules use their manifest."});
+    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":"Exact tool names allowed in tools.call(name, args). Inline browser.document() requires browser_snapshot, not browser.document. For clicks declare [\"browser_snapshot\",\"browser_click\"]; for typing [\"browser_snapshot\",\"browser_type\"]. Saved capsules use their manifest."});
     run["tests"] = string.clone();
     run["tool"] = string.clone();
     run["capsule"] = string.clone();

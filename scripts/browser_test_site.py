@@ -92,6 +92,14 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("content-type", "application/json")
             self.end_headers()
             return self.wfile.write(json.dumps(stats).encode())
+        if path == "/registry":
+            return self.send(page("Registry", """<button>Update</button>
+              <section><h2>Amber</h2><div class=pick>Select</div></section>
+              <section><h2>Blue</h2><div class=pick>Select</div></section>
+              <script>document.addEventListener('click', e=>{
+                if(e.target.matches('.pick')) document.body.innerText='Selected '+e.target.previousElementSibling.textContent;
+                if(e.target.matches('button')) document.body.insertAdjacentHTML('beforeend','<section><h2>Green</h2><div class=pick>Select</div></section>');
+              })</script>"""))
         if path == "/custom":
             return self.send(page("Custom", '''<div id="host"></div><script>
               const root = document.querySelector('#host').attachShadow({mode:'open'});

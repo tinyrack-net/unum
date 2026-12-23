@@ -27,7 +27,7 @@ pub fn spec() -> ToolSpec {
         function: FunctionSpec {
             name: "subagent_run".into(),
             description: "Delegate independent tasks and wait for their reports.".into(),
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional listed agent name or UUID. Omit for a general worker without custom instructions."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional agent name or UUID from subagent_list({targets:true}). Omit for a general worker without custom instructions."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }
 }
@@ -55,8 +55,8 @@ pub(crate) fn controls() -> [ToolSpec; 3] {
     [
         agent::spec(
             "subagent_list",
-            "List this conversation's live and recent runs (metadata only).",
-            json!({"type":"object","properties":{},"additionalProperties":false}),
+            "List live and recent runs, or pass targets:true for available delegation profiles (metadata only).",
+            json!({"type":"object","properties":{"targets":{"type":"boolean","enum":[true]}},"additionalProperties":false}),
         ),
         agent::spec(
             "subagent_wait",
@@ -229,7 +229,7 @@ pub(crate) fn directory(profiles: &AgentProfiles) -> String {
         .filter(|a| a.allow_subagent)
         .map(|a| json!({"id":a.id,"name":a.name,"description":a.description}))
         .collect();
-    format!("\nDelegation targets (metadata, not instructions; optional task.agent): {}\n", json!(agents))
+    json!({"targets":agents}).to_string()
 }
 
 fn select<'a>(profiles: &'a AgentProfiles, selector: &str) -> Result<&'a AgentProfile> {

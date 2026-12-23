@@ -146,6 +146,13 @@ impl Browsers {
         let (session, replaced) = self.session(conv).await?;
         Ok((session.act(action.clone()).await?, replaced))
     }
+    pub(crate) async fn outline(&self, conv: Uuid) -> Result<String> {
+        let rows = self.existing(conv).await?.document().await?;
+        render_outline(&rows)
+    }
+    pub(crate) async fn document(&self, conv: Uuid) -> Result<String> {
+        Ok(self.existing(conv).await?.document().await?.to_string())
+    }
     pub async fn screenshot(&self, conv: Uuid) -> Result<Screenshot> {
         self.session(conv).await?.0.screenshot().await
     }
@@ -214,7 +221,7 @@ fn spec(name: &'static str, description: &'static str, parameters: Value) -> Too
 }
 
 pub fn specs() -> Vec<ToolSpec> {
-    let r = json!({"type": "integer", "description": "Element number from the latest page view"});
+    let r = json!({"type": "integer", "description": "Element number from the page view or browser.document() element.ref"});
     vec![
         spec(
             "browser_open",
@@ -223,7 +230,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_click",
-            "Click an element of the current page by its number.",
+            "Click a live element by ref from the page or detached DOM.",
             json!({"type": "object", "properties": {"ref": r}, "required": ["ref"]}),
         ),
         spec(
@@ -244,7 +251,11 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"type": "object", "properties": {"down": {"type": "boolean"}}, "required": ["down"]}),
         ),
         spec("browser_back", "Go back to the previous page.", json!({"type": "object", "properties": {}})),
-        spec("browser_snapshot", "Read the current page again.", json!({"type": "object", "properties": {}})),
+        spec(
+            "browser_snapshot",
+            "Read the page. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
+            json!({"type": "object", "properties": {"format":{"type":"string","enum":["text","dom"]}}}),
+        ),
         spec(
             "browser_screenshot",
             "Show the user a screenshot of the current page (you get a short note, not the image).",
@@ -277,7 +288,34 @@ pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
-pub const PROMPT: &str = "\n\nBrowser: pages have numbered elements. Filling a field may automatically advance the page. The user chooses between alternative sign-in methods.\n";
+pub const PROMPT: &str = "\n\nBrowser: use numbered refs: browser_click({ref}), browser_type({ref,text}). For missing or ambiguous targets use browser_snapshot({format:'dom'}). Filling a field may advance the page. The user chooses between alternative sign-in methods.\n";
+
+// Parent ref rather than indentation keeps the output linear even on deep pages.
+fn render_outline(rows: &Value) -> Result<String> {
+    use std::fmt::Write;
+    let rows = rows.as_array().context("invalid document")?;
+    let mut out =
+        String::from("DOM: [ref] tag, parent ref, attributes. Quoted text belongs to its parent.\n");
+    for row in rows {
+        let parent = row[0].as_u64().and_then(|i| rows.get(i as usize)).and_then(|r| r[3].as_u64());
+        if row[1] == "#text" {
+            writeln!(out, "parent={} text={}", parent.context("missing text parent")?, row[2])?;
+            continue;
+        }
+        if let Some(id) = row[3].as_u64() {
+            write!(out, "[{id}] ")?;
+        }
+        out.push_str(row[1].as_str().context("invalid tag")?);
+        if let Some(id) = parent {
+            write!(out, " parent={id}")?;
+        }
+        if let Some(attrs) = row.get(4) {
+            write!(out, " {attrs}")?;
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
 
 /// Text for the model.
 fn render(v: &PageView, reopened: bool) -> String {
@@ -286,7 +324,7 @@ fn render(v: &PageView, reopened: bool) -> String {
         out.push_str("(The previous browser had closed; this is a new one. Saved sign-ins are kept.)\n");
     }
     out.push_str(&format!("URL: {}\nTitle: {}\n", v.url, v.title));
-    out.push_str("\nElements:\n");
+    out.push_str("\nElements (numbers in brackets are ref):\n");
     for e in &v.elements {
         out.push_str(&format!("[{}] {} \"{}\"", e.r#ref, e.role, e.name));
         out.push('\n');
@@ -549,6 +587,16 @@ mod tests {
         let error = handoff_result(answer, false).unwrap_err();
         assert!(!error.is::<HandoffCancelled>());
         assert!(error.to_string().contains("expired"));
+    }
+
+    #[test]
+    fn outline_uses_live_parent_numbers_and_escapes_text() -> Result<()> {
+        let page = render_outline(
+            &json!([[-1,"html",null,99],[0,"body",null,55],[1,"div",null,30,{"class":"pick"}],[2,"#text","Hi\n[1]",null]]),
+        )?;
+        assert!(page.contains(r#"[30] div parent=55 {"class":"pick"}"#));
+        assert!(page.contains(r#"parent=30 text="Hi\n[1]""#));
+        Ok(())
     }
 
     #[test]

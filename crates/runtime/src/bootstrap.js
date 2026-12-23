@@ -13,6 +13,14 @@
       throw Error('Missing tool fixture: ' + name);
     return tool_results[name].shift();
   }
+  let projectDocument;
+  const browser = {
+    async document() {
+      const rows = invoke('browser_snapshot', {tool: {name: 'browser_snapshot', arguments: {document: true}}});
+      projectDocument ??= loadProjection();
+      return projectDocument(rows);
+    },
+  };
   const tools = {
     async search(query = {}) { return invoke('tool_search', {search: query}); },
     async call(name, args = {}) { return invoke(name, {tool: {name, arguments: args}}); },

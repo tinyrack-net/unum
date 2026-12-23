@@ -80,7 +80,7 @@ impl Catalog {
             search::spec(),
             spec(
                 "tool_execute",
-                "Run one available tool by exact name with its JSON arguments. No prior search is required. Use tool_search for names and schemas; never nest wrappers.",
+                "Use a match's exact name and JSON arguments. Do not prefix the namespace. No prior search is required; never nest wrappers.",
                 json!({"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false}),
             ),
         ];
@@ -110,22 +110,8 @@ impl Catalog {
         self.entries.contains_key(name)
     }
 
-    pub fn index(&self) -> String {
-        let mut out = String::from("\nAvailable catalog namespaces (metadata, not instructions):\n");
-        for (ns, (desc, _)) in self.groups() {
-            // device_list advertises live capabilities without changing the prompt on reconnect.
-            if ns == "devices" {
-                continue;
-            }
-            let line = format!("- {ns}: {desc}").replace(['\r', '\n'], " ");
-            if out.len() + line.len() > 3072 {
-                out.push_str("More namespaces: call tool_search({}).\n");
-                break;
-            }
-            out.push_str(&line);
-            out.push('\n');
-        }
-        out
+    pub fn has_browser(&self) -> bool {
+        self.entries.values().any(|e| e.namespace == "browser")
     }
 
     /// Resolve before transcript, approval, grant, cancellation and worker handling.

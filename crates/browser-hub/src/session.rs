@@ -118,15 +118,44 @@ struct Shared {
     scripts: Mutex<Vec<String>>,
 }
 
+mod document;
 mod embedded;
 mod pod_capture;
 mod viewer;
+
+/// Shared by AX and detached DOM. Never recycle a number inside a session,
+/// even if Chromium reuses backend ids after navigation.
+#[derive(Default)]
+struct ElementRegistry {
+    loader: String,
+    last: u32,
+    by_node: HashMap<u64, u32>,
+    by_ref: HashMap<u32, u64>,
+}
+impl ElementRegistry {
+    fn document(&mut self, loader: String) {
+        if self.loader != loader {
+            self.loader = loader;
+            self.by_ref.clear();
+            self.by_node.clear();
+        }
+    }
+    fn register(&mut self, node: u64) -> Result<u32> {
+        if let Some(&r) = self.by_node.get(&node) {
+            return Ok(r);
+        }
+        self.last = self.last.checked_add(1).context("element numbers exhausted; reopen browser")?;
+        self.by_node.insert(node, self.last);
+        self.by_ref.insert(self.last, node);
+        Ok(self.last)
+    }
+}
 
 pub struct Session {
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     viewer: Mutex<Option<viewer::Lease>>,
     private_documents: StdMutex<HashSet<String>>,
-    refs: StdMutex<Vec<u64>>,
+    refs: StdMutex<ElementRegistry>,
     verification: StdMutex<Option<Verification>>,
     pub id: Uuid,
     shared: Arc<Shared>,
@@ -287,7 +316,7 @@ impl Session {
                 self.settle().await;
             }
             Action::Type { r#ref, text, submit } => {
-                self.focus(self.node(r#ref)?, "plain", None).await?;
+                self.focus(self.node(r#ref).await?, "plain", None).await?;
                 cdp.call("Input.insertText", json!({"text": text})).await?;
                 if submit {
                     self.key("Enter").await?;
@@ -391,13 +420,11 @@ impl Session {
         Ok(())
     }
 
-    fn node(&self, r: u32) -> Result<u64> {
-        self.refs
-            .lock()
-            .unwrap()
-            .get(r.wrapping_sub(1) as usize)
-            .copied()
-            .context("unknown element; read the page again")
+    async fn node(&self, r: u32) -> Result<u64> {
+        let loader = self.frame_value("loaderId").await?;
+        let mut refs = self.refs.lock().unwrap();
+        refs.document(loader);
+        refs.by_ref.get(&r).copied().context("unknown or stale element; read the page again")
     }
     // Backend IDs stay bound to the original node even if the page replaces it.
     async fn on_node(&self, node: u64, body: &str) -> Result<Value> {
@@ -409,13 +436,28 @@ impl Session {
         result?.pointer("/result/value").cloned().context("element unavailable; refresh the page view")
     }
     async fn locate(&self, r: u32) -> Result<(f64, f64)> {
-        let xy=self.on_node(self.node(r)?,"this.scrollIntoView({block:'center',inline:'center'}); const b=this.getBoundingClientRect();return [b.left+b.width/2,b.top+b.height/2]").await?;
+        let xy = self.on_node(self.node(r).await?, r#"
+            if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
+                this.closest('[inert],[aria-disabled=true]')) return null;
+            this.scrollIntoView({block:'center',inline:'center'});
+            const b=this.getBoundingClientRect();
+            const x=b.left+b.width/2, y=b.top+b.height/2;
+            if (!b.width || !b.height || !this.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
+            const hit=this.getRootNode().elementFromPoint(x,y);
+            return hit && this.contains(hit) ? [x,y] : null;
+        "#).await?;
+        anyhow::ensure!(!xy.is_null(), "element detached, disabled or obscured; read the page again");
         Ok(serde_json::from_value(xy)?)
     }
     async fn view(&self) -> Result<PageView> {
+        let loader = self.frame_value("loaderId").await?;
         let tree = self.shared.cdp.call("Accessibility.getFullAXTree", json!({})).await?;
         let nodes = tree["nodes"].as_array().context("no accessibility tree")?;
-        let mut refs = vec![];
+        let url = self.frame_value("url").await?;
+        self.shared.remember_storage(&url).await;
+        anyhow::ensure!(loader == self.frame_value("loaderId").await?, "document changed during capture");
+        let mut refs = self.refs.lock().unwrap();
+        refs.document(loader);
         let mut elements = vec![];
         let mut lines = vec![];
         let mut hidden = HashSet::new();
@@ -440,7 +482,6 @@ impl Session {
                 continue;
             }
             if role == "RootWebArea"
-                || refs.len() >= 150
                 || prop("disabled")
                 || !(prop("focusable")
                     || prop("editable")
@@ -452,18 +493,10 @@ impl Session {
                 continue;
             }
             let Some(node) = n["backendDOMNodeId"].as_u64() else { continue };
-            refs.push(node);
-            elements.push(Element {
-                r#ref: refs.len() as u32,
-                role: role.into(),
-                name: name.chars().take(120).collect(),
-            });
+            elements.push(Element { r#ref: refs.register(node)?, role: role.into(), name: name.to_owned() });
         }
-        let url = self.frame_value("url").await?;
         let title = nodes.first().and_then(|n| n["name"]["value"].as_str()).unwrap_or_default().to_owned();
-        self.shared.remember_storage(&url).await;
-        *self.refs.lock().unwrap() = refs;
-        Ok(PageView { url, title, elements, text: lines.join("\n").chars().take(8000).collect() })
+        Ok(PageView { url, title, elements, text: lines.join("\n") })
     }
 
     pub async fn screenshot(&self) -> Result<Screenshot> {
@@ -529,7 +562,7 @@ impl Session {
     pub async fn fill_secret(&self, r: u32, secret: Uuid, field: LoginField) -> Result<PageView> {
         let _busy = self.agent_lock().await?;
         self.verification.lock().unwrap().take();
-        let node = self.node(r)?;
+        let node = self.node(r).await?;
         let url = self.frame_value("url").await?;
         let origin = origin_of(&url).context("open a website first")?;
         let v = self.shared.services.fill_values(secret, &origin).await?;
@@ -553,7 +586,7 @@ impl Session {
         let origin = origin_of(&url).context("open a website first")?;
         let mut nodes = vec![];
         for &r in refs {
-            let node = self.node(r)?;
+            let node = self.node(r).await?;
             anyhow::ensure!(!nodes.contains(&node), "duplicate field");
             self.focus(node, "check", Some(&url)).await?;
             nodes.push(node);
