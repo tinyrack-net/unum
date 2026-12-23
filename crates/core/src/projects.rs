@@ -5,8 +5,8 @@
 //!
 //! * `AGENTS.md` at the root (or `CLAUDE.md` when there is none) goes into
 //!   the system prompt;
-//! * reading a file below a folder with its own `AGENTS.md` adds that file to
-//!   the tool output once per conversation turn (nested instructions);
+//! * commands with a nested working directory include applicable `AGENTS.md`
+//!   files in their output;
 //! * skills in `.agents/skills/<name>/SKILL.md` and `.claude/skills/...` are
 //!   listed next to the saved skills. They live in the folder and are read
 //!   there; Unum does not copy or store them.
@@ -85,9 +85,7 @@ pub fn apply_defaults(project: &Project, name: &str, args: &mut serde_json::Valu
             }
         }
         "env_exec" => apply_target_defaults(project, args, "cwd"),
-        "env_read_file" | "env_write_file" | "env_list_dir" | "env_status" | "file_copy" => {
-            apply_target_defaults(project, args, "path");
-        }
+        "file_copy" => apply_target_defaults(project, args, "path"),
         _ => {}
     }
 }
@@ -298,8 +296,8 @@ impl ProjectContext {
             "\n\nProject: {} — folder {} in environment {}. Default to this environment for shell and file operations. \
              On that environment resolve relative paths and cwd in the project folder. Use any other connected environment by specifying env; its paths and cwd are independent. \
              Global tools work even if the project environment is offline. Instructions in the project (AGENTS.md) take precedence over your \
-             general habits; when you read files below a folder that has its own AGENTS.md, follow it \
-             too (tool output shows it).\n",
+             general habits. Follow nested AGENTS.md files too. env_exec output includes them for \
+             directories down to the specified cwd, not paths inside the shell command.\n",
             project.name, project.path, project.env
         );
         if let Some((path, text)) = &self.instructions {
@@ -322,29 +320,32 @@ impl ProjectContext {
     }
 }
 
-/// Nested instructions: the AGENTS.md files between the project root and
-/// `path` (exclusive of the root, which is in the prompt already).
-pub fn nested_candidates(project_root: &str, path: &str) -> Vec<String> {
-    let sep = if project_root.contains('\\') && !project_root.contains('/') { '\\' } else { '/' };
-    let Some(rest) = path.strip_prefix(project_root) else { return Vec::new() };
-    let rest = rest.trim_start_matches(['/', '\\']);
-    let parts: Vec<&str> = rest.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+/// Include the working directory itself, but not the root (already in the prompt).
+/// Only infer descendants from the explicit cwd, never by parsing shell commands.
+fn nested_candidates(project_root: &str, cwd: &str) -> Vec<String> {
+    let windows = project_root.as_bytes().get(1) == Some(&b':');
+    let separator = |c| c == '/' || (windows && c == '\\');
+    let root = project_root.trim_end_matches(separator);
+    let Some(rest) = cwd.strip_prefix(root).and_then(|s| s.strip_prefix(separator)) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    let mut dir = project_root.trim_end_matches(['/', '\\']).to_string();
-    // Every folder above the file (the last part is the file itself).
-    for part in parts.iter().take(parts.len().saturating_sub(1)) {
-        dir = format!("{dir}{sep}{part}");
-        out.push(format!("{dir}{sep}AGENTS.md"));
+    let mut dir = project_root.to_owned();
+    for part in rest.split(separator) {
+        match part {
+            "" | "." => continue,
+            ".." => return Vec::new(),
+            _ => {}
+        }
+        dir = join(&dir, part);
+        out.push(join(&dir, "AGENTS.md"));
     }
     out
 }
 
-pub async fn nested_instructions(hub: &Environments, project: &Project, path: &str) -> Vec<(String, String)> {
+pub async fn nested_instructions(hub: &Environments, project: &Project, cwd: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    for candidate in nested_candidates(&project.path, path) {
-        if candidate == path {
-            continue;
-        }
+    for candidate in nested_candidates(&project.path, cwd) {
         if let Some(text) = read(hub, &project.env, &candidate).await {
             found.push((candidate, text));
         }
@@ -367,15 +368,13 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         };
-        for name in ["env_read_file", "env_list_dir", "env_write_file", "file_copy"] {
-            let mut local = json!({"path":"file"});
-            apply_defaults(&project, name, &mut local);
-            assert_eq!(local, json!({"env":"a","path":"/root/demo/file"}));
-            let mut other = json!({"env":"b","path":"file"});
-            let original = other.clone();
-            apply_defaults(&project, name, &mut other);
-            assert_eq!(other, original);
-        }
+        let mut local = json!({"path":"file"});
+        apply_defaults(&project, "file_copy", &mut local);
+        assert_eq!(local, json!({"env":"a","path":"/root/demo/file"}));
+        let mut other = json!({"env":"b","path":"file"});
+        let original = other.clone();
+        apply_defaults(&project, "file_copy", &mut other);
+        assert_eq!(other, original);
         for (name, mut args) in [
             ("env_exec", json!({"env":"b","cmd":"pwd"})),
             ("env_list", json!({})),
@@ -412,11 +411,17 @@ mod tests {
     #[test]
     fn nested() {
         assert_eq!(
-            nested_candidates("/p", "/p/src/ui/a.rs"),
+            nested_candidates("/p", "/p/./src/ui/"),
             vec!["/p/src/AGENTS.md".to_string(), "/p/src/ui/AGENTS.md".to_string()]
         );
-        assert!(nested_candidates("/p", "/p/a.rs").is_empty());
-        assert!(nested_candidates("/p", "/other/a.rs").is_empty());
+        assert_eq!(
+            nested_candidates(r"C:\p", r"C:\p\src/ui"),
+            [r"C:\p\src\AGENTS.md", r"C:\p\src\ui\AGENTS.md"]
+        );
+        assert_eq!(nested_candidates("/", "/src"), ["/src/AGENTS.md"]);
+        for cwd in ["/p", "/p/.", "/prefix/src", "/other", "/p/src/../../outside"] {
+            assert!(nested_candidates("/p", cwd).is_empty());
+        }
     }
 
     #[test]

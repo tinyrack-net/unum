@@ -2,11 +2,12 @@
 //!
 //! An upload is stored at once (bytes in object storage, metadata in the
 //! database) and stays pending until a message names it; sending binds it to
-//! that conversation for agent access. Files outlive the chat. Pending
+//! the Files timeline for agent access. Files outlive the chat. Pending
 //! uploads older than [`PENDING_TTL`] are removed.
 //!
 //! Store one authoritative original. Derive bounded, oriented model input
 //! at inference and cache a separate, disposable thumbnail for the client.
+mod browse;
 mod thumbnail;
 mod waveform;
 
@@ -26,10 +27,26 @@ pub const PENDING_TTL: u64 = 24 * 60 * 60;
 /// Most text `file_read` returns in one call.
 pub const MAX_READ_CHARS: usize = 24_000;
 
+pub(crate) fn browse_schema(search: bool) -> serde_json::Value {
+    use serde_json::json;
+    let mut schema = json!({"type":"object","additionalProperties":false,"properties":{
+        "conversation_id":{"type":"string","description":"Omit for all Files transfers; current or a conversation UUID to narrow."},
+        "type":{"type":"string","enum":browse::TYPES},
+        "query":{"type":"string","minLength":1,"description":"Case-insensitive substring of filename, MIME, file ID or chat title. Does not read contents."},
+        "offset":{"type":"integer","minimum":0,"description":"Skip this many matching transfers, newest first. Follow next_offset."},
+        "limit":{"type":"integer","minimum":1,"maximum":browse::MAX_LIMIT,"default":browse::DEFAULT_LIMIT}
+    }});
+    if search {
+        schema["required"] = json!(["query"]);
+    }
+    schema
+}
+
 pub struct Attachments {
     db: Db,
     store: Arc<dyn ObjectStore>,
     thumbnails: thumbnail::Cache,
+    pub(crate) media_cache: crate::media::Cache,
 }
 
 pub(crate) fn key(id: Uuid) -> Path {
@@ -49,6 +66,15 @@ fn sniff(name: &str, data: &[u8]) -> &'static str {
     }
     if data.starts_with(b"%PDF-") {
         return "application/pdf";
+    }
+    match data {
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => return "audio/wav",
+        [b'f', b'L', b'a', b'C', ..] => return "audio/flac",
+        [b'I', b'D', b'3', ..] => return "audio/mpeg",
+        [0xff, b, ..] if b & 0xf6 == 0xf0 => return "audio/aac",
+        [0xff, b, ..] if b & 0xe6 == 0xe2 => return "audio/mpeg",
+        _ if data.get(4..12) == Some(b"ftypM4A ") => return "audio/mp4",
+        _ => {}
     }
     if data.starts_with(b"PK\x03\x04") {
         return "application/zip";
@@ -75,7 +101,7 @@ fn clean_name(name: &str) -> String {
 }
 
 /// Validate and orient before measuring; the stored bytes retain their original EXIF.
-fn decode_image(data: &[u8]) -> Result<image::DynamicImage> {
+pub(crate) fn decode_image(data: &[u8]) -> Result<image::DynamicImage> {
     use image::{ImageDecoder, ImageReader};
     let mut decoder = ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()?
@@ -94,6 +120,10 @@ fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
     if img.width().max(img.height()) > MAX_IMAGE_EDGE {
         img = img.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, image::imageops::FilterType::Lanczos3);
     }
+    encode_image(img)
+}
+
+pub(crate) fn encode_image(img: image::DynamicImage) -> Result<(Vec<u8>, &'static str, u32, u32)> {
     let (w, h) = (img.width(), img.height());
     let mut out = std::io::Cursor::new(Vec::new());
     let mime = if img.color().has_alpha() {
@@ -119,7 +149,7 @@ fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
 
 impl Attachments {
     pub fn new(db: Db, store: Arc<dyn ObjectStore>) -> Self {
-        Self { db, store, thumbnails: thumbnail::Cache::new() }
+        Self { db, store, thumbnails: thumbnail::Cache::new(), media_cache: Default::default() }
     }
 
     pub async fn model_image(&self, id: Uuid) -> Result<(Vec<u8>, &'static str, u32, u32)> {
@@ -221,12 +251,13 @@ impl Attachments {
 
     /// Binds pending uploads to `conversation`, in the order given. Fails
     /// without binding any when one is unknown, already sent, or too many.
+    #[cfg(test)]
     pub async fn claim(&self, conversation: Uuid, ids: &[Uuid]) -> Result<Vec<Attachment>> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
         let mut tx = self.db.pool.begin().await?;
-        let out = Self::reserve(&mut tx, conversation, ids, false).await?;
+        let out = Self::reserve(&mut tx, conversation, ids, &[], false).await?;
         tx.commit().await?;
         self.db.changed("files");
         Ok(out)
@@ -236,6 +267,7 @@ impl Attachments {
         conn: &mut sqlx::AnyConnection,
         conversation: Uuid,
         ids: &[Uuid],
+        refs: &[Uuid],
         queued: bool,
     ) -> Result<Vec<Attachment>> {
         ensure!(ids.len() <= MAX_ATTACHMENTS, "Send at most {MAX_ATTACHMENTS} attachments at once.");
@@ -243,8 +275,17 @@ impl Attachments {
         unique.sort();
         unique.dedup();
         ensure!(unique.len() == ids.len(), "An attachment was listed twice.");
+        ensure!(
+            refs.len() <= ids.len()
+                && refs.iter().enumerate().all(|(i, id)| ids.contains(id) && !refs[..i].contains(id)),
+            "Attachment references must be a unique subset of attachments."
+        );
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
+            if refs.contains(id) {
+                out.push(Self::visible(conn, conversation, *id).await?);
+                continue;
+            }
             let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3, queued_for = $4 WHERE id = $2 AND conversation_id IS NULL AND queued_for IS NULL AND origin='user' AND removal='' RETURNING *")
                 .bind((!queued).then(|| conversation.to_string())).bind(id.to_string()).bind(crate::chat::now() as i64).bind(queued.then(|| conversation.to_string())).fetch_optional(&mut *conn).await?
                 .context("An attachment is no longer available. Attach it again.")?;
@@ -253,6 +294,7 @@ impl Attachments {
         Ok(out)
     }
 
+    #[cfg(test)]
     pub async fn release(&self, conversation: Uuid, ids: &[Uuid]) -> Result<()> {
         for id in ids {
             if sqlx::query(
@@ -272,11 +314,19 @@ impl Attachments {
     }
     /// Metadata of an attachment in `conversation`.
     pub async fn get(&self, conversation: Uuid, id: Uuid) -> Result<Attachment> {
+        Self::visible(&mut *self.db.pool.acquire().await?, conversation, id).await
+    }
+
+    pub(crate) async fn visible(
+        conn: &mut sqlx::AnyConnection,
+        conversation: Uuid,
+        id: Uuid,
+    ) -> Result<Attachment> {
         let row =
             sqlx::query("SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE a.id=$1 AND f.conversation_id=$2 AND a.removal=''")
                 .bind(id.to_string())
                 .bind(conversation.to_string())
-                .fetch_optional(&self.db.pool)
+                .fetch_optional(conn)
                 .await?
                 .context("no such attachment in this conversation")?;
         row_to(&row)
@@ -376,6 +426,7 @@ impl Attachments {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn list(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
         sqlx::query(
             "SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE f.conversation_id=$1 AND a.removal='' ORDER BY a.created_at DESC",
@@ -395,6 +446,13 @@ impl Attachments {
         let fresh=sqlx::query("UPDATE attachments SET conversation_id=$1,created_at=$2 WHERE id=$3 AND conversation_id IS NULL AND queued_for IS NULL AND origin='assistant' AND removal=''")
             .bind(conversation.to_string()).bind(now).bind(id.to_string()).execute(&mut *db).await?;
         if fresh.rows_affected() == 0 {
+            // Re-share by reference. Only a previously published, live file can
+            // acquire a new chat link; the transfer and link commit together.
+            sqlx::query("INSERT INTO conversation_files (conversation_id,file_id)
+                SELECT $1,id FROM attachments a WHERE id=$2 AND conversation_id IS NOT NULL AND removal=''
+                AND NOT EXISTS (SELECT 1 FROM conversation_file_access f WHERE f.file_id=a.id AND f.conversation_id=$1)
+                ON CONFLICT DO NOTHING")
+                .bind(conversation.to_string()).bind(id.to_string()).execute(&mut *db).await?;
             sqlx::query("INSERT INTO file_resends (id,file_id,conversation_id,sent_at) SELECT $1,a.id,f.conversation_id,$2 FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id WHERE a.id=$3 AND f.conversation_id=$4 AND a.removal='' RETURNING id")
                 .bind(Uuid::new_v4().to_string()).bind(now).bind(id.to_string()).bind(conversation.to_string()).fetch_one(&mut *db).await?;
         }
@@ -449,6 +507,7 @@ impl Attachments {
     async fn purge(&self, id: Uuid) -> Result<()> {
         // A disconnected request may still be writing a thumbnail. Serialize
         // deletion with publication, and retry both objects on any failure.
+        self.media_cache.remove(id);
         let _guard = self.thumbnails.writer.lock().await;
         for path in [key(id), thumbnail::key(id)] {
             match self.store.delete(&path).await {
@@ -518,11 +577,17 @@ impl Attachments {
 
     /// Text of a non-image attachment for the agent, from character `offset`.
     pub async fn read_text(&self, conversation: Uuid, id: Uuid, offset: usize) -> Result<String> {
-        let a = self.get(conversation, id).await?;
+        self.text(self.get(conversation, id).await?, offset).await
+    }
+
+    pub async fn published_text(&self, id: Uuid, offset: usize) -> Result<String> {
+        self.text(self.published(id).await?, offset).await
+    }
+
+    async fn text(&self, a: Attachment, offset: usize) -> Result<String> {
         if a.is_image() {
-            bail!("{} is an image; it is shown to you with the message.", a.name);
+            bail!("{} is an image, not a text file.", a.name);
         }
-        let data = self.bytes(id).await?;
         let text = match a.mime.as_str() {
             "application/pdf" => {
                 bail!(
@@ -531,7 +596,7 @@ impl Attachments {
                 )
             }
             m if m.starts_with("text/") || m == "application/json" => {
-                String::from_utf8_lossy(&data).into_owned()
+                String::from_utf8_lossy(&self.bytes(a.id).await?).into_owned()
             }
             _ => bail!(
                 "{} is a binary file ({}, {} bytes). Copy it into an environment to work with it.",

@@ -526,7 +526,7 @@ mod tests {
         let wait = c.control("subagent_wait", &args);
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
-        c.queue_add(Uuid::new_v4(), "steer".into(), vec![], true, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "steer".into(), vec![], vec![], true, Uuid::nil()).await?;
         let (out, _) = tokio::time::timeout(Duration::from_secs(1), wait).await??;
         assert_eq!(serde_json::from_str::<Value>(&out)?["interrupted"], true);
         assert!(c.apply_steering().await?);

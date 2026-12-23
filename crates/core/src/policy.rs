@@ -134,12 +134,10 @@ pub(crate) fn global_decision(
                 | "time_now"
                 | "device_list"
                 | "env_list"
-                | "env_status"
                 | "file_list"
+                | "file_search"
                 | "file_read"
                 | "file_send"
-                | "env_read_file"
-                | "env_list_dir"
                 | "notes_search"
                 | "notes_read"
                 | "instructions_read"
@@ -168,7 +166,7 @@ pub(crate) fn global_decision(
         "capsule_save" if args["revision"].as_i64() == Some(0) => Auto,
         "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
-        "file_copy" | "env_write_file" if sandbox => Auto,
+        "file_copy" if sandbox => Auto,
         "notes_write"
         | "skill_write"
         | "mcp_add"
@@ -316,8 +314,8 @@ mod tests {
             ("env_exec", "pwd", true, Decision::Auto),
             ("env_exec", "pwd", false, Decision::Ask),
             ("env_exec", "pwd; rm file", true, Decision::Ask),
-            ("env_write_file", "", false, Decision::Ask),
-            ("env_write_file", "", true, Decision::Auto),
+            ("file_copy", "", false, Decision::Ask),
+            ("file_copy", "", true, Decision::Auto),
             ("skill_delete", "", true, Decision::Ask),
             ("skill_write", "", false, Decision::Auto),
             ("mcp_add", "", false, Decision::Auto),

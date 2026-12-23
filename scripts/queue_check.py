@@ -5,6 +5,7 @@
 """Queue protocol on an isolated mock stack. Run with scripts/test queue."""
 
 import asyncio
+import base64
 import json
 import os
 from uuid import uuid4
@@ -259,6 +260,63 @@ async def controls(token):
         print('ok:   stop pauses pending work; reconnect, failed add, idle enqueue and FIFO resume')
 
 
+async def reuse(client, token):
+    # Seed two existing attachments in a single chat, one supplied by Unum.
+    client.headers['authorization'] = f'Bearer {token}'
+    png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+
+    async def upload(name):
+        r = await client.post('/api/attachments', params={'name': name}, content=png)
+        return r.raise_for_status().json()
+
+    async def until_done(socket):
+        events = []
+        while True:
+            event = await socket.recv()
+            assert event['type'] not in ('error', 'request'), event['type']
+            events.append(event)
+            if event['type'] == 'turn_done':
+                return events
+
+    async with Socket(token) as chat:
+        await chat.open()
+        await chat.snapshot([])
+        image = await upload('old.png')
+        await chat.send('user_message', attachments=[image['id']],
+                        text='@call file_send {"files":[{"name":"result.txt","text":"reference-marker"}]} @say done')
+        seed = await until_done(chat)
+        cid = next(e['conversation']['id'] for e in seed if e['type'] == 'created')
+        note = next(e['file'] for e in seed if e['type'] == 'assistant_attachment')
+        fresh = await upload('new.png')
+        files = [note, fresh, image]
+        refs = [image['id'], note['id']]
+        probe = '@say {{images}} {{attached}}'
+        await chat.send('user_message', text=probe, attachments=[a['id'] for a in files], attachment_refs=refs)
+        count, metadata = answer(await until_done(chat)).split(' ', 1)
+        assert count == '2' and json.loads(metadata) == files, (count, metadata)
+        print('ok:   ordered user and assistant references plus new upload reach the model with both images')
+        before = (await client.get('/api/files')).raise_for_status().json()
+        await chat.send('user_message', text='@slow 0.025 waiting*60')
+        await chat.until('assistant_delta')
+        item = entry(probe, attachments=[image, note])
+        await chat.send('queue_add', **{**item, 'attachments':refs, 'attachment_refs':refs})
+        events = await until_done(chat)
+        assert any(e['type'] == 'queue_ack' and not e.get('message') for e in events)
+        events = await until_done(chat)
+        count, metadata = answer(events).split(' ', 1)
+        assert count == '1' and json.loads(metadata) == [image, note], (count, metadata)
+        after = (await client.get('/api/files')).raise_for_status().json()
+        assert before == after, 'reusing a file must not create another transfer or change its expiry'
+        print('ok:   queued references preserve metadata and send no new bytes or transfers')
+    async with Socket(token) as reopened:
+        items = (await reopened.open(cid))['items']
+        assert [i for i in items if i['type']=='user'][-1]['attachments'] == [image, note]
+        await reopened.snapshot([])
+        await reopened.send('user_message', text='@call file_read ' + json.dumps({'id':note['id']}) + ' @say {{last}}')
+        assert answer(await until_done(reopened)) == 'reference-marker'
+        print('ok:   reopening and explicitly reading the referenced ID still returns the original')
+
+
 async def main():
     async with httpx.AsyncClient(base_url=BASE) as client:
         defaults = (await client.get('/api/status')).raise_for_status().json()['llm_defaults']
@@ -273,6 +331,8 @@ async def main():
         upload = await client.post('/api/attachments?name=queued.txt', content=b'queue fixture',
                                    headers={'authorization': f'Bearer {token}'})
         file = upload.raise_for_status().json()
+        async with asyncio.timeout(30):
+            await reuse(client, token)
     async with asyncio.timeout(40):
         await steering(token, file)
         await tool_boundary(token)

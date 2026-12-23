@@ -333,9 +333,9 @@ async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token, script(
         "run uname",
         call("env_exec", {"env": ENV, "cmd": "uname -s > /workspace/uname.txt"}),
-        call("env_read_file", {"env": ENV, "path": "/workspace/uname.txt"}),
+        call("env_exec", {"env": ENV, "cmd": "cat /workspace/uname.txt"}),
         "@say content: {{last}}"), on_request=lambda e: {"type": "approve"})
-    check(calls(ev) == ["env_exec", "env_read_file"], f"tools ran in the sandbox ({calls(ev)})")
+    check(calls(ev) == ["env_exec", "env_exec"], f"tools ran in the sandbox ({calls(ev)})")
     check("Linux" in answer(ev), f"the file holds the command output ({answer(ev)[:80]!r})")
     r = await c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
     check(r.status_code in (404,405), "no environment repair endpoint")
@@ -394,12 +394,12 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     conv = next(x for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json() if x["id"] == cid)
     check(conv["project"] == proj["id"], "the conversation belongs to the project")
 
-    _, ev = await chat(token, script(call("env_exec", {"cmd": "pwd"}), call("env_read_file", {"path": "sub/deep/file.txt"}),
+    _, ev = await chat(token, script(call("env_exec", {"cmd": "pwd"}), call("env_exec", {"cwd": "sub/deep", "cmd": "pwd"}),
                                      "@say {{out:0}} || {{out:1}}"), cid)
     out = answer(ev)
     check(root in out.split("||")[0], f"commands run in the project folder by default ({out[:100]!r})")
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
-          "reading below a folder with AGENTS.md shows that file")
+          "a nested working directory includes ancestor AGENTS.md instructions")
     _, ev = await chat(token, script(
         call("file_send", {"files": [{"path": "sub/deep/file.txt", "name": "result.txt"}]}),
         call("file_send", {"files": [{"path": "sub/deep/file.txt", "env": "other-env"}]}),
@@ -425,6 +425,30 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     url = f"{BASE}/api/attachments/{sent['id']}"
     check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
           "delivered file downloads only when signed in")
+    # A separate chat can find the published original, copy it into an
+    # environment, process it there, and publish a separate result.
+    other, hits = await chat(token, script(call('file_search', {'query':'result.txt', 'conversation_id':cid}), '@say done'))
+    check(json.loads(outputs(hits))['files'][0]['id'] == sent['id'], 'file_search across sessions')
+    _, local = await chat(token, script(call('file_list', {'conversation_id':'current'}), '@say done'), other)
+    check(not json.loads(outputs(local))['files'], 'file_list current session filter')
+    _, cycle = await chat(token, script(
+        execute('file_copy', {'id':sent['id'], 'env':ENV, 'path':'/workspace/storage-in.txt'}),
+        call('env_exec', {'env':ENV, 'cmd':'tr a-z A-Z < /workspace/storage-in.txt > /workspace/storage-out.txt'}),
+        call('file_send', {'files':[{'env':ENV,'path':'/workspace/storage-out.txt'}]}), '@say done'), other,
+        on_request=lambda _: {'type':'approve'})
+    processed = next(e['file'] for e in cycle if e['type']=='assistant_attachment')
+    _, read = await chat(token, script(call('file_read', {'id':processed['id']}), '@say done'), cid)
+    check(outputs(read).strip() == 'DEEP', 'copy, transform, republish, and read across sessions')
+    png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    _, send = await chat(token, script(
+        call('env_exec', {'env':ENV, 'cmd':f'echo {png} | base64 -d > /workspace/visible.png'}),
+        call('file_send', {'files':[{'env':ENV,'path':'/workspace/visible.png'}]}), '@say count={{images}}'), other,
+        on_request=lambda _: {'type':'approve'})
+    photo = next(e['file'] for e in send if e['type']=='assistant_attachment')
+    check(answer(send)=='count=0', 'sending an image is not a model input')
+    _, inspect = await chat(token, script(call('file_read', {'id':photo['id']}), '@say count={{images}}'), other)
+    check(answer(inspect)=='count=1' and not any(e['type']=='assistant_attachment' for e in inspect),
+          'explicit image read adds model input without resending the file')
     batch = [{"name": "한글.txt", "text": "hello"}, {"path": "sub/deep/file.txt"}, {"id": sent["id"]}]
     _, ev = await chat(token, script(call("file_send", {"files": batch}), "@say done"), cid)
     delivered = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
@@ -590,7 +614,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     def requests(ev):
         return [x['request'] for x in ev if x['type'] == 'request']
 
-    write = script(call('env_write_file', {'env': ENV, 'path': '/workspace/permission-check', 'content': 'ok'}), '@say {{last}}')
+    write = script(call('env_exec', {'env': ENV, 'cmd': 'printf ok > /workspace/permission-check'}), '@say {{last}}')
     await save('ask', {})
     _, ev = await chat(token, write)
     check(len(requests(ev)) == 1 and not requests(ev)[0]['remember_chat'], 'Ask checks writes with no blanket approval')
@@ -753,7 +777,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     await save('auto', {'env_list':'deny'})
     _, ev = await chat(token, nested)
     check(calls(ev)==['runtime_run'] and 'TOOL_NOT_FOUND' in outputs(ev), 'code cannot access a denied tool')
-    await save('auto', {'env_write_file': 'deny'})
+    await save('auto', {'env_exec': 'deny'})
     _, ev = await chat(token, write)
     check('does not allow' in outputs(ev), 'deny overrides Auto')
     await save('smart', {})
@@ -1335,8 +1359,8 @@ async def harness_checks(c, token, h):
     probe = '@say {{schemas}} {{system}}'
     _, global_view = await chat(token, probe)
     base = answer(global_view)
-    _, missing = await chat(token, script(call('env_list_dir', {'path':'.'}), '@say {{last}}'))
-    check('Missing env' in answer(missing), 'global shell and file calls never guess a default environment')
+    _, missing = await chat(token, script(call('env_exec', {'cmd':'pwd'}), '@say {{last}}'))
+    check('Missing env' in answer(missing), 'global shell calls never guess a default environment')
     root = '/workspace/harness-test'
     approve = lambda _: {'type':'approve'}
     _, setup = await chat(token, script(call('env_exec', {'env':ENV,'cmd':f'mkdir -p {root} && echo FIRST-RULE > {root}/AGENTS.md'}), '@say ok'), on_request=approve)
@@ -1636,7 +1660,7 @@ for line in sys.stdin:
                 break
             await asyncio.sleep(0.25)
         check(state == "connected", f"envd connects through the server address ({state})")
-        _, ev = await chat(token, script(call("env_read_file", {"env": "e2e-pc", "path": f"{root}/note.txt"}),
+        _, ev = await chat(token, script(call("env_exec", {"env": "e2e-pc", "cwd": root, "cmd": "cat note.txt"}),
                                          call("env_exec", {"env": "e2e-pc", "cmd": "echo hi"}),
                                          "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
         check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
@@ -1648,7 +1672,7 @@ for line in sys.stdin:
         try:
             approve=lambda _: {'type':'approve'}
             cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'printf cross-host-941'}),
-                call('env_read_file',{'env':'e2e-pc','path':root+'/note.txt'}),
+                call('env_exec',{'env':'e2e-pc','cwd':root,'cmd':'cat note.txt'}),
                 call('file_send',{"files": [{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
             results=[e['output'] for e in cross if e['type']=='tool_result']
             check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
@@ -1856,14 +1880,14 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
     # Resume from the tool boundary in the same conversation, not a regeneration.
     async with Chat(token) as retry:
         await retry.open()
-        failed = await retry.turn(script(call('file_list'), '@fail 400 recover-on-resume'))
+        failed = await retry.turn(script(call('file_list', {'conversation_id':'current'}), '@fail 400 recover-on-resume'))
         check(calls(failed) == ['file_list'] and any(e['type']=='error' for e in failed), 'failure after a saved result')
         resume = json.dumps({'type':'execute_command', 'command':{'name':'resume'}})
         await retry.ws.send(resume)
         events = []
         while (event := await retry.recv(8))['type'] != 'turn_done':
             events.append(event)
-        check(not calls(events) and answer(events) == 'resumed []', 'resume reuses a saved result without replay')
+        check(not calls(events) and answer(events) == 'resumed ' + outputs(failed), 'resume reuses a saved result without replay')
         await retry.ws.send(resume)
         check((await retry.recv(8))['type']=='error', 'cannot resume a completed turn')
 
@@ -2167,7 +2191,7 @@ async def schedule_checks(c, token, h):
     finally:
         (await c.put(policy_url, headers=h, json={**policy, 'revision':saved.json()['revision']})).raise_for_status()
         await c.delete(BASE + '/api/capsules/scheduled-test', headers=h)
-    definition['action'] = dict(type='agent', prompt=script(call('skill_read', {'name':'missing-fixture'}), call('file_list'), '@say report {{out:0}} {{out:1}}'))
+    definition['action'] = dict(type='agent', prompt=script(call('skill_read', {'name':'missing-fixture'}), call('file_list', {'conversation_id':'current'}), '@say report {{out:0}} {{out:1}}'))
     check((await change('edit', 5, definition=definition)).is_success, 'configure independent scheduled checks')
     await change('run', 6)
     report = await result(6)
@@ -2314,8 +2338,9 @@ async def main():
             check(info['enabled'] == enabled and info['state']=='connected', 'toggle keeps envd connected')
             _, ev = await chat(token, script(call('env_list'), '@say {{last}}'))
             check((ENV in answer(ev)) == enabled, 'only enabled environments are advertised')
-            _, ev = await chat(token, script(call('env_status', {'env':ENV}), '@say done'))
-            check(next(e['ok'] for e in ev if e['type']=='tool_result') == enabled, 'status access follows toggle')
+            _, ev = await chat(token, script(call('env_exec', {'env':ENV, 'cmd':'pwd'}), '@say done'),
+                               on_request=lambda _: {'type':'approve'})
+            check(next(e['ok'] for e in ev if e['type']=='tool_result') == enabled, 'shell access follows toggle')
             r = await c.get(url+'/dir', headers=h, params={'path':'/workspace'})
             check(r.is_success == enabled, 'direct directory operations follow toggle')
         await c.delete(f"{BASE}/api/envs/{ENV}", headers=h)

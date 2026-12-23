@@ -6,7 +6,8 @@ use serde_json::json;
 fn image_content_is_native_and_history_has_no_bytes() {
     let mut client = LlmClient::new("http://localhost".into(), None, "native".into());
     let mut m = Message::user("photo");
-    m.images.push(crate::llm::ImagePart {
+    m.media.push(crate::llm::MediaPart {
+        source: Default::default(),
         attachment: uuid::Uuid::new_v4(),
         mime: "image/png".into(),
         width: 1,
@@ -14,7 +15,7 @@ fn image_content_is_native_and_history_has_no_bytes() {
         data: Some("YWJj".into()),
     });
     assert!(!serde_json::to_string(&m).unwrap().contains("YWJj"));
-    assert!(m.without_images().images.is_empty());
+    assert!(m.without_images().media.is_empty());
     for (protocol, path, value) in [
         (Protocol::Responses, "/input/0/content/1/image_url", "data:image/png;base64,YWJj"),
         (Protocol::Messages, "/messages/0/content/1/source/data", "YWJj"),
@@ -23,6 +24,16 @@ fn image_content_is_native_and_history_has_no_bytes() {
         client.protocol = protocol;
         let (_, body) = client.native_request(std::slice::from_ref(&m), &[]).unwrap();
         assert_eq!(body.pointer(path).unwrap(), value);
+    }
+    m.media[0].source = crate::media::Source::Audio { start_ms: 0, end_ms: None, duration_ms: 1000 };
+    m.media[0].mime = "audio/wav".into();
+    client.protocol = Protocol::Gemini;
+    let (_, body) = client.native_request(std::slice::from_ref(&m), &[]).unwrap();
+    assert_eq!(body["contents"][0]["parts"][1]["inlineData"], json!({"mimeType":"audio/wav","data":"YWJj"}));
+    for p in [Protocol::Responses, Protocol::Messages] {
+        client.protocol = p;
+        assert!(!client.accepts_audio());
+        assert!(client.native_request(std::slice::from_ref(&m), &[]).is_err());
     }
 }
 
@@ -61,6 +72,10 @@ impl LlmClient {
         let mut names = std::collections::HashMap::new();
         let gemini = self.protocol == Protocol::Gemini;
         for m in messages.iter().filter(|m| m.role != "system") {
+            ensure!(
+                gemini || !m.media.iter().any(|p| p.source.audio()),
+                "This protocol cannot accept audio input"
+            );
             let text = m.content.as_deref().unwrap_or_default();
             let role =
                 if m.role == "assistant" { if gemini { "model" } else { "assistant" } } else { "user" };
@@ -76,12 +91,12 @@ impl LlmClient {
                 if let Some(c) = saved {
                     history.extend(c.parts.iter().cloned());
                 }
-                if !m.images.is_empty() {
+                if !m.media.is_empty() {
                     let mut content = vec![];
                     if !text.is_empty() {
                         content.push(json!({"type":"input_text","text":text}));
                     }
-                    for image in &m.images {
+                    for image in &m.media {
                         if let Some(url) = image.data_url() {
                             content.push(json!({"type":"input_image","image_url":url}));
                         }
@@ -117,7 +132,7 @@ impl LlmClient {
                         json!({"type":"text","text":text})
                     });
                 }
-                for image in &m.images {
+                for image in &m.media {
                     let Some(data) = image.data.as_deref() else { continue };
                     parts.push(if gemini {
                         json!({"inlineData":{"mimeType":image.mime,"data":data}})

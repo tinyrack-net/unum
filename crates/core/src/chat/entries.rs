@@ -168,6 +168,12 @@ impl Delta {
         Ok(())
     }
 
+    pub(super) fn stage_user(&mut self, item: &TranscriptItem, message: &Message) -> Result<()> {
+        self.rows.push(Entry::item(self.items, item, &mut self.turns)?);
+        self.items += 1;
+        self.stage_message(message)
+    }
+
     pub(super) fn stage_message(&mut self, message: &Message) -> Result<()> {
         self.rows.push(Entry {
             stream: "history",

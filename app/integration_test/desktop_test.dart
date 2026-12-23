@@ -296,6 +296,7 @@ for line in sys.stdin:
     // The agent reads the file through the mock LLM.
     final ws = await WebSocket.connect('${base.replaceFirst('http', 'ws')}/ws?token=$token');
     ws.add(jsonEncode({'type': 'open', 'id': null}));
+    final readCommand = Platform.isWindows ? 'Get-Content note.txt' : 'cat note.txt';
     final shellCall = runningGuest == null
         ? ''
         : '@call env_exec ${jsonEncode({'env': runningGuest, 'cmd': 'uname -s'})} ';
@@ -304,7 +305,7 @@ for line in sys.stdin:
         'type': 'user_message',
         // jsonEncode: Windows paths have backslashes.
         'text':
-            '@call env_read_file ${jsonEncode({'env': name, 'path': '$root${Platform.pathSeparator}note.txt'})} '
+            '@call env_exec ${jsonEncode({'env': name, 'cwd': root, 'cmd': readCommand})} '
             '$shellCall@say {{out:0}} ${runningGuest == null ? '' : '{{out:1}}'}',
       }),
     );
@@ -316,8 +317,15 @@ for line in sys.stdin:
       if (ev['type'] == 'request') {
         final request = ev['request'] as Map;
         expect(request['tool'], 'env_exec');
-        expect(request['arguments']['env'], runningGuest);
-        expect(request['arguments']['cmd'], 'uname -s');
+        final args = request['arguments'] as Map;
+        if (args['env'] == name) {
+          expect(args['cwd'], root);
+          expect(args['cmd'], readCommand);
+        } else {
+          expect(runningGuest, isNotNull);
+          expect(args['env'], runningGuest);
+          expect(args['cmd'], 'uname -s');
+        }
         ws.add(
           jsonEncode({
             'type': 'respond',

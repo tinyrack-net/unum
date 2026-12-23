@@ -1314,6 +1314,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           seeking: _seeking,
                           session: widget.session,
                           items: _rejected == null ? _items : [..._items, _rejected!.item, _rejected!.error],
+                          onAttach: canAttach ? _draft.addReference : null,
+                          sending: _sending?.item,
                           rejected: _rejected?.item,
                           userActions: _userActions,
                           bottomInset: bottomInset,

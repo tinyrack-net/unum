@@ -50,6 +50,7 @@ impl Queue {
 
 pub(super) struct Promotion {
     queue: Queue,
+    attachment_refs: Vec<Uuid>,
     pub(super) item: TranscriptItem,
     pub(super) message: Message,
     id: Uuid,
@@ -57,15 +58,27 @@ pub(super) struct Promotion {
 }
 impl Promotion {
     fn new(mut queue: Queue, index: usize, route: Option<TurnModel>, steer: bool) -> Result<Self> {
-        let PendingMessage { id, text, attachments, .. } = queue.pending.remove(index);
+        let PendingMessage { id, text, attachments, attachment_refs, .. } = queue.pending.remove(index);
         queue.sessions.remove(&id);
         let message = user_message(&text, &attachments)?;
-        Ok(Self { queue, item: TranscriptItem::User { text, attachments, route }, message, id, steer })
+        Ok(Self {
+            queue,
+            attachment_refs,
+            item: TranscriptItem::User { text, attachments, route },
+            message,
+            id,
+            steer,
+        })
     }
     pub(super) async fn write(&mut self, conn: &mut sqlx::AnyConnection, chat: Uuid) -> Result<()> {
         self.queue.write(conn, chat).await?;
         if let TranscriptItem::User { attachments, .. } = &self.item {
             for file in attachments {
+                if self.attachment_refs.contains(&file.id) {
+                    // A reference can expire or be deleted while waiting in the queue.
+                    crate::attachments::Attachments::visible(conn, chat, file.id).await?;
+                    continue;
+                }
                 sqlx::query("UPDATE attachments SET conversation_id=$1,queued_for=NULL,created_at=$2 WHERE id=$3 AND queued_for=$1 AND removal='' RETURNING id")
                     .bind(chat.to_string()).bind(now() as i64).bind(file.id.to_string()).fetch_one(&mut *conn).await?;
             }
@@ -73,7 +86,8 @@ impl Promotion {
         Ok(())
     }
     pub(super) fn publish(self, c: &Conversation, st: &mut State) {
-        if matches!(&self.item, TranscriptItem::User{attachments,..} if !attachments.is_empty()) {
+        if matches!(&self.item, TranscriptItem::User{attachments,..} if attachments.len() > self.attachment_refs.len())
+        {
             c.db.changed("files");
         }
         st.stored.history.push(self.message);
@@ -107,13 +121,22 @@ impl Conversation {
         id: Uuid,
         text: String,
         ids: Vec<Uuid>,
+        mut attachment_refs: Vec<Uuid>,
         steer: bool,
         session: Uuid,
     ) -> Result<()> {
         let _guard = self.save.lock().await;
         let mut queue = self.editable_queue()?;
         ensure!(!text.trim().is_empty() || !ids.is_empty(), "Message is empty");
-        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(&text, &ids, steer))?));
+        // Preserve pre-reference receipts and treat the reference subset as unordered.
+        ensure!(attachment_refs.len() <= ids.len(), "Invalid attachment references");
+        attachment_refs.sort_unstable();
+        let payload = if attachment_refs.is_empty() {
+            serde_json::to_vec(&(&text, &ids, steer))?
+        } else {
+            serde_json::to_vec(&(&text, &ids, steer, &attachment_refs))?
+        };
+        let digest = hex::encode(Sha256::digest(payload));
         let mut tx = self.db.pool.begin().await?;
         let existing = sqlx::query_scalar::<_, String>(
             "SELECT digest FROM queue_receipts WHERE conversation_id=$1 AND id=$2",
@@ -131,7 +154,8 @@ impl Conversation {
                 && queue.pending.iter().map(|m| m.text.len()).sum::<usize>() + text.len() <= 1024 * 1024,
             "Queue is full"
         );
-        let attachments = crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, true).await?;
+        let attachments =
+            crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, &attachment_refs, true).await?;
         sqlx::query("INSERT INTO queue_receipts(conversation_id,id,digest) VALUES ($1,$2,$3)")
             .bind(self.id.to_string())
             .bind(id.to_string())
@@ -139,7 +163,7 @@ impl Conversation {
             .execute(&mut *tx)
             .await?;
         queue.sessions.insert(id, session);
-        queue.pending.push(PendingMessage { id, text, attachments, steer });
+        queue.pending.push(PendingMessage { id, text, attachments, attachment_refs, steer });
         self.commit_queue(tx, queue).await
     }
     // Open and socket teardown release their own reservation only. Normal
@@ -210,6 +234,9 @@ impl Conversation {
                 let item = queue.pending.remove(pos()?);
                 queue.sessions.remove(&item.id);
                 for file in item.attachments {
+                    if item.attachment_refs.contains(&file.id) {
+                        continue;
+                    }
                     sqlx::query("UPDATE attachments SET queued_for=NULL WHERE id=$1 AND queued_for=$2")
                         .bind(file.id.to_string())
                         .bind(self.id.to_string())
@@ -376,6 +403,120 @@ mod tests {
         prepare_turn(c, "first".into(), None, route(), false, vec![]).await
     }
 
+    async fn direct(c: &Conversation, ids: Vec<Uuid>, refs: Vec<Uuid>) -> Result<()> {
+        let input = Direct { text: "again".into(), route: route(), ids, refs };
+        prepare_input(c, None, false, input).await
+    }
+
+    #[tokio::test]
+    async fn reattach_direct_preserves_order_images_and_branch_visibility() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("test", None).await?;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(12, 7).write_to(&mut bytes, image::ImageFormat::Png)?;
+        let image = files.stage("image.png", bytes.into_inner()).await?;
+        let old = files.upload("first.txt", vec![1]).await?;
+        direct(&c, vec![old.id], vec![]).await?;
+        c.show_attachments(std::slice::from_ref(&image)).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let fork = serde_json::from_value(serde_json::json!({"turn":0,"regenerate":false}))?;
+        let child = chats.branch(&c, &fork, &files).await?;
+        let later = files.upload("later.txt", vec![2]).await?;
+        direct(&c, vec![later.id], vec![]).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let fresh = files.upload("new.txt", vec![3]).await?;
+        for (ids, refs) in [
+            (vec![old.id], vec![]),
+            (vec![old.id], vec![image.id]),
+            (vec![old.id, image.id], vec![old.id, old.id]),
+            (vec![old.id, old.id], vec![old.id]),
+            (vec![fresh.id], vec![fresh.id]),
+            (vec![fresh.id, later.id], vec![later.id]),
+        ] {
+            assert!(direct(&child, ids, refs).await.is_err());
+        }
+        let ids = vec![image.id, fresh.id, old.id];
+        let refs = vec![old.id, image.id];
+        sqlx::query(
+            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
+        )
+        .execute(&db.pool)
+        .await?;
+        assert!(direct(&child, ids.clone(), refs.clone()).await.is_err());
+        sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
+        assert_eq!(child.active_history().2.len(), 1);
+        assert!(files.get(child.id, fresh.id).await.is_err());
+        direct(&child, ids.clone(), refs).await?;
+        child.finish(Some(TurnOutcome::Completed)).await?;
+        let restored = Conversations::load(db).await?.get(child.id).await?.unwrap();
+        assert!(
+            matches!(restored.open().items.last(), Some(TranscriptItem::User { attachments, .. }) if attachments.iter().map(|a| a.id).collect::<Vec<_>>() == ids)
+        );
+        let mut history = restored.active_history().2;
+        let last = history.last().unwrap();
+        assert_eq!(last.media.len(), 1);
+        assert_eq!(last.media[0].attachment, image.id);
+        assert!(last.media[0].data.is_none());
+        let content = last.content.as_ref().unwrap();
+        assert!(content.find("image.png").unwrap() < content.find("new.txt").unwrap());
+        assert!(content.find("new.txt").unwrap() < content.find("first.txt").unwrap());
+        crate::media::hydrate(&files, &mut history).await?;
+        assert!(history.last().unwrap().media[0].data.is_some());
+        let timeline = files.timeline().await?;
+        assert_eq!(timeline.transfers.len(), 4);
+        assert_eq!(timeline.transfers.iter().filter(|t| t.conversation == child.id.to_string()).count(), 1);
+        assert_eq!(files.get(c.id, old.id).await?, old);
+        assert!(files.get(c.id, fresh.id).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reattach_queue_replay_steering_and_deleted_reference() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("test", None).await?;
+        let old = files.upload("old.txt", vec![1]).await?.id;
+        let fresh = files.upload("new.txt", vec![2]).await?.id;
+        direct(&c, vec![old], vec![]).await?;
+        let id = Uuid::new_v4();
+        let add = |refs| c.queue_add(id, String::new(), vec![old, fresh], refs, true, Uuid::nil());
+        assert!(add(vec![fresh]).await.is_err());
+        add(vec![old]).await?;
+        assert_eq!(Queue::load(&db, c.id).await?.pending[0].attachment_refs, [old]);
+        assert!(add(vec![]).await.is_err());
+        add(vec![old]).await?;
+        assert!(c.apply_steering().await?);
+        add(vec![old]).await?;
+        assert_eq!(c.active_history().2.len(), 2);
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let next = Uuid::new_v4();
+        c.queue_add(next, String::new(), vec![fresh, old], vec![old, fresh], false, Uuid::nil()).await?;
+        c.queue_add(next, String::new(), vec![fresh, old], vec![fresh, old], false, Uuid::nil()).await?;
+        assert!(c.next_turn(async { Ok(((), route())) }).await?.is_some());
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert_eq!(files.timeline().await?.transfers.len(), 2);
+        let reserved = files.upload("pending.txt", vec![3]).await?.id;
+        let last = Uuid::new_v4();
+        c.queue_add(last, String::new(), vec![reserved, old, fresh], vec![old, fresh], false, Uuid::nil())
+            .await?;
+        files.remove(old).await?;
+        assert!(c.next_turn(async { Ok(((), route())) }).await.is_err());
+        assert_eq!(c.active_history().2.len(), 3);
+        let queue = Queue::load(&db, c.id).await?;
+        assert!(queue.paused && !files.discard(reserved).await?);
+        c.queue_change(Uuid::nil(), queue.revision, QueueAction::Remove, Some(last), None, None).await?;
+        assert!(files.discard(reserved).await?);
+        assert!(files.get(c.id, fresh).await.is_ok());
+        assert!(direct(&c, vec![old], vec![old]).await.is_err());
+        direct(&c, vec![fresh], vec![fresh]).await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn atomic_steering_reservations_and_replay() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
@@ -386,13 +527,15 @@ mod tests {
         start(&c).await?;
         let file = files.upload("test.txt", b"test".to_vec()).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "later".into(), vec![], false, Uuid::nil()).await?;
+        c.queue_add(a, "later".into(), vec![], vec![], false, Uuid::nil()).await?;
         assert!(
-            c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], true, Uuid::nil()).await.is_err()
+            c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], vec![], true, Uuid::nil())
+                .await
+                .is_err()
         );
-        c.queue_add(b, "now".into(), vec![file.id], true, Uuid::nil()).await?;
-        c.queue_add(b, "now".into(), vec![file.id], true, Uuid::nil()).await?;
-        assert!(c.queue_add(b, "changed".into(), vec![file.id], true, Uuid::nil()).await.is_err());
+        c.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
+        c.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
+        assert!(c.queue_add(b, "changed".into(), vec![file.id], vec![], true, Uuid::nil()).await.is_err());
         sqlx::query("UPDATE attachments SET created_at=0").execute(&db.pool).await?;
         assert_eq!(files.expire().await?, 0);
         assert!(!files.discard(file.id).await?);
@@ -419,7 +562,7 @@ mod tests {
         assert!(matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:true,..} if id==b));
         assert_eq!(files.list(c.id).await?.len(), 1);
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
-        restored.queue_add(b, "now".into(), vec![file.id], true, Uuid::nil()).await?;
+        restored.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
         assert!(
             matches!(restored.open().queue,CoreToClient::QueueChanged{revision:4,paused:true,pending} if pending.len()==1 && pending[0].id==a)
         );
@@ -436,7 +579,7 @@ mod tests {
         let c = chats.create("edit", None).await?;
         start(&c).await?;
         let (id, owner, peer) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(id, "original".into(), vec![], true, Uuid::nil()).await?;
+        c.queue_add(id, "original".into(), vec![], vec![], true, Uuid::nil()).await?;
         c.queue_change(owner, 1, BeginEdit, Some(id), None, None).await?;
         assert!(!c.apply_steering().await?);
         assert!(!c.release_queue_edit(peer));
@@ -462,8 +605,8 @@ mod tests {
         let c = chats.create("test", None).await?;
         start(&c).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "later".into(), vec![], false, Uuid::nil()).await?;
-        c.queue_add(b, "second".into(), vec![], false, Uuid::nil()).await?;
+        c.queue_add(a, "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(b, "second".into(), vec![], vec![], false, Uuid::nil()).await?;
         let (edit, stale) = tokio::join!(biased; c.queue_change(Uuid::nil(), 2,Edit,Some(b),Some("edited".into()),None),c.queue_change(Uuid::nil(), 2,Remove,Some(a),None,None));
         edit?;
         assert!(stale.is_err());
@@ -491,7 +634,7 @@ mod tests {
         let q = Queue::load(&db, c.id).await?;
         assert!(q.paused && q.pending.len() == 1 && q.pending[0].id == a);
         c.queue_change(Uuid::nil(), q.revision, Remove, Some(a), None, None).await?;
-        c.queue_add(a, "later".into(), vec![], false, Uuid::nil()).await?;
+        c.queue_add(a, "later".into(), vec![], vec![], false, Uuid::nil()).await?;
         assert!(c.editable_queue()?.pending.is_empty());
         Ok(())
     }

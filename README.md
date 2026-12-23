@@ -708,6 +708,42 @@ the run, but earlier external effects are not rolled back; never retry blindly.
 Preview has no live access. Each run permits four host calls at most.
 Old feed files are retained as inert source only, with no grants or snapshots.
 
+## Agent file access
+
+Connected environments grant shell access as the OS user. Use `env_list` and
+`env_exec`; filesystem commands need no separate agent tools. Project root
+instructions are loaded automatically. Use explicit `cwd` for nested folders:
+ancestor `AGENTS.md` files are included with the result, not inferred from shell text.
+
+`file_list` and `file_search` browse the signed-in owner's global Files timeline.
+Pass `conversation_id` (`current` or a UUID) to filter transfers by chat. A
+published file survives its original chat; drafts, queue reservations, staged
+outputs and removed files are excluded. `file_copy` materializes the original
+in an environment. Use `file_send` to publish a processed snapshot, or to
+re-share an existing ID by reference. Sending does not trigger model input.
+
+`file_read` accepts only a published ID. Select text lines, an oriented image
+crop and detail, PDF pages (up to eight per read; text or rendered pages), or
+an audio excerpt (up to 300 seconds, mono PCM WAV at up to 16 kHz). PDFium
+runs in bounded WebAssembly without host downloads. Audio input targets
+Gemini and audio-named Chat Completions models, not Responses or Messages.
+No alternate model or transcription service is called. Model history keeps
+media references and selection parameters, not base64. Direct user image
+uploads and already-visible capsule captures retain their existing behavior.
+
+### Reusing a chat attachment
+
+Right-click a chat file (long-press on mobile) and choose **Attach to message**.
+The same composer accepts both new uploads and files from earlier messages, in
+selection order. Removing a reference from a draft does not discard the original.
+
+`user_message` and `queue_add` keep `attachments` as the ordered list of IDs.
+The optional `attachment_refs` array identifies the subset already shared in
+that conversation. Other IDs retain single-use upload semantics. The server
+resolves names, sizes and image inputs from the stored originals. Reusing a file
+does not create another Files transfer, copy bytes or renew its retention.
+The model receives the original Files IDs, so `file_read` can inspect them.
+
 ## File previews
 
 Open a chat attachment, screenshot or shared file to view it without changing
