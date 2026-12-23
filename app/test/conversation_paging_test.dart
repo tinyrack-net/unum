@@ -352,6 +352,45 @@ void main() {
     expect(s.hasMoreConversations(project), isFalse);
     expect(s.requests.where((u) => u.path == '/api/conversations'), hasLength(1));
   });
+  for (final mobile in [false, true]) {
+    testWidgets('cold sidebar shows project spinner without loading chats (mobile: $mobile)', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 900);
+      addTearDown(t.view.reset);
+      await s.refreshConversations();
+      final running = ConversationActivity.fromJson({
+        'id': 'p5',
+        'project': project,
+        'state': 'running',
+        'result_seq': 0,
+        'read_seq': 0,
+        'revision': 1,
+      });
+      s.activity.seed([running]);
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: HomeShell(session: s, location: '/c/g1', child: const SizedBox()),
+        ),
+      );
+      if (mobile) t.widget<TRAppShell>(find.byType(TRAppShell)).controller!.openMobileNavigation();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      final folder = find.ancestor(of: find.text('Workspace'), matching: find.byType(TRNavigationRow));
+      final spinner = find.descendant(of: folder, matching: find.byType(TRSpinner));
+      expect(spinner, findsOneWidget);
+      expect(find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRSpinner)), findsNothing);
+      s.activity.seed([running.withPhase(TurnPhase.executing)]);
+      await t.pump();
+      expect(spinner, findsOneWidget);
+      s.activity.seed([]);
+      await t.pump();
+      expect(spinner, findsNothing);
+      expect(s.scopedPages, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   testWidgets('unmapped activity has a sidebar fallback and a deep link expands its project', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1280, 900);
