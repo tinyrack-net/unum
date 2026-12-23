@@ -30,7 +30,6 @@ abstract final class Queries {
   static final noteAccess = Query((a) => a.noteAccess());
   static final notes = Query((a) => a.searchNotes(null, '', 0));
   static final agents = Query((a) => a.agents());
-  static final subagentSettings = Query((a) => a.subagentSettings());
 }
 
 class _Entry {
@@ -198,7 +197,7 @@ class SessionQueries {
         invalidate([Queries.schedules, Queries.unreadSchedules]);
       case 'settings':
       case 'features':
-        invalidate([Queries.noteAccess, Queries.subagentSettings]);
+        invalidate([Queries.noteAccess]);
       case 'notes':
         invalidate([Queries.notes]);
       case 'instructions':

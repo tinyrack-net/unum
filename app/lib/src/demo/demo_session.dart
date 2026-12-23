@@ -108,7 +108,6 @@ class DemoBackend implements LocalBackend {
   final String scenario;
   final Set<DemoFlag> flags;
   final gate = RequestGate();
-  bool _failedFeatures = false;
   Map<String, String> get parameters => {
     'demo': scenario,
     if (flags.isNotEmpty) 'flags': flags.map((f) => f.name).join(','),
@@ -470,16 +469,20 @@ class DemoBackend implements LocalBackend {
           {...preset, 'preset': 'demo', 'model': 'demo', 'key_source': 'server', 'header_names': []},
       ],
     },
-    '/api/settings/features': <String, dynamic>{
-      'notes': 'read_write',
-      'subagents': {'enabled': true},
-    },
+    '/api/settings/features': <String, dynamic>{'notes': 'read_write'},
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
     '/api/agents': const AgentProfiles(
       revision: 1,
       defaultId: 'c06840cd-3515-4100-947d-633b039c7ba0',
-      agents: [AgentProfile(id: 'c06840cd-3515-4100-947d-633b039c7ba0', name: 'Unum')],
+      agents: [
+        AgentProfile(
+          id: 'c06840cd-3515-4100-947d-633b039c7ba0',
+          name: 'Unum',
+          description: 'General-purpose agent for everyday tasks.',
+          allowSubagent: true,
+        ),
+      ],
     ).toJson(),
     '/api/settings/policy': ToolPolicy(rules: {}, mode: 'auto').toJson(),
     '/api/settings/skills': {'access': 'read_write'},
@@ -801,10 +804,6 @@ class DemoBackend implements LocalBackend {
       return http.Response.bytes(previewBytes, 200, request: request, headers: {'content-type': 'image/png'});
     }
     if (method == 'GET' && resources.containsKey(path)) {
-      if (path == '/api/settings/features' && scenario == 'settings.subagents.error' && !_failedFeatures) {
-        _failedFeatures = true;
-        return reply({'error': 'Demo · HTTP 503'}, 503);
-      }
       if (path == '/api/devices' && scenario == 'env.hosts-error') {
         return reply({'error': 'Demo · HTTP 503'}, 503);
       }
@@ -853,7 +852,7 @@ class DemoBackend implements LocalBackend {
       final revision = (resources[path] as _Json)['revision'] as int;
       if (input['revision'] != revision) return reply({'error': 'Demo · HTTP 409'}, 409);
       resources[path] = {...input, 'revision': revision + 1};
-      return http.Response('', 204, request: request);
+      return reply(resources[path]!);
     }
     if (method == 'PUT' &&
         const {'/api/settings/skills', '/api/settings/mcp', '/api/settings/policy'}.contains(path)) {

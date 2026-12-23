@@ -425,8 +425,11 @@ default model only when its provider is removed.
 
 Settings → Agents manages profiles. Each has its own instructions, optional
 model override, delegation opt-in and additional permission restrictions.
-On first use, Unum migrates the previous custom instructions and editing
-consent into one default profile that follows the system model. The existing
+A new installation starts with one profile, Unum, selected by default and
+available for delegation. New custom profiles are not delegation targets until
+opted in. On upgrade, a disabled global delegation switch clears all opt-ins;
+otherwise existing targets are retained or the default is opted in if none
+were configured. Prior instructions and editing consent are preserved. The existing
 instruction tools operate only on the current profile when explicitly enabled.
 
 Choose an agent or override its model in the upper-right chat menu. Choosing
@@ -435,8 +438,11 @@ turn. A deleted profile falls back to the default on the next turn.
 
 Both `subagent_run` and `subagent_spawn` accept an optional `agent` name or
 UUID on each task. Only opted-in profiles appear in the delegation directory.
-Unnamed workers use the parent's model without profile instructions. Named
-workers use their own instructions and model. Tool restrictions accumulate
+An omitted selector resolves to the default profile if eligible, otherwise
+to the sole eligible profile. Multiple alternatives require an explicit choice.
+Every worker uses its profile's instructions and configured model, not the
+parent's temporary model override. With no targets, delegation tools disappear;
+controls remain available while background work is live. Tool restrictions accumulate
 across global, parent and worker policies. Restricting a file tool is not a
 filesystem sandbox: also restrict shell and other write-capable tools.
 

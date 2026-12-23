@@ -406,7 +406,8 @@ mod tests {
         Run {
             id,
             batch: Uuid::new_v4(),
-            task: Task { agent: "general".into(), title: "test".into(), task: "test".into() },
+            agent_id: None,
+            task: Task { agent: "Unum".into(), title: "test".into(), task: "test".into() },
             model: "mock".into(),
             status: Status::Running,
             steps: 0,

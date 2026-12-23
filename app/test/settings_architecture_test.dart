@@ -45,7 +45,6 @@ const _commands = {
   'setArchiveDays',
   'deleteConversation',
   'stopSubagent',
-  'updateSubagents',
   'scheduleSettings',
   'createSchedule',
   'changeSchedule',

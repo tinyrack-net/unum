@@ -173,9 +173,8 @@ def select(files):
                         in [
                             "about",
                             "developer",
-                            "instructions",
+                            "agents",
                             "skills",
-                            "subagents",
                             "notes",
                             "capsules",
                             "mcp",

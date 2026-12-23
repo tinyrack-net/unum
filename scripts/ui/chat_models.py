@@ -136,8 +136,8 @@ async def exercise(browser, size, width, height):
         '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                             llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
         '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
-            id='unum', name='Unum', description='', instructions='', model=None,
-            allow_subagent=False, permissions={}, agent_edit=False, enabled=True)]),
+            id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
+            allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),
         '/api/schedules/unread': 0,
         '/api/conversations/page': dict(items=[]), '/api/settings/features': {},
         '/api/settings/providers': dict(default_id='a', presets=[], providers=[

@@ -166,7 +166,7 @@ class _InspectorState extends State<_Inspector> {
                 TRSelect<String>.controlled(
                   appearance: TRFieldAppearance.ghost,
                   value: run.id,
-                  placeholder: l.settingsSubagents,
+                  placeholder: l.subagentTitle,
                   items: [for (final r in widget.runs) TRSelectItem(value: r.id, label: r.title)],
                   onValueChange: (id) {
                     if (id != null && id != run.id) {

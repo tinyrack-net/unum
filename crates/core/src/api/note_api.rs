@@ -10,13 +10,9 @@ pub(super) async fn configure(
     _: Authed,
     Json(patch): Json<FeaturePatch>,
 ) -> ApiResult<FeatureSettings> {
-    // Older clients PUT only notes. Merge both methods under the same lock.
     let _guard = app.store.features_lock.lock().await;
     let s = app.store.features().await?.patched(patch);
     app.store.set_features(&s).await?;
-    if !s.subagents.enabled {
-        app.store.subagents.cancel_all();
-    }
     Ok(Json(s))
 }
 fn scope(app: &App, q: NoteScope) -> Notes<'_> {

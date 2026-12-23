@@ -156,20 +156,22 @@ async def main():
                 await open_page('/settings/skills')
                 await host.get_by_role('switch').first.wait_for()
                 await capture('skills')
-                await open_page('/settings/subagents')
-                toggle = host.get_by_role('switch', name=re.compile(r'^Enable subagents\b'))
-                limits = host.get_by_role('button', name=re.compile(r'^Maximum (concurrent agents|tasks per turn)'))
+                profiles = (await client.get(e2e.AGENTS, headers=headers)).raise_for_status().json()
+                [default] = profiles['agents']
+                assert default['allow_subagent'] and default['description'].strip()
+                await open_page('/settings/agents/' + default['id'])
+                toggle = host.get_by_role('switch', name='Allow use as a subagent')
+                save = host.get_by_role('button', name='Save', exact=True)
                 await expect(toggle).to_be_checked()
-                await expect(limits).to_have_count(0)
-                for enabled in (False, True):
-                    async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as response:
-                        await expect(toggle).to_be_enabled()
-                        await toggle.click()
-                    patch = await response.value
-                    assert patch.request.post_data_json['subagents'] == {'enabled': enabled}
-                    assert (await patch.json())['subagents'] == {'enabled': enabled}
-                    await expect(toggle).to_be_checked(checked=enabled)
-                    await expect(limits).to_have_count(0)
+                for allowed in (False, True):
+                    await toggle.click()
+                    async with page.expect_response(lambda r: r.request.method == 'PUT' and r.url == e2e.AGENTS) as response:
+                        await save.click()
+                    result = await response.value
+                    assert result.ok
+                    assert (await result.json())['agents'] == [{**default, 'allow_subagent': allowed}]
+                    await expect(toggle).to_be_checked(checked=allowed)
+                    await expect(save).to_be_disabled()
                 await capture('settings')
                 tasks = [{'title': 'Check files', 'task': '@say Found files'},
                          {'title': 'Review changes', 'task': '@say Reviewed'}]

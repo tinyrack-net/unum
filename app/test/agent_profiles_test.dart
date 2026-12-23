@@ -25,7 +25,7 @@ const migrated = AgentProfile(
 const profiles = AgentProfiles(revision: 7, defaultId: 'a', agents: [migrated]);
 
 void main() {
-  test('PUT replaces the profile document then reads the authoritative revision', () async {
+  test('PUT replaces the profile document and returns the authoritative revision', () async {
     final calls = <String>[];
     final client = MockClient((r) async {
       calls.add('${r.method} ${r.url.path}');
@@ -33,14 +33,13 @@ void main() {
         final json = jsonDecode(r.body) as Map;
         expect(json, profiles.toJson());
         expect(json['agents'][0]['model'], {'provider': 'demo', 'model': 'demo'});
-        return http.Response('', 204);
       }
       return http.Response(jsonEncode({...profiles.toJson(), 'revision': 8}), 200);
     });
     addTearDown(client.close);
     final api = CoreApi(const CoreConfig(baseUrl: 'https://example.invalid/prefix'), client: client);
     final result = await api.saveAgents(profiles);
-    expect(calls, ['PUT /prefix/api/agents', 'GET /prefix/api/agents']);
+    expect(calls, ['PUT /prefix/api/agents']);
     expect(result.revision, 8);
     expect(result.agents.single.toJson(), migrated.toJson());
   });
@@ -78,14 +77,22 @@ void main() {
     await t.pumpAndSettle();
     Future<void> press(String text) async {
       final target = find.text(text).last;
-      await t.ensureVisible(target);
+      await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
       await t.pumpAndSettle();
       await t.tap(target);
       await t.pumpAndSettle();
     }
 
+    await press('Allow use as a subagent');
+    await press('Save');
+    final withoutDelegation = await session.api.agents();
+    expect(withoutDelegation.defaultId, migrated.id);
+    expect(withoutDelegation.agents.single.toJson(), {...migrated.toJson(), 'allow_subagent': false});
+    await press('Allow use as a subagent');
+    await press('Save');
     await press('Duplicate');
     await t.enterText(find.byType(EditableText).first, 'Reviewer');
+    await t.pumpAndSettle();
     await press('Use the system default model');
     await press('Use as the default agent');
     await press('Advanced permissions');

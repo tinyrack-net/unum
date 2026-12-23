@@ -90,7 +90,7 @@ Map<String, List<(String, String)>> permissionGroups(BuildContext context) => {
     ('runtime_run', context.l10n.activityRunCode),
     ('dry_run', context.l10n.activityTestCode),
   ],
-  context.l10n.settingsSubagents: [
+  context.l10n.subagentTitle: [
     ('subagent_run', context.l10n.profileRun),
     ('subagent_spawn', context.l10n.profileSpawn),
   ],

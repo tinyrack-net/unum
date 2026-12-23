@@ -13,7 +13,6 @@ import 'package:unum_app/src/settings_framework.dart';
 import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/pages/browser_page.dart';
-import 'package:unum_app/src/pages/subagents_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
 import 'package:unum_app/src/router.dart';
 
@@ -22,7 +21,6 @@ const _destinations = {
   SettingsCategory.model: 'model',
   SettingsCategory.agents: 'agents',
   SettingsCategory.skills: 'skills',
-  SettingsCategory.subagents: 'subagents',
   SettingsCategory.notes: 'notes',
   SettingsCategory.scheduledTasks: 'scheduled-tasks',
   SettingsCategory.environments: 'environments',
@@ -46,9 +44,6 @@ class _Api implements CoreApi {
   }
 
   final revoked = <String>[];
-  bool subagentsEnabled = true;
-  bool failWrite = false;
-  int writes = 0;
   Completer<void>? holdReads;
   final envEnabled = <String, bool>{};
   @override
@@ -64,21 +59,6 @@ class _Api implements CoreApi {
   @override
   Future<void> requestDeviceUpdate(String connectionId) async {
     requests.add(connectionId);
-  }
-
-  @override
-  Future<SubagentSettings> subagentSettings() async {
-    final enabled = subagentsEnabled;
-    await holdReads?.future;
-    return SubagentSettings.fromJson({'enabled': enabled});
-  }
-
-  @override
-  Future<SubagentSettings> updateSubagents({required bool enabled}) async {
-    writes++;
-    if (failWrite) throw const ApiException(503, 'Write failed');
-    subagentsEnabled = enabled;
-    return SubagentSettings.fromJson({'enabled': enabled});
   }
 
   @override
@@ -190,38 +170,6 @@ void main() {
     expect(await next, isFalse);
   });
 
-  testWidgets('refresh failure keeps delegation visible; retry never replays a write', (t) async {
-    final session = _Session();
-    addTearDown(session.dispose);
-    session.activity.resources.reload = null;
-    await t.pumpWidget(_app(SubagentsPage(session: session)));
-    await t.pumpAndSettle();
-    final l = t.element(find.byType(SubagentsPage)).l10n;
-    await _changeRemotely(t, session, 'settings');
-    session.api.holdReads!.completeError(const ApiException(503, 'Read failed'));
-    session.api.holdReads = null;
-    await t.pump();
-    await t.pump();
-    expect(find.text('Read failed'), findsOneWidget);
-    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isTrue);
-    session.api.subagentsEnabled = false;
-    await t.tap(find.text(l.routerRetry));
-    await t.pumpAndSettle();
-    expect(find.byType(SettingsErrorState), findsNothing);
-    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
-    expect(session.api.writes, 0);
-    await t.pump(const Duration(seconds: 2));
-    await t.pumpAndSettle();
-    session.api.failWrite = true;
-    await t.tap(find.text(l.agentsEnable));
-    await t.pumpAndSettle();
-    expect(find.text('Write failed'), findsOneWidget);
-    expect(find.text(l.routerRetry), findsNothing);
-    expect(session.api.writes, 1);
-    expect(session.api.subagentsEnabled, isFalse);
-    await t.pumpWidget(const SizedBox.shrink());
-  });
-
   testWidgets('browser reset requires fresh consent after cancellation or failure', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
@@ -250,6 +198,21 @@ void main() {
     await t.pumpAndSettle();
   });
 
+  test('subagent searches lead to Agents in every locale', () {
+    final session = _Session();
+    addTearDown(session.dispose);
+    expect(SettingsCategory.destinations.map((c) => c.slug), isNot(contains('subagents')));
+    for (final locale in AppLocalizations.supportedLocales) {
+      final l = lookupAppLocalizations(locale);
+      for (final query in [l.subagentTitle, l.profileDelegate]) {
+        expect(
+          SettingsCategoryList(session: session, query: query).matches(SettingsCategory.agents, l),
+          isTrue,
+        );
+      }
+    }
+  });
+
   test('capsules are absent from settings and settings search', () {
     final session = _Session();
     addTearDown(session.dispose);
@@ -273,40 +236,6 @@ void main() {
       }
     }
   });
-  testWidgets('delegation can be disabled and re-enabled', (t) async {
-    final session = _Session();
-    addTearDown(session.dispose);
-    await t.pumpWidget(_app(SubagentsPage(session: session)));
-    await t.pumpAndSettle();
-    final l = t.element(find.byType(SubagentsPage)).l10n;
-    for (final enabled in [false, true]) {
-      await t.tap(find.text(l.agentsEnable));
-      await t.pumpAndSettle();
-      expect(session.api.subagentsEnabled, enabled);
-    }
-  });
-
-  testWidgets('delegation switch stays usable during a background refresh and keeps the change', (t) async {
-    final session = _Session();
-    addTearDown(session.dispose);
-    session.activity.resources.reload = null;
-    await t.pumpWidget(_app(SubagentsPage(session: session)));
-    await t.pumpAndSettle();
-    final l = t.element(find.byType(SubagentsPage)).l10n;
-    await _changeRemotely(t, session, 'settings');
-    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).disabled, isFalse);
-    await t.tap(find.text(l.agentsEnable));
-    await t.pump();
-    expect(session.api.subagentsEnabled, isFalse);
-    // The stale read started before the change and must not restore it.
-    session.api.holdReads!.complete();
-    await t.pumpAndSettle();
-    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
-    await t.pump(const Duration(seconds: 1));
-    await t.pumpAndSettle();
-    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
-  });
-
   testWidgets('environment switch stays usable during a background refresh and keeps the change', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
@@ -329,42 +258,6 @@ void main() {
   });
 
   for (final locale in ['ko', 'ja', 'en']) {
-    testWidgets('subagent preferences show only the delegation switch ($locale)', (t) async {
-      final session = _Session();
-      addTearDown(session.dispose);
-      addTearDown(() => t.binding.setSurfaceSize(null));
-      for (final width in [320.0, 390.0, 430.0, 768.0, 1280.0]) {
-        await t.binding.setSurfaceSize(Size(width, 3000));
-        for (final scale in [1.0, 1.3, 2.0]) {
-          await t.pumpWidget(
-            MaterialApp(
-              locale: Locale(locale),
-              supportedLocales: AppLocalizations.supportedLocales,
-              localizationsDelegates: appDelegates,
-              theme: TinyrackTheme.light(),
-              home: Scaffold(
-                body: Builder(
-                  builder: (context) => MediaQuery(
-                    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
-                    child: TRUiDensityScope(
-                      density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
-                      child: SubagentsPage(session: session),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-          await t.pumpAndSettle();
-          expect(t.takeException(), isNull);
-          final l = t.element(find.byType(SubagentsPage)).l10n;
-          expect(find.text(l.agentsEnable), findsOneWidget);
-          expect(find.text(l.agentsDelegationHint), findsOneWidget);
-          expect(find.byType(TRNavigationRow), findsOneWidget);
-          expect(find.byType(TRSelect<int>), findsNothing);
-        }
-      }
-    });
     testWidgets('environment names wrap without displacing actions ($locale)', (tester) async {
       final session = _Session();
       addTearDown(session.dispose);

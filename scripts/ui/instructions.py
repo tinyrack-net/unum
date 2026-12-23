@@ -40,6 +40,7 @@ async def main():
         initial = await profiles()
         [default] = initial['agents']
         assert default['id'] == initial['default_id'] and default['name'] == 'Unum'
+        assert default['allow_subagent'] and default['description'].strip()
         assert default['enabled'] and not default['instructions'] and not default['agent_edit']
 
         async def save(agent):

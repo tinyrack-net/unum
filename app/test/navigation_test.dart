@@ -75,10 +75,7 @@ class _Session extends AppSession {
         '/api/settings/skills' => {'access': 'read'},
         '/api/settings/mcp' => {'access': 'use'},
         '/api/settings/policy' => {'rules': {}, 'revision': 0, 'mode': 'auto'},
-        '/api/settings/features' => {
-          'notes': 'read',
-          'subagents': {'enabled': false},
-        },
+        '/api/settings/features' => {'notes': 'read'},
         '/api/skills' => [skill],
         '/api/skills/s' => skill,
         '/api/notes/search' => {
@@ -555,8 +552,7 @@ void main() {
             SettingsCategory.policy ||
             SettingsCategory.notes ||
             SettingsCategory.scheduledTasks ||
-            SettingsCategory.files ||
-            SettingsCategory.subagents => Preferences,
+            SettingsCategory.files => Preferences,
             SettingsCategory.model ||
             SettingsCategory.skills ||
             SettingsCategory.environments ||

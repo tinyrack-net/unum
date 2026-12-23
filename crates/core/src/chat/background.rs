@@ -136,7 +136,8 @@ mod tests {
         let run = Run {
             id: Uuid::new_v4(),
             batch: Uuid::new_v4(),
-            task: Task { agent: "general".into(), title: "test".into(), task: "private".into() },
+            agent_id: None,
+            task: Task { agent: "Unum".into(), title: "test".into(), task: "private".into() },
             model: "mock".into(),
             status: Status::Running,
             steps: 1,

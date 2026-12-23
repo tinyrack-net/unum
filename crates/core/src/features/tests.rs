@@ -6,23 +6,12 @@ use unum_proto::instructions::Instructions;
 use uuid::Uuid;
 
 #[test]
-fn feature_patch_preserves_other_settings() {
+fn feature_patch_only_accepts_note_access() {
     use unum_proto::features::FeaturePatch;
-    let initial = FeatureSettings { notes: Access::Off, ..Default::default() };
-    let patch = |text: &str| serde_json::from_str::<FeaturePatch>(text).unwrap();
-    let settings = initial.patched(patch(r#"{"subagents":{"enabled":false}}"#));
-    assert_eq!(settings.notes, Access::Off);
-    let settings = settings.patched(patch(r#"{"notes":"read"}"#));
-    assert_eq!(settings.notes, Access::Read);
-    assert!(!settings.subagents.enabled);
-}
-
-#[test]
-fn stored_delegation_settings_discard_obsolete_fields() {
-    let old = r#"{"notes":"read","subagents":{"enabled":false,"obsolete":3}}"#;
-    let settings: FeatureSettings = serde_json::from_str(old).unwrap();
-    assert_eq!(serde_json::to_value(settings.subagents).unwrap(), serde_json::json!({"enabled":false}));
-    assert!(serde_json::from_str::<unum_proto::features::FeaturePatch>(old).is_err());
+    let patch = serde_json::from_str::<FeaturePatch>(r#"{"notes":"read"}"#).unwrap();
+    let settings = FeatureSettings::default().patched(patch);
+    assert_eq!(serde_json::to_value(settings).unwrap(), serde_json::json!({"notes":"read"}));
+    assert!(serde_json::from_str::<FeaturePatch>(r#"{"subagents":{"enabled":true}}"#).is_err());
 }
 
 fn access<'a>(
@@ -35,7 +24,7 @@ fn access<'a>(
 
 #[test]
 fn prompt_follows_policy() {
-    let settings = FeatureSettings { notes: Access::ReadWrite, ..Default::default() };
+    let settings = FeatureSettings { notes: Access::ReadWrite };
     let mut p = Policy::default();
     let i = Instructions::default();
     let writable = Prepared::prepare(&access(&settings, &p, &i)).instructions();
@@ -58,7 +47,7 @@ fn prompt_follows_policy() {
 
 #[test]
 fn instruction_tools_need_enabled_instructions_and_agent_edit() {
-    let settings = FeatureSettings { notes: Access::Off, ..Default::default() };
+    let settings = FeatureSettings { notes: Access::Off };
     let mut p = Policy::default();
     // Past chat tools are always offered; keep only instruction tools in view.
     p.rules.insert("chats_*".into(), Decision::Deny);

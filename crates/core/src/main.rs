@@ -152,6 +152,8 @@ async fn serve() -> Result<()> {
         .unwrap_or_else(|| unum_proto::sqlite::url(&args.data_dir.join("core.db")));
     let db = db::Db::connect(&database_url).await?;
     let store = Store::new(db.clone());
+    // Migrate delegation before the notes API can replace the old feature settings.
+    store.agent_profiles().await?;
     let auth = api::oidc::Auth::load()?;
     store.apply_auth_policy(auth.password(), auth.identity()).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {

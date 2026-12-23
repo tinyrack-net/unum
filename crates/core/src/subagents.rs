@@ -18,8 +18,20 @@ use std::{
 };
 use tokio::sync::watch;
 use unum_proto::agents::{AgentProfile, AgentProfiles};
-use unum_proto::subagents::{Batch, Run, Status, Step, Task};
+use unum_proto::subagents::{Batch, Run, Status, Step, Task, TaskRequest};
 use uuid::Uuid;
+
+pub(crate) fn tools(profiles: &AgentProfiles, background: bool) -> Vec<ToolSpec> {
+    let mut tools = Vec::new();
+    let eligible = profiles.agents.iter().any(|a| a.allow_subagent);
+    if eligible {
+        tools.extend([spec(), spawn_spec()]);
+    }
+    if eligible || background {
+        tools.extend(controls());
+    }
+    tools
+}
 
 pub fn spec() -> ToolSpec {
     ToolSpec {
@@ -27,7 +39,7 @@ pub fn spec() -> ToolSpec {
         function: FunctionSpec {
             name: "subagent_run".into(),
             description: "Delegate independent tasks and wait for their reports.".into(),
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional agent name or UUID from subagent_list({targets:true}). Omit for a general worker without custom instructions."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional agent name or UUID from subagent_list({targets:true}). Omission selects the default profile if eligible, otherwise the sole eligible profile. With multiple alternatives specify an agent."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }
 }
@@ -79,11 +91,6 @@ impl Coordinator {
     pub(crate) fn register(&self, id: Uuid, cancel: watch::Sender<bool>) {
         self.jobs.lock().unwrap().insert(id, cancel);
     }
-    pub fn cancel_all(&self) {
-        for cancel in self.jobs.lock().unwrap().values() {
-            cancel.send_replace(true);
-        }
-    }
     pub fn cancel(&self, id: Uuid) -> bool {
         let jobs = self.jobs.lock().unwrap();
         let Some(cancel) = jobs.get(&id) else { return false };
@@ -117,9 +124,8 @@ impl Worker<'_> {
         self.task.task.clone()
     }
     pub async fn recheck(&self, turn: &Turn<'_>, name: &str, mcp: &McpTurn) -> Result<()> {
-        let s = turn.store.features().await?.subagents;
         // Delegated tasks never change the user's instructions; only the main agent may, with review.
-        ensure!(s.enabled && !is_tool(name) && name != "instructions_write", "Agent access revoked");
+        ensure!(!is_tool(name) && name != "instructions_write", "Agent access revoked");
         let p = turn.current_policy().await?;
         // The parent authorized the handoff. A worker that itself forbids
         // delegation may still do its own work.
@@ -232,46 +238,45 @@ pub(crate) fn directory(profiles: &AgentProfiles) -> String {
     json!({"targets":agents}).to_string()
 }
 
-fn select<'a>(profiles: &'a AgentProfiles, selector: &str) -> Result<&'a AgentProfile> {
+fn select<'a>(profiles: &'a AgentProfiles, selector: Option<&str>) -> Result<&'a AgentProfile> {
+    let mut eligible = profiles.agents.iter().filter(|a| a.allow_subagent);
+    let Some(selector) = selector else {
+        if let Some(default) = eligible.clone().find(|a| a.id == profiles.default_id) {
+            return Ok(default);
+        }
+        let only = eligible.next().context("No eligible delegated agent")?;
+        ensure!(eligible.next().is_none(), "Multiple eligible agents; specify agent by name or UUID");
+        return Ok(only);
+    };
     let id = Uuid::parse_str(selector).ok();
-    let mut candidates =
-        profiles.agents.iter().filter(|a| a.allow_subagent && id.map_or(a.name == selector, |id| a.id == id));
+    let mut candidates = eligible.filter(|a| id.map_or(a.name == selector, |id| a.id == id));
     let agent = candidates.next().context("Unknown or unavailable delegated agent")?;
     ensure!(candidates.next().is_none(), "Ambiguous agent name; use UUID");
     Ok(agent)
 }
 
 pub(crate) struct Target {
-    pub(crate) profile: Option<AgentProfile>,
+    pub(crate) profile: AgentProfile,
     pub(crate) llm: crate::llm::LlmClient,
 }
 
 /// Resolve all selectors and models before registering or starting any job.
-/// An omitted selector is not the same as naming a profile called `general`.
 async fn plan(turn: &Turn<'_>, args: &Value) -> Result<Vec<(Task, Target)>> {
     ensure!(turn.policy.delegated_by.is_none() && !turn.conv.unattended(), "Delegation unavailable");
     let Batch { tasks } = serde_json::from_value(args.clone())?;
     validate(&tasks)?;
     let profiles = turn.store.agent_profiles().await?;
     let mut jobs = Vec::with_capacity(tasks.len());
-    for (i, mut task) in tasks.into_iter().enumerate() {
-        let profile = if args["tasks"][i].get("agent").is_some() {
-            let selected = select(&profiles, &task.agent)?;
-            task.agent.clone_from(&selected.name);
-            Some(selected.clone())
-        } else {
-            None
-        };
-        let llm = match &profile {
-            Some(p) => crate::api::profile_llm(turn.server, p, turn.conv.id).await?,
-            None => turn.llm.clone(),
-        };
+    for request in tasks {
+        let profile = select(&profiles, request.agent.as_deref())?.clone();
+        let task = Task { agent: profile.name.clone(), title: request.title, task: request.task };
+        let llm = crate::api::profile_llm(turn.server, &profile, turn.conv.id).await?;
         jobs.push((task, Target { profile, llm }));
     }
     Ok(jobs)
 }
 
-fn validate(tasks: &[Task]) -> Result<()> {
+fn validate(tasks: &[TaskRequest]) -> Result<()> {
     ensure!(!tasks.is_empty(), "Expected at least one task");
     for t in tasks {
         ensure!(
@@ -285,12 +290,13 @@ fn validate(tasks: &[Task]) -> Result<()> {
     Ok(())
 }
 
-fn new_run(id: Uuid, batch: Uuid, task: Task, model: String) -> Run {
+fn new_run(id: Uuid, batch: Uuid, task: Task, target: &Target) -> Run {
     Run {
         id,
         batch,
         task,
-        model,
+        agent_id: Some(target.profile.id),
+        model: target.llm.model.clone(),
         status: Status::Running,
         steps: 0,
         usage: Default::default(),
@@ -339,12 +345,10 @@ pub(crate) async fn spawn(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
     deps.agent_id = turn.agent_id;
     deps.policy = turn.current_policy().await?;
     deps.instructions = Default::default();
-    let guard = turn.store.features_lock.lock().await;
-    ensure!(turn.store.features().await?.subagents.enabled, "Subagents disabled");
     let (runs, targets): (Vec<_>, Vec<_>) = tasks
         .into_iter()
         .map(|(task, target)| {
-            let run = new_run(Uuid::new_v4(), batch, task, target.llm.model.clone());
+            let run = new_run(Uuid::new_v4(), batch, task, &target);
             (run, target)
         })
         .unzip();
@@ -353,7 +357,6 @@ pub(crate) async fn spawn(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
         .map(|r| json!({"id":r.id,"agent":r.task.agent,"title":r.task.title,"status":r.status}))
         .collect();
     let jobs = conv.register_background(runs, &turn.store.subagents)?;
-    drop(guard);
     // Registration and handing off ownership have no intervening cancellation point.
     launch(conv, deps, jobs, targets);
     Ok(json!({"batch":batch,"runs":receipt}).to_string())
@@ -407,9 +410,6 @@ async fn checkpoint(conv: &Conversation, dirty: &AtomicBool) {
 pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value) -> Result<String> {
     let turn = parent.turn;
     let tasks = plan(turn, args).await?;
-    // Serialize registration with disabling delegation so cancellation cannot miss a batch.
-    let guard = turn.store.features_lock.lock().await;
-    ensure!(turn.store.features().await?.subagents.enabled, "Subagents disabled");
     let coordinator = &turn.store.subagents;
     let dirty = AtomicBool::new(false);
     let mut runs = Vec::with_capacity(tasks.len());
@@ -419,7 +419,7 @@ pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
             let id = Uuid::new_v4();
             let (cancel, rx) = watch::channel(false);
             coordinator.register(id, cancel);
-            let run = new_run(id, batch, task.clone(), target.llm.model.clone());
+            let run = new_run(id, batch, task.clone(), &target);
             runs.push(run);
             (
                 Worker { parent: turn.conv, coordinator, id, task, dirty: &dirty, background: false },
@@ -428,7 +428,6 @@ pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
             )
         })
         .collect();
-    drop(guard);
     turn.conv.register_runs(runs);
     turn.conv.persist_logged().await;
     let jobs =
@@ -470,6 +469,7 @@ mod tests {
         let run = Run {
             id: Uuid::new_v4(),
             batch,
+            agent_id: Some(Uuid::new_v4()),
             task: Task { agent: "explorer".into(), title: "test".into(), task: "inspect".into() },
             model: "mock".into(),
             status: Status::Running,
@@ -568,16 +568,29 @@ mod tests {
             AgentProfile { id: Uuid::new_v4(), name: "owner".into(), allow_subagent: false, ..a.clone() };
         let mut profiles =
             AgentProfiles { revision: 0, default_id: hidden.id, agents: vec![hidden, a.clone()] };
-        assert_eq!(select(&profiles, "reviewer").unwrap().id, id);
-        assert_eq!(select(&profiles, &id.to_string()).unwrap().id, id);
-        assert!(select(&profiles, "owner").is_err());
-        assert!(select(&profiles, &profiles.default_id.to_string()).is_err());
-        assert!(select(&profiles, "general").is_err());
+        assert_eq!(select(&profiles, Some("reviewer")).unwrap().id, id);
+        assert_eq!(select(&profiles, Some(&id.to_string())).unwrap().id, id);
+        assert!(select(&profiles, Some("owner")).is_err());
+        assert!(select(&profiles, Some(&profiles.default_id.to_string())).is_err());
+        assert!(select(&profiles, Some("general")).is_err());
+        assert_eq!(select(&profiles, None).unwrap().id, id);
+        assert!(select(&profiles, Some("")).is_err());
+        assert_eq!(tools(&profiles, false).len(), 5);
+        profiles.agents[1].allow_subagent = false;
+        assert!(tools(&profiles, false).is_empty());
+        let management = tools(&profiles, true);
+        assert_eq!(management.len(), 3);
+        assert!(management.iter().all(|s| is_control(&s.function.name)));
+        assert!(select(&profiles, None).is_err());
+        profiles.agents[1].allow_subagent = true;
         let prompt = directory(&profiles);
         assert!(prompt.contains("Review code") && !prompt.contains("owner") && !prompt.contains("private"));
         profiles.agents.push(AgentProfile { id: Uuid::new_v4(), ..a });
-        assert!(select(&profiles, "reviewer").is_err());
-        assert_eq!(select(&profiles, &id.to_string()).unwrap().id, id);
+        assert!(select(&profiles, None).is_err());
+        profiles.default_id = id;
+        assert_eq!(select(&profiles, None).unwrap().id, id);
+        assert!(select(&profiles, Some("reviewer")).is_err());
+        assert_eq!(select(&profiles, Some(&id.to_string())).unwrap().id, id);
         for tool in [spec(), spawn_spec()] {
             let item = &tool.function.parameters["properties"]["tasks"]["items"];
             assert_eq!(item["properties"]["agent"]["type"], "string");
@@ -587,7 +600,12 @@ mod tests {
 
     #[test]
     fn validate_all_tasks_without_a_batch_cap() {
-        let task: Task = serde_json::from_value(json!({"title":"test","task":"inspect"})).unwrap();
+        let task: TaskRequest = serde_json::from_value(json!({"title":"test","task":"inspect"})).unwrap();
+        assert!(task.agent.is_none());
+        assert!(
+            serde_json::from_value::<TaskRequest>(json!({"agent":null,"title":"test","task":"inspect"}))
+                .is_err()
+        );
         let mut tasks = vec![task; 100];
         assert!(spec().function.parameters["properties"]["tasks"].get("maxItems").is_none());
         assert!(validate(&[]).is_err());

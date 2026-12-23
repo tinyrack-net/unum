@@ -1,15 +1,24 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-fn inherited() -> String {
-    "general".into()
+/// A selector is optional only on input. Explicit null is not a selector.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRequest {
+    #[serde(default, deserialize_with = "selector")]
+    pub agent: Option<String>,
+    pub title: String,
+    pub task: String,
 }
 
+fn selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+/// The resolved name is kept even after a profile is renamed or deleted.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
-    // Keep labels in saved transcripts, but new calls need no agent selector.
-    #[serde(default = "inherited")]
     pub agent: String,
     pub title: String,
     pub task: String,
@@ -17,7 +26,7 @@ pub struct Task {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<TaskRequest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +68,9 @@ pub struct TokenUsage {
 pub struct Run {
     pub id: Uuid,
     pub batch: Uuid,
+    /// Absent on runs saved before named delegation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<Uuid>,
     pub task: Task,
     pub model: String,
     pub status: Status,
@@ -79,6 +91,7 @@ impl Run {
         Self {
             id: self.id,
             batch: self.batch,
+            agent_id: self.agent_id,
             task: Task {
                 agent: self.task.agent.clone(),
                 title: self.task.title.clone(),

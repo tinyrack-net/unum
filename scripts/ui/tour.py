@@ -229,7 +229,7 @@ async def settings_extra(page: Page):
     """Additional settings routes, including the gated developer page."""
     await click(page, "Settings")
     for label, slug in [("Agents", "agents"), ("Skills", "skills"),
-                        ("MCP services", "mcp"), ("Subagents", "subagents"),
+                        ("MCP services", "mcp"),
                         ("Files", "files"), ("This device", "this-device"), ("About", "about")]:
         await click(page, label, exact=True)
         await shot(page, f"11c-settings-{slug}")
@@ -463,8 +463,8 @@ async def main():
                          llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
                          '/api/schedules/unread': 0, '/api/settings/features': {}, '/api/capsules':['math'],
                          '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
-                             id='unum', name='Unum', description='', instructions='', model=None,
-                             allow_subagent=False, permissions={}, agent_edit=False, enabled=True)]),
+                             id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
+                             allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),
                          '/api/settings/providers': {'providers': [], 'presets': []}}
             async def fixture(route):
                 path=urlsplit(route.request.url).path

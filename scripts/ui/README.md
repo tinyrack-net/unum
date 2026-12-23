@@ -197,8 +197,7 @@ For a single-lane `SettingsAsyncAction`, use `runRead` and `retryRead` for a
 repeatable read. `run` clears the retry and never stores its task. A command
 followed by a refresh is still a command: do not wrap the pair in `runRead`.
 Separate background readers must keep their generation and draft checks;
-call `readFailed` inside `setState` only for the current read. Use
-`settings.subagents.error` for a one-shot demo error followed by recovery.
+call `readFailed` inside `setState` only for the current read.
 
 `confirmSettingsDanger` and `confirmDiscard` share one prompt implementation.
 Concurrent callers do not inherit an approval, and each prompt accepts only

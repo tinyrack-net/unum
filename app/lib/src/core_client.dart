@@ -875,10 +875,10 @@ class CoreApi {
   Future<AgentProfiles> agents() async =>
       AgentProfiles.fromJson(await _json(_metadata(config.http('/api/agents'))) as Map);
 
-  Future<AgentProfiles> saveAgents(AgentProfiles value) async {
-    await _json(_http.put(config.http('/api/agents'), headers: _headers, body: jsonEncode(value.toJson())));
-    return agents();
-  }
+  Future<AgentProfiles> saveAgents(AgentProfiles value) async => AgentProfiles.fromJson(
+    await _json(_http.put(config.http('/api/agents'), headers: _headers, body: jsonEncode(value.toJson())))
+        as Map,
+  );
 
   Future<void> diagnostics(bool enabled) => _json(
     _http.put(config.http('/api/diagnostics'), headers: _headers, body: jsonEncode({'enabled': enabled})),
@@ -1049,24 +1049,6 @@ class CoreApi {
 
   Future<void> stopSubagent(String id) =>
       _json(_http.post(config.http('/api/subagents/$id/stop'), headers: _headers));
-
-  Future<SubagentSettings> subagentSettings() async {
-    final body = await _json(_metadata(config.http('/api/settings/features')));
-    return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
-  }
-
-  Future<SubagentSettings> updateSubagents({required bool enabled}) async {
-    final body = await _json(
-      _http.patch(
-        config.http('/api/settings/features'),
-        headers: _headers,
-        body: jsonEncode({
-          'subagents': {'enabled': enabled},
-        }),
-      ),
-    );
-    return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
-  }
 
   Future<int> unreadSchedules() async => await _json(_metadata(config.http('/api/schedules/unread'))) as int;
   Future<ScheduleIndex> schedules() async =>
@@ -1871,10 +1853,12 @@ class SubagentRun {
       response = j['response'] as String? ?? '',
       result = j['result'] as String?,
       activity = (j['activity'] as List).cast<Map<String, dynamic>>(),
+      agentId = j['agent_id'] as String?,
       agent = j['task']['agent'] as String,
       title = j['task']['title'] as String,
       task = j['task']['task'] as String;
   final String id, batch, model, status, agent, title, task;
+  final String? agentId;
   final int steps, startedAt, inputTokens, outputTokens;
   final bool estimated;
   final int? finishedAt;
@@ -1885,14 +1869,6 @@ class SubagentRun {
   int responseOffset(int index) =>
       ((activity[index]['response_offset'] as int?) ?? 0).clamp(0, response.length);
   bool get active => const {'queued', 'running', 'waiting_for_approval'}.contains(status);
-}
-
-class SubagentSettings {
-  const SubagentSettings({required this.enabled});
-  final bool enabled;
-
-  factory SubagentSettings.fromJson(Map<String, dynamic> json) =>
-      SubagentSettings(enabled: json['enabled'] as bool);
 }
 
 typedef ScheduleJson = Map<String, dynamic>;

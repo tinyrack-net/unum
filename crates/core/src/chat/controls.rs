@@ -101,6 +101,11 @@ impl Wait {
 }
 
 impl Conversation {
+    // A profile can be opted out while a detached job is still running.
+    pub(crate) fn has_background_work(&self) -> bool {
+        self.with(|st| !st.background.is_empty() || !st.stored.reports.is_empty())
+    }
+
     pub(crate) async fn control(&self, name: &str, args: &Value) -> Result<(String, Vec<Uuid>)> {
         ensure!(args.is_object() && !self.ephemeral && !self.unattended(), "Invalid subagent control");
         let output = match name {
@@ -256,7 +261,8 @@ mod tests {
         Run {
             id: Uuid::new_v4(),
             batch: Uuid::new_v4(),
-            task: Task { agent: "general".into(), title: "test".into(), task: "private".into() },
+            agent_id: None,
+            task: Task { agent: "Unum".into(), title: "test".into(), task: "private".into() },
             model: "mock".into(),
             status: Status::Running,
             steps: 1,
@@ -282,7 +288,9 @@ mod tests {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = start(&chats).await?;
+        assert!(!c.has_background_work());
         let a = register(&c)?.0;
+        assert!(c.has_background_work());
         let b = register(&c)?.0;
         let d = register(&c)?.0;
         complete(&c, a);

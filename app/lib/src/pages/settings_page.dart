@@ -33,7 +33,6 @@ import 'capsules_page.dart';
 import 'archive_page.dart';
 import 'files_page.dart';
 import 'notes_page.dart';
-import 'subagents_page.dart';
 import 'schedules_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
@@ -60,7 +59,6 @@ enum SettingsCategory {
   model(_SettingsGroup.unum, LucideIcons.sparkles),
   agents(_SettingsGroup.unum, LucideIcons.bot),
   skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
-  subagents(_SettingsGroup.unum, LucideIcons.network),
   notes(_SettingsGroup.features, LucideIcons.notebook),
   scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
   capsules(_SettingsGroup.features, LucideIcons.blocks),
@@ -90,7 +88,6 @@ enum SettingsCategory {
     SettingsCategory.mcp => l.settingsMcp,
     SettingsCategory.capsules => l.settingsCapsules,
     SettingsCategory.notes => l.notesTitle,
-    SettingsCategory.subagents => l.settingsSubagents,
     SettingsCategory.scheduledTasks => l.schedulesTitle,
     SettingsCategory.vault => l.settingsVault,
     SettingsCategory.browser => l.settingsBrowser,
@@ -108,7 +105,6 @@ enum SettingsCategory {
     SettingsCategory.model => l.settingsModelDescription,
     SettingsCategory.agents => l.settingsInstructionsDescription,
     SettingsCategory.skills => l.settingsSkillsDescription,
-    SettingsCategory.subagents => l.settingsSubagentsDescription,
     SettingsCategory.notes => l.settingsNotesDescription,
     SettingsCategory.scheduledTasks => l.settingsScheduledTasksDescription,
     SettingsCategory.capsules => l.settingsCapsulesDescription,
@@ -263,7 +259,6 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.archive => [l.archiveRetention, l.manageArchive],
       SettingsCategory.policy => [l.policyAdvancedPermissions],
       SettingsCategory.notes => [l.notesAccess],
-      SettingsCategory.subagents => [l.agentsEnable, l.agentsDelegation],
       SettingsCategory.scheduledTasks => [l.schedulesEnable, l.schedulesAccess],
       SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
       SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
@@ -273,6 +268,9 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.capsules => <String>[],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
       SettingsCategory.agents => [
+        l.profileDefault,
+        l.profileDelegate,
+        l.subagentTitle,
         l.customInstructions,
         l.instructionsEnable,
         l.instructionsAgentEdit,
@@ -407,7 +405,6 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.capsules => CapsulesSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
       SettingsCategory.archive => ArchiveSettings(session: session, leading: leading),
-      SettingsCategory.subagents => SubagentsPage(session: session, leading: leading),
       SettingsCategory.scheduledTasks => SchedulesPage(session: session, leading: leading),
       SettingsCategory.notes => NotesPage(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),

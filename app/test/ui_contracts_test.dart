@@ -15,7 +15,6 @@ const patterns = <SettingsCategory, Type>{
   SettingsCategory.model: Collection,
   SettingsCategory.agents: Collection,
   SettingsCategory.skills: Collection,
-  SettingsCategory.subagents: Preferences,
   SettingsCategory.notes: Preferences,
   SettingsCategory.scheduledTasks: Preferences,
   SettingsCategory.environments: Collection,

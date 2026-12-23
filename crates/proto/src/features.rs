@@ -18,23 +18,11 @@ pub enum Access {
 #[derive(Serialize, Deserialize)]
 pub struct FeatureSettings {
     pub notes: Access,
-    pub subagents: SubagentSettings,
 }
 
 impl Default for FeatureSettings {
     fn default() -> Self {
-        Self { notes: Access::ReadWrite, subagents: SubagentSettings::default() }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentSettings {
-    pub enabled: bool,
-}
-
-impl Default for SubagentSettings {
-    fn default() -> Self {
-        Self { enabled: true }
+        Self { notes: Access::ReadWrite }
     }
 }
 
@@ -42,22 +30,12 @@ impl Default for SubagentSettings {
 #[serde(deny_unknown_fields)]
 pub struct FeaturePatch {
     pub notes: Option<Access>,
-    pub subagents: Option<SubagentPatch>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SubagentPatch {
-    pub enabled: Option<bool>,
 }
 
 impl FeatureSettings {
     pub fn patched(mut self, patch: FeaturePatch) -> Self {
         if let Some(notes) = patch.notes {
             self.notes = notes;
-        }
-        if let Some(enabled) = patch.subagents.and_then(|s| s.enabled) {
-            self.subagents.enabled = enabled;
         }
         self
     }
