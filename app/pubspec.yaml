@@ -82,6 +82,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/
+    - assets/model/
     - web/pod_host.js
     - web/pod_action.js
     - web/pod_layout.js

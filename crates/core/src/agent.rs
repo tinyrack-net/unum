@@ -127,6 +127,18 @@ impl System {
             }
         }
     }
+    fn code_mode(&mut self, run: bool, create: bool) {
+        if run {
+            self.text.push_str(
+                "\nCode mode (runtime_run) can combine tool calls, paginate, filter and aggregate data in one JavaScript run, returning only the needed results to the model.",
+            );
+            if create {
+                self.text.push_str(
+                    " For recurring tasks, the same logic can be adapted into a reusable capsule with an agent tool, a UI, or both.",
+                );
+            }
+        }
+    }
     fn custom(&mut self, value: &unum_proto::instructions::Instructions) {
         if value.enabled && !value.content.trim().is_empty() {
             let section = format!(
@@ -147,6 +159,18 @@ fn prompt_names_only_advertised_tools() {
         assert!(!system.text.contains(name));
     }
     assert!(system.text.contains("Never request secrets"));
+}
+
+#[test]
+fn code_mode_hint_respects_available_tools() {
+    for run in [false, true] {
+        for create in [false, true] {
+            let mut system = System::default();
+            system.code_mode(run, create);
+            assert_eq!(system.text.contains("runtime_run"), run);
+            assert_eq!(system.text.contains("capsule"), run && create);
+        }
+    }
 }
 
 #[test]
@@ -343,6 +367,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<(System, Registry)> {
     let mut system = System::default();
     system.text.push_str(SYSTEM_PROMPT);
     system.capabilities(&live.specs);
+    system.code_mode(live.catalog.contains("runtime_run"), live.catalog.contains("capsule_create"));
     let background = live.specs.iter().any(|s| s.function.name == "subagent_spawn");
     if background {
         system.text.push_str("\nBackground delegation returns run IDs immediately.");

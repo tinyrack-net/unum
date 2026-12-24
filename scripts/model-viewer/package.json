@@ -1,0 +1,10 @@
+{
+  "name": "unum-model-viewer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@threepipe/plugin-blend-importer": "0.4.0",
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

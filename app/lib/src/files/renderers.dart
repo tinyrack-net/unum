@@ -20,6 +20,7 @@ import 'static_html.dart';
 import 'documents.dart';
 import 'picture_gestures.dart';
 import 'players.dart';
+import 'model_viewer.dart';
 import 'preview.dart';
 import 'source.dart';
 import 'text_blocks.dart';
@@ -48,6 +49,7 @@ class PreviewBody extends StatelessWidget {
       key: ObjectKey(preview.data),
       chrome: chrome,
     ),
+    FileKind.model => ModelViewer(preview, chrome, key: ObjectKey(preview.data)),
     FileKind.pdf => PdfBody(preview, chrome: chrome),
     FileKind.video || FileKind.audio => MediaBody(preview, chrome: chrome),
     FileKind.archive => _Archive(preview, chrome),

@@ -3,7 +3,22 @@ import 'dart:typed_data';
 
 import 'source.dart';
 
-enum FileKind { image, pdf, audio, video, archive, text, code, markdown, json, table, html, svg, unknown }
+enum FileKind {
+  image,
+  pdf,
+  audio,
+  video,
+  archive,
+  text,
+  code,
+  markdown,
+  json,
+  table,
+  html,
+  svg,
+  model,
+  unknown,
+}
 
 /// Why an [FileKind.unknown] preview cannot be shown. A format that has no
 /// renderer is unsupported regardless of its size; only a renderable format
@@ -58,10 +73,29 @@ const languages = {
   'dockerfile': 'dockerfile',
 };
 
+const modelExtensions = {'obj', 'stl', 'ply', 'glb', 'gltf', 'blend', 'fbx'};
+
 // Binary renderers must opt in by signature, never just a filename. In
 // particular an arbitrary .mp4 may actually be a network playlist.
-FileKind identify(Uint8List bytes, String ext) {
+FileKind identify(Uint8List bytes, String ext, {int? length}) {
   final head = latin1.decode(bytes.take(512).toList());
+  if (ext == 'blend' &&
+          (RegExp(r'^BLENDER(?:[_-][vV][0-9]{3}|17-01v[0-9]{4})').hasMatch(head) ||
+              head.startsWith('\x28\xb5\x2f\xfd') ||
+              head.startsWith('\x1f\x8b')) ||
+      ext == 'glb' && head.startsWith('glTF\x02\x00\x00\x00') ||
+      ext == 'fbx' &&
+          (head.startsWith('Kaydara FBX Binary') ||
+              head.contains('FBXHeaderExtension:') ||
+              head.trimLeft().startsWith('; FBX')) ||
+      ext == 'ply' && (head.startsWith('ply\n') || head.startsWith('ply\r\n')) ||
+      ext == 'stl' &&
+          (head.trimLeft().startsWith('solid') ||
+              bytes.length >= 84 &&
+                  ByteData.sublistView(bytes).getUint32(80, Endian.little) * 50 + 84 ==
+                      (length ?? bytes.length))) {
+    return FileKind.model;
+  }
   if (head.startsWith('%PDF-')) return FileKind.pdf;
   if (head.startsWith('\x89PNG\r\n\x1a\n') ||
       head.startsWith('\xff\xd8\xff') ||
@@ -87,6 +121,7 @@ FileKind identify(Uint8List bytes, String ext) {
     return ext == 'm4a' ? FileKind.audio : FileKind.video;
   }
   if (head.contains('\x00')) return FileKind.unknown;
+  if (ext == 'obj' || ext == 'gltf' && head.trimLeft().startsWith('{')) return FileKind.model;
   return textKind(ext);
 }
 
@@ -110,6 +145,7 @@ int _textLimit(FileSource file) => textKind(file.extension) == FileKind.html ? m
 
 // Unknown extensions still need a signature probe: they may be binary.
 bool oversizedText(FileSource file) =>
+    !modelExtensions.contains(file.extension) &&
     (file.size ?? 0) > _textLimit(file) &&
     (textKind(file.extension) != FileKind.text ||
         const {'txt', 'log', 'text'}.contains(file.extension) ||
@@ -130,7 +166,7 @@ Future<Preview> loadPreview(FileSource file) async {
   final textLimit = _textLimit(file);
   final sample = await file.sample((file.size ?? 0) > textLimit ? 512 : textLimit);
   var data = sample.data;
-  final kind = identify(data, file.extension);
+  final kind = identify(data, file.extension, length: file.size);
   Preview unsupported() => Preview(
     file,
     FileKind.unknown,
@@ -139,7 +175,14 @@ Future<Preview> loadPreview(FileSource file) async {
     unavailable: PreviewUnavailable.unsupported,
   );
   if (kind == FileKind.unknown) return unsupported();
-  if (const {FileKind.image, FileKind.pdf, FileKind.video, FileKind.audio, FileKind.archive}.contains(kind)) {
+  if (const {
+    FileKind.image,
+    FileKind.pdf,
+    FileKind.video,
+    FileKind.audio,
+    FileKind.archive,
+    FileKind.model,
+  }.contains(kind)) {
     if (sample.truncated) {
       final limit = (kind == FileKind.archive ? 8 : 32) * mib;
       if ((file.size ?? 0) > limit) return tooLarge();

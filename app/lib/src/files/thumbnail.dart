@@ -15,6 +15,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../pages/pod_browser.dart' show StaticHtmlSurface;
+import 'blend_thumbnail.dart';
 import 'static_html.dart';
 import 'documents.dart';
 import 'file_layout.dart';
@@ -120,6 +121,20 @@ class _ContentState extends State<_Content> {
       }
       // A source without a range reader must declare a bounded size.
       if (file.prefix == null && (size == null || size > binary)) return;
+      if (file.extension == 'blend') {
+        if (file.prefix == null && size! > blendHeaderLimit) return;
+        final header = await file.sample(blendHeaderLimit).timeout(const Duration(seconds: 15));
+        if (!mounted) return;
+        final png = await blendThumbnail(header.data);
+        if (!mounted || png == null) return;
+        final image = await _firstFrame(png);
+        if (!mounted) {
+          image.dispose();
+          return;
+        }
+        setState(() => _image = image);
+        return;
+      }
       final sample = await file
           .sample(file.prefix == null ? binary : probe)
           .timeout(const Duration(seconds: 15));
@@ -131,7 +146,7 @@ class _ContentState extends State<_Content> {
         FileKind.html when widget.thumbnail.renderHtml => maxHtmlThumbnailBytes,
         FileKind.svg => 64 * 1024,
         FileKind.archive => 1024 * 1024,
-        FileKind.unknown => 0,
+        FileKind.unknown || FileKind.model => 0,
         FileKind.audio || FileKind.video => mediaHeaderLimit,
         _ => probe,
       };
