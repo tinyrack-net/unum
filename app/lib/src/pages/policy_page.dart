@@ -1,6 +1,5 @@
 import '../command_lane.dart';
 import 'agent_permissions.dart';
-import '../action_roles.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -148,7 +147,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
   Widget get loadError =>
       SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
 
-  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
+  Widget rule(String key, String label, {String? description, String? detail, bool readOnly = false}) {
     final p = policy;
     if (p == null) {
       return TRSelect<String>.loading(
@@ -167,7 +166,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
       enabled: !commandBusy,
       label: label,
       items: [
-        TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
+        TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault, description: detail),
         for (final item in _labels.entries) TRSelectItem(value: item.key, label: item.value),
       ],
       value: value,
@@ -235,15 +234,14 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
             },
           ),
           if (p != null && (p.mode != 'auto' || p.rules.isNotEmpty))
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TRButton(
-                appearance: AppAction.editorRemoval,
-                intent: AppAction.destructive,
-                multiline: true,
-                onPressed: commandBusy ? null : _reset,
-                child: Text(context.l10n.policyResetAction),
-              ),
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: AppText.dangerAction(context.l10n.policyResetAction),
+                  disclosure: false,
+                  onPressed: commandBusy ? null : _reset,
+                ),
+              ],
             ),
         ],
       ],
@@ -267,23 +265,32 @@ class _ServicePermissionsState extends State<ServicePermissions>
   @override
   Widget build(BuildContext context) {
     final s = widget.server;
-    if (policy == null && error != null) return loadError;
     final prefix = 'service:${s.id}:';
-    return TRDividedRows(
+    return TRSettingsGroup(
       children: [
-        if (error != null) loadError,
-        rule(
-          '$prefix*',
-          context.l10n.policyServicePermission,
-          description: context.l10n.policyServiceRulesDescription,
+        TRDisclosureRow(
+          label: Text(context.l10n.settingsPolicy),
+          content: policy == null && error != null
+              ? loadError
+              : TRDividedRows(
+                  children: [
+                    if (error != null) loadError,
+                    rule(
+                      '$prefix*',
+                      context.l10n.policyServicePermission,
+                      description: context.l10n.policyServiceRulesDescription,
+                    ),
+                    for (final t in s.tools)
+                      rule(
+                        serviceToolKey(prefix, t.name),
+                        t.name.replaceAll('_', ' '),
+                        readOnly: t.readOnly,
+                        description: t.readOnly ? context.l10n.policyReportedAsReadOnly : null,
+                        detail: t.description,
+                      ),
+                  ],
+                ),
         ),
-        for (final t in s.tools)
-          rule(
-            serviceToolKey(prefix, t.name),
-            t.name.replaceAll('_', ' '),
-            readOnly: t.readOnly,
-            description: t.readOnly ? context.l10n.policyReportedAsReadOnly : t.description,
-          ),
       ],
     );
   }

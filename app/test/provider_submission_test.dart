@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +8,6 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/provider_dialog.dart';
 import 'package:unum_app/src/pages/llm_fields.dart';
-import 'package:unum_app/src/pages/provider_options.dart';
 import 'package:unum_app/src/session.dart';
 
 class _Session extends Fake implements AppSession {
@@ -107,20 +107,29 @@ void main() {
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
     await t.enterText(header, 'x-api-key');
     await t.pumpAndSettle();
-    final advanced = find.text(l.providerAdvanced, findRichText: true).last;
-    await t.ensureVisible(advanced);
-    await t.pumpAndSettle();
-    await t.tap(advanced);
-    await t.pumpAndSettle();
-    final options = t.widget<ProviderRequestFields>(find.byType(ProviderRequestFields)).options;
-    expect(options.extraBody, provider.extraBody);
+    final warning = find.textContaining('x-private', findRichText: true);
+    expect(warning, findsOneWidget);
+    expect(find.ancestor(of: warning, matching: find.byType(TRSettingsForm)), findsNothing);
+    for (final label in [l.providerPublic, l.providerBody]) {
+      final row = find.text(label, findRichText: true).first;
+      await Scrollable.ensureVisible(t.element(row), alignment: 0.5);
+      await t.pumpAndSettle();
+      await t.tap(row);
+      await t.pumpAndSettle();
+    }
+    final body = t.widget<TRTextField>(find.byKey(const ValueKey('provider-extra-body')));
+    expect(jsonDecode(body.controller!.text), provider.extraBody);
+    final template = t
+        .widgetList<EditableText>(find.byType(EditableText))
+        .singleWhere((e) => e.controller.text == r'$SESSION_ID')
+        .controller;
     await t.enterText(find.byKey(const ValueKey('provider-extra-body')), '[]');
     await save();
     expect(session.api.calls, isEmpty);
     expect(find.text(l.providerBodyInvalid), findsOneWidget);
     await t.enterText(find.byKey(const ValueKey('provider-extra-body')), '{"count":2}');
     await t.enterText(
-      find.byWidgetPredicate((w) => w is EditableText && w.controller == options.templates.single.value),
+      find.byWidgetPredicate((w) => w is EditableText && w.controller == template),
       r'$REQUEST_ID',
     );
     await save();

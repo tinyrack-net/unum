@@ -477,8 +477,9 @@ class _NotesPageState extends State<NotesPage>
                 children: [
                   TRSettingsForm(
                     children: [
-                      if (widget.id == 'new' && hasScope) LoadingSlot(scopePicker()),
-                      LoadingField(label: l.notesName),
+                      if (widget.id == 'new' && hasScope)
+                        TRSelect<String>.loading(label: l.scheduleScope, loadingLabel: l.demoLoading),
+                      LoadingField(inlineValue: true, label: l.notesName),
                     ],
                   ),
                   MarkdownDraft.loading(minLines: 8, preview: widget.id != 'new'),
@@ -489,7 +490,12 @@ class _NotesPageState extends State<NotesPage>
             TRSettingsForm(
               children: [
                 if (widget.id == 'new' && hasScope) scopePicker(),
-                TRTextField(label: context.l10n.notesName, controller: title, enabled: !saving),
+                TRTextField(
+                  inlineValue: true,
+                  label: context.l10n.notesName,
+                  controller: title,
+                  enabled: !saving,
+                ),
               ],
             ),
             MarkdownDraft(

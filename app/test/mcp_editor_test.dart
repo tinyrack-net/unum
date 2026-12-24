@@ -68,26 +68,47 @@ void main() {
 
   testWidgets('environments that cannot run a service say why', (tester) async {
     await open(tester, 'mcp.create');
-    final radios = tester.widgetList<TRRadio>(find.byType(TRRadio)).toList();
-    expect(radios.first.value, 'remote');
-    expect(
-      radios.where((r) => r.disabled).map((r) => r.value),
-      containsAll(['env:studio-2', 'env:studio-3']),
-    );
-    expect(radios.where((r) => !r.disabled).map((r) => r.value), contains('env:studio-1'));
+    final where = tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first);
+    expect(where.value, 'remote');
+    expect(where.inlineValue, isTrue);
+    final disabled = where.items.where((r) => !r.enabled);
+    expect(disabled.map((r) => r.value), containsAll(['env:studio-2', 'env:studio-3']));
+    expect(disabled.every((r) => r.description?.isNotEmpty == true), isTrue);
+    expect(where.items.singleWhere((r) => r.value == 'env:studio-1').enabled, isTrue);
   });
 
   testWidgets('each environment option names where the program runs', (tester) async {
     await open(tester, 'mcp.create');
+    expect(find.text(l.mcpEnvHint('Studio 1')), findsNothing);
+    await tester.tap(find.text(l.mcpInternet));
+    await tester.pumpAndSettle();
     expect(find.text(l.mcpEnvHint('Studio 1')), findsOneWidget);
     expect(find.textContaining('this computer'), findsNothing);
+  });
+
+  testWidgets('sign-in choices keep token storage visible and clear secrets on change', (tester) async {
+    await open(tester, 'mcp.create');
+    TRSelect<String> auth() =>
+        tester.widget(find.byWidgetPredicate((w) => w is TRSelect<String> && w.label == l.providerAuth));
+    expect(auth().inlineValue, isTrue);
+    auth().onValueChange!('token');
+    await tester.pumpAndSettle();
+    expect(find.text(l.mcpSavedInTheVaultItIsNever), findsOneWidget);
+    final token = find.byWidgetPredicate((w) => w is TRTextField && w.label == l.mcpToken);
+    await tester.enterText(token, 'test-only');
+    auth().onValueChange!('none');
+    await tester.pumpAndSettle();
+    expect(token, findsNothing);
+    auth().onValueChange!('token');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TRTextField>(token).controller!.text, isEmpty);
   });
 
   testWidgets('editing names the environment without numbered steps', (tester) async {
     await open(tester, 'mcp.edit');
     expect(find.text(l.mcpEditRunsOn('Studio 1')), findsOneWidget);
     expect(find.byType(TRStepsRoot), findsNothing);
-    expect(find.text(l.mcpStepWhat), findsOneWidget);
+    expect(find.text(l.mcpConnection), findsOneWidget);
     // Headings and hints stay separate instead of naming the whole form.
     final handle = tester.ensureSemantics();
     expect(tester.getSemantics(find.text(l.mcpEditRunsOn('Studio 1'))).label, l.mcpEditRunsOn('Studio 1'));
@@ -117,6 +138,12 @@ void main() {
 
   testWidgets('a pasted command fills the fields and suggests a name', (tester) async {
     await open(tester, 'mcp.create.command');
+    expect(find.byType(TRStepsRoot), findsNothing);
+    expect(find.byType(TRRadioGroup), findsNothing);
+    final lists = tester.widgetList<TRTextRows>(find.byType(TRTextRows));
+    expect(lists, hasLength(2));
+    expect(lists.every((list) => list.settings), isTrue);
+    expect(find.widgetWithText(TRNavigationRow, l.mcpAddArgument), findsOneWidget);
     final fields = tester.widgetList<EditableText>(find.byType(EditableText)).map((e) => e.controller.text);
     expect(fields, containsAll(['filesystem', 'npx']));
     expect(find.text(l.mcpStepSignIn), findsNothing);
@@ -145,8 +172,8 @@ void main() {
       await tester.enterText(paste, text);
       await tester.pump();
     }
-    final radios = tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first);
-    expect(radios.value, 'remote');
+    final location = tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first);
+    expect(location.value, 'remote');
     final name = tester.widgetList<EditableText>(find.byType(EditableText)).elementAt(1).controller;
     expect(name.text, 'Notion');
     name.text = 'My Notion';
@@ -157,7 +184,7 @@ void main() {
     // A pasted command moves the service to a computer that can run it.
     await tester.enterText(paste, 'npx -y @playwright/mcp');
     await tester.pump();
-    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first).value, 'env:studio-1');
+    expect(tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first).value, 'env:studio-1');
   });
 
   // Overflow and layout errors fail the test, so every MCP screen is laid

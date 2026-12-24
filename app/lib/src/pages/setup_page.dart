@@ -263,29 +263,36 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
       ),
     ],
     _ => [
-      if (widget.status.llmDefaults.presets.isNotEmpty)
-        TRSelect<String>.controlled(
-          presentation: TRSelectPresentation.adaptive(context),
-          label: context.l10n.modelProvider,
-          width: double.infinity,
-          value: _llm.preset?.id ?? 'server',
-          items: [
-            TRSelectItem(value: 'server', label: context.l10n.setupDefaults),
-            for (final p in widget.status.llmDefaults.presets)
-              TRSelectItem(value: p.id, label: p.id == 'custom' ? context.l10n.providerCustom : p.name),
-          ],
-          onValueChange: (id) {
-            if (id == null || id == (_llm.preset?.id ?? 'server')) return;
-            setState(() {
-              _error = null;
-              _llm.select(
-                widget.status.llmDefaults.presets.where((p) => p.id == id).firstOrNull,
-                widget.status.llmDefaults,
-              );
-            });
-          },
-        ),
-      LlmFields(controller: _llm, api: _api, setupCode: _code.text, onChanged: () => _clearError('')),
+      LlmFields(
+        controller: _llm,
+        api: _api,
+        setupCode: _code.text,
+        onChanged: () => _clearError(''),
+        providerSelect: widget.status.llmDefaults.presets.isEmpty
+            ? null
+            : TRSelect<String>.controlled(
+                presentation: TRSelectPresentation.adaptive(context),
+                label: context.l10n.modelProvider,
+                inlineValue: true,
+                width: double.infinity,
+                value: _llm.preset?.id ?? 'server',
+                items: [
+                  TRSelectItem(value: 'server', label: context.l10n.setupDefaults),
+                  for (final p in widget.status.llmDefaults.presets)
+                    TRSelectItem(value: p.id, label: p.id == 'custom' ? context.l10n.providerCustom : p.name),
+                ],
+                onValueChange: (id) {
+                  if (id == null || id == (_llm.preset?.id ?? 'server')) return;
+                  setState(() {
+                    _error = null;
+                    _llm.select(
+                      widget.status.llmDefaults.presets.where((p) => p.id == id).firstOrNull,
+                      widget.status.llmDefaults,
+                    );
+                  });
+                },
+              ),
+      ),
     ],
   };
 }

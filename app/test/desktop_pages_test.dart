@@ -96,6 +96,12 @@ void main() {
           'server',
         );
         expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
+        final backend = find.byType(TRSelect<BrowserBackend>);
+        expect(t.widget<TRSelect<BrowserBackend>>(backend).inlineValue, isTrue);
+        final l = t.element(backend).l10n;
+        expect(find.text(l.desktopShareHint), findsOneWidget);
+        expect(find.text(l.desktopRestartHint), findsOneWidget);
+        expect(find.widgetWithText(TRNavigationRow, l.desktopShareHint), findsNothing);
         final button = find.widgetWithText(TRButton, 'Save and restart server');
         expect(t.widget<TRButton>(button).onPressed, isNull);
         expect(find.byType(EditableText), findsNothing);

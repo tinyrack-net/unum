@@ -57,7 +57,8 @@ void main() {
     await t.pumpAndSettle();
     expect(t.getSemantics(mon), isSemantics(isSelected: false));
     expect(find.text(currentMessages.errorWeekdays), findsOneWidget);
-    TRButton preview() => t.widget<TRButton>(find.widgetWithText(TRButton, 'Preview schedule'));
+    TRNavigationRow preview() => t.widget(find.widgetWithText(TRNavigationRow, 'Preview schedule'));
+    expect(preview().disclosure, isFalse);
     expect(preview().onPressed, isNull);
     await t.tap(find.text('Tue'));
     await t.pumpAndSettle();

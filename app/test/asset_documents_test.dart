@@ -308,14 +308,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(fields.last).height, greaterThan(before.height));
     final add = find.text('Add reference file');
-    final target = find.widgetWithText(TRButton, 'Add reference file');
+    final target = find.widgetWithText(TRNavigationRow, 'Add reference file');
+    expect(tester.widget<TRNavigationRow>(target).disclosure, isFalse);
     final glyph = find.descendant(of: target, matching: find.byType(Icon)).first;
     final rail = tester.getTopLeft(find.text('Instructions')).dx;
     expect(tester.getTopLeft(glyph).dx, closeTo(rail, .01));
-    expect(
-      tester.getTopLeft(target).dx - tester.getTopLeft(find.byType(TRSettingsForm)).dx,
-      greaterThan(TRControlMetrics.focusOffset + TRControlMetrics.focusWidth),
-    );
+    expect(tester.getRect(target).width, tester.getRect(find.byType(TRSettingsForm).last).width);
     await tester.ensureVisible(add);
     await tester.pumpAndSettle();
     await tester.tap(add);
@@ -337,6 +335,7 @@ void main() {
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.text('examples/guide.md'), findsOneWidget);
+    expect(tester.widget<TRDisclosureRow>(find.byType(TRDisclosureRow)).open, isTrue);
     expect(tester.getTopLeft(glyph).dx, closeTo(rail, .01));
     expect(find.text(body), findsOneWidget);
   });

@@ -271,6 +271,17 @@ class _EditorState extends State<_Editor>
     child: TRSettingsForm(children: children),
   );
   Widget field(String key, [String? hint]) => TRTextField(
+    inlineValue: const {
+      'Time',
+      'Start date',
+      'End date',
+      'Time zone',
+      'Minutes',
+      'Occurrences',
+      'Timeout',
+      'Grace period',
+      'Name',
+    }.contains(key),
     label: _fieldLabel(key),
     controller: fields[key],
     placeholder: hint,
@@ -293,8 +304,7 @@ class _EditorState extends State<_Editor>
       description: Text(summary.isEmpty ? l.scheduleNoEnd : summary.join(' · ')),
       open: _limitsOpen,
       onOpenChange: (open) => setState(() => _limitsOpen = open),
-      content: TRFlowColumn.group(
-        mainAxisSize: MainAxisSize.max,
+      content: TRDividedRows(
         children: [field('End date', l.scheduleOptionalDate), field('Occurrences', l.scheduleOptionalCount)],
       ),
     );
@@ -320,73 +330,85 @@ class _EditorState extends State<_Editor>
         if (updating) AppText.secondary(context.l10n.scheduleRestart),
         TRFlowColumn.pageGroups(
           children: [
-            _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
-              field('Name'),
-              _select(
-                context,
-                context.l10n.scheduleAction,
-                type,
-                {
-                  'agent': context.l10n.scheduleAgent,
-                  'reminder': context.l10n.scheduleReminder,
-                  'capsule': context.l10n.commonCapsule,
-                },
-                (v) => update(() => type = v),
-                inlineValue: true,
-              ),
-              if (type == 'capsule') ...[
-                if (capsules.isEmpty)
-                  Text(context.l10n.scheduleInstallFirst)
+            Section.list(
+              title: context.l10n.scheduleTask,
+              children: [
+                field('Name'),
+                if (updating)
+                  TRNavigationRow.staticContent(
+                    label: Text(context.l10n.scheduleScope),
+                    description: Text(projectMap[project] ?? context.l10n.scheduleMissingProject),
+                  )
                 else
+                  _select(context, context.l10n.scheduleScope, project, {
+                    ...projectMap,
+                    if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
+                  }, (v) => update(() => project = v)),
+              ],
+            ),
+            Section(
+              title: context.l10n.scheduleExecution,
+              description: [
+                context.l10n.scheduleSafety,
+                if (type == 'capsule') context.l10n.scheduleApprove,
+              ].join(' '),
+              child: TRSettingsForm(
+                children: [
                   _select(
                     context,
-                    context.l10n.scheduleInstalledCapsule,
-                    capsule,
+                    context.l10n.scheduleAction,
+                    type,
                     {
-                      '': context.l10n.scheduleSelectCapsule,
-                      if (capsule.isNotEmpty && !capsules.contains(capsule))
-                        capsule: context.l10n.commonUnavailable,
-                      for (final name in capsules) name: name,
+                      'agent': context.l10n.scheduleAgent,
+                      'reminder': context.l10n.scheduleReminder,
+                      'capsule': context.l10n.commonCapsule,
                     },
-                    (v) {
-                      update(() {
-                        capsule = v;
-                        tool = '';
-                        tools = v.isEmpty ? [] : widget.session.queries.peek(_tools(v)) ?? [];
-                      });
-                      loadTools(v);
-                    },
+                    (v) => update(() => type = v),
+                    inlineValue: true,
                   ),
-                if (tools.isNotEmpty || tool.isNotEmpty)
-                  _select(context, context.l10n.capsuleTool, tool, {
-                    '': context.l10n.requestChoose,
-                    if (tool.isNotEmpty && !tools.contains(tool)) tool: context.l10n.commonUnavailable,
-                    for (final key in tools) key: key,
-                  }, (v) => update(() => tool = v)),
-                field('Arguments', context.l10n.scheduleJson),
-                Text(context.l10n.scheduleApprove),
-              ] else ...[
-                TRTextarea(
-                  label: _fieldLabel(type == 'agent' ? 'Instructions' : 'Message'),
-                  controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
-                  minLines: 3,
-                  placeholder: type == 'agent'
-                      ? context.l10n.scheduleAgentHint
-                      : context.l10n.scheduleReminderHint,
-                ),
-              ],
-              if (updating)
-                Text(
-                  context.l10n.scheduleScopeValue(
-                    (projectMap[project] ?? context.l10n.scheduleMissingProject).toString(),
-                  ),
-                )
-              else
-                _select(context, context.l10n.scheduleScope, project, {
-                  ...projectMap,
-                  if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
-                }, (v) => update(() => project = v)),
-            ]),
+                  if (type == 'capsule') ...[
+                    if (capsules.isEmpty)
+                      Text(context.l10n.scheduleInstallFirst)
+                    else
+                      _select(
+                        context,
+                        context.l10n.scheduleInstalledCapsule,
+                        capsule,
+                        {
+                          '': context.l10n.scheduleSelectCapsule,
+                          if (capsule.isNotEmpty && !capsules.contains(capsule))
+                            capsule: context.l10n.commonUnavailable,
+                          for (final name in capsules) name: name,
+                        },
+                        (v) {
+                          update(() {
+                            capsule = v;
+                            tool = '';
+                            tools = v.isEmpty ? [] : widget.session.queries.peek(_tools(v)) ?? [];
+                          });
+                          loadTools(v);
+                        },
+                      ),
+                    if (tools.isNotEmpty || tool.isNotEmpty)
+                      _select(context, context.l10n.capsuleTool, tool, {
+                        '': context.l10n.requestChoose,
+                        if (tool.isNotEmpty && !tools.contains(tool)) tool: context.l10n.commonUnavailable,
+                        for (final key in tools) key: key,
+                      }, (v) => update(() => tool = v)),
+                    field('Arguments', context.l10n.scheduleJson),
+                  ] else ...[
+                    TRTextarea(
+                      label: _fieldLabel(type == 'agent' ? 'Instructions' : 'Message'),
+                      controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
+                      minLines: 3,
+                      placeholder: type == 'agent'
+                          ? context.l10n.scheduleAgentHint
+                          : context.l10n.scheduleReminderHint,
+                    ),
+                  ],
+                ],
+              ),
+            ),
             _group(context.l10n.scheduleTitle, context.l10n.scheduleDateHint, [
               _select(
                 context,
@@ -422,10 +444,11 @@ class _EditorState extends State<_Editor>
               field('Time', 'HH:MM'),
               field('Time zone', 'Asia/Seoul'),
               if (frequency != 'once') _endConditions(),
-              TRButton(
-                loading: busy && _previewing,
+              TRNavigationRow(
+                disclosure: false,
+                trailing: busy && _previewing ? const TRSpinner(uiSize: TRVisualSize.sm) : null,
                 onPressed: busy || _missingDay ? null : () => submit(true),
-                child: Text(context.l10n.schedulePreview),
+                label: Text(context.l10n.schedulePreview),
               ),
               if (upcoming.isNotEmpty)
                 Text(context.l10n.scheduleUpcoming((upcoming.map(_local).join('\n')).toString())),
@@ -447,23 +470,28 @@ class _EditorState extends State<_Editor>
                     (v) => update(() => notify = v),
                     inlineValue: true,
                   ),
-                  TRDisclosureRow(
-                    label: Text(context.l10n.scheduleAdvanced),
-                    content: TRFlowColumn.group(
-                      mainAxisSize: MainAxisSize.max,
-                      children: [
-                        if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
-                        if (type != 'reminder') ...[
-                          field('Timeout', '0'),
-                          Text(context.l10n.scheduleTimeoutHint),
-                        ],
-                        field('Grace period', context.l10n.scheduleGraceHint),
-                        Text(context.l10n.scheduleGraceHelp),
-                      ],
-                    ),
-                  ),
                 ],
               ),
+            ),
+            TRSettingsForm(
+              children: [
+                TRDisclosureRow(
+                  label: Text(context.l10n.scheduleAdvanced),
+                  content: TRDividedRows(
+                    children: [
+                      AppText.support(
+                        [
+                          if (type != 'reminder') context.l10n.scheduleTimeoutHint,
+                          context.l10n.scheduleGraceHelp,
+                        ].join(' '),
+                      ),
+                      if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
+                      if (type != 'reminder') field('Timeout', '0'),
+                      field('Grace period', context.l10n.scheduleGraceHint),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         ),

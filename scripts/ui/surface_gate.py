@@ -5,6 +5,7 @@
 """Verify semantic targets AND painted edges in a real, offline Flutter build."""
 
 import re
+from math import ceil, floor
 import sys
 import threading
 from functools import partial
@@ -12,7 +13,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 
@@ -43,6 +44,109 @@ def check(page, origin, folder):
             page.wait_for_timeout(100)
         raise AssertionError(f'{state}: paint did not settle')
 
+    # The narrow Japanese editor used to put the save command on a second line.
+    if page.viewport_size['width'] == 390:
+        page.set_viewport_size(dict(width=320, height=700))
+        page.goto(origin + '/?scene=model.edit&lang=ja')
+        page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
+        back = button('戻る')
+        title = page.get_by_role('heading', name='プロバイダー編集', exact=True)
+        back.wait_for()
+        title.wait_for()
+        capture('editor-header-ja')
+        action = button('(変更を)?保存')
+        bx, by, bw, bh = bounds(back)
+        tx, ty, tw, th = bounds(title)
+        ax, ay, aw, ah = bounds(action)
+        if by + bh/2 != ay + ah/2 or not (by <= ty < ty+th <= by+bh):
+            raise AssertionError(f'Wrapped header: {bounds(back)}, {bounds(title)}, {bounds(action)}')
+        if not (bx+bw <= tx < tx+tw <= ax and ax+aw <= 320 and min(ah, bh) >= 48):
+            raise AssertionError('Overlapping editor header or small target')
+        page.set_viewport_size(dict(width=390, height=844))
+
+    # Compare actual paint, not textbox semantics: the native editable target
+    # extends beyond the painted row. The two selects must tile the same rails.
+    page.goto(origin + '/?scene=model.edit&lang=ko')
+    page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
+    url = page.get_by_role('textbox', name='API 기본 URL')
+    url.wait_for()
+    page.mouse.move(1, 1)
+    idle = capture('provider-rest')
+    url.hover()
+    url_hover = capture('provider-url')
+    url_paint = ImageChops.difference(idle, url_hover).getbbox()
+    if not url_paint:
+        raise AssertionError('URL input has no hover feedback')
+    left, top, right, bottom = url_paint
+    # The demo has single-line labels at both widths. Check painted height:
+    # the browser's editable semantics extend outside the visual bounds.
+    # Centered dialogs can start on half pixels. Rasterize the logical
+    # rectangle outwards, while checking the exact logical target height.
+    url_y = bounds(url)[1]
+    if (top, bottom) != (floor(url_y), ceil(url_y + 56)):
+        raise AssertionError(f'URL row should be 56px, got {url_paint}')
+    next_y = url_y + 56 + 1
+    heading = page.get_by_role('heading', name='인증', exact=True)
+    heading_y = bounds(heading)[1]
+    if '비워 두면 기존 키를 유지합니다.' not in page.locator('body').aria_snapshot():
+        raise AssertionError('Credential preservation notice missing')
+    if not page.get_by_role('heading', name='고급 설정', exact=True).count():
+        raise AssertionError('Advanced settings must be a section, not a button')
+    for name, prefix in [('protocol', 'API 프로토콜'), ('auth', '인증 방식')]:
+        field = button(prefix)
+        if field.count() != 1:
+            raise AssertionError(f'{name}: expected a single labelled trigger spanning the field')
+        x, y, w, h = bounds(field)
+        if name == 'auth':
+            if not next_y <= heading_y < y:
+                raise AssertionError('Authentication needs a separate group')
+            next_y = heading_y + bounds(heading)[3]
+            if not next_y <= y <= next_y + 24:
+                raise AssertionError('Authentication row separated from its heading')
+        if (x, x+w, h) != (left, right, 48) or (name == 'protocol' and y != next_y):
+            raise AssertionError(f'{name}: {bounds(field)} does not tile the URL rails {url_paint}')
+        next_y = y+h+1
+        bottom = ceil(y+h)
+        expected = (left, floor(y), right, bottom)
+        for part, dx, dy in [('label', 24, 10), ('gap', w/2, h/2), ('value', w-56, h-10)]:
+            page.mouse.move(left + dx, y + dy)
+            painted = capture(f'provider-{name}-{part}')
+            diff = ImageChops.difference(idle, painted)
+            # Only the two outer corners of each group can be rounded.
+            actual = diff.getbbox()
+            if not actual or actual[1:4:2] != expected[1:4:2] or actual[0] not in (left-1,left) or actual[2] not in (right,right+1):
+                raise AssertionError(f'{name} {part}: {diff.getbbox()} != {expected}')
+            for px in (left+1, right-2):
+                # Sample the square edge at the divider and the middle.
+                edge = floor(y)+2 if name == 'protocol' else bottom-3
+                for py in (edge, round(y+h/2)):
+                    if painted.getpixel((px, py)) != url_hover.getpixel((px, url_paint[3]-12)):
+                        raise AssertionError(f'{name} {part}: mismatched corner at {px}, {py}')
+        print(folder.name, name, 'OK', expected, flush=True)
+    key = page.get_by_role('textbox', name=re.compile('^API 키'))
+    key.hover()
+    diff = ImageChops.difference(idle, capture('provider-key'))
+    # Exclude the two rounded end caps from the vertical sample. Verify the
+    # full horizontal span separately along the straight center line.
+    key_paint = diff.crop((left+16, 0, right-16, idle.height)).getbbox()
+    center = floor(next_y + 28)
+    span = diff.crop((0, center, idle.width, center+1)).getbbox()
+    if key_paint != (0, floor(next_y), right-left-32, ceil(next_y+56)) or span != (left,0,right,1):
+        raise AssertionError(f'Key must keep guidance outside its 56px target: {key_paint}')
+    print(folder.name, 'URL and key', url_paint, key_paint, flush=True)
+    command = button('모델 불러오기')
+    cx, cy, cw, ch = bounds(command)
+    if (cx, cw, ch) != (left, right-left, 48):
+        raise AssertionError(f'Model load must be a full-width command: {bounds(command)}')
+    page.mouse.move(cx+3, cy+ch/2)
+    paint = ImageChops.difference(idle, capture('provider-command'))
+    if paint.crop((0, floor(cy+ch/2), idle.width, floor(cy+ch/2)+1)).getbbox() != (left,0,right,1):
+        raise AssertionError('Model load hover misses the row gutter')
+    protocol = button('API 프로토콜')
+    x, y, _, _ = bounds(protocol)
+    page.mouse.click(x + 4, y + 10)
+    page.get_by_text('Anthropic Messages', exact=True).last.wait_for()
+    page.goto('about:blank')
     page.goto(origin + '/?scene=settings.policy&lang=ko')
     page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
     button('도구 권한').click()

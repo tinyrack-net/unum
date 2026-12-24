@@ -19,12 +19,12 @@ import '../router.dart';
 import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
+import '../widgets.dart' show Section;
 import 'settings_page.dart' show SettingsCategory;
 
 const _remote = 'remote';
 
-/// Adds a service in four steps (where, what, sign-in, test) or edits a
-/// command saved in an environment (`id` is `<env>~<name>`).
+/// Adds a service or edits a command saved in an environment (`id` is `<env>~<name>`).
 class McpEditor extends StatefulWidget {
   const McpEditor({required this.session, this.id, this.leading, super.key});
   final AppSession session;
@@ -78,7 +78,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     if (_error == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _error == null || ModalRoute.isCurrentOf(context) == false) return;
-      // Test failures have details and recovery actions in the final step.
+      // Test failures have details and recovery actions below the form.
       final field = _errorDetail == null ? _fields[_errorField]?.currentContext : null;
       final target = field ?? _result.currentContext;
       if (target != null) Scrollable.ensureVisible(target, alignment: .5);
@@ -481,47 +481,20 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     if (_errorField == field || _failedTest) setState(_clearError);
   }
 
-  // Steps -----------------------------------------------------------------------
-
-  TRStepsItem _step(String title, String? description, List<Widget> children) => TRStepsItem(
-    child: TRFlowColumn.group(
-      mainAxisSize: MainAxisSize.max,
-      children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRLayoutGap.caption,
-          children: [
-            Semantics(header: true, child: TRText(title, weight: TRTextWeight.medium)),
-            if (description != null) AppText.support(description),
-          ],
-        ),
-        ...children,
-      ],
-    ),
-  );
-
-  TRRadio _option(String value, String title, String help, {bool disabled = false}) => TRRadio(
-    value: value,
-    disabled: disabled,
-    label: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRLayoutGap.caption,
-      children: [
-        TRText(title, weight: TRTextWeight.medium),
-        AppText.support(help),
-      ],
-    ),
-  );
-
-  TRStepsItem _where() {
+  Widget _locationSection() {
     final l = context.l10n;
-    return _step(l.mcpStepWhere, l.mcpSharedScope, [
-      TRSettingsForm(
-        children: [
-          TRRadioGroup(
-            value: _location,
-            disabled: commandBusy,
-            onValueChange: (v) => setState(() {
+    return Section.list(
+      title: l.mcpStepWhere,
+      children: [
+        TRSelect<String>.controlled(
+          label: l.mcpWhere,
+          inlineValue: true,
+          presentation: TRSelectPresentation.adaptive(context),
+          value: _location,
+          enabled: !commandBusy,
+          onValueChange: (v) {
+            if (v == null || !mounted) return;
+            setState(() {
               if (v != _location) {
                 _token.clear();
                 _pastedText = '';
@@ -532,259 +505,275 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               _clearError();
               if (v == _remote) _localUrl = false;
               if (v != _remote && _url.text.isNotEmpty && _command.text.isEmpty) _localUrl = true;
-            }),
-            children: [
-              _option(_remote, l.mcpInternet, l.mcpInternetHint),
-              for (final e in _envs ?? const <EnvInfo>[])
-                if (_unavailable(e) case final reason)
-                  _option(
-                    'env:${e.name}',
-                    e.displayName,
-                    reason ?? (e.wsl != null ? l.mcpEnvHintWsl : l.mcpEnvHint(e.displayName)),
-                    disabled: reason != null,
-                  ),
-            ],
-          ),
-        ],
-      ),
-    ]);
+            });
+          },
+          items: [
+            TRSelectItem(value: _remote, label: l.mcpInternet, description: l.mcpInternetHint),
+            for (final e in _envs ?? const <EnvInfo>[])
+              if (_unavailable(e) case final reason)
+                TRSelectItem(
+                  value: 'env:${e.name}',
+                  label: e.displayName,
+                  description: reason ?? (e.wsl != null ? l.mcpEnvHintWsl : l.mcpEnvHint(e.displayName)),
+                  enabled: reason == null,
+                ),
+          ],
+        ),
+      ],
+    );
   }
 
-  TRStepsItem _what() {
+  Widget _serviceSection() {
     final l = context.l10n;
     final editing = _editing != null;
-    return _step(l.mcpStepWhat, null, [
-      if (!editing)
-        TRTextField(
-          key: _isRemote ? _fields[McpField.url] : const ValueKey('paste'),
-          label: _isRemote ? l.mcpServerURL : l.mcpPaste,
-          controller: _isRemote ? _url : _paste,
-          minLines: _isRemote ? 1 : 2,
-          maxLines: 6,
-          placeholder: _isRemote
-              ? 'https://mcp.example.com/mcp'
-              : 'npx -y @modelcontextprotocol/server-filesystem ~/Documents',
-          onChanged: _isRemote ? _remoteChanged : _pasted,
-          errorText: _isRemote
-              ? _fieldError(McpField.url)
-              : _pasteInvalid
-              ? l.mcpPasteUnknown
-              : null,
-          help: TRDisclosureButton(label: Text(l.mcpPasteHelp), content: AppText.detail(l.mcpPasteHint)),
-        ),
-      if (_batch case final batch?) ...[
-        TRSettingsGroup(
-          children: [
-            for (final MapEntry(key: name, value: raw) in batch.entries)
-              TRNavigationRow.staticContent(
-                leading: TRCheckbox(
-                  checked: _picked.contains(name),
-                  // No label: the row's own text names it, the checkbox adds its state.
-                  disabled: commandBusy,
-                  onCheckedChange: (v) => setState(() {
-                    if (v) {
-                      _picked.add(name);
-                    } else {
-                      _picked.remove(name);
-                    }
-                    _clearError();
-                  }),
-                ),
-                label: Text(name.isEmpty ? l.mcpUnnamed : name),
-                // The badge shares the description line so long commands fit a phone.
-                description: Wrap(
-                  spacing: TRLayoutGap.inline,
-                  runSpacing: TRLayoutGap.caption,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (_target?.mcpServers.any((s) => s.name == name) == true)
-                      TRBadge(variant: TRStatusVariant.warning, child: Text(l.mcpReplaces)),
-                    Text(
-                      (raw['url'] ?? [raw['command'], ...?raw['args'] as List?].join(' ')).toString(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ] else ...[
-        TRSettingsForm(
-          children: [
-            TRTextField(
-              key: _fields[McpField.name],
-              label: l.commonName,
-              controller: _name,
-              placeholder: _isRemote ? 'Notion' : 'filesystem',
-              helperText: l.mcpNameHint,
-              errorText: _fieldError(McpField.name),
-              onChanged: (_) => _edited(McpField.name),
-              textInputAction: TextInputAction.next,
-            ),
-            if (!_isRemote && _localUrl)
-              TRTextField(
-                key: _fields[McpField.url],
-                label: l.mcpServerURL,
-                controller: _url,
-                placeholder: 'https://mcp.example.com/mcp',
-                keyboardType: TextInputType.url,
-                errorText: _fieldError(McpField.url),
-                onChanged: (_) {
-                  _token.clear();
-                  _edited(McpField.url);
-                },
-              )
-            else if (!_isRemote)
-              TRTextField(
-                key: _fields[McpField.command],
-                label: l.mcpCommand,
-                controller: _command,
-                placeholder: 'npx',
-                helperText: l.mcpCommandHint,
-                errorText: _fieldError(McpField.command),
-                onChanged: (_) => _edited(McpField.command),
-              ),
-          ],
-        ),
-        if (!_isRemote && !_localUrl) ...[
-          TRTextRows(
-            label: l.mcpArguments,
-            description: l.mcpArgumentsHint,
-            value: _args,
-            placeholders: const ['--flag'],
-            addLabel: l.mcpAddArgument,
-            removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
-            disabled: commandBusy,
-            onChanged: (v) => setState(() {
-              _args = v;
-              if (_failedTest) _clearError();
-            }),
-          ),
-          TRTextRows(
-            key: _fields[McpField.variables],
-            label: l.mcpVariables,
-            description: l.mcpVariablesHint(r'${env:NAME}'),
-            value: _env,
-            placeholders: const ['API_KEY', r'${env:API_KEY}'],
-            addLabel: l.mcpAddVariable,
-            removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
-            errorText: _fieldError(McpField.variables),
-            invalidRows: _badVariables,
-            disabled: commandBusy,
-            onChanged: (v) => setState(() {
-              _env = v;
-              if (_errorField == McpField.variables || _failedTest) _clearError();
-            }),
-          ),
-          TRSettingsForm(
-            children: [
-              TRDisclosureRow(
-                open: _advanced,
-                onOpenChange: (v) => setState(() => _advanced = v),
-                label: Text(l.mcpAdvanced),
-                content: TRDividedRows(
-                  children: [
-                    TRTextField(
-                      key: _fields[McpField.folder],
-                      label: l.mcpFolder,
-                      controller: _cwd,
-                      placeholder: '~/projects',
-                      helperText: l.mcpFolderHint,
-                      errorText: _fieldError(McpField.folder),
-                      onChanged: (_) => _edited(McpField.folder),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
-      ],
-    ]);
-  }
-
-  TRStepsItem _signIn() {
-    final l = context.l10n;
-    return _step(l.mcpStepSignIn, null, [
-      TRSettingsForm(
+    return Section(
+      title: l.mcpConnection,
+      child: TRFlowColumn.group(
         children: [
-          TRRadioGroup(
-            value: _auth,
-            disabled: commandBusy,
-            onValueChange: (v) => setState(() {
-              if (!mounted) return;
-              _token.clear();
-              _auth = v;
-              _clearError();
-            }),
-            children: [
-              _option('oauth', l.mcpAuthAccount, l.mcpAfterAddingASignInWindowOpens),
-              _option('token', l.mcpAuthKey, l.mcpAuthKeyHint),
-              _option('none', l.mcpAuthNone, l.mcpAuthNoneHint),
-            ],
-          ),
-          if (_auth == 'token')
-            TRTextField(
-              label: l.mcpToken,
-              controller: _token,
-              obscureText: true,
-              maxLines: 1,
-              helperText: l.mcpSavedInTheVaultItIsNever,
+          if (!editing) ...[
+            TRSettingsForm(
+              children: [
+                TRTextField(
+                  key: _isRemote ? _fields[McpField.url] : const ValueKey('paste'),
+                  label: _isRemote ? l.mcpServerURL : l.mcpPaste,
+                  controller: _isRemote ? _url : _paste,
+                  minLines: _isRemote ? 1 : 2,
+                  maxLines: 6,
+                  placeholder: _isRemote
+                      ? 'https://mcp.example.com/mcp'
+                      : 'npx -y @modelcontextprotocol/server-filesystem ~/Documents',
+                  onChanged: _isRemote ? _remoteChanged : _pasted,
+                  errorText: _isRemote
+                      ? _fieldError(McpField.url)
+                      : _pasteInvalid
+                      ? l.mcpPasteUnknown
+                      : null,
+                ),
+              ],
             ),
-        ],
-      ),
-      if (_auth == 'token')
-        TRSettingsForm(
-          children: [
-            TRDisclosureRow(
-              label: Text(l.mcpAdvanced),
-              content: TRDividedRows(
-                children: [
-                  TRTextField(label: l.mcpHeader, controller: _header),
+            TRDisclosureButton(label: Text(l.mcpPasteHelp), content: AppText.detail(l.mcpPasteHint)),
+          ],
+          if (_batch case final batch?) ...[
+            TRSettingsGroup(
+              children: [
+                for (final MapEntry(key: name, value: raw) in batch.entries)
+                  TRNavigationRow.staticContent(
+                    leading: TRCheckbox(
+                      checked: _picked.contains(name),
+                      // No label: the row's own text names it, the checkbox adds its state.
+                      disabled: commandBusy,
+                      onCheckedChange: (v) => setState(() {
+                        if (v) {
+                          _picked.add(name);
+                        } else {
+                          _picked.remove(name);
+                        }
+                        _clearError();
+                      }),
+                    ),
+                    label: Text(name.isEmpty ? l.mcpUnnamed : name),
+                    // The badge shares the description line so long commands fit a phone.
+                    description: Wrap(
+                      spacing: TRLayoutGap.inline,
+                      runSpacing: TRLayoutGap.caption,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (_target?.mcpServers.any((s) => s.name == name) == true)
+                          TRBadge(variant: TRStatusVariant.warning, child: Text(l.mcpReplaces)),
+                        Text(
+                          (raw['url'] ?? [raw['command'], ...?raw['args'] as List?].join(' ')).toString(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ] else ...[
+            TRSettingsForm(
+              children: [
+                TRTextField(
+                  key: _fields[McpField.name],
+                  inlineValue: true,
+                  label: l.commonName,
+                  controller: _name,
+                  placeholder: _isRemote ? 'Notion' : 'filesystem',
+                  errorText: _fieldError(McpField.name),
+                  onChanged: (_) => _edited(McpField.name),
+                  textInputAction: TextInputAction.next,
+                ),
+                if (!_isRemote && _localUrl)
                   TRTextField(
-                    label: l.mcpValue,
-                    controller: _scheme,
-                    helperText: l.mcpTokenReplacement('{token}'),
+                    key: _fields[McpField.url],
+                    label: l.mcpServerURL,
+                    controller: _url,
+                    placeholder: 'https://mcp.example.com/mcp',
+                    keyboardType: TextInputType.url,
+                    errorText: _fieldError(McpField.url),
+                    onChanged: (_) {
+                      _token.clear();
+                      _edited(McpField.url);
+                    },
+                  )
+                else if (!_isRemote)
+                  TRTextField(
+                    key: _fields[McpField.command],
+                    label: l.mcpCommand,
+                    controller: _command,
+                    placeholder: 'npx',
+                    errorText: _fieldError(McpField.command),
+                    onChanged: (_) => _edited(McpField.command),
+                  ),
+              ],
+            ),
+            if (!_isRemote && !_localUrl) AppText.support(l.mcpCommandHint),
+            if (!_isRemote && !_localUrl) ...[
+              TRTextRows(
+                settings: true,
+                label: l.mcpArguments,
+                cellLabel: (i, _) => l.mcpArgumentNumber(i + 1),
+                description: l.mcpArgumentsHint,
+                value: _args,
+                placeholders: const ['--flag'],
+                addLabel: l.mcpAddArgument,
+                removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
+                disabled: commandBusy,
+                onChanged: (v) => setState(() {
+                  _args = v;
+                  if (_failedTest) _clearError();
+                }),
+              ),
+              TRTextRows(
+                settings: true,
+                key: _fields[McpField.variables],
+                label: l.mcpVariables,
+                cellLabel: (i, j) => j == 0 ? l.mcpVariableNumber(i + 1) : l.mcpVariableValueNumber(i + 1),
+                description: l.mcpVariablesHint(r'${env:NAME}'),
+                value: _env,
+                placeholders: const ['API_KEY', r'${env:API_KEY}'],
+                addLabel: l.mcpAddVariable,
+                removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
+                errorText: _fieldError(McpField.variables),
+                invalidRows: _badVariables,
+                disabled: commandBusy,
+                onChanged: (v) => setState(() {
+                  _env = v;
+                  if (_errorField == McpField.variables || _failedTest) _clearError();
+                }),
+              ),
+              TRSettingsForm(
+                children: [
+                  TRDisclosureRow(
+                    open: _advanced,
+                    onOpenChange: (v) => setState(() => _advanced = v),
+                    label: Text(l.mcpAdvanced),
+                    content: TRDividedRows(
+                      children: [
+                        AppText.support(l.mcpFolderHint),
+                        TRTextField(
+                          key: _fields[McpField.folder],
+                          label: l.mcpFolder,
+                          controller: _cwd,
+                          placeholder: '~/projects',
+                          errorText: _fieldError(McpField.folder),
+                          onChanged: (_) => _edited(McpField.folder),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-            ),
+            ],
           ],
-        ),
-    ]);
+        ],
+      ),
+    );
   }
 
-  TRStepsItem _test() {
+  Widget _authSection() {
     final l = context.l10n;
-    return _step(l.mcpStepTest, _isRemote ? l.mcpStepTestRemoteHint : l.mcpStepTestHint, [
-      if (_error case final message?)
-        TRAlert(
-          key: _result,
-          variant: TRStatusVariant.danger,
-          icon: const Icon(LucideIcons.circleAlert),
-          title: Text(_failedTest ? l.mcpCouldNotConnect : l.mcpCheckFields),
-          description: _errorField != null && _errorDetail == null
-              ? null
-              : TRFlowColumn.related(
-                  mainAxisSize: MainAxisSize.max,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(message),
-                    if (_errorDetail case final raw? when raw != message)
-                      TRDisclosureButton(label: Text(l.mcpShowDetails), content: AppText.selectableCode(raw)),
-                  ],
-                ),
-          actions: [
-            if (_failedTest)
-              TRButton(
-                appearance: AppAction.alternative,
-                onPressed: commandBusy ? null : () => _save(anyway: true),
-                child: Text(l.mcpSaveAnyway),
-              ),
+    return Section.list(
+      title: l.providerAuthentication,
+      description: switch (_auth) {
+        'token' => l.mcpSavedInTheVaultItIsNever,
+        'oauth' => l.mcpAfterAddingASignInWindowOpens,
+        _ => null,
+      },
+      children: [
+        TRSelect<String>.controlled(
+          label: l.providerAuth,
+          inlineValue: true,
+          presentation: TRSelectPresentation.adaptive(context),
+          value: _auth,
+          enabled: !commandBusy,
+          onValueChange: (v) {
+            if (!mounted || v == null || v == _auth) return;
+            setState(() {
+              _token.clear();
+              _auth = v;
+              _clearError();
+            });
+          },
+          items: [
+            TRSelectItem(value: 'oauth', label: l.settingsAccount, description: l.mcpAuthAccount),
+            TRSelectItem(value: 'token', label: l.mcpAuthKey, description: l.mcpAuthKeyHint),
+            TRSelectItem(value: 'none', label: l.mcpAuthNone, description: l.mcpAuthNoneHint),
           ],
         ),
-    ]);
+        if (_auth == 'token') ...[
+          TRTextField(label: l.mcpToken, controller: _token, obscureText: true, maxLines: 1),
+          TRDisclosureRow(
+            label: Text(l.mcpAdvanced),
+            content: TRDividedRows(
+              children: [
+                AppText.support(l.mcpTokenReplacement('{token}')),
+                TRTextField(inlineValue: true, label: l.mcpHeader, controller: _header),
+                TRTextField(inlineValue: true, label: l.mcpValue, controller: _scheme),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _resultNotice() {
+    final l = context.l10n;
+    return TRFlowColumn.related(
+      children: [
+        AppText.support(_isRemote ? l.mcpStepTestRemoteHint : l.mcpStepTestHint),
+        if (_error case final message?)
+          TRAlert(
+            key: _result,
+            variant: TRStatusVariant.danger,
+            icon: const Icon(LucideIcons.circleAlert),
+            title: Text(_failedTest ? l.mcpCouldNotConnect : l.mcpCheckFields),
+            description: _errorField != null && _errorDetail == null
+                ? null
+                : TRFlowColumn.related(
+                    mainAxisSize: MainAxisSize.max,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(message),
+                      if (_errorDetail case final raw? when raw != message)
+                        TRDisclosureButton(
+                          label: Text(l.mcpShowDetails),
+                          content: AppText.selectableCode(raw),
+                        ),
+                    ],
+                  ),
+            actions: [
+              if (_failedTest)
+                TRButton(
+                  appearance: AppAction.alternative,
+                  onPressed: commandBusy ? null : () => _save(anyway: true),
+                  child: Text(l.mcpSaveAnyway),
+                ),
+            ],
+          ),
+      ],
+    );
   }
 
   @override
@@ -793,12 +782,11 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     final editing = _editing != null;
     final title = editing ? _editing.$2 : l.mcpAddServer;
     final where = _target?.displayName ?? _editing?.$1;
-    // Short enough for a phone header; the last step says it is tested first.
     final label = _isRemote ? l.mcpAdd : l.commonSave;
     return SettingsPage(
       pattern: Editing(label: label, save: _loading || _loadError != null ? null : _save, busy: commandBusy),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(title),
+      heading: SettingsHeading.secondary(title, readingColumn: true),
       error: _loadError,
       retry: _load,
       children: [
@@ -807,19 +795,20 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
         else if (_loadError == null)
           AbsorbPointer(
             absorbing: commandBusy,
-            // Editing has no choices to sequence: one form, then the test result.
-            child: editing
-                // Each heading and hint is read on its own, as in the steps list.
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRLayoutGap.feature,
-                    children: [
-                      if (where != null) AppText.secondary(l.mcpEditRunsOn(where)),
-                      _what().child,
-                      if (_error != null) _test().child,
-                    ],
-                  ).semanticsGroup()
-                : TRStepsRoot(children: [_where(), _what(), if (_isRemote) _signIn(), _test()]),
+            child: Semantics(
+              container: true,
+              explicitChildNodes: true,
+              child: TRFlowColumn.pageGroups(
+                children: [
+                  if (editing && where != null) AppText.secondary(l.mcpEditRunsOn(where)),
+                  if (!editing)
+                    TRFlowColumn.related(children: [_locationSection(), AppText.support(l.mcpSharedScope)]),
+                  _serviceSection(),
+                  if (!editing && _isRemote) _authSection(),
+                  _resultNotice(),
+                ],
+              ),
+            ),
           ),
       ],
     );
@@ -833,7 +822,3 @@ const _demoJson = '''{
     "memory": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"] }
   }
 }''';
-
-extension on Widget {
-  Widget semanticsGroup() => Semantics(container: true, explicitChildNodes: true, child: this);
-}

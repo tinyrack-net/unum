@@ -207,6 +207,10 @@ void main() {
   testWidgets('source and history open a read-only review of the selected revision', (t) async {
     final api = await _show(t);
     await _menu(t, _l.capsuleSourceCode);
+    expect(
+      t.widget<TRNavigationRow>(find.widgetWithText(TRNavigationRow, _l.reviewSourceOpen)).disclosure,
+      isFalse,
+    );
     await _tap(t, _l.reviewSourceOpen);
     expect(find.byType(TRSplitView), findsOneWidget);
     expect(find.text(_l.reviewSourceDiff), findsNothing);
@@ -467,6 +471,7 @@ void main() {
     expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonSave)).onPressed, isNull);
     await t.enterText(find.byType(EditableText).last, '  Daily count  ');
     final choices = find.byType(TRSelect<String>);
+    expect(t.widgetList<TRSelect<String>>(choices).map((s) => s.inlineValue), [true, true]);
     t.widget<TRSelect<String>>(choices.first).onValueChange!('timer');
     t.widget<TRSelect<String>>(choices.last).onValueChange!('teal');
     await t.pumpAndSettle();

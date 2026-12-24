@@ -162,6 +162,11 @@ void main() {
             : PolicySettings(session: session);
         await tester.pumpWidget(_app(editor));
         await tester.pumpAndSettle();
+        if (service) {
+          expect(find.byType(TRDisclosureRow), findsOneWidget);
+          await tester.tap(find.byType(TRDisclosureRow));
+          await tester.pumpAndSettle();
+        }
         String? value() => service
             ? tester.widget<TRSelect<String>>(find.byType(TRSelect<String>)).value
             : tester.widget<PermissionModePicker>(find.byType(PermissionModePicker)).value;
@@ -183,7 +188,9 @@ void main() {
     final session = _Session();
     await tester.pumpWidget(_app(PolicySettings(session: session)));
     await tester.pumpAndSettle();
-    final reset = find.text('Allow all and clear rules');
+    final reset = find.text('Allow all and clear rules', findRichText: true);
+    final command = find.ancestor(of: reset, matching: find.byType(TRNavigationRow));
+    expect(tester.widget<TRNavigationRow>(command).disclosure, isFalse);
     await tester.ensureVisible(reset);
     await tester.pumpAndSettle();
     await tester.tap(reset);

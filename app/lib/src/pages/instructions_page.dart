@@ -278,21 +278,11 @@ class _InstructionsPageState extends State<InstructionsPage>
       return loading ? LoadingRegion(child: group) : group;
     }
 
-    TRNavigationRow toggle(String label, bool checked, ValueChanged<bool>? change, {String? hint}) {
-      final description = hint == null ? null : Text(hint);
+    TRNavigationRow toggle(String label, bool checked, ValueChanged<bool>? change) {
       if (loading) {
-        return TRNavigationRow.staticContent(
-          label: Text(label),
-          description: description,
-          trailing: loadingSwitch,
-        );
+        return TRNavigationRow.staticContent(label: Text(label), trailing: loadingSwitch);
       }
-      return TRNavigationRow.toggle(
-        label: Text(label),
-        description: description,
-        checked: checked,
-        onChanged: saving ? null : change,
-      );
+      return TRNavigationRow.toggle(label: Text(label), checked: checked, onChanged: saving ? null : change);
     }
 
     final systemModel = toggle(l.profileSystem, useSystem, busy ? null : chooseSystem);
@@ -314,10 +304,11 @@ class _InstructionsPageState extends State<InstructionsPage>
         if (loading || a != null) ...[
           form([
             if (loading) ...[
-              LoadingField(label: l.commonName),
+              LoadingField(inlineValue: true, label: l.commonName),
               LoadingField(label: l.profileRole),
             ] else ...[
               TRTextField(
+                inlineValue: true,
                 label: l.commonName,
                 controller: name,
                 placeholder: l.profileNameExample,
@@ -335,73 +326,80 @@ class _InstructionsPageState extends State<InstructionsPage>
                 onChanged: (_) => setState(() {}),
               ),
             ],
-            toggle(l.profileDelegate, allowSubagent, (v) => setState(() => allowSubagent = v)),
           ]),
           form([
-            toggle(
-              l.instructionsEnable,
-              enabled,
-              (v) => setState(() => enabled = v),
-              hint: l.instructionsHint,
-            ),
-            if (loading)
-              LoadingField.input(
-                label: l.skillsInstructions,
-                lines: instructionLines,
-                helperText: '0 / ${AgentProfile.limit}',
-              )
-            else
-              TRTextField(
-                label: l.skillsInstructions,
-                controller: instructions,
-                focusNode: inputFocus,
-                enabled: !saving,
-                placeholder: l.instructionsExample,
-                minLines: instructionLines,
-                maxLines: null,
-                helperText: '$count / ${AgentProfile.limit}',
-                errorText: count > AgentProfile.limit
-                    ? '${l.instructionsLimit} · $count / ${AgentProfile.limit}'
-                    : null,
-                onChanged: (_) => setState(() {}),
-              ),
-            toggle(
-              l.instructionsAgentEdit,
-              enabled && agentEdit,
-              enabled ? (v) => setState(() => agentEdit = v) : null,
-              hint: l.instructionsAgentEditHint,
-            ),
+            defaultAgent,
+            toggle(l.profileDelegate, allowSubagent, (v) => setState(() => allowSubagent = v)),
           ]),
-          if (useSystem)
-            form([systemModel, defaultAgent])
-          else
-            ModelOptionsBuilder(
-              session: widget.session,
-              choice: model,
-              builder: (context, options) => ModelSelect(
-                session: widget.session,
-                value: model,
-                label: l.modelName,
-                before: [systemModel],
-                enabled: !saving,
-                onChanged: (v) => setState(() {
-                  model = v;
-                  // Levels differ between models.
-                  effort = null;
-                }),
-                after: [
-                  ?effortSelect(
-                    context,
-                    options: options,
-                    value: effort,
-                    inherited: options?.defaultEffort,
-                    enabled: !saving,
-                    onChanged: (v) => setState(() => effort = v),
+          TRFlowColumn.related(
+            children: [
+              Section(
+                title: l.customInstructions,
+                child: form([
+                  toggle(l.instructionsEnable, enabled, (v) => setState(() => enabled = v)),
+                  if (loading)
+                    LoadingField.input(
+                      label: l.skillsInstructions,
+                      lines: instructionLines,
+                      helperText: '0 / ${AgentProfile.limit}',
+                    )
+                  else
+                    TRTextField(
+                      label: l.skillsInstructions,
+                      controller: instructions,
+                      focusNode: inputFocus,
+                      enabled: !saving,
+                      placeholder: l.instructionsExample,
+                      minLines: instructionLines,
+                      maxLines: null,
+                      helperText: '$count / ${AgentProfile.limit}',
+                      errorText: count > AgentProfile.limit
+                          ? '${l.instructionsLimit} · $count / ${AgentProfile.limit}'
+                          : null,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  toggle(
+                    l.instructionsAgentEdit,
+                    enabled && agentEdit,
+                    enabled ? (v) => setState(() => agentEdit = v) : null,
                   ),
-                  defaultAgent,
-                ],
+                ]),
               ),
-            ),
+              AppText.support(l.instructionsHint),
+              AppText.support(l.instructionsAgentEditHint),
+            ],
+          ),
+          Section(
+            title: l.settingsModel,
+            child: useSystem
+                ? form([systemModel])
+                : ModelOptionsBuilder(
+                    session: widget.session,
+                    choice: model,
+                    builder: (context, options) => ModelSelect(
+                      session: widget.session,
+                      value: model,
+                      label: l.modelName,
+                      before: [systemModel],
+                      enabled: !saving,
+                      onChanged: (v) => setState(() {
+                        model = v;
+                        // Levels differ between models.
+                        effort = null;
+                      }),
+                      after: [
+                        ?effortSelect(
+                          context,
+                          options: options,
+                          value: effort,
+                          inherited: options?.defaultEffort,
+                          enabled: !saving,
+                          onChanged: (v) => setState(() => effort = v),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
           Section(
             title: l.settingsPolicy,
             description: l.permProfileReview,
@@ -418,6 +416,7 @@ class _InstructionsPageState extends State<InstructionsPage>
               children: [
                 TRNavigationRow(
                   label: Text(l.commonDuplicate),
+                  disclosure: false,
                   onPressed: busy || dirty ? null : () => open('new', copy: a.id),
                 ),
                 TRNavigationRow(

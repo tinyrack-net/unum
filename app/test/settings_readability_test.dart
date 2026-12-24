@@ -37,9 +37,9 @@ void main() {
       );
       await t.pumpAndSettle();
       final groups = find.byType(Section);
-      expect(groups, findsNWidgets(3));
+      expect(groups, findsNWidgets(4));
       Rect? previous;
-      for (final group in [groups.first, groups.at(1), groups.last]) {
+      for (final group in [groups.first, groups.at(1), groups.at(2), groups.last]) {
         final header = t.getRect(find.descendant(of: group, matching: find.byType(TRSectionHeader)).first);
         final card = t.getRect(find.descendant(of: group, matching: find.byType(TRSettingsForm)).first);
         expect(card.left, header.left);

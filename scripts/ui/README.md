@@ -380,3 +380,35 @@ builders and overlays need explicit state tests: mount the actual host,
 compare its bounds with the painted child, exercise the edges and verify
 focus and loading transitions. Reproduce a bug on the old implementation
 before accepting its fix. An unmounted route is not covered by the sweep.
+
+For embedded fields, the settings form or divided list must receive each
+field directly. Spread a list of fields or move the builder outside the group.
+The strict checker rejects hidden field slots, and the demo audit also checks
+mounted builders. A navigation row with an independent accessory is not a
+single toggle: keep both targets separate. In the `model.edit` Chromium
+scenario, URL hover defines the painted width. Protocol and auth must each
+expose one labelled button, respond across label, gap and value, cover the
+same edges without rounded inner corners, and leave adjacent rows unchanged.
+
+The provider fixture checks a 48px short value row and 56px stacked URL
+and key rows. Credentials guidance must remain visible outside the key row.
+Authentication and advanced options have their own headings. Keep these constraints on the
+fixture, not on arbitrary translated, scaled or multiline controls. The demo
+sweep separately enforces a 48px minimum and checks simple fields where the
+label fits. Changes must preserve all visible warnings and validation messages.
+
+
+### Settings B contracts
+
+One card per decision group. Section headings, ordinary explanations and risk
+notices live outside the field rows. Put option details in the picker. Allow
+inline validation, counters, and read-only or disabled reasons. Never move an
+execution target, consent, cost, credential change or permission scope behind
+an optional disclosure. Use muted labels, primary values and `inlineValue`
+for short named settings (also on skeletons); keep URLs, secrets and prose
+stacked. Use navigation rows for destinations, `disclosure: false` for single
+commands and `TRDisclosureRow` with direct `TRDividedRows` for expansion.
+Multi-select tools, weekday selectors, separate security switches and editor
+footers retain independent actions. Use `TRTextRows(settings: true)` for
+repeatable cells. Check both direction and large text in the UI package and
+exercise new state paths from the app, not just a static screenshot.

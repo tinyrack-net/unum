@@ -22,6 +22,7 @@ class _DemoControlsState extends State<DemoControls> {
     final gate = widget.backend.gate;
     final available = availableFlags(widget.backend.scenario);
     Widget choice(String title, Map<DemoFlag, String> options) => TRSelect<String>.controlled(
+      inlineValue: true,
       label: title,
       width: double.infinity,
       value: options.keys.where(flags.contains).firstOrNull?.name ?? 'default',
@@ -49,9 +50,13 @@ class _DemoControlsState extends State<DemoControls> {
           children: [
             ListenableBuilder(
               listenable: gate,
-              builder: (context, _) => gate.waiting
-                  ? TRButton(onPressed: gate.resume, child: Text(l.demoResume))
-                  : TRSelect<NextResult>.controlled(
+              builder: (context, _) => TRSettingsForm(
+                children: [
+                  if (gate.waiting)
+                    TRNavigationRow(disclosure: false, onPressed: gate.resume, label: Text(l.demoResume))
+                  else
+                    TRSelect<NextResult>.controlled(
+                      inlineValue: true,
                       label: l.demoNextRequest,
                       width: double.infinity,
                       value: gate.next,
@@ -70,29 +75,28 @@ class _DemoControlsState extends State<DemoControls> {
                         if (v != null) gate.arm(v);
                       },
                     ),
+                  if (available.contains(DemoFlag.single))
+                    choice(l.demoData, {DemoFlag.single: l.demoSingle, DemoFlag.many: l.demoMany}),
+                  if (available.contains(DemoFlag.loading))
+                    choice(l.demoReadFailure, {DemoFlag.loading: l.demoLoading, DemoFlag.error: l.demoError}),
+                ],
+              ),
             ),
-            if (available.contains(DemoFlag.single))
-              choice(l.demoData, {DemoFlag.single: l.demoSingle, DemoFlag.many: l.demoMany}),
-            if (available.contains(DemoFlag.loading))
-              choice(l.demoReadFailure, {DemoFlag.loading: l.demoLoading, DemoFlag.error: l.demoError}),
             if (available.isNotEmpty) ...[
               TRListCard(
                 children: [
                   for (final e in switches.entries)
                     if (available.contains(e.key))
-                      TRNavigationRow.staticContent(
+                      TRNavigationRow.toggle(
                         label: Text(e.value),
-                        trailing: TRSwitch(
-                          semanticLabel: e.value,
-                          checked: flags.contains(e.key),
-                          onCheckedChange: (v) => setState(() {
-                            if (v) {
-                              flags.add(e.key);
-                            } else {
-                              flags.remove(e.key);
-                            }
-                          }),
-                        ),
+                        checked: flags.contains(e.key),
+                        onChanged: (v) => setState(() {
+                          if (v) {
+                            flags.add(e.key);
+                          } else {
+                            flags.remove(e.key);
+                          }
+                        }),
                       ),
                 ],
               ),

@@ -201,6 +201,7 @@ void main() {
       'environments_page': 'Danger Editor Viewer Editor Danger Menu',
       'files_page': 'Drawer Popover Menu Danger Menu RetentionChoice',
       'llm_fields': 'Select',
+      'mcp_editor': 'Select Select',
       'mcp_page': 'Editor Zone',
       'notes_page': 'Danger Select AccessChoice',
       'pod_management': 'Menu Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',

@@ -63,7 +63,7 @@ void main() {
 
     await press('Open');
     expect(find.text('Add model limit'), findsNothing);
-    await press('Advanced');
+    await press('Model context windows');
     await press('128,000 tokens');
     expect(find.textContaining('Automatic: 200,000 tokens', findRichText: true), findsOneWidget);
     await tester.enterText(find.byKey(const ValueKey('provider-window-tokens')), '1023');
@@ -115,7 +115,7 @@ void main() {
     }
 
     await press('Open');
-    await press('Advanced');
+    await press('Thinking level by model');
     await press('Add thinking level');
     await press('Auto');
     await press('High');

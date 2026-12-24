@@ -322,16 +322,26 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final numbers = NumberFormat.decimalPattern(l.localeName);
+    final keepKeyHint =
+        hasKey &&
+        !removeCredentials &&
+        !options.authChanged &&
+        !urlChanged &&
+        headers.isEmpty &&
+        saved!.headerNames.isEmpty &&
+        options.auth != 'none';
     return AppEditor(
       title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
       content: TRFlowColumn.sections(
         children: [
-          TRSettingsForm(
+          Section.list(
+            title: l.mcpConnection,
             children: [
               if (saved == null)
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(context),
                   label: l.modelProvider,
+                  inlineValue: true,
                   width: double.infinity,
                   value: preset.id,
                   enabled: !busy,
@@ -345,15 +355,12 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                   onValueChange: changePreset,
                 ),
               TRTextField(
+                inlineValue: true,
                 label: context.l10n.providerName,
                 controller: name,
                 textInputAction: TextInputAction.next,
                 enabled: !busy,
               ),
-            ],
-          ),
-          TRSettingsForm(
-            children: [
               TRTextField(
                 label: context.l10n.modelUrl,
                 controller: url,
@@ -362,49 +369,53 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 textInputAction: TextInputAction.next,
                 onChanged: (_) => _destinationChanged(),
               ),
-              ...ProviderConnection(
+              providerProtocolField(
+                context,
                 options: options,
                 busy: busy,
                 onChanged: () => setState(_credentialsChanged),
-                onAuthChanged: _destinationChanged,
-              ).fields(context),
-              if (options.auth != 'none')
-                TRTextField(
-                  label: context.l10n.modelKey,
-                  controller: keyField,
-                  helperText:
-                      hasKey &&
-                          !removeCredentials &&
-                          !options.authChanged &&
-                          !urlChanged &&
-                          headers.isEmpty &&
-                          saved!.headerNames.isEmpty
-                      ? l.providerKeeping
-                      : null,
-                  onChanged: (_) => setState(_credentialsChanged),
-                  textInputAction: TextInputAction.next,
-                  enabled: !busy,
-                  obscureText: true,
-                  maxLines: 1,
-                  placeholder: options.auth == 'bearer' ? l.providerBearer : null,
-                ),
-              if (hasSecrets &&
-                  (options.authChanged || urlChanged || headers.isNotEmpty || removeCredentials))
-                Row(
-                  spacing: TRLayoutGap.inline,
-                  children: [
-                    TRCheckbox(
-                      semanticLabel: l.providerRemoveCredentials,
-                      checked: removeCredentials,
-                      disabled: busy,
-                      onCheckedChange: (value) => setState(() {
-                        removeCredentials = value;
-                        _credentialsChanged();
-                      }),
+              ),
+            ],
+          ),
+          TRFlowColumn.related(
+            children: [
+              Section.list(
+                title: l.providerAuthentication,
+                children: [
+                  ...providerAuthFields(
+                    context,
+                    options: options,
+                    busy: busy,
+                    onAuthChanged: _destinationChanged,
+                  ),
+                  if (options.auth != 'none')
+                    TRTextField(
+                      label: context.l10n.modelKey,
+                      controller: keyField,
+                      onChanged: (_) => setState(_credentialsChanged),
+                      textInputAction: TextInputAction.next,
+                      enabled: !busy,
+                      obscureText: true,
+                      maxLines: 1,
+                      placeholder: options.auth == 'bearer'
+                          ? (keepKeyHint ? l.providerSavedKey : l.providerBearer)
+                          : null,
                     ),
-                    Expanded(child: ExcludeSemantics(child: Text(l.providerRemoveCredentials))),
-                  ],
-                ),
+                  if (hasSecrets &&
+                      (options.authChanged || urlChanged || headers.isNotEmpty || removeCredentials))
+                    TRNavigationRow.toggle(
+                      label: Text(l.providerRemoveCredentials),
+                      checked: removeCredentials,
+                      onChanged: busy
+                          ? null
+                          : (value) => setState(() {
+                              removeCredentials = value;
+                              _credentialsChanged();
+                            }),
+                    ),
+                ],
+              ),
+              if (keepKeyHint) AppText.support(l.providerKeeping),
               if (hasSecrets && (saved!.headerNames.isNotEmpty || headers.isNotEmpty))
                 AppText.support(
                   context.l10n.providerSecretsWarning(
@@ -413,33 +424,9 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 ),
             ],
           ),
-          TRSettingsForm(
+          Section.list(
+            title: l.modelName,
             children: [
-              if (saved == null || canLoad)
-                TRActionGroup(
-                  children: [
-                    TRButton(
-                      appearance: AppAction.alternative,
-                      leading: const Icon(LucideIcons.refreshCw),
-                      loading: loading,
-                      onPressed: busy || loading ? null : load,
-                      child: Text(models.isEmpty ? l.modelLoad : l.modelReload),
-                    ),
-                    if (models.isNotEmpty || (saved == null && !manual && model.text.isEmpty))
-                      TRButton(
-                        appearance: AppAction.auxiliary,
-                        onPressed: busy
-                            ? null
-                            : () => setState(() {
-                                // Do not submit a hidden value when returning from manual entry.
-                                if (manual && !models.contains(model.text)) model.clear();
-                                manual = !manual;
-                                _modelNotice = null;
-                              }),
-                        child: Text(manual ? l.modelChooseList : l.modelEnterId),
-                      ),
-                  ],
-                ),
               if (models.isNotEmpty && !manual)
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(context),
@@ -471,67 +458,90 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                   },
                   onSubmitted: (_) => save(),
                 ),
-              if (_modelNotice case final message?)
-                TRAlert(variant: TRStatusVariant.warning, title: Text(message)),
+              if (saved == null || canLoad) ...[
+                modelLoadRow(
+                  context,
+                  loading: loading,
+                  reload: models.isNotEmpty,
+                  onPressed: busy ? null : load,
+                ),
+                if (models.isNotEmpty || (saved == null && !manual && model.text.isEmpty))
+                  TRNavigationRow(
+                    disclosure: false,
+                    enabled: !busy,
+                    onPressed: busy
+                        ? null
+                        : () => setState(() {
+                            // Do not submit a hidden value when returning from manual entry.
+                            if (manual && !models.contains(model.text)) model.clear();
+                            manual = !manual;
+                            _modelNotice = null;
+                          }),
+                    label: Text(manual ? l.modelChooseList : l.modelEnterId),
+                  ),
+              ],
             ],
           ),
-          TRCollapsible(
+          if (_modelNotice case final message?)
+            TRAlert(variant: TRStatusVariant.warning, title: Text(message)),
+          Section.list(
             key: const ValueKey('provider-advanced'),
-            trigger: Text(l.providerAdvanced),
-            content: TRFlowColumn.sections(
-              children: [
-                Section(
-                  title: l.providerWindows,
-                  description: l.providerWindowsHint,
-                  child: TRDividedRows(
-                    children: [
-                      for (final entry in overrides.entries)
-                        TRNavigationRow(
-                          label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          description: Text(l.providerWindowCount(numbers.format(entry.value))),
-                          enabled: !busy,
-                          onPressed: busy ? null : () => editLimit(entry.key),
-                        ),
+            title: l.providerAdvanced,
+            children: [
+              TRDisclosureRow(
+                label: Text(l.providerWindows),
+
+                content: TRDividedRows(
+                  children: [
+                    AppText.support(l.providerWindowsHint),
+                    for (final entry in overrides.entries)
                       TRNavigationRow(
-                        key: const ValueKey('provider-add-window'),
-                        leading: const Icon(LucideIcons.plus),
-                        label: Text(l.providerAddWindow),
+                        label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        description: Text(l.providerWindowCount(numbers.format(entry.value))),
                         enabled: !busy,
-                        onPressed: busy ? null : editLimit,
+                        onPressed: busy ? null : () => editLimit(entry.key),
                       ),
-                    ],
-                  ),
+                    TRNavigationRow(
+                      key: const ValueKey('provider-add-window'),
+                      leading: const Icon(LucideIcons.plus),
+                      label: Text(l.providerAddWindow),
+                      enabled: !busy,
+                      onPressed: busy ? null : editLimit,
+                    ),
+                  ],
                 ),
-                Section(
-                  title: l.providerEfforts,
-                  description: l.providerEffortsHint,
-                  child: TRDividedRows(
-                    children: [
-                      for (final entry in efforts.entries)
-                        TRNavigationRow(
-                          label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          description: Text(effortLabel(l, entry.value)),
-                          enabled: !busy,
-                          onPressed: busy ? null : () => editEffort(entry.key),
-                        ),
+              ),
+              TRDisclosureRow(
+                label: Text(l.providerEfforts),
+
+                content: TRDividedRows(
+                  children: [
+                    AppText.support(l.providerEffortsHint),
+                    for (final entry in efforts.entries)
                       TRNavigationRow(
-                        key: const ValueKey('provider-add-effort'),
-                        leading: const Icon(LucideIcons.plus),
-                        label: Text(l.providerAddEffort),
+                        label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        description: Text(effortLabel(l, entry.value)),
                         enabled: !busy,
-                        onPressed: busy ? null : editEffort,
+                        onPressed: busy ? null : () => editEffort(entry.key),
                       ),
-                    ],
-                  ),
+                    TRNavigationRow(
+                      key: const ValueKey('provider-add-effort'),
+                      leading: const Icon(LucideIcons.plus),
+                      label: Text(l.providerAddEffort),
+                      enabled: !busy,
+                      onPressed: busy ? null : editEffort,
+                    ),
+                  ],
                 ),
-                ProviderRequestFields(
-                  options: options,
-                  headers: headers,
-                  busy: busy,
-                  onChanged: () => setState(_credentialsChanged),
-                ),
-              ],
-            ),
+              ),
+              ...providerRequestFields(
+                context,
+                options: options,
+                headers: headers,
+                busy: busy,
+                onChanged: () => setState(_credentialsChanged),
+              ),
+            ],
           ),
           if (widget.canRemove)
             TRButton(
@@ -565,7 +575,14 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
         intent: AppAction.commit,
         loading: commandRunning(_mutation) && !_removing,
         onPressed: busy ? null : save,
-        child: Text(saved == null ? context.l10n.environmentsAdd : context.l10n.settingsSaveChanges),
+        child: Text(
+          saved == null
+              ? l.environmentsAdd
+              : TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) ==
+                    TRAdaptiveWidthClass.compact
+              ? l.commonSave
+              : l.settingsSaveChanges,
+        ),
       ),
     );
   }

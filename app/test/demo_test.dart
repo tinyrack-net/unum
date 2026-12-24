@@ -122,7 +122,7 @@ void main() {
       if (mode == 'detail') {
         expect(find.text('Review the daily report.'), findsOneWidget);
         await tester.scrollUntilVisible(
-          find.byType(TRDisclosureRow).first,
+          find.byKey(const ValueKey('item-0-run-0')),
           200,
           scrollable: find
               .ancestor(of: find.text('Review the daily report.'), matching: find.byType(Scrollable))
@@ -386,7 +386,7 @@ void main() {
     await tester.tap(find.text('Controls'));
     await tester.pumpAndSettle();
     for (final label in ['Long names', 'Disconnected']) {
-      final control = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label);
+      final control = find.text(label);
       await tester.ensureVisible(control);
       await tester.pumpAndSettle();
       await tester.tap(control);
