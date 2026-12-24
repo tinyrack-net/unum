@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -8,76 +6,13 @@ import 'package:unum_app/src/chat/result_visibility.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
 import 'package:unum_app/src/core_client.dart';
-import 'package:unum_app/src/demo/demo_session.dart';
-import 'package:unum_app/src/l10n/localization.dart';
-import 'package:unum_app/src/router.dart';
-import 'package:unum_app/src/session.dart';
 
-class _Socket extends ChatConnection {
-  _Socket(super.config) : super.transport();
-  final frames = StreamController<CoreEvent>();
-  @override
-  Stream<CoreEvent> get events => frames.stream;
-  @override
-  Future<void> connect() async {}
-  @override
-  Future<void> close() => frames.close();
-  @override
-  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) {}
-  late String? current;
-  late int request;
-  @override
-  void open(String? id, {String? project, required int requestId, ModelSelection? selection}) {
-    current = id;
-    request = requestId;
-  }
-
-  void snapshot(List<TranscriptItem> items, {bool running = false, int? serial}) {
-    frames.add(Opened(current, items, running: running, requestId: serial ?? request, revision: 1));
-  }
-}
-
-class _Backend extends DemoBackend {
-  _Backend() : super('chat.new', {});
-  late final _Socket socket;
-  @override
-  ChatConnection chat(CoreConfig config, void Function()? onReceive) => socket = _Socket(config);
-}
-
-Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t, {VoidCallback? afterFrame}) async {
-  final backend = _Backend();
-  final session = DemoSession('chat.new', Routes.conversation('demo'), AppStage.ready)
-    ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
-  final router = buildRouter(session);
-  addTearDown(session.dispose);
-  addTearDown(router.dispose);
-  addTearDown(backend.client.close);
-  addTearDown(backend.gate.dispose);
-  await t.pumpWidget(
-    MaterialApp.router(
-      routerConfig: router,
-      theme: TinyrackTheme.light(),
-      localizationsDelegates: appDelegates,
-    ),
-  );
-  await t.pump();
-  await t.pump();
-  Future<void> visit(String id) async {
-    router.go(Routes.conversation(id));
-    await t.pump();
-    afterFrame?.call();
-    await t.pump();
-    afterFrame?.call();
-    expect(backend.socket.current, id);
-  }
-
-  return (backend.socket, visit);
-}
+import 'support/chat_navigation.dart';
 
 void main() {
   for (final accepted in [true, false]) {
     testWidgets('rapid round trip validates the pending turn (accepted: $accepted)', (t) async {
-      final (socket, visit) = await _mount(t);
+      final (socket, visit) = await mountChatNavigation(t);
       final items = [
         for (var i = 0; i < 10; i++) ...[UserItem('q$i'), AssistantItem('a$i')],
       ];
@@ -103,7 +38,7 @@ void main() {
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
-      final (socket, visit) = await _mount(t);
+      final (socket, visit) = await mountChatNavigation(t);
       final items = [
         for (var i = 0; i < 10; i++) ...[UserItem('old $i'), AssistantItem('answer $i')],
       ];
@@ -132,7 +67,7 @@ void main() {
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
-      final (socket, visit) = await _mount(t);
+      final (socket, visit) = await mountChatNavigation(t);
       final session = t.widget<ChatPage>(find.byType(ChatPage)).session;
       final items = [
         for (var i = 0; i < 10; i++) ...[UserItem('old $i'), AssistantItem('answer $i')],
@@ -169,7 +104,7 @@ void main() {
   testWidgets('first visible frame uses the destination draft, not the outgoing dock', (t) async {
     double? expected;
     double top() => t.getTopLeft(find.text('old 11')).dy;
-    final (socket, visit) = await _mount(
+    final (socket, visit) = await mountChatNavigation(
       t,
       afterFrame: () {
         if (expected != null && find.text('old 11').evaluate().isNotEmpty) {
@@ -200,7 +135,7 @@ void main() {
 
   for (final preview in [true, false]) {
     testWidgets('sent page stays at the top on every frame of reentry (preview: $preview)', (t) async {
-      final (socket, visit) = await _mount(t);
+      final (socket, visit) = await mountChatNavigation(t);
       final items = <TranscriptItem>[
         for (var i = 0; i < 10; i++) ...[UserItem('Q$i'), AssistantItem('A$i')],
         if (!preview) ToolItem('t', 'tool', {'large': 'x' * 300000}, ok: true),
@@ -249,7 +184,7 @@ void main() {
   }
 
   testWidgets('warm route paints before open but only the current snapshot unlocks it', (t) async {
-    final (socket, visit) = await _mount(t);
+    final (socket, visit) = await mountChatNavigation(t);
     final first = socket.request;
     socket.snapshot(const [UserItem('first'), AssistantItem('original')]);
     await t.pumpAndSettle();
@@ -285,7 +220,7 @@ void main() {
   });
 
   testWidgets('reading offset survives reentry and same-page refresh', (t) async {
-    final (socket, visit) = await _mount(t);
+    final (socket, visit) = await mountChatNavigation(t);
     final items = [
       for (var i = 0; i < 15; i++) ...[UserItem('Q$i'), AssistantItem('A$i')],
     ];
@@ -312,7 +247,7 @@ void main() {
   });
 
   testWidgets('evicts old chats and skips unsafe or oversized previews', (t) async {
-    final (socket, visit) = await _mount(t);
+    final (socket, visit) = await mountChatNavigation(t);
     for (var i = 0; i < 9; i++) {
       socket.snapshot([UserItem('turn $i'), const AssistantItem('reply')]);
       await t.pump();

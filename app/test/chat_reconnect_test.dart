@@ -506,6 +506,35 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
 
+    testWidgets('send during a history fling follows the new page at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot([
+        for (var i = 0; i < 12; i++) ...[UserItem('old $i'), AssistantItem('reply $i')],
+      ]);
+      await t.pumpAndSettle();
+      final viewport = find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController);
+      final scroll = t.widget<Scrollable>(viewport).controller! as TranscriptController;
+      await t.fling(viewport, const Offset(0, 180), 1800);
+      await t.pump(const Duration(milliseconds: 32));
+      expect(scroll.mode, TranscriptScrollMode.detached);
+      expect(scroll.position.isScrollingNotifier.value, isTrue);
+      _composer(t).onSend('from history');
+      socket.frames
+        ..add(const AssistantStart())
+        ..add(const AssistantDelta('short'))
+        ..add(const TurnDone());
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 80));
+      await t.pumpAndSettle();
+      expect(scroll.mode, TranscriptScrollMode.anchored);
+      expect(scroll.atTail, isTrue);
+      expect(t.getTopLeft(find.text('from history')).dy, lessThan(150));
+      await t.pumpWidget(const SizedBox());
+    });
     testWidgets('consecutive short pages glide without jumping at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);

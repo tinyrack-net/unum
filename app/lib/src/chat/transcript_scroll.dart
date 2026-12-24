@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -81,6 +82,10 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
       if (hasContentDimensions && pixels != maxScrollExtent) jumpTo(maxScrollExtent);
       return;
     }
+    // A fling hands off directly to another scrolling activity. Flutter only
+    // clears direction on a non-scrolling activity, so otherwise the first
+    // animated pixel looks like a manual drag and detaches the new turn.
+    updateUserScrollDirection(ScrollDirection.idle);
     beginActivity(_TurnActivity(this, sent));
   }
 
