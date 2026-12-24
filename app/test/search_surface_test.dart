@@ -43,6 +43,7 @@ void main() {
       }
 
       await show(false);
+      expect(t.widget<TRTextField>(find.byType(TRTextField)).appearance, TRFieldAppearance.ghost);
       final initial = t.getRect(editor);
       await show(true);
       expect(find.byType(TRSpinner), findsOneWidget);

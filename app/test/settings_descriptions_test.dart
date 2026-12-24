@@ -33,6 +33,23 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     final intro = find.text(text);
+    const direct = {
+      SettingsCategory.model,
+      SettingsCategory.agents,
+      SettingsCategory.account,
+      SettingsCategory.about,
+      SettingsCategory.developer,
+    };
+    if (direct.contains(category)) {
+      expect(intro, findsNothing, reason: reason);
+      final body = t.widget<PageBody>(find.byType(PageBody).last);
+      expect(body.children, isNotEmpty);
+      final first = find.byWidget(body.children.first);
+      final origin = t.getTopLeft(first);
+      await t.pumpWidget(const SizedBox.shrink());
+      if (scene.flags.contains(DemoFlag.loading)) await t.pump(const Duration(seconds: 15));
+      return origin;
+    }
     expect(intro, findsOneWidget, reason: reason);
     final page = t.widget<PageBody>(find.ancestor(of: intro, matching: find.byType(PageBody)));
     final first = page.children.first as TRText;
@@ -58,7 +75,7 @@ void main() {
   }
 
   for (final locale in AppLocalizations.supportedLocales) {
-    testWidgets('every category starts with one aligned two-line introduction ($locale)', (t) async {
+    testWidgets('categories start on the same rail with only purposeful introductions ($locale)', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(360, 800);
       Offset? origin;

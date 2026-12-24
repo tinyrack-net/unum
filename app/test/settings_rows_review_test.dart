@@ -103,7 +103,19 @@ void main() {
       await t.pumpWidget(_app(InstructionsPage(session: session, id: 'a')));
       final l = t.element(find.byType(InstructionsPage)).l10n;
       List<Rect> slots() => [
-        for (final text in [l.profileSystem, l.profileDefault, l.permTools, l.permSkills])
+        for (final text in [
+          l.commonName,
+          l.profileRole,
+          l.profileDelegate,
+          l.instructionsEnable,
+          l.skillsInstructions,
+          l.instructionsAgentEdit,
+          l.profileSystem,
+          l.profileDefault,
+          l.permProfileReview,
+          l.permTools,
+          l.permSkills,
+        ])
           t.getRect(find.text(text)),
       ];
       final loading = slots();
@@ -117,6 +129,20 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byType(LoadingRegion), findsNothing);
       expect(slots(), loading);
+      expect(find.text(l.instructionsAgentEditHint), findsOneWidget);
+      final delegate = find.text(l.profileDelegate);
+      expect(
+        t.getSemantics(delegate),
+        isSemantics(hasToggledState: true, isToggled: false, hasTapAction: true),
+      );
+      await t.tap(delegate);
+      await t.pumpAndSettle();
+      expect(t.getSemantics(delegate), isSemantics(isToggled: true));
+      expect(find.text(l.profileNeedsDescription), findsOneWidget);
+      await t.enterText(find.byType(EditableText).at(1), 'Review drafts');
+      await t.pumpAndSettle();
+      expect(find.text(l.profileNeedsDescription), findsNothing);
+      expect(t.getSemantics(find.text(l.profileDefault)), isSemantics(isToggled: true, hasTapAction: false));
     });
     testWidgets('MCP pending switch keeps its slot and no-match action clears the query at $width', (
       t,

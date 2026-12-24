@@ -71,6 +71,19 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   bool _failedTest = false;
   Set<int> _badVariables = {};
   String _initial = '';
+  final _fields = {for (final field in McpField.values) field: GlobalKey()};
+  final _result = GlobalKey();
+
+  void _revealError() {
+    if (_error == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _error == null || ModalRoute.isCurrentOf(context) == false) return;
+      // Test failures have details and recovery actions in the final step.
+      final field = _errorDetail == null ? _fields[_errorField]?.currentContext : null;
+      final target = field ?? _result.currentContext;
+      if (target != null) Scrollable.ensureVisible(target, alignment: .5);
+    });
+  }
 
   @override
   bool get saving => commandBusy;
@@ -448,6 +461,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
         _clearError();
         if (!_validate()) _errorDetail = null;
       },
+      onFinish: _revealError,
     );
   }
 
@@ -464,7 +478,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   String? _fieldError(McpField f) => _errorField == f ? _error : null;
 
   void _edited(McpField field) {
-    if (_errorField == field) setState(_clearError);
+    if (_errorField == field || _failedTest) setState(_clearError);
   }
 
   // Steps -----------------------------------------------------------------------
@@ -542,7 +556,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     return _step(l.mcpStepWhat, null, [
       if (!editing)
         TRTextField(
-          key: ValueKey(_isRemote),
+          key: _isRemote ? _fields[McpField.url] : const ValueKey('paste'),
           label: _isRemote ? l.mcpServerURL : l.mcpPaste,
           controller: _isRemote ? _url : _paste,
           minLines: _isRemote ? 1 : 2,
@@ -567,7 +581,14 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                   checked: _picked.contains(name),
                   // No label: the row's own text names it, the checkbox adds its state.
                   disabled: commandBusy,
-                  onCheckedChange: (v) => setState(() => v ? _picked.add(name) : _picked.remove(name)),
+                  onCheckedChange: (v) => setState(() {
+                    if (v) {
+                      _picked.add(name);
+                    } else {
+                      _picked.remove(name);
+                    }
+                    _clearError();
+                  }),
                 ),
                 label: Text(name.isEmpty ? l.mcpUnnamed : name),
                 // The badge shares the description line so long commands fit a phone.
@@ -592,6 +613,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
         TRSettingsForm(
           children: [
             TRTextField(
+              key: _fields[McpField.name],
               label: l.commonName,
               controller: _name,
               placeholder: _isRemote ? 'Notion' : 'filesystem',
@@ -602,6 +624,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
             ),
             if (!_isRemote && _localUrl)
               TRTextField(
+                key: _fields[McpField.url],
                 label: l.mcpServerURL,
                 controller: _url,
                 placeholder: 'https://mcp.example.com/mcp',
@@ -614,6 +637,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               )
             else if (!_isRemote)
               TRTextField(
+                key: _fields[McpField.command],
                 label: l.mcpCommand,
                 controller: _command,
                 placeholder: 'npx',
@@ -632,9 +656,13 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
             addLabel: l.mcpAddArgument,
             removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
             disabled: commandBusy,
-            onChanged: (v) => setState(() => _args = v),
+            onChanged: (v) => setState(() {
+              _args = v;
+              if (_failedTest) _clearError();
+            }),
           ),
           TRTextRows(
+            key: _fields[McpField.variables],
             label: l.mcpVariables,
             description: l.mcpVariablesHint(r'${env:NAME}'),
             value: _env,
@@ -646,7 +674,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
             disabled: commandBusy,
             onChanged: (v) => setState(() {
               _env = v;
-              if (_errorField == McpField.variables) _clearError();
+              if (_errorField == McpField.variables || _failedTest) _clearError();
             }),
           ),
           TRSettingsForm(
@@ -658,6 +686,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                 content: TRDividedRows(
                   children: [
                     TRTextField(
+                      key: _fields[McpField.folder],
                       label: l.mcpFolder,
                       controller: _cwd,
                       placeholder: '~/projects',
@@ -677,7 +706,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
 
   TRStepsItem _signIn() {
     final l = context.l10n;
-    return _step(l.mcpStepSignIn, l.mcpStepSignInHint, [
+    return _step(l.mcpStepSignIn, null, [
       TRSettingsForm(
         children: [
           TRRadioGroup(
@@ -687,6 +716,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               if (!mounted) return;
               _token.clear();
               _auth = v;
+              _clearError();
             }),
             children: [
               _option('oauth', l.mcpAuthAccount, l.mcpAfterAddingASignInWindowOpens),
@@ -730,6 +760,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     return _step(l.mcpStepTest, _isRemote ? l.mcpStepTestRemoteHint : l.mcpStepTestHint, [
       if (_error case final message?)
         TRAlert(
+          key: _result,
           variant: TRStatusVariant.danger,
           icon: const Icon(LucideIcons.circleAlert),
           title: Text(_failedTest ? l.mcpCouldNotConnect : l.mcpCheckFields),

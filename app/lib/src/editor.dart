@@ -14,6 +14,10 @@ mixin EditorSubmission<T extends StatefulWidget> on State<T>, CommandLane<T> {
   String? _submissionError;
   bool get submitting => commandBusy;
   String? get submissionError => _submissionError;
+  void clearSubmissionError() {
+    if (!submitting && _submissionError != null) setState(() => _submissionError = null);
+  }
+
   String? validateSubmission() => null;
   Future<void> writeSubmission();
   void afterSubmission() {}
@@ -126,7 +130,7 @@ Future<bool> _confirm(
         description: description == null ? null : Text(description),
         actions: [
           TRButton(
-            appearance: AppAction.cancel,
+            appearance: AppAction.alternative,
             onPressed: () => answer(c, false),
             child: Text(c.l10n.commonCancel),
           ),

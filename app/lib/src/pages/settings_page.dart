@@ -105,7 +105,29 @@ enum SettingsCategory {
     SettingsCategory.about => l.settingsAbout,
   };
 
-  // Exhaustive by design: every category needs localized guidance.
+  // Search always uses the full description, even if the page title and
+  // controls already explain the feature. Keep scope and safety notes visible.
+  bool get showIntroduction => switch (this) {
+    SettingsCategory.model ||
+    SettingsCategory.agents ||
+    SettingsCategory.account ||
+    SettingsCategory.about ||
+    SettingsCategory.developer => false,
+    SettingsCategory.chat ||
+    SettingsCategory.skills ||
+    SettingsCategory.notes ||
+    SettingsCategory.scheduledTasks ||
+    SettingsCategory.capsules ||
+    SettingsCategory.environments ||
+    SettingsCategory.mcp ||
+    SettingsCategory.files ||
+    SettingsCategory.archive ||
+    SettingsCategory.policy ||
+    SettingsCategory.vault ||
+    SettingsCategory.browser ||
+    SettingsCategory.thisDevice => true,
+  };
+
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.model => l.settingsModelDescription,
     SettingsCategory.agents => l.settingsInstructionsDescription,

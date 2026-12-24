@@ -67,7 +67,9 @@ Widget _select(
   Map<String, String> choices,
   ValueChanged<String> change, {
   bool enabled = true,
+  bool inlineValue = false,
 }) => TRSelect<String>.controlled(
+  inlineValue: inlineValue,
   label: label,
   enabled: enabled,
   presentation: TRSelectPresentation.adaptive(context),

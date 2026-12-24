@@ -190,6 +190,7 @@ class _LoginPageState extends State<LoginPage> with CommandLane {
             controller: _password,
             onEditingComplete: _password.clearComposing,
             helperText: _reset ? context.l10n.setupLength : null,
+            reserveErrorSpace: true,
             errorText: _error,
             onChanged: _edited,
             obscureText: true,

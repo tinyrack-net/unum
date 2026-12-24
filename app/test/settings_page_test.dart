@@ -633,33 +633,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Run commands').hitTestable(), findsNothing);
     expect(find.text('Allow all'), findsOneWidget);
-    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup)).value, 'auto');
+    final mode = find.descendant(
+      of: find.byType(PermissionModePicker),
+      matching: find.byType(TRSelect<String>),
+    );
+    expect(tester.widget<TRSelect<String>>(mode).value, 'auto');
+    expect(find.textContaining('Even in Allow all'), findsOneWidget);
+    expect(find.text('Smart'), findsNothing);
+    final surface = tester.getRect(find.ancestor(of: mode, matching: find.byType(TRSettingsForm)));
+    expect(tester.getRect(mode), surface);
+    await tester.tapAt(Offset(surface.right - 4, surface.center.dy));
+    await tester.pumpAndSettle();
+    expect(session.api.writes, isEmpty);
     expect(find.textContaining('each capsule'), findsOneWidget);
     expect(find.textContaining('unless a rule requires approval or blocks'), findsOneWidget);
     expect(
       find.textContaining('Browser execution and schedule changes still require consent'),
       findsOneWidget,
     );
-    final surface = tester.getRect(
-      find.ancestor(of: find.byType(TRRadioGroup), matching: find.byType(TRSettingsForm)),
-    );
-    final rows = find.byType(TRRadio);
-    expect(rows, findsNWidgets(3));
-    for (var i = 0; i < 3; i++) {
-      final row = tester.getRect(rows.at(i));
-      expect(row.left, surface.left);
-      expect(row.right, surface.right);
-      if (i > 0) expect(row.top - tester.getRect(rows.at(i - 1)).bottom, closeTo(1, .01));
-    }
-    await tester.tapAt(Offset(surface.right - 4, tester.getCenter(rows.at(1)).dy));
-    await tester.pump();
+    await tester.ensureVisible(find.text('Smart'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Smart'));
+    await tester.pumpAndSettle();
+
     final next = session.api.writes.single;
     expect(next.mode, 'smart');
     expect(next.rules['custom'], 'deny');
     expect(next.rules['env_*'], 'ask');
     session.api.response.complete(next);
     await tester.pumpAndSettle();
-    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup)).value, 'smart');
+    expect(tester.widget<TRSelect<String>>(mode).value, 'smart');
+    expect(find.textContaining('Even in Allow all'), findsNothing);
   });
   for (final fail in [true, false]) {
     testWidgets('permissions use confirmed server rules on ${fail ? 'failure' : 'success'}', (tester) async {
@@ -676,13 +680,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(TRRadioGroup), findsOneWidget);
+      expect(find.byType(PermissionModePicker), findsOneWidget);
       expect(find.text('Skill permissions'), findsOneWidget);
       await pressPermission(tester, 'Tool permissions');
       expect(find.byKey(const ValueKey('skill:*')), findsNothing);
       expect(permissionControl(tester, '*').value, 'inherit');
       await setPermission(tester, '*', 'deny');
       await tester.enterText(find.byType(EditableText), 'env_exec');
+
       await tester.pumpAndSettle();
       await setPermission(tester, 'env_exec', 'auto');
       await reviewPermissions(tester, 2);

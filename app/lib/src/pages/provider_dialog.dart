@@ -68,6 +68,21 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   bool get effortsChanged => !mapEquals(efforts, saved?.modelEfforts ?? const <String, String>{});
   bool get limitsChanged => !mapEquals(overrides, saved?.modelOverrides ?? const <String, int>{});
   String? error;
+  String? _modelNotice;
+  final _errorKey = GlobalKey();
+
+  void _showError(String message) {
+    setState(() {
+      _modelNotice = null;
+      error = message;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || error == null || ModalRoute.isCurrentOf(context) == false) return;
+      final target = _errorKey.currentContext;
+      if (target != null) Scrollable.ensureVisible(target, alignment: .5);
+    });
+  }
+
   List<String> models = [];
   bool get hasKey => saved != null && saved!.keySource != 'none';
   bool get hasSecrets => hasKey || (saved?.headerNames.isNotEmpty ?? false);
@@ -112,6 +127,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   void _credentialsChanged() {
     _modelGeneration++;
     models = [];
+    _modelNotice = null;
     if (model.text.isNotEmpty) manual = true;
     error = null;
   }
@@ -129,7 +145,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     final keep = hasSecrets && !replacing && !removeCredentials;
     if ((keep && (urlChanged || options.authChanged)) ||
         (!removeCredentials && hasKey && headers.isNotEmpty && key.isEmpty)) {
-      setState(() => error = context.l10n.providerCredentialsRequired);
+      _showError(context.l10n.providerCredentialsRequired);
       return null;
     }
     try {
@@ -146,7 +162,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
         modelEfforts: effortsChanged ? efforts : null,
       );
     } on ApiException catch (e) {
-      setState(() => error = e.message);
+      _showError(e.message);
       return null;
     }
   }
@@ -157,7 +173,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     PutLlmProvider? draft;
     if (saved == null) {
       if (url.text.trim().isEmpty) {
-        setState(() => error = context.l10n.providerAddressNeeded);
+        _showError(context.l10n.providerAddressNeeded);
         return;
       }
       draft = _input(lookup: true);
@@ -177,7 +193,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
             models = result.toSet().toList();
             if (models.isEmpty) {
               manual = true;
-              error = context.l10n.providerNoModels;
+              _modelNotice = context.l10n.providerNoModels;
             } else {
               manual = model.text.isNotEmpty && !models.contains(model.text);
             }
@@ -188,13 +204,13 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           } else if (current()) {
             setState(() {
               manual = true;
-              error = context.l10n.providerListFailed;
+              _modelNotice = context.l10n.providerListFailed;
             });
           }
         }
       },
       key: _lookup,
-      onStart: () => error = null,
+      onStart: () => error = _modelNotice = null,
     );
   }
 
@@ -277,10 +293,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
 
   Future<void> save() => _mutate(() async {
     if ([name, url, model].any((c) => c.text.trim().isEmpty)) {
-      setState(() {
-        if (model.text.isEmpty && models.isEmpty) manual = true;
-        error = context.l10n.providerRequired;
-      });
+      if (model.text.isEmpty && models.isEmpty) manual = true;
+      _showError(context.l10n.providerRequired);
       return;
     }
     final input = _input();
@@ -299,7 +313,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       if (e.unauthorized) {
         await widget.session.unauthorized();
       } else if (mounted) {
-        setState(() => error = e.message);
+        _showError(e.message);
       }
     }
   }
@@ -402,12 +416,29 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           TRSettingsForm(
             children: [
               if (saved == null || canLoad)
-                TRButton(
-                  appearance: AppAction.alternative,
-                  leading: const Icon(LucideIcons.refreshCw),
-                  loading: loading,
-                  onPressed: busy || loading ? null : load,
-                  child: Text(models.isEmpty ? l.modelLoad : l.modelReload),
+                TRActionGroup(
+                  children: [
+                    TRButton(
+                      appearance: AppAction.alternative,
+                      leading: const Icon(LucideIcons.refreshCw),
+                      loading: loading,
+                      onPressed: busy || loading ? null : load,
+                      child: Text(models.isEmpty ? l.modelLoad : l.modelReload),
+                    ),
+                    if (models.isNotEmpty || (saved == null && !manual && model.text.isEmpty))
+                      TRButton(
+                        appearance: AppAction.auxiliary,
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                // Do not submit a hidden value when returning from manual entry.
+                                if (manual && !models.contains(model.text)) model.clear();
+                                manual = !manual;
+                                _modelNotice = null;
+                              }),
+                        child: Text(manual ? l.modelChooseList : l.modelEnterId),
+                      ),
+                  ],
                 ),
               if (models.isNotEmpty && !manual)
                 TRSelect<String>.controlled(
@@ -435,20 +466,13 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                   enabled: !busy,
                   controller: model,
                   textInputAction: TextInputAction.done,
+                  onChanged: (_) {
+                    if (_modelNotice != null) setState(() => _modelNotice = null);
+                  },
                   onSubmitted: (_) => save(),
                 ),
-              if (models.isNotEmpty || (saved == null && !manual && model.text.isEmpty))
-                TRButton(
-                  appearance: AppAction.auxiliary,
-                  onPressed: busy
-                      ? null
-                      : () => setState(() {
-                          // Do not submit a hidden value when returning from manual entry.
-                          if (manual && !models.contains(model.text)) model.clear();
-                          manual = !manual;
-                        }),
-                  child: Text(manual ? l.modelChooseList : l.modelEnterId),
-                ),
+              if (_modelNotice case final message?)
+                TRAlert(variant: TRStatusVariant.warning, title: Text(message)),
             ],
           ),
           TRCollapsible(
@@ -517,7 +541,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
               onPressed: busy ? null : remove,
               child: Text(context.l10n.commonRemove),
             ),
-          if (error != null) ErrorAlert(error!),
+          if (error != null) ErrorAlert(error!, key: _errorKey),
         ],
       ),
 

@@ -149,7 +149,11 @@ Future<bool> showViewerInfo(
           onPressed: () => Navigator.pop(c, true),
           child: Text(l.viewerOpen),
         ),
-      TRButton(appearance: AppAction.cancel, onPressed: () => Navigator.pop(c), child: Text(l.windowClose)),
+      TRButton(
+        appearance: AppAction.alternative,
+        onPressed: () => Navigator.pop(c),
+        child: Text(l.windowClose),
+      ),
     ],
   );
   final title = Text(l.viewerFileInfo);

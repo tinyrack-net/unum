@@ -8,8 +8,9 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import 'provider_headers.dart';
 import 'provider_options.dart';
-import '../loading.dart';
 import '../text_roles.dart';
+
+enum ModelLookupIssue { empty, failed }
 
 /// Draft provider for first-run setup and model discovery.
 class LlmFieldsController extends ChangeNotifier {
@@ -68,13 +69,14 @@ class LlmFieldsController extends ChangeNotifier {
   }
 
   List<String> models = const [];
-  String? error;
+  ModelLookupIssue? error;
   bool loading = false;
   bool _disposed = false;
 
   String? get apiKeyOrNull => apiKey.text.trim().isEmpty ? null : apiKey.text.trim();
 
   Future<void> loadModels(CoreApi api, {required String setupCode}) async {
+    if (loading || _disposed) return;
     final revision = _revision;
     loading = true;
     error = null;
@@ -84,11 +86,12 @@ class LlmFieldsController extends ChangeNotifier {
       if (_revision != revision) return;
       models = options.toSet().toList();
       manual = models.isEmpty;
-    } on ApiException catch (e) {
+      if (models.isEmpty) error = ModelLookupIssue.empty;
+    } on ApiException {
       if (_revision != revision) return;
       models = const [];
       manual = true;
-      error = e.message;
+      error = ModelLookupIssue.failed;
       rethrow;
     } finally {
       loading = false;
@@ -224,10 +227,11 @@ class _LlmFieldsState extends State<LlmFields> {
                   ? TRTextField(
                       label: context.l10n.modelIdentifier,
                       controller: c.model,
-                      onChanged: (_) => widget.onChanged(),
+                      onChanged: (_) {
+                        if (c.error != null) setState(() => c.error = null);
+                        widget.onChanged();
+                      },
                     )
-                  : c.loading && models.isEmpty
-                  ? LoadingRegion(child: LoadingField(label: context.l10n.modelName))
                   : TRSelect<String>.controlled(
                       label: context.l10n.modelName,
                       // Fill the row like the text fields above; without a width the
@@ -266,11 +270,12 @@ class _LlmFieldsState extends State<LlmFields> {
           ],
         ),
         if (c.error == null && c.manual) AppText.support(context.l10n.setupModelHint),
-        if (c.error != null)
+        if (c.error case final issue?)
           TRAlert(
             variant: TRStatusVariant.warning,
-            title: Text(context.l10n.modelFailed),
-            description: Text(context.l10n.errorModelList),
+            title: Text(
+              issue == ModelLookupIssue.empty ? context.l10n.providerNoModels : context.l10n.errorModelList,
+            ),
           ),
       ],
     );

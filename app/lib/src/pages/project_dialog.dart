@@ -754,7 +754,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
             spacing: TRLayoutGap.group,
             children: [
               TRButton(
-                appearance: AppAction.cancel,
+                appearance: AppAction.alternative,
                 onPressed: () => Navigator.maybePop(context),
                 child: Text(l.commonCancel),
               ),

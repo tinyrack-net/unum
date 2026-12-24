@@ -17,6 +17,7 @@ import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
 import '../settings_framework.dart';
+import '../widgets.dart' show Section;
 import 'agent_permissions.dart';
 import 'settings_page.dart' show SettingsCategory;
 
@@ -270,57 +271,52 @@ class _InstructionsPageState extends State<InstructionsPage>
         name.text.trim().isEmpty ||
         (!useSystem && model == null);
     final isDefault = !creating && a != null && data?.defaultId == a.id;
+    const instructionLines = 4;
+    final loading = data == null && busy;
+    Widget form(List<Widget> rows) {
+      final group = TRSettingsForm(children: rows);
+      return loading ? LoadingRegion(child: group) : group;
+    }
+
+    TRNavigationRow toggle(String label, bool checked, ValueChanged<bool>? change, {String? hint}) {
+      final description = hint == null ? null : Text(hint);
+      if (loading) {
+        return TRNavigationRow.staticContent(
+          label: Text(label),
+          description: description,
+          trailing: loadingSwitch,
+        );
+      }
+      return TRNavigationRow.toggle(
+        label: Text(label),
+        description: description,
+        checked: checked,
+        onChanged: saving ? null : change,
+      );
+    }
+
+    final systemModel = toggle(l.profileSystem, useSystem, busy ? null : chooseSystem);
+    final defaultAgent = toggle(
+      l.profileDefault,
+      makeDefault,
+      isDefault ? null : (v) => setState(() => makeDefault = v),
+    );
     return SettingsPage(
       pattern: Editing(label: l.commonSave, busy: saving, save: busy || invalid || !dirty ? null : write),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(creating ? l.profileNew : a?.name ?? l.profileAgents),
+      heading: SettingsHeading.secondary(
+        creating ? l.profileNew : a?.name ?? l.profileAgents,
+        readingColumn: true,
+      ),
       error: error ?? (data != null && a == null ? l.profileMissing : null),
       retry: retryRead,
       children: [
-        if (data == null && busy)
-          LoadingRegion(
-            child: TRSettingsForm(
-              children: [
-                LoadingField(label: l.commonName),
-                LoadingField(label: l.profileRole),
-                TRNavigationRow.staticContent(label: Text(l.profileDelegate), trailing: loadingSwitch),
-              ],
-            ),
-          ),
-        if (data == null && busy)
-          LoadingRegion(
-            child: TRSettingsForm(
-              children: [
-                TRNavigationRow.staticContent(
-                  label: Text(l.instructionsEnable),
-                  description: Text(l.instructionsHint),
-                  trailing: loadingSwitch,
-                ),
-                LoadingField.input(
-                  label: l.skillsInstructions,
-                  lines: 6,
-                  helperText: '0 / ${AgentProfile.limit}',
-                ),
-                TRNavigationRow.staticContent(
-                  label: Text(l.instructionsAgentEdit),
-                  description: Text(l.instructionsAgentEditHint),
-                  trailing: loadingSwitch,
-                ),
-              ],
-            ),
-          ),
-        if (data == null && busy) ...[
-          for (final label in [l.profileSystem, l.profileDefault])
-            LoadingRegion(
-              child: TRSettingsGroup(
-                children: [TRNavigationRow.staticContent(label: Text(label), trailing: loadingSwitch)],
-              ),
-            ),
-          PermissionLinks(session: widget.session, policy: null, disabled: true),
-        ],
-        if (a != null) ...[
-          TRSettingsForm(
-            children: [
+        if (loading || a != null) ...[
+          form([
+            if (loading) ...[
+              LoadingField(label: l.commonName),
+              LoadingField(label: l.profileRole),
+            ] else ...[
               TRTextField(
                 label: l.commonName,
                 controller: name,
@@ -338,28 +334,30 @@ class _InstructionsPageState extends State<InstructionsPage>
                 maxLines: null,
                 onChanged: (_) => setState(() {}),
               ),
-              TRNavigationRow.toggle(
-                label: Text(l.profileDelegate),
-                checked: allowSubagent,
-                onChanged: saving ? null : (v) => setState(() => allowSubagent = v),
-              ),
             ],
-          ),
-          TRSettingsForm(
-            children: [
-              TRNavigationRow.toggle(
-                label: Text(l.instructionsEnable),
-                description: Text(l.instructionsHint),
-                checked: enabled,
-                onChanged: saving ? null : (v) => setState(() => enabled = v),
-              ),
+            toggle(l.profileDelegate, allowSubagent, (v) => setState(() => allowSubagent = v)),
+          ]),
+          form([
+            toggle(
+              l.instructionsEnable,
+              enabled,
+              (v) => setState(() => enabled = v),
+              hint: l.instructionsHint,
+            ),
+            if (loading)
+              LoadingField.input(
+                label: l.skillsInstructions,
+                lines: instructionLines,
+                helperText: '0 / ${AgentProfile.limit}',
+              )
+            else
               TRTextField(
                 label: l.skillsInstructions,
                 controller: instructions,
                 focusNode: inputFocus,
                 enabled: !saving,
                 placeholder: l.instructionsExample,
-                minLines: 6,
+                minLines: instructionLines,
                 maxLines: null,
                 helperText: '$count / ${AgentProfile.limit}',
                 errorText: count > AgentProfile.limit
@@ -367,24 +365,16 @@ class _InstructionsPageState extends State<InstructionsPage>
                     : null,
                 onChanged: (_) => setState(() {}),
               ),
-              TRNavigationRow.toggle(
-                label: Text(l.instructionsAgentEdit),
-                description: Text(l.instructionsAgentEditHint),
-                checked: enabled && agentEdit,
-                onChanged: saving || !enabled ? null : (v) => setState(() => agentEdit = v),
-              ),
-            ],
-          ),
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow.toggle(
-                label: Text(l.profileSystem),
-                checked: useSystem,
-                onChanged: busy ? null : chooseSystem,
-              ),
-            ],
-          ),
-          if (!useSystem)
+            toggle(
+              l.instructionsAgentEdit,
+              enabled && agentEdit,
+              enabled ? (v) => setState(() => agentEdit = v) : null,
+              hint: l.instructionsAgentEditHint,
+            ),
+          ]),
+          if (useSystem)
+            form([systemModel, defaultAgent])
+          else
             ModelOptionsBuilder(
               session: widget.session,
               choice: model,
@@ -392,6 +382,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                 session: widget.session,
                 value: model,
                 label: l.modelName,
+                before: [systemModel],
                 enabled: !saving,
                 onChanged: (v) => setState(() {
                   model = v;
@@ -407,25 +398,22 @@ class _InstructionsPageState extends State<InstructionsPage>
                     enabled: !saving,
                     onChanged: (v) => setState(() => effort = v),
                   ),
+                  defaultAgent,
                 ],
               ),
             ),
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow.toggle(
-                label: Text(l.profileDefault),
-                checked: makeDefault,
-                onChanged: saving || isDefault ? null : (v) => setState(() => makeDefault = v),
-              ),
-            ],
+          Section(
+            title: l.settingsPolicy,
+            description: l.permProfileReview,
+            child: PermissionLinks(
+              agentName: name.text,
+              session: widget.session,
+              policy: loading ? null : ToolPolicy(mode: 'auto', rules: rules),
+              disabled: loading || saving,
+              onProfile: (v) => setState(() => rules = v.rules),
+            ),
           ),
-          PermissionLinks(
-            session: widget.session,
-            policy: ToolPolicy(mode: 'auto', rules: rules),
-            disabled: saving,
-            onProfile: (v) => setState(() => rules = v.rules),
-          ),
-          if (!creating)
+          if (!creating && a != null)
             TRSettingsGroup(
               children: [
                 TRNavigationRow(

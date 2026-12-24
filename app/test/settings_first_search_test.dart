@@ -45,6 +45,8 @@ void main() {
             .onPressed,
         isNotNull,
       );
+      await show(l.settingsAboutDescription);
+      expect(find.text(l.settingsAboutDescription), findsOneWidget);
       await show(l.settingsDeveloperDescription);
       expect(find.text(l.developerOptions), findsNothing);
       await show(l.modelKey);
