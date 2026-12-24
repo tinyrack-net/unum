@@ -131,7 +131,8 @@ pub(crate) fn global_decision(
     if read_only
         || matches!(
             name,
-            "tool_search"
+            "subagent_notify"
+                | "tool_search"
                 | "tool_execute"
                 | "goal_create"
                 | "goal_update"

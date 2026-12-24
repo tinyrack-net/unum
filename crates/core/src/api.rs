@@ -1175,7 +1175,7 @@ impl CompactChat {
             match item {
                 TranscriptItem::Subagent { run } => *run = run.compact(),
                 TranscriptItem::Tool { id, name, arguments, ok, output, .. }
-                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn" | "subagent_resume") =>
                 {
                     *arguments = serde_json::json!({});
                     match ok {
@@ -1198,7 +1198,7 @@ impl CompactChat {
                 self.compact_items(items);
             }
             CoreToClient::ToolCall { id, name, arguments, .. }
-                if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+                if matches!(name.as_str(), "subagent_run" | "subagent_spawn" | "subagent_resume") =>
             {
                 self.pending.insert(*id);
                 *arguments = serde_json::json!({});

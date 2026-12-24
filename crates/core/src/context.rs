@@ -87,6 +87,11 @@ fn cutoff(history: &[Message], costs: &[usize], limit: usize, manual: bool) -> u
     if manual && end == 0 { history.len() } else { end }
 }
 
+pub(crate) fn history_budget(window: usize, fixed: usize) -> usize {
+    let window = window.min(100_000_000);
+    window.saturating_sub(fixed + window / 20 + (window / 8).min(16384))
+}
+
 impl<'a> Manager<'a> {
     #[cfg(test)]
     pub fn new(llm: &'a LlmClient, system: &'a str, tools: &[ToolSpec]) -> Result<Self> {
@@ -118,8 +123,7 @@ impl<'a> Manager<'a> {
                 + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
         };
         let fixed = conv.map_or_else(compute, |c| c.fixed_cost(key, compute));
-        let window = llm.window.min(100_000_000);
-        let budget = window.saturating_sub(fixed + window / 20 + (window / 8).min(16384));
+        let budget = history_budget(llm.window, fixed);
         Ok(Self {
             llm,
             key,

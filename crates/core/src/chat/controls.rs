@@ -194,7 +194,7 @@ impl Conversation {
                 wait.snapshot(st, &saved, deadline)
             })?;
             if let Some((output, ids)) = result {
-                return Ok((output.to_string(), ids));
+                return Ok((self.report_output(output), ids));
             }
             loop {
                 tokio::select! {
@@ -289,6 +289,72 @@ mod tests {
             r.result = Some("evidence".into());
         });
     }
+    #[tokio::test]
+    async fn result_budget_tracks_the_model_and_remaining_history_space() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = start(&chats).await?;
+        let input =
+            json!({"results":[{"id":Uuid::new_v4(),"summary":"hello world ".repeat(600)}]}).to_string();
+        for (window, near_limit, omitted) in [(4096, false, true), (32768, false, false), (32768, true, true)]
+        {
+            let llm = LlmClient::new(String::new(), None, "mock".into()).with_window(Some(window));
+            let manager = crate::context::Manager::new(&llm, "system", &[])?;
+            let mut usage = manager.estimate(&c).await?;
+            if near_limit {
+                usage.history = usage.budget - 500;
+            }
+            c.set_usage(usage);
+            let output = c.budget_results(input.clone());
+            assert_eq!(output.contains("subagent_read"), omitted);
+            if !omitted {
+                assert_eq!(output, input);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn large_results_are_projected_for_sync_wait_and_inbox_without_losing_originals() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let c = start(&chats).await?;
+        let a = register(&c)?.0;
+        let b = register(&c)?.0;
+        let text = "한🙂".repeat(20_000);
+        for id in [a, b] {
+            c.update_run(id, false, |r| {
+                r.status = Status::Completed;
+                r.result = Some(text.clone());
+            });
+        }
+        let sync = json!({"results":[{"id":a,"summary":text},{"id":b,"summary":"short"}]});
+        let output: Value = serde_json::from_str(&c.budget_results(sync.to_string()))?;
+        assert_eq!(output["results"][0]["id"], json!(a));
+        assert_eq!(output["results"][0]["chars"], 40_000);
+        assert_eq!(output["results"][0]["bytes"], text.len());
+        assert_eq!(output["results"][1], sync["results"][1]);
+        let args = json!({"ids":[a],"mode":"all"});
+        let tool = Uuid::new_v4();
+        c.tool_started(tool, "subagent_wait", &args);
+        let (out, ids) = c.control("subagent_wait", &args).await?;
+        assert_eq!(ids, [a]);
+        assert!(out.contains("subagent_read({id,offset,limit})") && !out.contains("한🙂"));
+        assert_eq!(c.with(|st| st.stored.reports[0]["summary"].clone()), text);
+        c.finish_wait(tool, "wait", out, &ids).await?;
+        assert!(c.apply_reports().await?);
+        let history = c.active_history().2;
+        let body = history.last().unwrap().content.as_deref().unwrap();
+        assert!(
+            body.contains(&b.to_string()) && body.contains("Unicode characters") && !body.contains("한🙂")
+        );
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        for id in [a, b] {
+            assert_eq!(restored.saved_run(id).await?.unwrap().result.as_deref(), Some(text.as_str()));
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn dropped_wait_commit_keeps_selection_and_concurrent_completion() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
