@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright
 
+from mock_fixture import require_mock_url
 from panel_state import wait_panel_closed
 
 BASE = sys.argv[1]
@@ -24,7 +25,7 @@ async def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with httpx.Client(base_url=BASE) as client:
         url = client.get('/api/status').json()['llm_defaults']['base_url']
-        assert 'host.docker.internal' in url, 'requires the isolated mock test stack'
+        require_mock_url(url)
         auth = client.post('/api/setup', json=dict(email='admin@localhost.invalid', setup_code='DEV-SETUP', password='00000000',
             device_name='file-viewer', use_server_key=True,
             provider=dict(name='Server', preset='bifrost', base_url=url, model='mock-model')))
@@ -180,7 +181,8 @@ async def main():
                     # A transient metadata failure must not strand the viewer on
                     # the current chat page. No scrolling or transcript paging.
                     await page.route('**' + gallery_path + '*', lambda route: route.fulfill(status=503, json={}), times=1)
-                    await report.click(timeout=5000)
+                    await report.wait_for(state='visible', timeout=5000)
+                    await report.click(no_wait_after=True, timeout=5000)
                     await gallery_position(3).wait_for(timeout=6500)
                     await tools.get_by_role('button', name='Previous file').click(timeout=3000)
                     await host.get_by_role('banner', name='earliest.txt').wait_for(timeout=4000)

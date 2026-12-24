@@ -36,12 +36,12 @@ class HomebrewTests(unittest.TestCase):
     def test_independent_entries(self):
         generate(*snapshot(DMG, AMD), self.tap)
         self.assertFalse(self.formula.exists())
-        cask = self.cask.read_text()
+        cask = self.cask.read_text(encoding='utf-8')
         self.assertIn(DMG, cask)
         self.assertIn(hashlib.sha256(DMG.encode()).hexdigest(), cask)
         generate(*snapshot(ARM, AMD), self.tap)
-        self.assertEqual(self.cask.read_text(), cask)
-        formula = self.formula.read_text()
+        self.assertEqual(self.cask.read_text(encoding='utf-8'), cask)
+        formula = self.formula.read_text(encoding='utf-8')
         for name in (ARM, AMD):
             self.assertIn(name, formula)
             self.assertIn(hashlib.sha256(name.encode()).hexdigest(), formula)

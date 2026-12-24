@@ -14,6 +14,7 @@ import httpx
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from mock_fixture import require_mock_url
 import e2e
 
 BASE, CODE, OUT = sys.argv[1:4]
@@ -22,7 +23,7 @@ BASE, CODE, OUT = sys.argv[1:4]
 async def main():
     async with httpx.AsyncClient(base_url=BASE + '/api/') as c:
         url = (await c.get('status')).json()['llm_defaults']['base_url']
-        assert 'host.docker.internal' in url
+        require_mock_url(url)
         auth = {'email': 'admin@localhost.invalid', 'password': '00000000', 'device_name': 'instructions'}
         token = (await c.post('setup', json={**auth, 'setup_code': CODE,
                  "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']

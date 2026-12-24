@@ -334,10 +334,15 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-if __name__ == "__main__":
+def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8900)
     a = ap.parse_args()
-    srv = Server(("0.0.0.0", a.port), Handler)
+    srv = Server((a.host, a.port), Handler)
     print(srv.server_port, flush=True)
     srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,7 @@
 // as "this computer", the tray feature and the device connection.
 //
 //   scripts/test.sh desktop-linux      (Linux, under Xvfb)
-//   scripts/desktop-windows.ps1        (Windows)
+//   python scripts/verify.py test desktop-windows (Windows)
 //
 // The server must be fresh; UNUM_TEST_BASE and UNUM_TEST_ROOT come from the
 // runner (--dart-define).
@@ -15,6 +15,7 @@ import 'package:unum_app/main.dart';
 import 'package:unum_app/src/core_client.dart' show PutLlmProvider;
 import 'package:unum_app/src/settings.dart' show defaultDeviceName;
 import 'package:unum_app/src/device/this_computer.dart';
+import 'package:unum_app/src/device/wsl_discovery.dart';
 import 'package:unum_app/src/device/local_server.dart';
 import 'package:flutter/widgets.dart' show EditableText, Scrollable;
 import 'package:unum_app/src/session.dart';
@@ -69,6 +70,18 @@ Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) asyn
   }
 }
 
+const _guestName = 'unum_test';
+bool get _guestTest => Platform.isWindows && Platform.environment['UNUM_TEST_WSL_GUEST'] == _guestName;
+
+void _isolate(AppSession session) {
+  final computer = session.device.computer!;
+  computer.mcpDirectoryForTest = Directory('$root/mcp');
+  computer.discoverForTest = () async {
+    if (!_guestTest) return const [];
+    return (await WslDistribution.discover()).where((d) => d.name == _guestName).toList();
+  };
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // Run as a plain bundle (no flutter tool attached): exit with the result.
@@ -109,6 +122,7 @@ void main() {
     File('$root/note.txt').writeAsStringSync('desktop-marker-42\n');
 
     final session = AppSession();
+    _isolate(session);
     // Whatever happens, do not leave envd running.
     addTearDown(() => session.device.computer?.stop());
     await t.pumpWidget(UnumApp(session: session..boot()));
@@ -205,20 +219,22 @@ for line in sys.stdin:
       await t.pumpAndSettle();
     }
     String? runningGuest;
-    if (Platform.isWindows) {
-      // Only exercise commands in a guest that is already running.
+    if (_guestTest) {
+      // Explicitly selected, already running disposable guest only.
       final result = await Process.run('wsl.exe', ['--list', '--running', '--quiet'], stdoutEncoding: null);
+      expect(result.exitCode, 0);
       final bytes = result.stdout as List<int>;
       final running = const LineSplitter().convert(
         String.fromCharCodes([for (var i = 0; i + 1 < bytes.length; i += 2) bytes[i] | bytes[i + 1] << 8]),
       );
-      // Discovery and pairing alone must not need any guest operations.
+      expect(running, contains(_guestName), reason: 'Start the dedicated test guest first');
       await computer.refreshWsl();
       await _until(
         t,
         () => computer.distributions.every((d) => computer.wslState(d.id) == EnvdState.running),
       );
       expect(computer.discoveryError, isNull);
+      expect(computer.distributions.map((d) => d.name), [_guestName]);
       for (final d in computer.distributions) {
         expect(computer.wslEnabled(d.id), isTrue);
         final guest = (await session.api.envs()).singleWhere(
@@ -288,6 +304,11 @@ for line in sys.stdin:
           stdout.writeln('ok   WSL ${d.name}: MCP add, test and remove');
         }
       }
+    } else if (Platform.isWindows) {
+      expect(computer.distributions, isEmpty);
+      stdout.writeln('Not run: optional dedicated WSL guest');
+    }
+    if (Platform.isWindows) {
       final drives = await session.api.envDirs(name, '');
       expect(drives, contains(Directory(root).absolute.path.substring(0, 3)));
       expect(
@@ -367,6 +388,7 @@ for line in sys.stdin:
     expect(server.bundled, isTrue);
     addTearDown(server.stop);
     final session = AppSession(localServer: server);
+    _isolate(session);
     await t.pumpWidget(UnumApp(session: session..boot()));
     await _until(t, () => session.stage == AppStage.connect);
     await t.pumpAndSettle();

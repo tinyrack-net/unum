@@ -178,7 +178,7 @@ async def main():
         send_button = sem(page).get_by_role("button", name="Send", exact=True)
         check(await send_button.is_enabled(), "sidebar toggle preserves the typed draft")
         await field.click()
-        await page.keyboard.press("Control+a")
+        await page.keyboard.press("ControlOrMeta+a")
         await page.keyboard.press("Backspace")
 
         await sem(page).get_by_role("button", name="Add project").click()
@@ -202,7 +202,7 @@ async def main():
         check(await wait(page, r"design-hidden", 3), "hidden toggle restarts the search")
         await sem(page).get_by_role("button", name="Hide hidden folders").click(timeout=3000)
         await search.click()
-        await page.keyboard.press("Control+a")
+        await page.keyboard.press("ControlOrMeta+a")
         await page.keyboard.press("Backspace")
         await sem(page).get_by_role("button", name="Workspaces", exact=True).click(timeout=3000)
         await sem(page).get_by_role("button", name="tinyrack", exact=True).click(timeout=3000)
@@ -302,7 +302,7 @@ async def main():
         for i, value in enumerate(["Build server", "Use for CI runs"]):
             await sem(page).get_by_role("textbox").nth(i).click(timeout=3000)
             await page.wait_for_timeout(200)
-            await page.keyboard.press("Control+a")
+            await page.keyboard.press("ControlOrMeta+a")
             await page.keyboard.type(value)
         await sem(page).get_by_role("button", name="Save", exact=True).click(timeout=3000)
         check(await wait(page, r"Use for CI runs", 3), "the environment card shows the purpose")

@@ -3,6 +3,7 @@
 # dependencies = ["playwright", "pillow", "av"]
 # ///
 """Record every action separately in a phone navigation trace, without a live account."""
+from account_fixture import account as fixture_account
 import asyncio
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ from playwright.async_api import async_playwright
 async def main(base, output):
     out = Path(output)
     out.mkdir(exist_ok=True, parents=True)
-    responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+    responses = {'/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                  llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
                  '/api/conversations/page': dict(items=[], next_cursor=None),
                  '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),

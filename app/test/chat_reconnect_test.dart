@@ -362,7 +362,7 @@ void main() {
     expect(goalPill, findsNothing);
     expect(socket.adds, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, tags: 'chat_goal');
 
   testWidgets('goal opens locally, starts once and reconnect replaces state without replay', (tester) async {
     final backend = await _mount(tester);
@@ -397,7 +397,7 @@ void main() {
     expect(second.writes, ['goal:clear']);
     expect(_composer(tester).running, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, tags: 'chat_goal');
   for (final followUp in [false, true]) {
     for (final auth in ['token', 'oauth']) {
       testWidgets('chat input distinguishes MCP $auth and queued replies (followUp: $followUp)', (t) async {

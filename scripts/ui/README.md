@@ -103,7 +103,9 @@ the developer switch, drag, navigation and exit against a mocked signed-in sessi
 
 `scripts/test.sh` runs `flows.py` (desktop and phone parts), `tour.py`
 (setup and settings parts), `requests.py`, `mcp.py` and `browser.py`, each on
-its own stack with the scripted mock LLM. Chat messages in these scripts are
+its own stack. Only declared consumers start the scripted mock LLM, MCP or
+test site. Offline signed-in API mocks use `account_fixture.py` for `/api/me`
+instead of returning an empty list. Chat messages in these scripts are
 mock scripts (`@call ...`, `@say ...`).
 
 ## Navigation and chat flows

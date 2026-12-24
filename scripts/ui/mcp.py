@@ -4,7 +4,7 @@
 # ///
 """Settings → MCP and the chat connect card in the browser.
 
-    python3 scripts/mcp_test_server.py --port 8800 &
+    python3 scripts/mcp_test_server.py --host 0.0.0.0 --port 8800 &
     scripts/dev-deploy.sh
     uv run scripts/ui/mcp.py http://localhost:7000 <out-dir>
 

@@ -12,6 +12,7 @@ Use --turns 5, 15 or 25 to compare increasing history lengths.
 selection menus after repeatedly opening the same two long conversations.
 """
 
+from account_fixture import account as fixture_account
 import argparse
 import asyncio
 import json
@@ -32,7 +33,7 @@ import mock_llm
 MODES = ('idle', 'scroll', 'follow', 'stream-scroll', 'open')
 API = {
     '/api/agents': dict(revision=0, default_id='default', agents=[]),
-    '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+    '/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                         llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
     '/api/conversations/page': dict(items=[dict(id='example', title='Example chat', created_at=0, updated_at=0)]),
     '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),

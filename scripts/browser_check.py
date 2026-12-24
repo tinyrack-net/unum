@@ -30,7 +30,7 @@ from nacl.public import Box, PrivateKey, PublicKey, SealedBox
 
 from module_check import client
 SITE = os.environ["TEST_SITE_URL"]
-hub = vault = client()
+hub = vault = client(browser=True)
 fails = 0
 
 

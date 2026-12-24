@@ -187,7 +187,7 @@ async def main():
         check(await wait(page, r"Enter 4–12 letters or digits", 5), "a malformed code is refused in the card")
         code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
         await focus_code()
-        await page.keyboard.press("Control+A")
+        await page.keyboard.press("ControlOrMeta+a")
         await page.keyboard.type(code)
         check(code not in await sem(page).inner_text(), "code is masked")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()

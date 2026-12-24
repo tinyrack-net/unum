@@ -3,6 +3,7 @@
 # dependencies = ["playwright", "pillow"]
 # ///
 """Exercise the header chat setup and adaptive composer with browser-only fixtures. No setup or LLM calls."""
+from account_fixture import account as fixture_account
 import asyncio
 from io import BytesIO
 import json
@@ -36,7 +37,7 @@ async def check_multiline(page, host, size, trigger):
     lines = [f'{i:02} 현재 입력 중' for i in range(1, 25)]
 
     async def fill(count):
-        await page.keyboard.press('Control+a')
+        await page.keyboard.press('ControlOrMeta+a')
         await page.keyboard.insert_text('\n'.join(lines[:count]))
         await page.wait_for_timeout(250)
         assert await trigger.bounding_box() == header, 'header moved with the editor'
@@ -45,7 +46,7 @@ async def check_multiline(page, host, size, trigger):
     one = await fill(1)
     assert one['x'] > plus['x'], (one, plus)
     await page.screenshot(path=Path(OUT) / f'{size}-short.png')
-    await page.keyboard.press('Control+a')
+    await page.keyboard.press('ControlOrMeta+a')
     await page.keyboard.insert_text('가나다라마바' * 13)
     await page.wait_for_timeout(450)
     wrapped = await field.bounding_box()
@@ -102,7 +103,7 @@ async def check_multiline(page, host, size, trigger):
     if size == 'mobile':
         await host.evaluate('el => el.inert = false')
         await field.click()
-    await page.keyboard.press('Control+a')
+    await page.keyboard.press('ControlOrMeta+a')
     await page.keyboard.press('Backspace')
     await page.wait_for_timeout(250)
     assert await field.bounding_box() == one, 'editor did not shrink back to one line'
@@ -133,8 +134,7 @@ async def exercise(browser, size, width, height):
     await page.route_web_socket(re.compile(r'/api/events'), lambda ws: None)
     await page.route_web_socket(re.compile(r'/ws(?:\?|$)'), socket)
     responses = {
-        '/api/me': dict(id='demo', email='demo@example.test', display_name='Demo', role='user', status='active'),
-        '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+        '/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                             llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
         '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
             id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,

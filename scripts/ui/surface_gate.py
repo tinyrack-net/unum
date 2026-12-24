@@ -8,6 +8,7 @@ import re
 from math import ceil, floor
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -199,15 +200,11 @@ def check(page, origin, folder):
     print(folder.name, 'OK', target, flush=True)
 
 
-def main(web, output):
-    if not (web / 'main.dart.js').is_file():
-        raise SystemExit('Build test/capture_scene.dart first')
-    handler = partial(Handler, directory=str(web))
-    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright() as pw:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        origin = f'http://127.0.0.1:{server.server_port}'
+def check_sizes(origin, output, sizes):
+    # Playwright's sync objects must never cross thread boundaries.
+    with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        for width, height in [(1280, 800), (390, 844)]:
+        for width, height in sizes:
             for theme in ['dark', 'light']:
                 folder = output / f'{width}-{theme}'
                 folder.mkdir(parents=True, exist_ok=True)
@@ -228,8 +225,27 @@ def main(web, output):
                 finally:
                     page.close()
         browser.close()
-        server.shutdown()
+
+
+def main(web, output, parallel=False):
+    if not (web / 'main.dart.js').is_file():
+        raise SystemExit('Build test/capture_scene.dart first')
+    handler = partial(Handler, directory=str(web))
+    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = f'http://127.0.0.1:{server.server_port}'
+        sizes = [(1280, 800), (390, 844)]
+        try:
+            if parallel:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    desktop = pool.submit(check_sizes, origin, output, sizes[:1])
+                    check_sizes(origin, output, sizes[1:])
+                    desktop.result()
+            else:
+                check_sizes(origin, output, sizes)
+        finally:
+            server.shutdown()
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), '--parallel' in sys.argv[3:])

@@ -6,7 +6,6 @@
 
 import argparse
 import asyncio
-import fcntl
 import functools
 import hashlib
 import json
@@ -14,18 +13,33 @@ import os
 import re
 import shutil
 import subprocess as sp
+import sys
+import tempfile
 import threading
 import time
 import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# visual_gate runs this driver with python -I from an exported app tree.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import verify_lock
+
 APP = Path("app").resolve()
 WEB = APP / "build/capture"
 DEVICES = {"desktop": (1280, 800), "mobile": (390, 844)}
 
 
-def fingerprint():
+def flutter():
+    # CreateProcess does not search PATHEXT for batch launchers.
+    name = "flutter.bat" if sys.platform == "win32" else "flutter"
+    executable = shutil.which(name)
+    if not executable:
+        raise FileNotFoundError(f"Cannot find {name} on PATH")
+    return str(Path(executable).absolute())
+
+
+def fingerprint(*, source_only=False):
     h = hashlib.sha256()
     for item in (
         "lib",
@@ -33,6 +47,7 @@ def fingerprint():
         "assets",
         "pubspec.yaml",
         "pubspec.lock",
+        "pubspec_overrides.yaml",
         "test/capture_scene.dart",
         "l10n.yaml",
         ".dart_tool/package_config.json",
@@ -40,40 +55,108 @@ def fingerprint():
         p = APP / item
         for file in sorted(p.rglob("*")) if p.is_dir() else [p]:
             if file.is_file():
-                h.update(str(file).encode())
-                h.update(file.read_bytes())
-    h.update(sp.check_output(["flutter", "--version", "--machine"]))
+                if source_only and (item.startswith(".dart_tool/") or
+                                    file.is_relative_to(APP / "lib/src/l10n/generated")):
+                    continue
+                h.update(str(file).encode() + b"\0")
+                h.update(hashlib.sha256(file.read_bytes()).digest())
+    if not source_only:
+        h.update(sp.check_output([flutter(), "--version", "--machine"]))
+    return h.hexdigest()
+
+
+def web_digest(folder):
+    required = ("index.html", "flutter_bootstrap.js", "main.dart.js", "pod_host.js",
+                "assets/FontManifest.json")
+    if not all((folder / name).is_file() and (folder / name).stat().st_size for name in required):
+        return None
+    h = hashlib.sha256()
+    for file in sorted(folder.rglob("*")):
+        if file.is_file() and file != folder / ".inputs":
+            h.update(str(file.relative_to(folder)).encode() + b"\0")
+            with file.open("rb") as stream:
+                h.update(hashlib.file_digest(stream, "sha256").digest())
     return h.hexdigest()
 
 
 def build(force):
+    sources = fingerprint(source_only=True)
+    inputs = fingerprint()
+    override = (APP / "pubspec_overrides.yaml").exists()
     stamp = WEB / ".inputs"
-    if (
-        not force
-        and all((WEB / name).is_file() for name in ("main.dart.js", "pod_host.js", "assets/FontManifest.json"))
-        and stamp.exists()
-        and stamp.read_text() == fingerprint()
-    ):
-        return "hit"
-    stamp.unlink(missing_ok=True)
+    if not force and not override and stamp.is_file():
+        source, _, digest = stamp.read_bytes().partition(b"\n")
+        if source == inputs.encode():
+            current = web_digest(WEB)
+            if current and digest == current.encode() and sources == fingerprint(source_only=True):
+                return "hit"
+    # Flutter keys incremental compilation on the output path. Never build
+    # into a new random path on every edit. Only publish a complete copy;
+    # failed builds may leave scratch files, never a trusted cache stamp.
+    # Separate this path from worktrees that previously passed a relative
+    # -o. Flutter records both spellings and can delete freshly copied files.
+    staged = WEB.parent / "capture-profile-v2"
+    # Keep one canonical spelling: switching relative/absolute paths can
+    # make Flutter prune current assets as obsolete outputs from a prior run.
+    output = str(staged.resolve())
+    if sys.platform == 'win32' and any(c in output for c in '\r\n&|<>^%!"()'):
+        raise ValueError('Use a Flutter build path safe for the Windows batch launcher')
     sp.run(
         [
-            "flutter",
-            "build",
-            "web",
-            "--profile",
-            "--no-web-resources-cdn",
-            "--no-wasm-dry-run",
-            "-t",
-            "test/capture_scene.dart",
-            "-o",
-            str(WEB),
+            flutter(), "build", "web", "--profile", "--no-web-resources-cdn",
+            "--no-wasm-dry-run", "-t", "test/capture_scene.dart", "-o", output,
         ],
         cwd=APP,
         check=True,
     )
-    stamp.write_text(fingerprint())
+    digest = web_digest(staged)
+    if not digest:
+        raise RuntimeError("Incomplete capture web build")
+    if sources != fingerprint(source_only=True):
+        raise RuntimeError("Capture sources changed during build; rerun verification")
+    with tempfile.TemporaryDirectory(dir=WEB.parent) as tmp:
+        ready = Path(tmp) / "ready"
+        shutil.copytree(staged, ready, ignore=shutil.ignore_patterns(".inputs"))
+        if web_digest(ready) != digest:
+            raise RuntimeError("Capture artifacts changed during publication")
+        # A cold build may generate localization files or package_config.json.
+        if not override and fingerprint() == inputs:
+            (ready / ".inputs").write_bytes(inputs.encode() + b"\n" + digest.encode())
+        else:
+            print("Capture inputs changed or overridden; not caching", flush=True)
+        previous = Path(tmp) / "previous"
+        if WEB.exists():
+            WEB.rename(previous)
+        try:
+            ready.rename(WEB)
+        except BaseException:
+            if previous.exists():
+                previous.rename(WEB)
+            raise
     return "miss"
+
+
+def run_surfaces():
+    # Never mix a partial gate run (including failure.png) with prior evidence.
+    output = Path("out/surfaces")
+    output.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        previous = Path(tmp) / "previous"
+        if output.exists():
+            output.rename(previous)
+        try:
+            sp.run(["uv", "run", "-q", "scripts/ui/surface_gate.py",
+                    "app/build/capture", "out/surfaces", "--parallel"], check=True)
+            sp.run(["uv", "run", "-q", "scripts/ui/header_gate.py",
+                    "app/build/capture", "out/surfaces/headers"], check=True)
+        except BaseException:
+            if previous.exists():
+                if output.exists():
+                    failed = output.with_name("surfaces-failed-" + uuid.uuid4().hex[:8])
+                    output.rename(failed)
+                    print("Failed surface artifacts:", failed, flush=True)
+                previous.rename(output)
+            raise
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -97,7 +180,7 @@ async def render(browser, url, spec, clock_ms=None):
         # Debug web asks Google for the SDK fallback; serve it locally.
         if route.request.url.startswith("https://fonts.gstatic.com/s/roboto/"):
             font = (
-                Path(shutil.which("flutter")).resolve().parent
+                Path(flutter()).resolve().parent
                 / "cache/artifacts/material_fonts/Roboto-Regular.ttf"
             )
             await route.fulfill(
@@ -158,7 +241,7 @@ def sheet(rows, path):
 def validate_baseline(before, specs, clock_ms):
     path = before / "manifest.json"
     try:
-        baseline = json.loads(path.read_text())
+        baseline = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Cannot read baseline {path}: {exc}") from exc
     # Older profile manifests only recorded the build cache result.
@@ -206,7 +289,7 @@ def capture(args, browser_url=None):
     if args.widget:
         cache = "widget"
         sp.run(
-            ["flutter", "test", "test/capture_widget.dart"],
+            [flutter(), "test", "test/capture_widget.dart"],
             cwd=APP,
             check=True,
             env={**os.environ, "CAPTURE_SPECS": json.dumps(specs)},
@@ -263,7 +346,7 @@ def write_results(args, specs, out, cache, start):
         "seconds": round(time.monotonic() - start, 2),
         "screens": specs,
     }
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(out / "overview.png", cache, manifest["seconds"], "s", flush=True)
     if args.check_pixels:
         changed = [s["file"] for s in specs if s["changed_bounds"] is not None]
@@ -295,7 +378,7 @@ def watch(args):
     events = queue.Queue()
     with sp.Popen(
         [
-            "flutter",
+            flutter(),
             "run",
             "--machine",
             "-d",
@@ -306,7 +389,8 @@ def watch(args):
             "test/capture_scene.dart",
         ],
         cwd=APP,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         stdin=sp.PIPE,
         stdout=sp.PIPE,
         stderr=sp.STDOUT,
@@ -358,18 +442,35 @@ def watch(args):
                 if reply.get("error") or reply.get("result", {}).get("code") != 0:
                     raise RuntimeError(reply)
         finally:
-            proc.terminate()
+            if sys.platform == "win32":
+                # Give Dart EOF first; terminating only the batch launcher
+                # would orphan the web server.
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+            else:
+                proc.terminate()
             try:
                 proc.wait(timeout=5)
             except sp.TimeoutExpired:
-                proc.kill()
+                if sys.platform == "win32" and proc.poll() is None:
+                    taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+                    sp.run([taskkill, "/PID", str(proc.pid), "/T", "/F"], check=False)
+                if proc.poll() is None:
+                    proc.kill()
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("scenes", nargs="+")
-    p.add_argument("--device", default="desktop,mobile")
-    p.add_argument("--theme", default="light,dark")
+    p.add_argument("scenes", nargs="*")
+    surfaces = p.add_mutually_exclusive_group()
+    surfaces.add_argument("--surfaces", action="store_true",
+                          help="Run the interaction surface gate after profile web captures")
+    surfaces.add_argument("--surfaces-only", action="store_true",
+                          help="Run just the interaction surface gate without scenes")
+    p.add_argument("--device")
+    p.add_argument("--theme")
     p.add_argument("--before", type=Path)
     p.add_argument("--check-pixels", action="store_true",
                    help="Fail on any RGB difference from --before (profile web only)")
@@ -383,14 +484,23 @@ def parse_args(argv=None):
         help="Keep Flutter running; Enter to restart and capture again",
     )
     args = p.parse_args(argv)
+    if (args.surfaces or args.surfaces_only) and (args.watch or args.widget):
+        p.error("Surface checks require profile web mode")
+    if args.surfaces_only:
+        if (args.scenes or args.before or args.check_pixels or args.clock_ms is not None
+                or args.device is not None or args.theme is not None):
+            p.error("--surfaces-only does not accept scenes or scene options")
+    elif not args.scenes:
+        p.error("Provide at least one scene or use --surfaces-only")
     if args.watch and (args.widget or args.rebuild):
         p.error("--watch is a separate web mode")
     if (args.watch or args.widget) and (args.check_pixels or args.clock_ms is not None):
         p.error("--check-pixels and --clock-ms are unsupported with --watch or --widget")
     if args.check_pixels and not args.before:
         p.error("--check-pixels requires --before")
-    for name, choices in [("device", DEVICES), ("theme", {"light", "dark"})]:
-        values = getattr(args, name).split(",")
+    for name, choices in [("device", DEVICES), ("theme", ("light", "dark"))]:
+        raw = getattr(args, name)
+        values = list(choices) if raw is None else raw.split(",")
         if set(values) - set(choices):
             p.error("Invalid " + name)
         setattr(args, name, list(dict.fromkeys(values)))
@@ -405,13 +515,19 @@ def main():
     os.environ["PATH"] = os.environ.get("UNUM_CAPTURE_PATH", os.environ["PATH"])
     args = parse_args()
     (APP / "build").mkdir(exist_ok=True)
-    with (APP / "build/capture.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with verify_lock.file_lock(APP / "build/capture.lock"):
         if args.watch:
             watch(args)
+        elif args.surfaces_only:
+            print("Surface web cache:", build(args.rebuild), flush=True)
         else:
             capture(args)
+        if args.surfaces or args.surfaces_only:
+            run_surfaces()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except sp.CalledProcessError as exc:
+        raise SystemExit(exc.returncode) from exc

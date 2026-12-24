@@ -94,7 +94,7 @@ async def main():
         await page.set_viewport_size({'width': 1280, 'height': 800})
         await page.context.grant_permissions(['clipboard-write'])
         await field.click()
-        await page.keyboard.press('Control+End')
+        await page.keyboard.press('Meta+ArrowDown' if sys.platform == 'darwin' else 'Control+End')
         await page.evaluate("""async () => {
             const canvas = document.createElement('canvas');
             canvas.width = 360; canvas.height = 180;
@@ -109,7 +109,7 @@ async def main():
             })]);
         }""")
         async with page.expect_response(lambda r: '/api/attachments?' in r.url) as upload:
-            await page.keyboard.press('Control+v')
+            await page.keyboard.press('ControlOrMeta+v')
         assert (await upload.value).ok
         await page.evaluate("""() => {
             const clipboardData = new DataTransfer();
@@ -121,7 +121,7 @@ async def main():
             }));
         }""")
         await page.evaluate("navigator.clipboard.writeText(' + plain text')")
-        await page.keyboard.press('Control+v')
+        await page.keyboard.press('ControlOrMeta+v')
         for _ in range(50):
             snapshot = await host.aria_snapshot()
             if len(uploads) >= 5 and 'plain text' in snapshot:

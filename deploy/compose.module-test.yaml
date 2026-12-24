@@ -1,0 +1,5 @@
+# Build-only target. Only the test driver attaches the stdio module to CDP.
+services:
+  test-module:
+    image: unum-test-module:${UNUM_IMAGE_TAG:?}
+    build: { context: .., dockerfile: deploy/Dockerfile, target: test-module }

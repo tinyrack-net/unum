@@ -1175,55 +1175,276 @@ protocol checks from exact-string recall and obsolete-value mentions.
 
 Run `scripts/test accounts` for mock OIDC, the pre-account SQLite upgrade,
 opaque session and envd tokens, live cross-owner isolation and idle resource
-regressions. `scripts/test external` checks the three PostgreSQL pool budgets
+regressions. `scripts/test --profile external` checks the three PostgreSQL pool budgets
 and schema lists before/after adding users and after restoration with Moto S3.
 
-Run from a Linux/WSL2 worktree with Python 3.11+, uv, Flutter and Cargo.
-Only integration suites need Docker. Check the selection before running:
+The local runner works from a native Windows, macOS or Linux worktree.
+Use Python 3.11+ (`python3` where appropriate), Git and the native SDKs for
+selected targets (Rust/Cargo, Flutter/Dart, uv and Playwright Chromium).
+Use the same commands from PowerShell or a POSIX shell:
+
+```text
+python scripts/verify.py test --plan
+python scripts/verify.py check
+python scripts/verify.py test --quick rust:unum-proto flutter:loading
+python scripts/verify.py test
+python scripts/ui_check.py --strict
+uv run scripts/ui/capture.py chat.new
+python scripts/stats
+```
+
+Below, `scripts/test` and `scripts/check` are Bash shorthands for the Python
+entry points. Windows runs Python and SDK launchers directly, never WSL.
+Bash syntax checks are deferred on Windows and when Bash is unavailable.
+Named integrations use native processes unless a container profile is selected. See
+[Integration isolation](#integration-isolation) for suite-specific constraints.
+A plan is not a claim that an unavailable suite passed.
+
+By default, automatic selection in `scripts/check` and `scripts/test` lists
+Docker CLI and Compose checks and all integration suites (including
+native suites) as `Deferred` rather than running them. This includes Compose
+rendering tests for `scripts/` changes. Add `--with-docker` to restore the
+supported automatic integrations. Foreign desktops are reported separately;
+an explicit unsupported target still rejects the entire request.
 
 ```bash
 scripts/test --plan                  # merge base with main + local files
 scripts/check                        # scoped static checks
 scripts/test                         # scoped tests and visual evidence
 scripts/test --base origin/main      # choose a different comparison ref
+scripts/test --quick flutter:loading # repeat the same tests, not cached results
+scripts/test --quick flutter:loading --plain-name 'note search' # narrower feedback
+scripts/test --with-docker --plan     # preview deferred checks before opting in
 scripts/test flutter:chat            # named group or flutter:<test basename without _test>
 scripts/test rust:unum-core          # one package
 scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
-scripts/test ui-mcp 'ui-requests*2'  # suites without unrelated checks
+scripts/test ui-mcp 'ui-requests*2'  # native server, mock envd for approval contracts
+scripts/test --quick flutter:chat_reconnect --tag chat_goal
+scripts/test --plan --observe-impact  # optional analyzer estimate; never drops tests
 scripts/test-migrations              # legacy conversation upgrade on disposable Postgres (Docker)
-scripts/test external                # disposable Postgres restore and Moto S3
-scripts/test --full                  # legacy scripts/test.sh, including native suites
+scripts/test --profile external      # disposable Postgres restore and Moto S3
+scripts/test --full --with-docker    # legacy scripts/test.sh, including native suites
 scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)
 UNUM_TOKEN=<session> scripts/smoke.sh # optional read-only connection check
 ```
 
-The wrappers put a Linux Flutter SDK and cargo first on PATH, so the Windows
+On WSL the wrappers put a Linux Flutter SDK and cargo first on PATH, so the Windows
 SDK under /mnt/c is never used (UNUM_FLUTTER_ROOT picks another SDK), and
 generate localizations in a fresh worktree. scripts/ui-check runs the strict
 tinyrack_ui check from a native executable cached per design revision in
 ~/.cache/unum/ui-check.
 
-App library changes select the widget tests that import them (transitively);
-pubspec and unknown app files still run all of them. Workflow edits only run
-actionlint (or a YAML parse). Selection is a heuristic, not a coverage guarantee. It includes staged,
-unstaged and non-ignored untracked files; use explicit targets to override it.
-If main is unavailable the default base is HEAD. Review the plan for shared
-contracts, platform behavior and screens that need a specific scenario.
-Unknown top-level changes can trigger the full regression. A docs-only change
-requires no build. Run external separately for persistence changes.
+### Choosing a regression scope
 
-Named suites use isolated Compose projects, tags, volumes, leased subnets and
-OS-assigned ports. They use scripted fixtures, not deploy/.env or a real LLM.
-JOBS=2 limits suite concurrency. KEEP=1 retains integration stacks for inspection
-(not the host fixtures). Logs and timings are under out/runs/<id>/; the wrapper
-and the suite runner each print their directory. scripts/clean --run <id>
-removes an inactive integration run's Docker resources, not its logs. Use
-scripts/clean --stale for runs older than a day in this checkout. Suites
-without web UI build the server image without the web client. On WSL the
-Windows suites copy local sources into locked persistent snapshots
-(%LOCALAPPDATA%\unum-test\slot-N, UNUM_WINDOWS_SLOTS=3) shared by worktrees,
-rewriting only changed files so cargo and Flutter build incrementally.
-Android serializes access to the dedicated unum_test emulator. No push needed.
+| Command after `python scripts/verify.py` | What it proves |
+| --- | --- |
+| `test --plan --why` | Preview the local scope, triggering paths, contract/import reasons, deferred suites and their resources. Does not execute checks. |
+| `test --iterate` | Feedback during edits. Keeps direct and mandatory contract checks, lists final-only work. No Docker. |
+| `test` | Final scoped local regression: adds relevant broad importer checks, screen audits, captures and surfaces. Not an all-platform result. |
+| `test --with-docker --plan` | Inspect additional integration and native requirements. Prefer named suites for the risk at hand. |
+| `test --full --with-docker` | Explicit full regression on this host. Other desktops and external recovery require separate runs. |
+
+An explicitly named target replaces discovery. Always review final scope after
+filtered runs. `scripts/verify_policy.py` owns reviewed domains, page tests,
+legacy groups and renderer inputs. Per-file reasons combine by union. Direct
+imports include `part` owners and re-exports. Shared library fallbacks also
+follow transitive imports; scoped pages use feature rules and direct users.
+Import scanning is a heuristic, not a Dart analyzer. Pubspec, deleted Dart
+sources and unclassified app inputs fall back to all widget tests. Static
+layout/control contracts stay selected for Dart library changes. Reviewed
+nonvisual paths do not require an unrelated settings or chat screenshot.
+Unknown top-level inputs remain fail-closed. CI still runs all Flutter tests.
+
+`flutter:demo_core` runs focused demo behavior. `flutter:demo_scenarios` runs
+all registered scenes at normal and stress sizes. `flutter:demo`, `flutter:chat`
+and `flutter:settings` retain both. Final chat/page and shared UI changes
+include the broad audit. Explicitly changed tests run even during iteration.
+`renderer` runs the packaged capture shell in offline Chromium with a synthetic
+channel, without a web build. Renderer changes require the Dart security tests,
+this browser gate and relevant real WebViews; the gate cannot replace native
+or full-stack consent testing. CI enforces it alongside the surface gate.
+
+Workflow edits only run actionlint (or a YAML parse). Selection includes staged,
+unstaged and non-ignored untracked files. If main is unavailable the default
+base is HEAD. If an unknown change triggers the full fallback, the default
+local plan defers it. For this fallback or a Docker-only change, `--plan`
+remains a preview but execution exits 2 rather than passing without coverage.
+Name the targets to run or request `--with-docker` explicitly.
+
+Review the plan for risks it misses. While iterating, run only the smallest
+relevant checks. Run required checks explicitly (including `scripts/test --profile external`
+for persistence changes) or report them as unverified. CI does not cover every
+suite. Docs alone require no build.
+
+### Repeating and measuring local checks
+
+Use `--quick` only with named `flutter:` or `rust:` targets. A successful
+Flutter test with stable dependency, SDK and localization inputs lets a
+repeat skip pub resolution; the tests still run. A changed or missing proof
+falls back to a normal invocation. Use a normal run after changing external
+packages or repairing SDK state. `--plain-name` filters Flutter tests only;
+never report a filtered result as the full target. Web captures and surface
+checks share one locked profile build, not browser results. Use
+`scripts/capture --surfaces-only --rebuild` to force a fresh build.
+
+The runner can overlap independent Cargo and Flutter work. Use `--serial`
+for diagnosis. There is no global slot limit or CPU cap. In each worktree,
+commands sharing mutable build outputs serialize via OS file locks in
+`out/worktree-locks` (Windows byte locks or POSIX flock). The capture driver
+also protects its own build under `app/build/capture.lock`. Commands needing
+both resources acquire Rust first. The runner reports waits every 30 seconds
+and times out after 30 minutes per resource. Direct SDK commands do not
+participate in these locks. Keep build directories private to each worktree. Use one worktree
+per edit stream; don't edit a tree during its final verification.
+
+`scripts/stats` includes wall time, first completed check (including failed
+setup), cumulative command and lease-wait seconds from `out/runs/*/summary.json`.
+Concurrent totals may exceed wall time. The summary starts after planning;
+measure the wrapper externally for end-to-end comparisons. Successful run
+percentiles use nearest rank. Compare like targets and separate cold, warm
+and contended runs; a mode-wide percentile is not a performance guarantee.
+
+For an opt-in local latency check, prime the target once, then use e.g.
+`python3 scripts/verify_bench.py quick --repeat 10 --max-p90 30`.
+`mixed` and `quick` run the same protocol and loading tests, `focused`
+filters to a single Flutter description, `web` reruns all surface checks,
+and `capture` adds a scene. Compare identical targets in alternating order
+on the same host; keep cold samples separate. Each sample runs real checks,
+including wrapper startup. The first failure stops the benchmark. CI checks
+the runner contracts instead of applying local time budgets on shared hosts.
+
+### Integration isolation
+
+The ordinary change-aware test runner defers named suites. Changes to the mock peer or its UI adapter also select a mandatory native `mock-contract` (including in the release profile).
+Name targets or select a profile. `--plan` is side-effect free except that
+`--observe-impact` explicitly runs a local, syntax-only Dart analysis. That
+estimate counts matching identifiers and unknown inputs, not proven coverage.
+It needs the existing app package configuration. It cannot remove checks,
+even when Git, the analyzer, or an SDK is unavailable. For small changes use
+`--quick` with `--plain-name` or `--tag` to run a subset; e.g. `chat_goal`
+limits `flutter:chat_reconnect` to two goal lifecycle cases.
+
+| Command after `python scripts/verify.py test` | Verification boundary |
+| --- | --- |
+| `--profile native` | Local `queue`, `vault`, `mcp-refresh`, `mock-envd`; no Docker CLI or daemon. |
+| `queue vault` or `--profile native ui-files` | Explicit native selection. Repeat with `"queue*2"`. No automatic fallback. |
+| `mock-envd` | Real loopback server and env-hub protocol, in-memory fixture only. |
+| `--profile container` | Local Compose config, queue, private Chromium/CDP checks. With names, runs just those container suites. |
+| `--profile external` | Disposable PostgreSQL databases + Moto S3, crash/restart and restore. Not SQLite emulation. |
+| `--profile release` | Local regression only: host full including native clients, Compose, scripts, accounts, surfaces and external. No signing, publishing, push or deploy. Not a replacement for release CI. |
+
+`--with-docker` is the legacy explicit opt-in, including for `--full` execution.
+`scripts/test.sh` is the legacy **container** wrapper, not the local default.
+`--full --plan` alone just previews. Never silently downgrade `browser`,
+`ui-browser`, `e2e` or `external` to a mock; name their container or external
+profile. Run shell-capable suites only in a dedicated test environment.
+
+**Native lifecycle.** Build the worktree's debug server and, if needed, the
+profile web app (`lib/main.dart`, separate from release and capture outputs).
+Snapshots are copied before releasing build locks. Use a private target inside
+the worktree; external Cargo target directories are rejected for server runs.
+Each leaf gets a new temporary data directory, home, SQLite stores, objects,
+fixture processes and loopback port(s) allocated by the OS. Only evidence and
+timings survive under `out/runs/native-<id>/`. `ui-models` and `ui-motion`
+serve only a static app: browser routes simulate the API. Playwright tests
+launch their own disposable browser contexts, never an installed profile.
+`JOBS` optionally limits leaf fan-out within an invocation. Local processes
+share an OS user: loopback and scratch directories are **not** OS sandboxes.
+
+Native `ui-context`, `ui-projects`, `ui-requests`, `ui-subagents` and `ui-tour`
+use the mock peer: exact fixture operations, no shell, host file access or
+MCP execution. For real Linux envd semantics select the same names with
+`--profile container`. `e2e` additionally checks a **real host** envd and
+therefore requires a disposable test host, not just a container. The desktop
+suites also exercise real bundled binaries and OS features. Do not use real
+devices, personal accounts, live providers or production data.
+
+**Container-only prerequisites.** Use a local Docker Engine with Linux containers, Compose v2, BuildKit,
+`host.docker.internal` connectivity to the mock fixtures, and uv. Web clients
+need Playwright Chromium. Preview does not contact Docker or install anything.
+Unlike native loopback fixtures, container-facing mocks including Moto bind
+all host interfaces on dynamic ports. Run those profiles only on an isolated
+host/network; dynamic ports do not prevent LAN access. Only local socket
+or named-pipe Docker transports are accepted; use a local default builder.
+
+```text
+python scripts/verify.py test --plan queue "ui-mcp*2"
+python scripts/verify.py test queue "ui-mcp*2"
+python scripts/verify.py test --with-docker --plan
+```
+
+| Host | Explicit suites and constraints |
+| --- | --- |
+| Windows, macOS and Linux | `queue`, `mcp-refresh`, `vault` (Cargo), `ui-mcp`, `ui-browser`, `ui-instructions`, `ui-turns`, `ui-history`, `ui-drop`, `ui-files`, `ui-models`, `ui-flows`, `ui-flows-phone`, `ui-motion`, `ui-tour-settings`, `ui-tour-settings-extra` |
+| Windows, macOS and Linux | In container mode `e2e`, `ui-context`, `ui-projects`, `ui-requests`, `ui-subagents`, `ui-tour` use a disposable Linux envd image. `e2e` additionally requires Cargo for its native computer checks. |
+| Windows, macOS and Linux | `external` runs PostgreSQL recovery and Moto S3 via uv. `browser` runs the Rust stdio fixture on the suite's private CDP network. `android` uses the host SDK and the dedicated AVD below. |
+| Windows | `desktop-windows` builds and tests a native Windows bundle. WSL is not a prerequisite. |
+| Linux | `desktop-linux` needs Flutter Linux x64/arm64, Xvfb and D-Bus. |
+
+An unsupported explicit suite stops the entire request **before** any build.
+`--plan` reports the restriction without running it. `--full --with-docker` runs the common
+regression (including Android), plus the current host's desktop suite where
+available. It reports foreign desktops as unavailable, not successful. There
+is no macOS desktop scenario here. Run `external` separately as before.
+The legacy `scripts/test.sh` wrapper still means full with no arguments.
+
+Use `python scripts/verify.py test desktop-windows` directly on Windows;
+run `desktop-linux` from Linux. A Windows run does not inspect guest
+registrations or start a guest by default. Only to exercise the optional WSL
+checks, explicitly set `UNUM_TEST_WSL_GUEST=unum_test` for that invocation
+with an already running disposable distribution named `unum_test`. Do not
+use a personal distribution. Run other native suites on their own hosts;
+no source push, remote device or automatic host switching is required.
+
+For `android`, start exactly one dedicated `unum_test` AVD (arm64 or x86_64)
+on the build host with Android SDK platform-tools and emulator access. The
+adapter installs the debug APK in its primary test profile only. Prepare
+location, precise app permission and a docked keyboard with handwriting off
+manually. A missing prerequisite or system dialog stops the test; the runner
+never grants permissions, accepts dialogs, clears logcat, changes OS settings
+or falls back to a physical device. Evidence goes under the suite's `OUT`.
+
+`browser` builds `deploy/compose.module-test.yaml` only for that suite. The
+Python driver talks over stdin/stdout to an unprivileged, disposable Rust
+client on the per-suite CDP network. No CDP port is published or bridge IP
+queried. The separate `vault` test still uses a native Rust client.
+
+For visual PRs the Flutter job builds an independent baseline and one merge
+profile. Surface and visual checks consume that same verified merge output;
+the required visual job fails if its producer failed. Nonvisual changes still
+run the surface invariant. Release web builds remain independent.
+
+`scripts/integration_resources.py` is the per-suite dependency registry. Add
+new suites there and in `integration_suites.py`; exercise positive and negative
+selection in `test_verify_resources.py`. Only `browser`, `ui-browser` and
+`e2e` use server Chromium/CDP. Host Playwright, Linux desktop Xvfb and the
+server browser are independent. MCP, mock LLM and site fixtures start only
+for declared consumers. `vault` checks the real server's 401 responses and
+uses two ephemeral loopback origins for proxy and redirect behavior; it no
+longer sends synthetic headers to a third party.
+
+Fixtures that must be reachable from Linux containers still bind to host
+interfaces on ephemeral ports. Use an isolated development host/network;
+these test services are not authenticated production endpoints. Vault proxy
+echo fixtures are loopback-only. Never point the runner at a remote engine.
+
+In container mode the envd fixture is built once per run via `deploy/compose.envd-test.yaml`, not
+part of production images or normal Compose startup. No host executable or
+Docker socket is mounted. The Docker engine chooses the Linux runtime
+architecture. Only the pinned Flutter **web compiler** runs as linux/amd64;
+ARM hosts need amd64 emulation for that stage. API-only runs skip it.
+
+Container suites share only the run's unique image tags. Compose projects,
+volumes, leased subnets, fixture processes and OS-assigned loopback ports
+are per suite. They use scripted fixtures, not deploy/.env or a real LLM.
+The default is concurrent execution; set `JOBS=2` to limit suite fan-out for
+one invocation. `KEEP=1` retains ordinary stacks, not fixtures; `external`
+always tears down its own services. Logs and timings stay in `out/runs/<id>/`.
+After unsetting KEEP, `python scripts/integration_clean.py --run <id>` removes
+only inactive resources recorded for this checkout, not logs. `--stale` selects
+inactive runs older than a day. Cleanup refuses interrupted runs marked
+`incomplete`: inspect any surviving test processes before manual cleanup.
+Without UI suites, images omit the web client.
 
 For a separate, **billable** discovery behavior evaluation, set the Bifrost
 LLM settings in the ignored `deploy/.env` (model `opencode-go/deepseek-v4.1-flash`),
