@@ -112,10 +112,19 @@ def check(page, origin, folder):
             page.mouse.move(left + dx, y + dy)
             painted = capture(f'provider-{name}-{part}')
             diff = ImageChops.difference(idle, painted)
-            # Only the two outer corners of each group can be rounded.
-            actual = diff.getbbox()
-            if not actual or actual[1:4:2] != expected[1:4:2] or actual[0] not in (left-1,left) or actual[2] not in (right,right+1):
-                raise AssertionError(f'{name} {part}: {diff.getbbox()} != {expected}')
+            # Like the key below, measure straight edges independently. A
+            # rounded end cap can touch the next raster line at its tangent.
+            top = floor(y)
+            middle = floor(y+h/2)
+            vertical = diff.crop((left+16, 0, right-16, idle.height)).getbbox()
+            horizontal = diff.crop((0, middle, idle.width, middle+1)).getbbox()
+            if vertical != (0, top, right-left-32, bottom) or horizontal != (left, 0, right, 1):
+                raise AssertionError(f'{name} {part}: {vertical}, {horizontal} != {expected}')
+            # No paint may cross the straight divider or enter a neighbor.
+            if name == 'protocol' and diff.crop((0, 0, idle.width, top)).getbbox():
+                raise AssertionError(f'{name}: leaked into URL')
+            if name == 'auth' and diff.crop((0, bottom, idle.width, idle.height)).getbbox():
+                raise AssertionError(f'{name}: leaked into key')
             for px in (left+1, right-2):
                 # Sample the square edge at the divider and the middle.
                 edge = floor(y)+2 if name == 'protocol' else bottom-3

@@ -157,22 +157,7 @@ class _BootLoading extends StatelessWidget {
           scroll: false,
           child: Column(
             children: [
-              Expanded(
-                child: TRFloatingPane(
-                  header: TRPaneHeader.standard(
-                    title: const TRPaneTitle.custom(Brand()),
-                    paneActions: [
-                      TRPaneAction(
-                        iconOnly: true,
-                        icon: LucideIcons.squarePen,
-                        label: context.l10n.chatNewConversation,
-                        onPressed: null,
-                      ),
-                    ],
-                  ),
-                  body: const SidebarLoading(),
-                ),
-              ),
+              const Expanded(child: SidebarLoading()),
               Padding(
                 padding: ShellLayout.sidebarFooter,
                 child: TRNavigationRow(

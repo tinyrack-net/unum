@@ -45,7 +45,7 @@ void main() {
   setUpAll(loadCaptureFonts);
   setUp(() => SharedPreferences.setMockInitialValues({}));
   for (final width in [320.0, 390.0, 1280.0, 1600.0]) {
-    testWidgets('settings header, intro and rows share one bounded column at $width', (t) async {
+    testWidgets('settings header spans its pane independently of the bounded form at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.reset);
@@ -61,7 +61,13 @@ void main() {
       expect(intro.left, row.left);
       if (width >= 1280) {
         expect(row.width, 768);
-        expect(t.getRect(inside(find.text('Permissions')).first).left, row.left);
+        final header = inside(find.byType(TRPaneHeader)).first;
+        final pane = t.getRect(header);
+        final title = t.getRect(inside(find.text('Permissions')).first);
+        expect(pane.width, t.getRect(page).width);
+        expect(title.left, pane.left + TRPaneHeader.inlineInsetFor(pane.width));
+        expect(title.left, lessThan(row.left));
+        expect(title.center.dy, closeTo(pane.center.dy, .5));
         expect(t.getRect(page).center.dx, row.center.dx);
       }
       await t.tap(inside(find.text("Approval mode").first));

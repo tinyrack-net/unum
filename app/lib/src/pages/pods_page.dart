@@ -423,14 +423,12 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               changed: searchChanged,
               searching: searching,
               toggle: () => setState(() => searching = !searching),
-              filter: searching
-                  ? null
-                  : TRIconButton(
-                      appearance: AppAction.auxiliary,
-                      icon: Icon(upload.icon),
-                      label: upload.label,
-                      onPressed: upload.onPressed,
-                    ),
+              filter: TRIconButton(
+                appearance: AppAction.auxiliary,
+                icon: Icon(upload.icon),
+                label: upload.label,
+                onPressed: upload.onPressed,
+              ),
             )
           : null,
       pattern: list ? Collection(create: create, secondary: [upload]) : const Detail(),

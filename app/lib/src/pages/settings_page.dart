@@ -196,6 +196,8 @@ class _SettingsIndex extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     return WindowPane(
+      keepTitle: true,
+      titleSurface: false,
       header: TRPaneHeader.standard(
         leadingAlignment: WindowPane.integrated(context)
             ? TRPaneHeaderLeadingAlignment.box
@@ -250,9 +252,8 @@ class _SettingsSearchPageState extends State<SettingsSearchPage> {
   Widget build(BuildContext context) => SettingsPage(
     pattern: const Workspace([]),
     heading: SettingsHeading.secondary(context.l10n.settingsSearch),
-    tools: BrowseTools(
+    tools: BrowseTools.standalone(
       controller: input,
-      searching: true,
       toggle: () => Navigator.of(context).maybePop(),
       placeholder: context.l10n.settingsSearch,
       changed: (_) => setState(() {}),

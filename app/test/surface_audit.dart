@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -13,6 +14,32 @@ class SurfaceAudit {
   }
 
   void inspect(String scene) {
+    for (final element in find.byType(TRPaneHeader).evaluate()) {
+      final header = element.widget as TRPaneHeader;
+      expect(header.session, isTrue, reason: scene);
+      expect(header.contentMaxWidth, isNull, reason: scene);
+      expect(header.divider, isFalse, reason: scene);
+      expect(header.description, isNull, reason: scene);
+      if (header.title case Text title) {
+        // Editor titles inherit the contract. Inspect the rendered paragraph,
+        // not just values set explicitly on the Text constructor.
+        final text = find
+            .descendant(
+              of: find.byElementPredicate((e) => identical(e, element)),
+              matching: find.byWidget(title),
+            )
+            .evaluate()
+            .single;
+        final paragraph = text.renderObject! as RenderParagraph;
+        expect(paragraph.maxLines, 1, reason: scene);
+        expect(paragraph.overflow, TextOverflow.ellipsis, reason: scene);
+      }
+      final pane = element.findAncestorWidgetOfExactType<TRFloatingPane>();
+      if (pane != null) {
+        expect(pane.keepTitle, isTrue, reason: scene);
+        expect(pane.titleSurface, isFalse, reason: scene);
+      }
+    }
     for (final element
         in find
             .byWidgetPredicate((w) => w is TRSettingsForm || w is TRSettingsGroup || w is TRDividedRows)

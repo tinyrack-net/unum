@@ -250,13 +250,16 @@ void main() {
       TRAppearance.ghost,
     );
     final right = t.getCenter(add);
+    final initialFilter = t.getCenter(find.byIcon(LucideIcons.listFilter));
+    final search = t.getCenter(find.byIcon(LucideIcons.search));
     await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
     final filter = t.getCenter(find.byIcon(LucideIcons.listFilter));
-    expect(filter.dx, right.dx);
-    expect(t.getCenter(find.byIcon(LucideIcons.arrowLeft)).dy, filter.dy);
+    expect(filter, initialFilter);
+    expect(t.getCenter(add), right);
+    expect(t.getCenter(find.byIcon(LucideIcons.search)), search);
     expect(t.getCenter(find.byType(TRTextField)).dy, filter.dy);
-    expect(find.byIcon(LucideIcons.search), findsNothing);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
     await t.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('task search intersects status and closing keeps status', (t) async {
@@ -277,7 +280,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Original'), findsNothing);
     expect(session.api.scheduleFilters.last, ('missing', 'paused'));
-    await t.tap(find.byIcon(LucideIcons.arrowLeft));
+    await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
     expect(find.text('Original'), findsOneWidget);
     expect(session.api.scheduleFilters.last, (null, 'paused'));

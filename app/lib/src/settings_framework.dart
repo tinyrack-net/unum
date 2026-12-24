@@ -59,13 +59,7 @@ final class Collection extends SettingsPattern {
   List<TRPaneAction> get actions => [
     ...secondary,
     if (create case final add?)
-      TRPaneAction(
-        label: add.label,
-        iconOnly: true,
-        icon: LucideIcons.plus,
-        intent: AppAction.commit,
-        onPressed: add.invoke,
-      ),
+      TRPaneAction(label: add.label, iconOnly: true, icon: LucideIcons.plus, onPressed: add.invoke),
   ];
 }
 
@@ -139,7 +133,17 @@ class BrowseTools {
     required this.toggle,
     this.filter,
     this.view,
-  });
+  }) : _standalone = false;
+  const BrowseTools.standalone({
+    required this.controller,
+    required this.placeholder,
+    required this.changed,
+    required this.toggle,
+  }) : _standalone = true,
+       searching = true,
+       filter = null,
+       view = null;
+  final bool _standalone;
   final TextEditingController controller;
   final String placeholder;
   final ValueChanged<String> changed;
@@ -147,13 +151,7 @@ class BrowseTools {
   final VoidCallback toggle;
   final Widget? filter, view;
 
-  Widget header(
-    BuildContext context,
-    String title,
-    Widget? leading,
-    SettingsPattern pattern,
-    double contentMaxWidth,
-  ) {
+  Widget header(BuildContext context, String title, Widget? leading, SettingsPattern pattern) {
     void close() {
       if (controller.text.isNotEmpty) {
         controller.clear();
@@ -162,39 +160,40 @@ class BrowseTools {
       toggle();
     }
 
-    if (searching) {
-      return SearchHeader(
-        contentMaxWidth: contentMaxWidth,
-        controller: controller,
-        onBack: close,
-        filter: filter,
-        field: SearchInput(controller: controller, placeholder: placeholder, onChanged: changed),
-      );
+    Widget field() => SearchInput(controller: controller, placeholder: placeholder, onChanged: changed);
+    if (_standalone) {
+      return SearchHeader.standalone(context, controller: controller, onBack: close, field: field());
     }
     final create = pattern is Collection ? pattern.create : null;
     assert(create == null || view == null);
-    return TRPaneHeader.standard(
-      title: TRPaneTitle.text(title),
-      trailing: TRPaneTrailing.icons(
-        TRIconButton(
-          appearance: AppAction.auxiliary,
-          label: context.l10n.commonSearch,
-          icon: const Icon(LucideIcons.search),
-          onPressed: toggle,
-        ),
-        filter,
-        create == null
-            ? view
-            : TRIconButton(
-                label: create.label,
-                icon: const Icon(LucideIcons.plus),
-                appearance: AppAction.auxiliary,
-                onPressed: create.invoke,
-              ),
+    final start = leading == null ? null : TRPaneLeading.custom(leading);
+    final end = TRPaneTrailing.icons(
+      TRIconButton(
+        appearance: AppAction.auxiliary,
+        label: searching ? context.l10n.commonCancel : context.l10n.commonSearch,
+        icon: const Icon(LucideIcons.search),
+        onPressed: searching ? close : toggle,
       ),
-      contentMaxWidth: contentMaxWidth,
-      leading: leading == null ? null : TRPaneLeading.custom(leading),
+      filter,
+      create == null
+          ? view
+          : TRIconButton(
+              label: create.label,
+              icon: const Icon(LucideIcons.plus),
+              appearance: AppAction.auxiliary,
+              onPressed: create.invoke,
+            ),
     );
+    if (searching) {
+      return SearchHeader(
+        controller: controller,
+        onBack: close,
+        leading: start,
+        trailing: end,
+        field: field(),
+      );
+    }
+    return TRPaneHeader.standard(title: TRPaneTitle.text(title), leading: start, trailing: end);
   }
 
   static Widget choices({
@@ -287,11 +286,10 @@ class SettingsPage extends StatelessWidget {
     // editors, file grids and full-pane viewers on their own wider rails.
     final limit = heading.readingColumn ? TRChatTypography.columnWidth : pageMaxWidth;
     final header =
-        tools?.header(context, title!, leading, pattern, limit) ??
+        tools?.header(context, title!, leading, pattern) ??
         TRPaneHeader.standard(
           title: heading._title ?? TRPaneTitle.text(title!),
           leading: leading == null ? null : TRPaneLeading.custom(leading!),
-          contentMaxWidth: document ? null : limit,
           paneActions: pattern.actions,
         );
     final compact =
@@ -299,7 +297,7 @@ class SettingsPage extends StatelessWidget {
             TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
         TRAdaptiveWidthClass.compact;
     if (viewport case final content?) {
-      final pane = pagePane(header: header, body: content, keepTitle: true);
+      final pane = pagePane(header: header, body: content);
       return compact
           ? pane
           : TRUiDensityScope(
@@ -341,7 +339,6 @@ class SettingsPage extends StatelessWidget {
             collection: collection,
             next: error == null ? next : null,
             contentMaxWidth: limit,
-            keepTitle: tools != null || pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,
             children: [
               if (category != null && category.showIntroduction)

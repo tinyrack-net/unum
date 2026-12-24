@@ -708,60 +708,16 @@ class _Sidebar extends StatelessWidget {
 
     void newChat() => onGo(Routes.chat);
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
-    // One inset for every block, so the brand, the rows, the section label
-    // and the footer share a left edge. The brand bar stands at the pane
-    // header height, so its rule and the header rules beside it line up.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
           child: WindowPane(
             scrollController: scrollController,
-            header: TRPaneHeader.standard(
-              leadingAlignment: TRPaneHeaderLeadingAlignment.box,
-              leading: WindowPane.integrated(context)
-                  ? TRPaneLeading.custom(
-                      WindowPane.leading(
-                        HomeShell._toggle(context),
-                        paneWidth: TRMeasurements.sidebarCompactWidth,
-                      ),
-                    )
-                  : null,
-              title: TRPaneTitle.custom(
-                Row(
-                  spacing: TRLayoutGap.group,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!WindowPane.integrated(context)) const _Logo(),
-                    // Unknown activity may also belong to a global chat. Don't
-                    // attribute overflow to a particular folder or section.
-                    if (unmatched != null)
-                      Semantics(
-                        label: unmatched.label(context.l10n),
-                        child: TRTooltip(
-                          message: unmatched.label(context.l10n),
-                          child: unmatched.marker(context),
-                        ),
-                      ),
-                    if (!WindowPane.integrated(context))
-                      Flexible(child: AppText.paneTitle(session.status?.name ?? 'Unum', truncate: true)),
-                  ],
-                ),
-              ),
-              trailing: mobile
-                  ? TRPaneTrailing.icons(
-                      TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
-                    )
-                  : null,
-              paneActions: [
-                if (!mobile)
-                  TRPaneAction(
-                    iconOnly: true,
-                    icon: LucideIcons.squarePen,
-                    label: context.l10n.chatNewConversation,
-                    onPressed: newChat,
-                  ),
-              ],
+            header: _SidebarHeader(
+              name: session.status?.name ?? 'Unum',
+              activity: unmatched,
+              newChat: newChat,
             ),
             body: Builder(
               builder: (context) => CollectionContinuation(
@@ -963,15 +919,57 @@ class _LibraryNavigation extends StatelessWidget {
   }
 }
 
+class _SidebarHeader extends StatelessWidget {
+  const _SidebarHeader({required this.name, this.activity, this.newChat});
+  final String name;
+  final _Signal? activity;
+  final VoidCallback? newChat;
+
+  @override
+  Widget build(BuildContext context) {
+    final mobile = _mobile(context);
+    final integrated = WindowPane.integrated(context);
+    return TRPaneHeader.standard(
+      leadingAlignment: TRPaneHeaderLeadingAlignment.box,
+      leading: TRPaneLeading.custom(
+        integrated
+            ? WindowPane.leading(HomeShell._toggle(context), paneWidth: TRMeasurements.sidebarCompactWidth)
+            : Icon(LucideIcons.sparkles, color: context.tinyrackTheme.textMuted),
+      ),
+      // Unknown activity can also belong to a global chat, not a folder.
+      title: activity == null ? TRPaneTitle.text(name) : TRPaneTitle.custom(_ActivityTitle(name, activity)),
+      trailing: mobile
+          ? TRPaneTrailing.icons(
+              TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
+            )
+          : null,
+      paneActions: [
+        if (!mobile)
+          TRPaneAction(
+            iconOnly: true,
+            icon: LucideIcons.squarePen,
+            label: context.l10n.chatNewConversation,
+            onPressed: newChat,
+          ),
+      ],
+    );
+  }
+}
+
 class SidebarLoading extends StatelessWidget {
   const SidebarLoading({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      primary: false,
-      padding: ShellLayout.sidebarBody(context, hasFooter: false),
-      children: const [_LibraryNavigation(), _LoadingConversations()],
+    return WindowPane(
+      header: const _SidebarHeader(name: 'Unum'),
+      body: Builder(
+        builder: (context) => ListView(
+          primary: false,
+          padding: ShellLayout.sidebarBody(context, hasFooter: false),
+          children: const [_LibraryNavigation(), _LoadingConversations()],
+        ),
+      ),
     );
   }
 }
@@ -1493,21 +1491,6 @@ class _ActivityMarker extends StatelessWidget {
     return Semantics(
       label: label,
       child: TRTooltip(message: label, child: status.marker(context)),
-    );
-  }
-}
-
-class _Logo extends StatelessWidget {
-  const _Logo();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    return Container(
-      width: TRControlMetrics.heightOf(UnumSize.desktopChrome),
-      height: TRControlMetrics.heightOf(UnumSize.desktopChrome),
-      decoration: BoxDecoration(color: colors.primary, borderRadius: const BorderRadius.all(TRRadii.large)),
-      child: Icon(LucideIcons.sparkles, size: TRVisualSize.md.iconSize, color: colors.onPrimary),
     );
   }
 }

@@ -98,6 +98,7 @@ jobs:
           "$py" -I -m playwright install --with-deps --only-shell chromium
           (cd app && flutter build web --profile --no-pub --no-web-resources-cdn --no-wasm-dry-run -t test/capture_scene.dart -o build/capture)
           "$py" -I scripts/ui/surface_gate.py app/build/capture out/surfaces
+          "$py" -I scripts/ui/header_gate.py app/build/capture out/surfaces/headers
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure()
         with:

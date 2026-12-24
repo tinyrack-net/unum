@@ -898,8 +898,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         child: SafeArea(
           // TRSurface.page already resizes the body above the keyboard.
           child: pagePane(
-            keepTitle: true,
-            header: SearchHeader(controller: _query, field: search, onBack: _close),
+            header: SearchHeader.standalone(context, controller: _query, field: search, onBack: _close),
             body: Column(
               children: [
                 Padding(

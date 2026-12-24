@@ -105,7 +105,12 @@ FileTransfer transfer(int i, {int daysAgo = 0, String? name, bool received = tru
   });
 }
 
-Future<_Api> _showFiles(WidgetTester t, List<FileTransfer> transfers, {double width = 900}) async {
+Future<_Api> _showFiles(
+  WidgetTester t,
+  List<FileTransfer> transfers, {
+  double width = 900,
+  Widget? leading,
+}) async {
   await t.binding.setSurfaceSize(Size(width, 940));
   addTearDown(() => t.binding.setSurfaceSize(null));
   final api = _Api(transfers);
@@ -113,7 +118,9 @@ Future<_Api> _showFiles(WidgetTester t, List<FileTransfer> transfers, {double wi
     MaterialApp(
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
-      home: Scaffold(body: FilesSettings(session: _Session(api), viewer: true)),
+      home: Scaffold(
+        body: FilesSettings(session: _Session(api), viewer: true, leading: leading),
+      ),
     ),
   );
   await t.pumpAndSettle();
@@ -127,23 +134,31 @@ Future<void> viewAction(WidgetTester t, IconData icon) async {
   await t.pumpAndSettle();
 }
 
+Future<void> bulkAction(WidgetTester t, IconData icon) async {
+  final overflow = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRMenu));
+  expect(overflow, findsOneWidget);
+  await t.tap(overflow);
+  await t.pumpAndSettle();
+  await t.tap(find.byIcon(icon));
+}
+
 void main() {
   testWidgets('keep, not cancel, owns the busy indicator during a bulk write', (t) async {
     final api = await _showFiles(t, [transfer(1)]);
     api.keepPending = Completer<void>();
     await t.longPress(find.text('1.txt'));
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(LucideIcons.pin));
+    await bulkAction(t, LucideIcons.pin);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
     await t.pump();
     final l = t.element(find.byType(FilesSettings)).l10n;
+    final header = find.byType(TRPaneHeader);
+    final spinner = find.descendant(of: header, matching: find.byType(TRSpinner));
+    expect(t.widget<TRSpinner>(spinner).label, l.filesKeep);
     expect(
-      [
-        for (final b in t.widgetList<TRButton>(find.byType(TRButton)))
-          if (b.loading && b.child is Text) (b.child as Text).data,
-        for (final b in t.widgetList<TRIconButton>(find.byType(TRIconButton)))
-          if (b.loading) b.label,
-      ],
-      [l.filesKeep],
+      find.descendant(of: find.widgetWithIcon(TRIconButton, LucideIcons.x), matching: spinner),
+      findsNothing,
     );
     api.keepPending!.complete();
     await t.pumpAndSettle();
@@ -189,26 +204,35 @@ void main() {
   }
   final thumbnails = find.byType(FileThumbnail);
   testWidgets('search pins the field outside the scrolling gallery and keeps filters', (t) async {
-    await _showFiles(t, [for (var i = 0; i < 70; i++) transfer(i)], width: 390);
+    await _showFiles(
+      t,
+      [for (var i = 0; i < 70; i++) transfer(i)],
+      width: 390,
+      leading: TRIconButton(label: 'Back', icon: const Icon(LucideIcons.arrowLeft), onPressed: () {}),
+    );
+    final actions = [LucideIcons.arrowLeft, LucideIcons.search, LucideIcons.listFilter, LucideIcons.grid3x3];
+    final positions = [for (final icon in actions) t.getRect(find.byIcon(icon))];
     await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
     final field = find.byType(TRTextField);
     final viewport = find.byType(CustomScrollView);
     final rect = t.getRect(field);
     final header = t.getRect(find.byType(TRPaneHeader));
-    final back = t.getRect(find.byIcon(LucideIcons.arrowLeft));
-    final filter = t.getRect(find.byIcon(LucideIcons.listFilter));
-    expect(back.left - header.left, header.right - filter.right);
-    expect(rect.left - back.right, filter.left - rect.right);
+    expect([for (final icon in actions) t.getRect(find.byIcon(icon))], positions);
+    expect(positions.first.left - header.left, header.right - positions.last.right);
+    expect(rect.left - positions.first.right, positions[1].left - rect.right);
+    expect(rect.right, lessThan(positions[1].left));
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
     expect(t.getRect(viewport).top, greaterThanOrEqualTo(rect.bottom));
     await t.drag(viewport, const Offset(0, -350));
     await t.pumpAndSettle();
     expect(t.getRect(field), rect);
     expect(find.byIcon(LucideIcons.listFilter), findsOneWidget);
-    expect(find.byIcon(LucideIcons.grid3x3), findsNothing);
-    await t.tap(find.byIcon(LucideIcons.arrowLeft));
+    expect(find.byIcon(LucideIcons.grid3x3).hitTestable(), findsOneWidget);
+    await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
-    expect(find.byIcon(LucideIcons.grid3x3), findsOneWidget);
+    expect(field, findsNothing);
+    expect([for (final icon in actions) t.getRect(find.byIcon(icon))], positions);
   });
 
   testWidgets('floating grid, list and selection share the Back surface', (t) async {
@@ -243,7 +267,13 @@ void main() {
       await t.drag(find.byType(CustomScrollView), const Offset(0, -180));
       await t.pumpAndSettle();
       final surfaces = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(BackdropFilter));
-      const groups = 3;
+      final pane = t.widget<TRFloatingPane>(find.byType(TRFloatingPane));
+      expect(pane.keepTitle, isTrue);
+      expect(pane.titleSurface, isFalse);
+      final title = t.widget<TRPaneHeader>(find.byType(TRPaneHeader)).title;
+      expect(find.byWidget(title).hitTestable(), findsOneWidget);
+      expect(find.ancestor(of: find.byWidget(title), matching: surfaces), findsNothing);
+      const groups = 2;
       expect(surfaces, findsNWidgets(groups));
       final back = t.getRect(surfaces.first);
       initial ??= back;
@@ -294,13 +324,13 @@ void main() {
     await t.tap(find.text('3.txt'));
     await t.pumpAndSettle();
     expect(find.text('3 selected'), findsOneWidget);
-    await t.tap(find.byIcon(LucideIcons.trash2));
+    await bulkAction(t, LucideIcons.trash2);
     await t.pumpAndSettle();
     expect(find.text('Permanently delete 3 files?'), findsOneWidget);
     await t.tap(find.text('Cancel').last);
     await t.pumpAndSettle();
     expect(api.writes, isEmpty);
-    await t.tap(find.byIcon(LucideIcons.trash2));
+    await bulkAction(t, LucideIcons.trash2);
     await t.pumpAndSettle();
     await t.tap(find.text('Delete').last);
     await t.pumpAndSettle();
@@ -333,7 +363,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('3.txt'));
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(LucideIcons.pin));
+    await bulkAction(t, LucideIcons.pin);
     await t.pumpAndSettle();
     expect(api.writes, ['keep 2 true', 'keep 3 true']);
     expect(api.loads, 3);
@@ -417,8 +447,8 @@ void main() {
     expect(thumbnails, findsNWidgets(2));
     for (final list in [false, true]) {
       if (list) {
-        expect(find.byIcon(LucideIcons.grid3x3), findsNothing);
-        await t.tap(find.byIcon(LucideIcons.arrowLeft));
+        expect(find.byIcon(LucideIcons.grid3x3).hitTestable(), findsOneWidget);
+        await t.tap(find.byIcon(LucideIcons.search));
         await t.pumpAndSettle();
         await viewAction(t, LucideIcons.list);
         await t.tap(find.byIcon(LucideIcons.search));

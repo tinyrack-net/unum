@@ -281,7 +281,7 @@ def select(files):
     tasks = {t for t in tasks if not t.startswith("flutter:graph:")}
     if graph:
         tasks.update("flutter:" + name for name in widget_users(graph))
-    if any(f.startswith(("app/lib/", "app/pubspec.", "scripts/ui/surface_gate.py")) for f in files):
+    if any(f.startswith(("app/lib/", "app/pubspec.", "scripts/ui/surface_gate.py", "scripts/ui/header_gate.py")) for f in files):
         tasks.add("surfaces")
     if "flutter:all" in tasks:
         tasks = {t for t in tasks if not t.startswith("flutter:") or t == "flutter:all"}
@@ -428,6 +428,7 @@ def commands(tasks, check):
             yield "app", ["flutter", "build", "web", "--profile", "--no-web-resources-cdn",
                           "--no-wasm-dry-run", "-t", "test/capture_scene.dart", "-o", "build/capture"]
         yield ".", ["uv", "run", "-q", "scripts/ui/surface_gate.py", "app/build/capture", "out/surfaces"]
+        yield ".", ["uv", "run", "-q", "scripts/ui/header_gate.py", "app/build/capture", "out/headers"]
     if suites:
         yield ".", ["scripts/test.sh", *suites]
 

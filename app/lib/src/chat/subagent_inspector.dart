@@ -199,7 +199,8 @@ class _InspectorState extends State<_Inspector> {
     final l = context.l10n;
 
     return TRFloatingPane(
-      keepTitle: widget.runs.length > 1,
+      keepTitle: true,
+      titleSurface: false,
       header: TRPaneHeader.standard(
         leading: TRPaneLeading.icon(
           label: l.commonBack,
