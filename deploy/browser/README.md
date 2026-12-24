@@ -32,5 +32,5 @@ configuration; omitting it does not stop a running container.
 
 CDP permits unauthenticated control of the browser. Use a dedicated, sandboxed
 Chromium instance, not a personal profile. Allow access only from `core`, never
-from the sandbox, LAN or Internet. `localhost` in the URL means the core
+from user environments, the LAN or the Internet. `localhost` in the URL means the core
 container, not the Docker host. Unum does not start or manage external Chromium.

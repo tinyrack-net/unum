@@ -160,13 +160,12 @@ impl Worker<'_> {
         policy::restrict(&mut owner, &parent.permissions);
         let key = agent::service_key(mcp, name);
         ensure!(
-            policy::decide(&p, name, key.as_deref(), agent::is_read(mcp, name), false, &Value::Null)
+            policy::decide(&p, name, key.as_deref(), agent::is_read(mcp, name), &Value::Null)
                 != Decision::Deny
                 && policy::decide(
                     &owner,
                     if self.background { "subagent_spawn" } else { "subagent_run" },
                     None,
-                    false,
                     false,
                     &Value::Null
                 ) != Decision::Deny,

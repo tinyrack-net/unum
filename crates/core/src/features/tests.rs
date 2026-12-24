@@ -84,7 +84,7 @@ fn instruction_tools_need_enabled_instructions_and_agent_edit() {
     assert!(!turn.instructions().contains("instructions_write"));
     // Smart mode reads freely and asks before writing.
     let p = Policy { mode: crate::policy::Mode::Smart, ..Default::default() };
-    let decide = |name| crate::policy::decide(&p, name, None, false, false, &Value::Null);
+    let decide = |name| crate::policy::decide(&p, name, None, false, &Value::Null);
     assert_eq!(decide("instructions_read"), Decision::Auto);
     assert_eq!(decide("chats_search"), Decision::Auto);
     assert_eq!(decide("instructions_write"), Decision::Ask);

@@ -254,6 +254,8 @@ def select(files):
             tasks.add("scripts")
             if f in ("scripts/test_accounts.py", "scripts/mock_oidc.py"):
                 tasks.add("accounts")
+            if f == "scripts/ui/env_fixture.py":
+                tasks.update(["e2e", "ui-context", "ui-projects", "ui-requests", "ui-subagents", "ui-tour"])
             if f == "scripts/ui/file_viewer.py":
                 tasks.add("ui-files")
             if f in ("scripts/module_check.py", "scripts/test.sh"):
@@ -339,7 +341,6 @@ def commands(tasks, check):
             ".",
             [
                 "env",
-                "HUB_INITIAL_TOKEN=test",
                 "ENV_FILE=/dev/null",
                 "docker",
                 "compose",

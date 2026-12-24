@@ -33,7 +33,7 @@ pub(super) fn is_read(name: &str) -> bool {
 }
 
 fn permitted(policy: &Policy, write: bool, name: &str, args: &Value) -> bool {
-    let auto = |n| policy::decide(policy, n, None, false, false, args) == Decision::Auto;
+    let auto = |n| policy::decide(policy, n, None, false, args) == Decision::Auto;
     (is_read(name) || (write && WRITE.contains(&name)))
         && auto(name)
         && match name {

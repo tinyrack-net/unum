@@ -67,8 +67,6 @@ pub struct Args {
     server_name: String,
     #[arg(long, env = "HUB_DATABASE_URL", hide_env_values = true)]
     hub_database_url: Option<String>,
-    #[arg(long, env = "HUB_INITIAL_TOKEN", hide_env_values = true)]
-    initial_token: Option<String>,
     #[arg(long, env = "VAULT_DATABASE_URL", hide_env_values = true)]
     vault_database_url: Option<String>,
     #[arg(long, env = "VAULT_KEY_FILE")]
@@ -157,12 +155,8 @@ async fn serve() -> Result<()> {
         return legacy_oidc::run(&store, &auth).await;
     }
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    let hub = Environments::open(
-        args.data_dir.join("environments"),
-        args.hub_database_url.as_deref(),
-        args.initial_token.take().as_deref(),
-    )
-    .await?;
+    let hub =
+        Environments::open(args.data_dir.join("environments"), args.hub_database_url.as_deref()).await?;
     let (vault, browser_vault) =
         Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
             .await?;

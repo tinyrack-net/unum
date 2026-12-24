@@ -51,7 +51,6 @@ class _Api implements CoreApi {
     for (final name in environments)
       EnvInfo.fromJson({
         'name': name,
-        'provider': 'node',
         'state': 'connected',
         'mcp_tools': {
           '$name-server': ['read'],

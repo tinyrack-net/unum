@@ -695,8 +695,6 @@
   "setupLength": "At least 8 characters.",
   "setupConfirm": "Confirm password",
   "setupRepeat": "Repeat your password.",
-  "setupSandbox": "Create a sandbox",
-  "setupSandboxHint": "Run code in an isolated environment named sandbox-1. You can add one later in Settings.",
   "modelUrl": "API base URL",
   "modelKey": "API key",
   "modelServerKey": "Leave blank to use the server key",
@@ -718,14 +716,11 @@
   "activitySendDataToAWebsite": "Send data to a website",
   "activityContactAWebsite": "Contact a website",
   "activityCheckYourLocation": "Check your location",
-  "activityFindAvailableWorkspaces": "Find available workspaces",
+  "activityFindAvailableWorkspaces": "Find available environments",
   "activityRunAWorkspaceCommand": "Run a workspace command",
   "activityReadAWorkspaceFile": "Read a workspace file",
   "activitySaveAWorkspaceFile": "Save a workspace file",
   "activityCheckFolderContents": "Check folder contents",
-  "activityCheckWorkspaceHealth": "Check workspace health",
-  "activityBackUpTheWorkspace": "Back up the workspace",
-  "activityRepairTheWorkspace": "Repair the workspace",
   "activityConnectAService": "Connect a service",
   "activityReviewTaskInstructions": "Review task instructions",
 
@@ -1007,13 +1002,8 @@
     }
   },
   "requestDismiss": "Dismiss",
-  "requestStopAgentProcesses": "Stop agent processes",
-  "requestRestartEnvironment": "Restart environment",
-  "requestRestoreSnapshot": "Restore snapshot",
-  "requestRebuildEnvironment": "Rebuild environment",
   "requestRunCommand": "Run command",
   "requestWriteFile": "Write file",
-  "requestSaveSnapshot": "Save snapshot",
   "requestSaveSkill": "Save skill",
   "requestDeleteSkill": "Delete skill",
 
@@ -1023,23 +1013,7 @@
   "requestSendAKeystroke": "Send a keystroke",
   "requestReadFile": "Read file",
   "requestListFiles": "List files",
-  "requestListWorkspaces": "List workspaces",
-  "requestCheckWorkspaceStatus": "Check workspace status",
-  "requestThisStopsEveryProcessStartedByUnum": "This stops every process started by Unum. Unfinished work may be lost.",
-  "requestRunningProcessesWillStopFilesOnDisk": "Running processes will stop. Files on disk are kept.",
-  "requestThisRestoresTheSystemFromASnapshot": "This restores the system from a snapshot and keeps /workspace.",
-  "requestThisRemovesInstalledPackagesAndSystemChanges": "This removes installed packages and system changes. Only /workspace is kept.",
-  "requestActionInEnvironment": "{action} on {environment}",
-  "@requestActionInEnvironment": {
-    "placeholders": {
-      "action": {
-        "type": "String"
-      },
-      "environment": {
-        "type": "String"
-      }
-    }
-  },
+  "requestListWorkspaces": "List environments",
   "requestRequestDetails": "Request details",
   "requestAnExistingFileAtThisPathWill": "An existing file at this path will be overwritten.",
   "requestThisRemovesASavedSkill": "This removes a saved skill.",
@@ -1186,7 +1160,6 @@
   "locationAccessHint": "Unum can request this device’s location only while open.",
   "locationLocationServicesAreOffOnThisDevice": "Location services are off on this device.",
   "locationLocationPermissionIsBlockedAllowItFor": "Location permission is blocked. Allow it for Unum in the system settings.",
-  "thisTheServerDidNotReturnAPairing": "The server did not return a pairing token.",
   "deviceEnvdStopped": "envd stopped (exit {code})",
   "@deviceEnvdStopped": {
     "placeholders": {
@@ -1241,14 +1214,6 @@
   "capsulesRequestedAccess": "Requested access",
   "capsulesTests": "Tests",
   "capsulesNoTestsSaved": "No tests saved.",
-  "environmentCreated": "Created {name}",
-  "@environmentCreated": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "commonDeletePrompt": "Delete {name}?",
   "@commonDeletePrompt": {
     "placeholders": {
@@ -1257,42 +1222,23 @@
       }
     }
   },
-  "environmentsTheComputerWillBeDisconnectedFilesOn": "The computer will be disconnected. Files on it are not touched.",
-  "environmentsTheSandboxItsWorkspaceFilesAndAll": "The sandbox, its /workspace files and all snapshots are deleted. This cannot be undone.",
   "commonDelete": "Delete",
-  "environmentDeleted": "Deleted {name}",
-  "@environmentDeleted": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "environmentsAdd": "Add",
-  "environmentsPlacesWhereTheAgentRunsCodeSandboxes": "Places where Unum runs code. Sandboxes are isolated containers that can be snapshotted and rebuilt; computers are your own machines running envd.",
-  "environmentsNoEnvironmentsYet": "No environments yet",
-  "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so Unum has somewhere to run code.",
-  "environmentsAddEnvironment": "Add environment",
+  "environmentsAddEnvironment": "Pair standalone envd",
   "environmentDisconnect": "Disconnect",
   "environmentDisconnectTitle": "Disconnect {name}?",
   "@environmentDisconnectTitle": {"placeholders": {"name": {"type": "String"}}},
   "environmentDisconnectHint": "This revokes the pairing. The environment and its files are not deleted.",
   "environmentDisconnectDone": "Disconnected {name}",
   "@environmentDisconnectDone": {"placeholders": {"name": {"type": "String"}}},
-  "environmentEmpty": "No environments yet",
-  "environmentConnectHint": "Connect an environment to run code.",
+  "environmentDesktopHint": "Open This device to allow Unum to run commands and access files on this computer.",
+  "environmentStandaloneHint": "Get a pairing command to run on a computer with envd installed.",
+  "projectConnectEnvironment": "A project needs a folder on a connected computer. In Environments, enable an existing connection or learn how to connect the desktop app or standalone envd.",
+  "projectReconnectEnvironment": "No computers are online. Open the Unum desktop app or start envd on your computer, then retry.",
+  "environmentConnectHint": "In the Unum desktop app, turn on “Use this computer” in Settings → This device. Or select this option to get a pairing command for standalone envd.",
   "environmentsConnected": "Connected",
-  "environmentsRepairing": "Repairing",
   "environmentsDisconnected": "Not connected",
   "environmentsComputer": "Computer",
-  "environmentSandboxRuntime": "Sandbox · {runtime}",
-  "@environmentSandboxRuntime": {
-    "placeholders": {
-      "runtime": {
-        "type": "String"
-      }
-    }
-  },
   "environmentsReadOnly": "Read-only",
   "environmentsReadWrite": "Read & write",
   "environmentActions": "Actions for {name}",
@@ -1303,26 +1249,9 @@
       }
     }
   },
-  "environmentsRestart": "Restart",
-  "environmentsRollBack": "Roll back",
-  "environmentRollbackTarget": "Roll back to {snapshot}",
-  "@environmentRollbackTarget": {
-    "placeholders": {
-      "snapshot": {
-        "type": "String"
-      }
-    }
-  },
-  "environmentsRebuild": "Rebuild",
-  "environmentsRebuildKeepsWorkspace": "Rebuild (keeps /workspace)",
   "environmentsUseLowercaseLettersDigitsAndMax": "Use lowercase letters, digits and \"-\" (max 40)",
   "environmentsAnEnvironmentWithThisNameAlreadyExists": "An environment with this name already exists",
-  "environmentsSandbox": "Sandbox",
-  "environmentsIsolatedContainer": "Isolated container",
-  "environmentsYourOwnMachine": "Your own machine",
   "commonName": "Name",
-  "environmentsRuntime": "Runtime",
-  "environmentsRunscGVisorGivesStrongerIsolationWhenInstalled": "runsc (gVisor) gives stronger isolation when installed.",
   "environmentsCreate": "Create",
   "environmentsConnectYourComputer": "Connect your computer",
   "environmentsRunThisOnTheComputerTheToken": "Run this on the computer you want to connect. The command contains a private code shown only once. Do not share it.",
@@ -1610,8 +1539,6 @@
   "policyCreateOrReplaceFiles": "Create or replace files",
   "policyReadFiles": "Read files",
   "policyBrowseFolders": "Browse folders",
-  "policySaveSnapshots": "Save snapshots",
-  "policyStopRestartOrRestoreAWorkspace": "Stop, restart or restore a workspace",
   "policyWebDevices": "Web & devices",
   "policyUseTheBrowser": "Use the browser",
   "policyUseFeaturesSharedByMyDevices": "Use features shared by my devices",
@@ -1655,7 +1582,6 @@
   "policyServiceRulesDescription": "Individual actions take priority, even in Allow all.",
   "policyReportedAsReadOnly": "Reported as read-only",
   "projectAProjectIsAFolderInAn": "Project chats start in the project folder and use its AGENTS.md and skills. All enabled tools and environments remain available.",
-  "projectNoEnvironmentIsConnectedAddASandbox": "No environment is connected. Add a sandbox or connect a computer in Settings → Environments.",
   "projectEnvironment": "Environment",
   "projectFolder": "Folder",
   "projectTypeAPathAndPressEnterOr": "Type a path and press Enter, or choose below.",

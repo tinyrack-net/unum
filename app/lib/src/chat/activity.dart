@@ -60,7 +60,6 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'env_read_file' => (LucideIcons.fileText, l.activityReadAWorkspaceFile),
     'env_write_file' => (LucideIcons.filePen, l.activitySaveAWorkspaceFile),
     'env_list_dir' => (LucideIcons.folderOpen, l.activityCheckFolderContents),
-    'env_status' => (LucideIcons.activity, l.activityCheckWorkspaceHealth),
     'mcp_add' => (LucideIcons.plug, l.activityConnectAService),
     'skill_read' || 'skill_list' || 'skill_tree' => (
       LucideIcons.bookOpenText,

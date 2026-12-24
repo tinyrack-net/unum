@@ -4,8 +4,7 @@
 # ///
 """Request cards in the browser: approval, choice and the credential form.
 
-    scripts/dev-deploy.sh
-    uv run scripts/ui/requests.py http://localhost:7000 <out-dir>
+    scripts/test.sh ui-requests
 
 Sets the server up through the API, then drives the chat: denies and allows
 an approval, answers a choice, fills the credential form and checks the value
@@ -14,6 +13,7 @@ screenshots of each card at desktop and phone width, dark and light.
 """
 
 import asyncio
+import env_fixture
 import json
 import pathlib
 import re
@@ -87,6 +87,7 @@ async def main():
         "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     })
     token = r.json()["token"]
+    env_fixture.pair(BASE, token)
     h = {"authorization": f"Bearer {token}"}
 
     async with async_playwright() as p:
@@ -104,12 +105,12 @@ async def main():
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(1500)
 
-        await send(page, 'Run it @call env_exec {"env": "sandbox-1", "cmd": "printf test > /workspace/approval"} @say {{last}}')
+        await send(page, 'Run it @call env_exec {"env": "test-linux", "cmd": "printf test > /workspace/approval"} @say {{last}}')
         allow = sem(page).get_by_role("button", name="Allow", exact=True)
         run_once = sem(page).get_by_role("button", name="Run once", exact=True)
         check(await wait(page, lambda: run_once.count()), "shell approval card shows Run once")
         approval_text = await sem(page).aria_snapshot()
-        check("Run command?" in approval_text and "sandbox-1" in approval_text, "approval names command and environment")
+        check("Run command?" in approval_text and "test-linux" in approval_text, "approval names command and environment")
         await shots(page, "01-approval")
         check(await sem(page).get_by_role("button", name="Copy", exact=True).count() > 0,
               "approval exposes its arguments and copy action")

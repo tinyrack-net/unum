@@ -4,6 +4,7 @@
 # ///
 """Exercise delegation on a fresh core connected to the scripted mock LLM."""
 import asyncio
+import env_fixture
 import json
 import pathlib
 import re
@@ -52,8 +53,8 @@ async def start_background(peer, token):
 
 
 async def check_background(page, host):
-    queue = host.get_by_role('button', name=re.compile(r'^(?:Queued|Message queue|Queue)\D*3\b', re.I))
-    agents = host.get_by_role('button', name='Subagents · 2 active')
+    queue = host.get_by_text('Queued · 3', exact=True).and_(host.get_by_role('button'))
+    agents = host.get_by_text('Subagents · 2 active', exact=True).and_(host.get_by_role('button'))
     latest = host.get_by_role('button', name='Scroll to latest')
     tail = host.get_by_role('status', name=re.compile(r'^.+, Running$')).last
     composer = host.get_by_role('textbox').last
@@ -110,7 +111,11 @@ async def check_background(page, host):
                 for row in rows:
                     await expect(row).to_be_in_viewport()
                 await shot(panel)
-                await button.click()
+                if size == 'mobile':
+                    # The trigger is behind the modal drawer on mobile.
+                    await page.keyboard.press('Escape')
+                else:
+                    await button.click()
                 await expect(rows[-1]).to_be_hidden()
 
 
@@ -119,8 +124,9 @@ async def main():
         url = (await client.get(BASE + '/api/status')).json()['llm_defaults']['base_url']
         auth = await client.post(BASE + '/api/setup', json={
             'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000', 'device_name': 'subunum-test',
-            "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}, 'create_sandbox': False})
+            "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})
         token = auth.raise_for_status().json()['token']
+        env_fixture.pair(BASE, token)
         headers = {'authorization': 'Bearer ' + token}
         policy = (await client.get(BASE+'/api/settings/policy', headers=headers)).raise_for_status().json()
         assert policy['mode'] == 'auto'
@@ -151,11 +157,11 @@ async def main():
             try:
                 await open_page('/settings/environments')
                 for enabled in (False, True):
-                    async with page.expect_response(lambda r: r.request.method == 'PUT' and r.url.endswith('/envs/sandbox-1/enabled')) as response:
-                        await host.get_by_role('switch', name='sandbox-1', exact=True).click()
+                    async with page.expect_response(lambda r: r.request.method == 'PUT' and r.url.endswith('/envs/test-linux/enabled')) as response:
+                        await host.get_by_role('switch', name='test-linux', exact=True).click()
                     assert (await (await response.value).json())['enabled'] == enabled
                 await open_page('/settings/skills')
-                await host.get_by_role('switch').first.wait_for()
+                await host.get_by_role('button', name='Skill permissions', exact=True).wait_for()
                 await capture('skills')
                 profiles = (await client.get(e2e.AGENTS, headers=headers)).raise_for_status().json()
                 [default] = profiles['agents']

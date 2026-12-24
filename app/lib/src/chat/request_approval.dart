@@ -57,12 +57,7 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
         description: l.approvalShellAccess,
       );
     case 'env_list':
-    case 'env_status':
-      return _ApprovalDecision(
-        tool == 'env_list' ? l.requestListWorkspaces : l.requestCheckWorkspaceStatus,
-        l.settingsEnvironments,
-        target: env,
-      );
+      return _ApprovalDecision(l.requestListWorkspaces, l.settingsEnvironments, target: env);
     case 'read':
     case 'write':
     case 'env_read_file':

@@ -1,3 +1,6 @@
+import 'package:go_router/go_router.dart';
+
+import '../router.dart' show Routes;
 import '../command_lane.dart';
 import '../action_roles.dart';
 import '../queries.dart';
@@ -41,7 +44,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
   List<OnlineDevice> _online = [];
 
   VoidCallback? _updateAction(EnvInfo env) {
-    if (env.provider != 'node' || env.state != 'connected' || !env.enabled || commandBusy) return null;
+    if (env.state != 'connected' || !env.enabled || commandBusy) return null;
     final host = env.wsl?.parentEnv ?? env.name;
     final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
     if (d == null) return null;
@@ -143,9 +146,9 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
     if (result == null || !mounted) return;
     final l = context.l10n;
     await _run(result, () async {
-      final created = await _api.createEnv(name: result, provider: 'node');
+      final created = await _api.createEnv(name: result);
       final token = created.pairingToken;
-      if (token != null && mounted) {
+      if (mounted) {
         final host = CoreConfig.normalize(widget.session.config!.baseUrl).replaceFirst('http', 'ws');
         await showTRViewer<void>(
           context: context,
@@ -202,6 +205,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
   @override
   Widget build(BuildContext context) {
     final envs = _envs;
+    final offerDesktop = envs?.isEmpty == true && widget.session.device.computer != null;
     final create = CollectionCreate(context.l10n.environmentsAdd, _idle ? _create : null);
     return SettingsPage(
       pattern: Collection(create: create),
@@ -210,6 +214,17 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
       error: _error,
       retry: _refresh,
       children: [
+        if (offerDesktop)
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                leading: const Icon(LucideIcons.monitor),
+                label: Text(context.l10n.thisUseThisComputer),
+                description: Text(context.l10n.environmentDesktopHint),
+                onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.thisDevice)),
+              ),
+            ],
+          ),
         ...settingsCollection(
           items: envs,
           error: _error,
@@ -228,8 +243,10 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
             ),
           ),
           empty: create.empty(
-            title: context.l10n.environmentEmpty,
-            description: context.l10n.environmentConnectHint,
+            title: context.l10n.environmentsAddEnvironment,
+            description: !offerDesktop
+                ? context.l10n.environmentConnectHint
+                : context.l10n.environmentStandaloneHint,
             leading: const Icon(LucideIcons.server),
           ),
           content: (envs) => [
@@ -264,7 +281,6 @@ TRNavigationRow _environmentRow(
   required VoidCallback? onDelete,
 }) {
   final colors = context.tinyrackTheme;
-  final isNode = env.provider == 'node';
   final (stateColor, stateLabel) = switch (env.state) {
     'connected' => (colors.successForeground, context.l10n.environmentsConnected),
     _ => (colors.textMuted, context.l10n.environmentsDisconnected),
@@ -276,13 +292,12 @@ TRNavigationRow _environmentRow(
     if (env.wsl case final wsl?)
       'WSL ${wsl.version} · ${wsl.parentEnv}'
     else
-      isNode ? context.l10n.environmentsComputer : context.l10n.environmentsSandbox,
-    if (env.hostname != null && isNode && env.hostname != env.displayName && env.hostname != env.name)
-      env.hostname!,
+      context.l10n.environmentsComputer,
+    if (env.hostname != null && env.hostname != env.displayName && env.hostname != env.name) env.hostname!,
   ];
 
   return TRNavigationRow.staticContent(
-    leading: Icon(isNode ? LucideIcons.laptop : LucideIcons.box, color: stateColor),
+    leading: Icon(LucideIcons.laptop, color: stateColor),
     label: Text(env.displayName),
     description: Text([meta.join(' · '), if (env.description.isNotEmpty) env.description].join('\n')),
     trailing: Row(

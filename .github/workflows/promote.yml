@@ -31,18 +31,18 @@ jobs:
           gh release download "$TAG" -p release.json
           commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
           jq -e --arg commit "$commit" --arg version "${TAG#v}" '
-            .commit == $commit and .version == $version and (.images|keys) == ["browser","sandbox","server"]' release.json
-          for image in server browser sandbox; do
+            .commit == $commit and .version == $version and (.images|keys) == ["browser","server"]' release.json
+          for image in server browser; do
             repo="ghcr.io/tinyrack-net/unum-$image"
             digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$repo:sha-$commit" | jq -er .digest)
             [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
             [[ $(jq -er --arg image "$image" '.images[$image]' release.json) == "$repo@$digest" ]]
           done
-      - name: Promote the three manifest lists without rebuilding
+      - name: Promote both manifest lists without rebuilding
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
-          for image in server browser sandbox; do
+          for image in server browser; do
             ref=$(jq -er --arg image "$image" '.images[$image]' release.json)
             repo=${ref%@*}
             tags=("${TAG#v}")

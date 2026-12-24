@@ -11,7 +11,7 @@ use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
 fn permitted(policy: &Policy, name: &str) -> bool {
     ["runtime_run", "capsule_list", name]
         .into_iter()
-        .all(|n| policy::decide(policy, n, None, false, false, &Value::Null) == Decision::Auto)
+        .all(|n| policy::decide(policy, n, None, false, &Value::Null) == Decision::Auto)
 }
 fn isolated(script: &Script) -> bool {
     script.read.is_empty() && script.write.is_empty() && script.fetch.is_empty() && script.calls.is_empty()

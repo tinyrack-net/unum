@@ -56,9 +56,9 @@ const demoRequests = <String, AgentRequest>{
   'command': ApprovalRequest(
     tool: 'env_exec',
     arguments: {
-      'env': 'sandbox-1',
+      'env': 'studio-1',
       'cmd': 'flutter test --coverage\nscripts/check',
-      'cwd': '/workspace',
+      'cwd': '/home/alex',
       'timeout_sec': 120,
     },
     summary: '',

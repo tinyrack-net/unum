@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run once from the extracted Compose directory. Never replace a pairing.
+# Run once from the extracted Compose directory. Never replace existing settings.
 set -eu
 umask 077
 if [ -e .env ] || [ -L .env ]; then
@@ -8,12 +8,5 @@ if [ -e .env ] || [ -L .env ]; then
 fi
 tmp=$(mktemp .env.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
-while IFS= read -r line; do
-  case "$line" in
-    HUB_INITIAL_TOKEN=)
-      token=$(openssl rand -hex 32)
-      line="$line$token" ;;
-  esac
-  printf '%s\n' "$line"
-done < .env.example > "$tmp"
+cat .env.example > "$tmp"
 ln "$tmp" .env

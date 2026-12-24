@@ -61,32 +61,32 @@ void main() {
     final s = scenario.create();
     addTearDown(s.dispose);
     final env = (await s.api.envs()).first;
-    expect(env.name, 'sandbox-1');
+    expect(env.name, 'studio-1');
     expect(env.state, 'connected');
     expect(env.createDir, isTrue);
-    expect(await s.api.envDirs(env.name, '/'), ['workspace']);
-    expect(await s.api.envDirs(env.name, '/workspace'), ['docs', 'unum']);
-    final existing = await s.createProject(name: 'Docs', env: env.name, path: '/workspace/docs');
+    expect(await s.api.envDirs(env.name, '/'), ['home']);
+    expect(await s.api.envDirs(env.name, '/home/alex'), ['docs', 'unum']);
+    final existing = await s.createProject(name: 'Docs', env: env.name, path: '/home/alex/docs');
     final project = await s.createProject(
       name: 'Draft',
       env: env.name,
-      path: '/workspace',
+      path: '/home/alex',
       createFolder: true,
     );
-    expect(project.path, '/workspace/Draft');
-    expect(await s.api.envDirs(env.name, '/workspace'), contains('Draft'));
+    expect(project.path, '/home/alex/Draft');
+    expect(await s.api.envDirs(env.name, '/home/alex'), contains('Draft'));
     expect(await s.api.envDirs(env.name, project.path), isEmpty);
     expect((await s.api.searchDirs(env.name, 'draft', false, null)).paths, [project.path]);
     expect((await s.api.projects()).map((p) => p.id), [existing.id, project.id]);
     expect((await s.api.search('Draft', scope: 'project')).items.single.id, project.id);
     await expectLater(
-      s.createProject(name: 'Draft', env: env.name, path: '/workspace', createFolder: true),
+      s.createProject(name: 'Draft', env: env.name, path: '/home/alex', createFolder: true),
       throwsA(isA<ApiException>()),
     );
     final fresh = scenario.create();
     addTearDown(fresh.dispose);
     expect(await fresh.api.projects(), isEmpty);
-    expect(await fresh.api.envDirs(env.name, '/workspace'), isNot(contains('Draft')));
+    expect(await fresh.api.envDirs(env.name, '/home/alex'), isNot(contains('Draft')));
   });
   test('schedule history is stable and paginated per task', () async {
     final s = Scenario.find('settings.scheduled-tasks.detail')!.create();
@@ -153,12 +153,12 @@ void main() {
     gate.arm(NextResult.serverError);
     await s.api.unreadSchedules();
     await expectLater(
-      s.api.deleteEnv('sandbox-1'),
+      s.api.deleteEnv('studio-1'),
       throwsA(isA<ApiException>().having((e) => e.status, 'status', 503)),
     );
     expect(await s.api.envs(), hasLength(3));
     gate.arm(NextResult.hold);
-    final pending = s.api.deleteEnv('sandbox-1');
+    final pending = s.api.deleteEnv('studio-1');
     await Future<void>.delayed(Duration.zero);
     expect(gate.waiting, isTrue);
     expect(await s.api.envs(), hasLength(3));
@@ -214,7 +214,7 @@ void main() {
     final other = scenario.create();
     addTearDown(session.dispose);
     addTearDown(other.dispose);
-    await session.api.createEnv(name: 'local', provider: 'node');
+    await session.api.createEnv(name: 'local');
     expect((await session.api.envs()).single.name, 'local');
     expect(await other.api.envs(), isEmpty);
     await session.api.deleteEnv('local');

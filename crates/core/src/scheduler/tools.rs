@@ -29,7 +29,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
     let before = specs.len();
     for name in READ.into_iter().chain(WRITE) {
         if !allowed(access, name)
-            || policy::decide(&turn.policy, name, None, false, false, &Value::Null) == Decision::Deny
+            || policy::decide(&turn.policy, name, None, false, &Value::Null) == Decision::Deny
         {
             continue;
         }
@@ -186,7 +186,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
         !turn.conv.unattended() && allowed(settings(db).await?.access, name),
         "Scheduled tasks unavailable"
     );
-    let decision = policy::decide(&turn.store.policy().await?, name, None, false, false, args);
+    let decision = policy::decide(&turn.store.policy().await?, name, None, false, args);
     ensure!(decision != Decision::Deny, "Policy denies this action");
     let tasks = list(db).await?;
     let task = if matches!(name, "schedule_list" | "schedule_create") {
@@ -265,8 +265,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
         ensure!(matches!(answer, Some(Answer::Approved)), "User did not approve");
         ensure!(
             allowed(settings(db).await?.access, name)
-                && policy::decide(&turn.store.policy().await?, name, None, false, false, args)
-                    != Decision::Deny,
+                && policy::decide(&turn.store.policy().await?, name, None, false, args) != Decision::Deny,
             "Access changed"
         );
     }

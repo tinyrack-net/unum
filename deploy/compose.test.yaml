@@ -3,7 +3,7 @@
 # stack takes its networks from its own /24 (NET, e.g. 10.241.3).
 services:
   core:
-    # scripts/test.sh targets core and sandbox explicitly; --wait checks health.
+    # scripts/test.sh targets core explicitly; --wait checks health.
     depends_on: [browser]
     extra_hosts: ["host.docker.internal:host-gateway"]
   browser:
@@ -11,4 +11,3 @@ services:
 networks:
   control: { ipam: { config: [{ subnet: "${NET:?}.0/27" }] } }
   cdp: { ipam: { config: [{ subnet: "${NET:?}.128/27" }] } }
-  sandbox: { ipam: { config: [{ subnet: "${NET:?}.224/27" }] } }

@@ -194,8 +194,8 @@ def check(data, mock):
             assert api('envs', t) == api('vault/secrets', t) == []
         assert api('me', b)['id'] == account['id']
         assert api('envs', b) == []
-        api('envs', a, dict(name='same', provider='node'))
-        pair = api('envs', b, dict(name='same', provider='node'))['pairing_token']
+        api('envs', a, dict(name='same'))
+        pair = api('envs', b, dict(name='same'))['pairing_token']
         assert re.fullmatch('[0-9a-f]{64}', pair)
         api('me', pair, status=401)
         api('auth/login', body=dict(password=password, device_name='legacy'), status=422)

@@ -4,7 +4,8 @@
 # ///
 """Walk through every screen of the web client and save screenshots.
 
-    uv run scripts/ui/tour.py http://127.0.0.1:7000 DEV-SETUP <out-dir> [--chat]
+    uv run scripts/ui/tour.py http://127.0.0.1:7000 DEV-SETUP <out-dir>
+    scripts/test.sh ui-tour  # chat with a paired test envd
 
 The server must be fresh (not set up); scripts/dev-deploy.sh leaves localhost
 in that state. The page is opened with ?setup_code=, as the live preview link
@@ -19,6 +20,7 @@ text on the dark theme shows up, and it fails the run.
 """
 
 import asyncio
+import env_fixture
 import pathlib
 import re
 import sys
@@ -561,14 +563,16 @@ async def main():
         await page.emulate_media(color_scheme="dark")
 
         if CHAT:
+            token = await page.evaluate("JSON.parse(localStorage.getItem('flutter.core.token'))")
+            env_fixture.pair(BASE, token)
             box = sem(page).get_by_role("textbox").last
             await box.click()
             await page.wait_for_timeout(200)
             # Scripted (scripts/mock_llm.py): adjacent calls, then markdown
             # with a table, a code block and bold text.
             await page.keyboard.type(
-                "sandbox-1에서 uname -a 결과를 표로 정리해줘 "
-                '@progress env_list {} @call env_exec {"env": "sandbox-1", "cmd": "uname -a"} '
+                "test-linux에서 uname -a 결과를 표로 정리해줘 "
+                '@progress env_list {} @call env_exec {"env": "test-linux", "cmd": "uname -a"} '
                 "@say **결과**입니다.\\n\\n```bash\\nuname -a\\n```\\n\\n| 항목 | 값 |\\n|---|---|\\n"
                 "| 커널 | **Linux** |\\n| 상태 | 완료 |"
             )

@@ -15,7 +15,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core_client.dart';
 import '../local_scope.dart';
-import 'feature.dart';
 import 'wsl_discovery.dart';
 
 enum EnvdState { off, starting, running, failed }
@@ -112,13 +111,10 @@ class ThisComputer extends ChangeNotifier {
       final api = CoreApi(config);
       final envs = await api.envs();
       if (stale()) return;
-      if (_token == null || !envs.any((e) => e.name == name && e.provider == 'node')) {
+      if (_token == null || !envs.any((e) => e.name == name)) {
         final candidate = environmentName(Platform.localHostname, envs.map((e) => e.name).toSet());
-        final created = await api.createEnv(name: candidate, provider: 'node');
+        final created = await api.createEnv(name: candidate);
         if (stale()) return;
-        if (created.pairingToken == null) {
-          throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
-        }
         await _prefs.remove('$key.mcp.native');
         if (stale()) return;
         name = candidate;
@@ -214,14 +210,7 @@ class ThisComputer extends ChangeNotifier {
         final envs = await api.envs();
         if (epoch != _epoch || !wslEnabled(d.id)) return;
         final candidate = environmentName('$parent-wsl-${d.name}', envs.map((e) => e.name).toSet());
-        final created = await api.createEnv(
-          name: candidate,
-          provider: 'node',
-          wsl: WslOrigin(parent, d.name, d.version),
-        );
-        if (created.pairingToken == null) {
-          throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
-        }
+        final created = await api.createEnv(name: candidate, wsl: WslOrigin(parent, d.name, d.version));
         if (epoch != _epoch) return;
         await _prefs.remove('$_key.mcp.${d.id}');
         if (epoch != _epoch) return;

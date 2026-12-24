@@ -47,7 +47,6 @@ void main() {
     const origin = WslOrigin('dev-pc', 'Ubuntu', 2);
     final env = EnvInfo.fromJson({
       'name': 'dev-pc-wsl-ubuntu',
-      'provider': 'node',
       'state': 'connected',
       'os': 'linux',
       'wsl': origin.toJson(),

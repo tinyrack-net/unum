@@ -11,7 +11,6 @@ export POSTGRES_PASSWORD=unum DATABASE_URL=postgres://unum:unum@postgres/unum
 export HUB_DATABASE_URL=postgres://unum:unum@postgres/hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/vault
 export CORE_FILES_S3_BUCKET=test AWS_REGION=us-east-1 AWS_ALLOW_HTTP=true
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
-export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
 tmp=$(mktemp -d)
 export VAULT_KEY_PATH="$tmp/key"
 compose=(docker compose --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml -f deploy/compose.external.yaml -f "$tmp/test.yaml" --profile postgres)
@@ -41,7 +40,7 @@ curl --max-time 3 -fsS -X PUT "http://127.0.0.1:$port/test" >/dev/null
 printf 'services:\n  core:\n    restart: "no"\n    environment:\n      CORE_SETUP_CODE: TEST-ONLY\n' >"$tmp/test.yaml"
 openssl rand 32 >"$VAULT_KEY_PATH"
 chmod 444 "$VAULT_KEY_PATH"
-"${compose[@]}" up -d --wait postgres sandbox
+"${compose[@]}" up -d --wait postgres
 start() {
   "${compose[@]}" up -d --timeout 1 --no-deps --force-recreate core browser
   core=http://$("${compose[@]}" port core 7000)
@@ -99,7 +98,7 @@ with httpx.Client(base_url=sys.argv[1]+"/api/", timeout=20) as c:
     assert len(token) == 64 and '.' not in token
     assert c.get("envs").raise_for_status().json()==[]
     assert c.get("settings/providers").raise_for_status().json()["providers"]==[]
-    c.post("envs", json=dict(name="member", provider="node")).raise_for_status()
+    c.post("envs", json=dict(name="member")).raise_for_status()
     body=dict(kind="api_token", name="member", origin="https://example.test", fields=dict(token=secrets.token_urlsafe()))
     c.post("vault/secrets", json=body).raise_for_status()
     obj=c.post("attachments?name=probe.txt",content=b"member").raise_for_status().json()["id"]
@@ -111,8 +110,9 @@ other=(-H "Authorization: Bearer $member")
 after=$(resources)
 [[ $after == "$baseline" ]]
 pg 'SELECT count(*) FROM accounts' | grep -Fxq 11
-curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/envs" >/dev/null
-curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
+curl -fsS "${user[@]}" --json '{"name":"desktop"}' "$core/api/envs" >/dev/null
+curl -fsS "${user[@]}" --json '{"name":"temporary"}' "$core/api/envs" >/dev/null
+curl -fsS "${user[@]}" -X DELETE "$core/api/envs/temporary"
 probe=$(curl -fsS "${user[@]}" --data-binary 'round-trip' "$core/api/attachments?name=probe.txt" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 primary="(SELECT id FROM accounts WHERE is_primary=1)"
 pg "INSERT INTO model_catalog(owner_id,key,window_size,output_limit,updated_at) VALUES ($primary,'test-output',200000,53123,1)"
@@ -176,7 +176,7 @@ curl -fsS "${other[@]}" "$core/api/vault/secrets" | python3 -c 'import sys,json;
 reports=[r for line in sys.stdin for r in json.loads(line[line.index("["):])]
 assert sorted((r["title"],r["status"]) for r in reports)==[("RecoveryFail","failed"),("RecoveryKeep","completed")],reports'
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT output_limit FROM model_catalog WHERE key='test-output'" | grep -Fxq 53123
-curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
+curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert names == {"desktop"}'
 curl -fsS "${user[@]}" --json '{"revision":3,"fields":{}}' "$core/api/capsules/counter/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="13"'
 curl -fsS "${user[@]}" --json '{"revision":1,"fields":{}}' "$core/api/capsules/site/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="<p>Restored</p>"'
 curl -fsS "${user[@]}" "$core/api/capsules/-/library" | python3 -c '
@@ -189,7 +189,6 @@ for name in ("counter","site"):
 curl -fsS "${user[@]}" "$core/api/capsules/counter/history" | python3 -c 'import json,sys;assert [p["revision"] for p in json.load(sys.stdin)]==[3,2,1]'
 curl -fsS "${user[@]}" "$core/api/capsules/counter/source?revision=2" | python3 -c 'import json,sys;assert json.load(sys.stdin)==dict(id="counter",title="Counter",revision=2,code="export default async ()=>0")'
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT id FROM capsule_ids WHERE id='$copy' EXCEPT SELECT id FROM capsule_projects EXCEPT SELECT id FROM capsule_history" | grep -Fxq "$copy"
-test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/attachments/$probe")" = round-trip
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT running,payload FROM conversations JOIN conversation_entries ON conversation_id=id WHERE stream='items' AND id='00000000-0000-4000-8000-000000000000'" | grep -q '^0|.*Server restarted'
 echo 'PostgreSQL restore, interrupted turn, S3 round trip and persistent unlink passed.'

@@ -2,14 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderKind {
-    /// Deployment-provided sandbox. Not selectable by pairing clients.
-    Sandbox,
-    Node,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WslOrigin {
     pub parent_env: String,
@@ -18,18 +10,18 @@ pub struct WslOrigin {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateEnvRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl: Option<WslOrigin>,
     pub name: String,
-    pub provider: ProviderKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateEnvResponse {
     pub env: EnvInfo,
-    /// Node only: token the user pastes into envd. Shown once.
-    pub pairing_token: Option<String>,
+    /// Token the user pastes into envd. Shown once.
+    pub pairing_token: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +58,6 @@ pub struct EnvInfo {
     pub description: String,
     pub enabled: bool,
     pub name: String,
-    pub provider: ProviderKind,
     pub state: EnvState,
     pub os: Option<String>,
     pub hostname: Option<String>,

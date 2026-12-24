@@ -1,3 +1,7 @@
+import 'package:go_router/go_router.dart';
+
+import '../router.dart' show Routes;
+import 'settings_page.dart' show SettingsCategory;
 import '../action_roles.dart';
 
 import 'dart:async';
@@ -57,8 +61,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   String get _recentKey => '$_key.recent.${_env!.name}';
   bool get _windows => _env?.os == 'windows';
   String get _sep => _windows ? '\\' : '/';
-  String get _home =>
-      _env?.provider == 'sandbox' ? '/workspace' : _homes[_env?.name] ?? _env?.home ?? (_windows ? '' : '/');
+  String get _home => _homes[_env?.name] ?? _env?.home ?? (_windows ? '' : '/');
   String get _query => _search.text.trim();
   String get _folder => _name.text.trim();
   bool get _absolute =>
@@ -106,6 +109,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   Future<void> _load() async {
     setState(() {
       _envs = null;
+      _env = null;
+      _dirs = null;
+      _path = '';
+      _history.clear();
       _error = null;
     });
     try {
@@ -115,7 +122,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
       if (!mounted) return;
       final last = _prefs?.getString(_key);
       final selected =
-          envs.where((e) => e.name == last).firstOrNull ??
+          envs.where((e) => e.name == last && e.state == 'connected').firstOrNull ??
           envs.where((e) => e.state == 'connected').firstOrNull ??
           envs.firstOrNull;
       setState(() => _envs = envs);
@@ -332,7 +339,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     return TRSelect<String>.controlled(
       width: double.infinity,
       leadingIcon: LucideIcons.monitor,
-      enabled: !_new,
+      enabled: !_new && _env != null,
       placeholder: l.projectEnvironment,
       value: _env?.name,
       presentation: TRSelectPresentation.adaptive(context),
@@ -363,7 +370,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     final chain = parents.reversed.toList();
     String title(String p) => p.isEmpty
         ? l.projectDrives
-        : p == _home && _env?.provider != 'sandbox' && (_env?.home != null || _env?.wsl != null)
+        : p == _home && (_env?.home != null || _env?.wsl != null)
         ? l.projectHome
         : _base(p);
     final atHome = chain.first == _home;
@@ -531,9 +538,17 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
             mainAxisSize: MainAxisSize.max,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              TRText(
-                _error ?? (_env == null ? l.projectNoEnvironmentIsConnectedAddASandbox : l.projectOffline),
-              ),
+              TRText(_error ?? (_env == null ? l.projectConnectEnvironment : l.projectReconnectEnvironment)),
+              if (_error == null)
+                TRButton(
+                  intent: AppAction.commit,
+                  onPressed: () {
+                    final router = GoRouter.of(context);
+                    Navigator.pop(context);
+                    router.go(Routes.settingsCategory(SettingsCategory.environments));
+                  },
+                  child: Text(l.settingsEnvironments),
+                ),
               TRButton(
                 onPressed: _env == null || _env!.state != 'connected' ? _load : () => _browse(_path),
                 child: Text(l.routerRetry),
@@ -623,6 +638,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
 
   Widget _body(bool phone) {
     final l = context.l10n;
+    final unavailable = _envs != null && _env?.state != 'connected';
     final issue = _problem ?? (_dirs == null ? null : _error);
     final ready =
         _dirs != null &&
@@ -658,109 +674,113 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
                 onPressed: () => Navigator.maybePop(context),
               ),
             Expanded(child: AppText.dialogTitle(l.homeNewProject, truncate: true)),
-            if (!phone) Expanded(child: _environment()),
+            if (!phone && !unavailable) Expanded(child: _environment()),
             if (!phone) _icon(LucideIcons.x, l.commonCancel, () => Navigator.maybePop(context)),
           ],
         ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              // Keep controls above the list fixed. In very short windows the body
-              // scrolls as a unit instead of pushing actions behind the keyboard.
-              final minHeight =
-                  (phone ? TRMeasurements.measureXl : TRMeasurements.overlayWidthSm) *
-                  MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) /
-                  TRTypography.labelSize;
-              final content = TRFlowColumn.related(
-                mainAxisSize: MainAxisSize.max,
-                children: [
-                  if (phone) _environment(),
-                  TRTextField(
-                    key: const ValueKey('folder-search'),
-                    textInputAction: TextInputAction.search,
-                    controller: _search,
-                    enabled: !_new && _env?.state == 'connected',
-                    placeholder: l.projectSearch,
-                    leadingIcon: LucideIcons.search,
-                    onSubmitted: _submitSearch,
-                    onChanged: (_) => _changed(),
-                    trailingAction: _query.isEmpty
-                        ? null
-                        : TRFieldAction(
-                            icon: LucideIcons.x,
-                            label: l.commonCancel,
-                            onPressed: () {
-                              _search.clear();
-                              _changed();
-                            },
-                          ),
-                  ),
-                  _toolbar(phone),
-                  if (_new)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TRTextField(
-                            autofocus: true,
-                            controller: _name,
-                            leadingIcon: LucideIcons.folder,
-                            placeholder: l.projectFolderName,
-                            onChanged: (_) => setState(() => _error = null),
-                            onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                          ),
-                        ),
-                        _icon(LucideIcons.x, l.projectCancelNew, () => _creating(false)),
-                      ],
+        if (unavailable)
+          Expanded(child: _list())
+        else ...[
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                // Keep controls above the list fixed. In very short windows the body
+                // scrolls as a unit instead of pushing actions behind the keyboard.
+                final minHeight =
+                    (phone ? TRMeasurements.measureXl : TRMeasurements.overlayWidthSm) *
+                    MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) /
+                    TRTypography.labelSize;
+                final content = TRFlowColumn.related(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    if (phone) _environment(),
+                    TRTextField(
+                      key: const ValueKey('folder-search'),
+                      textInputAction: TextInputAction.search,
+                      controller: _search,
+                      enabled: !_new && _env?.state == 'connected',
+                      placeholder: l.projectSearch,
+                      leadingIcon: LucideIcons.search,
+                      onSubmitted: _submitSearch,
+                      onChanged: (_) => _changed(),
+                      trailingAction: _query.isEmpty
+                          ? null
+                          : TRFieldAction(
+                              icon: LucideIcons.x,
+                              label: l.commonCancel,
+                              onPressed: () {
+                                _search.clear();
+                                _changed();
+                              },
+                            ),
                     ),
-                  if (_loading && _results.isNotEmpty) const TRProgress(),
-                  Expanded(child: _list()),
-                ],
-              );
-              if (box.maxHeight >= minHeight) return content;
-              return SingleChildScrollView(
-                child: SizedBox(height: minHeight, child: content),
-              );
-            },
-          ),
-        ),
-        const TRSeparator(),
-        // The fixed status region is separate from the scrolling folder list.
-        Semantics(
-          container: true,
-          liveRegion: issue != null || _searchError != null,
-          child: TRNavigationRow.staticContent(
-            leading: Icon(
-              (_searching ? _searchError : issue) != null
-                  ? LucideIcons.circleAlert
-                  : _searching
-                  ? LucideIcons.search
-                  : LucideIcons.folderOpen,
+                    _toolbar(phone),
+                    if (_new)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TRTextField(
+                              autofocus: true,
+                              controller: _name,
+                              leadingIcon: LucideIcons.folder,
+                              placeholder: l.projectFolderName,
+                              onChanged: (_) => setState(() => _error = null),
+                              onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                            ),
+                          ),
+                          _icon(LucideIcons.x, l.projectCancelNew, () => _creating(false)),
+                        ],
+                      ),
+                    if (_loading && _results.isNotEmpty) const TRProgress(),
+                    Expanded(child: _list()),
+                  ],
+                );
+                if (box.maxHeight >= minHeight) return content;
+                return SingleChildScrollView(
+                  child: SizedBox(height: minHeight, child: content),
+                );
+              },
             ),
-            label: TRTooltip(
-              message: status,
-              child: AppText.status(
-                status,
-                failed: (_searching ? _searchError : issue) != null,
-                truncate: true,
+          ),
+          const TRSeparator(),
+          // The fixed status region is separate from the scrolling folder list.
+          Semantics(
+            container: true,
+            liveRegion: issue != null || _searchError != null,
+            child: TRNavigationRow.staticContent(
+              leading: Icon(
+                (_searching ? _searchError : issue) != null
+                    ? LucideIcons.circleAlert
+                    : _searching
+                    ? LucideIcons.search
+                    : LucideIcons.folderOpen,
+              ),
+              label: TRTooltip(
+                message: status,
+                child: AppText.status(
+                  status,
+                  failed: (_searching ? _searchError : issue) != null,
+                  truncate: true,
+                ),
               ),
             ),
           ),
-        ),
-        if (phone)
-          action
-        else
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            spacing: TRLayoutGap.group,
-            children: [
-              TRButton(
-                appearance: AppAction.alternative,
-                onPressed: () => Navigator.maybePop(context),
-                child: Text(l.commonCancel),
-              ),
-              action,
-            ],
-          ),
+          if (phone)
+            action
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              spacing: TRLayoutGap.group,
+              children: [
+                TRButton(
+                  appearance: AppAction.alternative,
+                  onPressed: () => Navigator.maybePop(context),
+                  child: Text(l.commonCancel),
+                ),
+                action,
+              ],
+            ),
+        ],
       ],
     );
   }
