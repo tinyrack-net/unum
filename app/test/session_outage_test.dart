@@ -5,12 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/settings.dart';
 
 const _url = 'https://unum.example';
 const _token = 'saved-session';
@@ -21,11 +23,29 @@ http.Response _json(Object body, [int status = 200]) =>
 http.Response _html(int status) =>
     http.Response('<html><body>Proxy response</body></html>', status, headers: {'content-type': 'text/html'});
 
+class _Store extends SettingsStore {
+  _Store(this.read);
+  final Future<CoreConfig?> Function() read;
+  @override
+  Future<CoreConfig?> load() => read();
+}
+
+http.Response _account(String id) => _json({
+  'id': id,
+  'email': 'test@example.org',
+  'display_name': 'Test',
+  'role': 'user',
+  'status': 'active',
+});
+
 class _Backend implements LocalBackend {
   _Backend({
     Future<http.Response> Function(http.Request)? diagnostics,
     http.Response? status,
     http.Response? projects,
+    Future<http.Response> Function()? me,
+    Future<http.Response> Function()? folders,
+    Future<http.Response> Function()? page,
     Future<http.Response>? Function()? probe,
   }) : client = MockClient(
          (request) async => switch (request.url.path) {
@@ -41,8 +61,9 @@ class _Backend implements LocalBackend {
                    'auth': {'mode': 'password'},
                    'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
                  }),
-           '/api/projects' => projects ?? _json([]),
-           '/api/conversations/page' => _html(404),
+           '/api/me' => await me?.call() ?? _html(404),
+           '/api/projects' => await folders?.call() ?? projects ?? _json([]),
+           '/api/conversations/page' => await page?.call() ?? _html(404),
            '/api/conversations' => _json([]),
            _ => fail('Unexpected request: ${request.url}'),
          },
@@ -132,6 +153,190 @@ void main() {
     expect(session.config!.token, expectedToken);
     expect(session.stage, stage);
   }
+
+  group('boot', () {
+    setUp(() => SharedPreferences.setMockInitialValues({'core.url': _url, 'core.token': _token}));
+    for (final restore in [true, false]) {
+      testWidgets('authenticated ${restore ? 'restore' : 'sign-in'} does not wait for the sidebar', (
+        tester,
+      ) async {
+        final folders = Completer<http.Response>();
+        final page = Completer<http.Response>();
+        final backend = _Backend(
+          me: () async => _account('a'),
+          folders: () => folders.future,
+          page: () => page.future,
+        );
+        final session = AppSession.demo();
+        addTearDown(session.dispose);
+        final config = CoreConfig(baseUrl: _url, token: restore ? _token : null, backend: backend);
+        await session.open(config);
+        if (!restore) await session.signedIn(_token);
+        await tester.pump();
+        expect(session.stage, AppStage.ready);
+        expect(session.accountId, 'a');
+        expect(session.conversations, isNull);
+        folders.complete(_json([]));
+        await tester.pump();
+        expect(session.conversations, isNull);
+        expect(session.recovery.active, isFalse);
+        page.complete(_html(404));
+        await tester.pump();
+        expect(session.conversations, isEmpty);
+      });
+    }
+
+    testWidgets('identity timeout never enters anonymously; retry ignores late account', (tester) async {
+      final pending = Completer<http.Response>();
+      var calls = 0;
+      final backend = _Backend(me: () async => ++calls == 1 ? pending.future : _account('new'));
+      final session = AppSession.demo();
+      addTearDown(session.dispose);
+      final opening = session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      await opening;
+      expect(session.stage, AppStage.unreachable);
+      expect(session.config!.token, _token);
+      await session.recovery.retry();
+      pending.complete(_account('old'));
+      await tester.pump();
+      expect(session.stage, AppStage.ready);
+      expect(session.accountId, 'new');
+      expect(session.recovery.active, isFalse);
+    });
+
+    testWidgets('failed settings initialization retries before a server is known', (tester) async {
+      PackageInfo.setMockInitialValues(
+        appName: 'Unum',
+        packageName: 'unum',
+        version: '1',
+        buildNumber: '1',
+        buildSignature: '',
+      );
+      var reads = 0;
+      final store = _Store(() async {
+        if (++reads == 1) throw const FormatException();
+        return CoreConfig(
+          baseUrl: _url,
+          token: _token,
+          backend: _Backend(me: () async => _account('a')),
+        );
+      });
+      final session = AppSession.demo(store: store);
+      addTearDown(session.dispose);
+      await session.boot();
+      expect(session.stage, AppStage.unreachable);
+      expect(session.config, isNull);
+      await session.recovery.retry();
+      await tester.pump();
+      expect(session.stage, AppStage.ready);
+      expect(session.accountId, 'a');
+      expect(session.recovery.active, isFalse);
+    });
+
+    testWidgets('late settings read cannot replace a newer login', (tester) async {
+      final pending = Completer<CoreConfig?>();
+      final session = AppSession.demo(store: _Store(() => pending.future));
+      addTearDown(session.dispose);
+      final boot = session.boot();
+      await tester.pump();
+      await session.open(
+        CoreConfig(
+          baseUrl: _url,
+          token: 'new',
+          backend: _Backend(me: () async => _account('b')),
+        ),
+      );
+      pending.complete(null);
+      await boot;
+      await tester.pump();
+      expect(session.stage, AppStage.ready);
+      expect(session.accountId, 'b');
+    });
+
+    testWidgets('persistent sidebar failure does not loop or block recovered chat', (tester) async {
+      var pages = 0;
+      final backend = _Backend(
+        me: () async => _account('a'),
+        page: () async {
+          pages++;
+          return _html(503);
+        },
+      );
+      final session = AppSession.demo();
+      addTearDown(session.dispose);
+      await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 15));
+      expect(session.stage, AppStage.ready);
+      expect(session.recovery.active, isFalse);
+      expect(session.conversationError, isNotNull);
+      expect(pages, inInclusiveRange(1, 2));
+    });
+
+    testWidgets('sign-out while identifying a new token wins over late success', (tester) async {
+      final identity = Completer<http.Response>();
+      final backend = _Backend(me: () => identity.future);
+      final session = AppSession.demo();
+      addTearDown(session.dispose);
+      await session.open(CoreConfig(baseUrl: _url, backend: backend));
+      final login = session.signedIn('new');
+      await tester.pump();
+      await session.signOut();
+      identity.complete(_account('late'));
+      await login;
+      expect(session.stage, AppStage.login);
+      expect(session.accountId, isNull);
+      expect(session.config!.token, isNull);
+      expect((await SharedPreferences.getInstance()).getString('core.token'), isNull);
+    });
+
+    testWidgets('late list failure cannot affect the next login', (tester) async {
+      final pending = Completer<http.Response>();
+      final old = _Backend(me: () async => _account('a'), page: () => pending.future);
+      final session = AppSession.demo();
+      addTearDown(session.dispose);
+      await session.open(CoreConfig(baseUrl: _url, token: _token, backend: old));
+      await tester.pump();
+      await session.signOut();
+      await session.open(
+        CoreConfig(
+          baseUrl: _url,
+          token: 'new',
+          backend: _Backend(me: () async => _account('b')),
+        ),
+      );
+      await tester.pump();
+      pending.complete(_json({'error': 'session expired; sign in again'}, 401));
+      await tester.pump();
+      expect(session.stage, AppStage.ready);
+      expect(session.accountId, 'b');
+      expect(session.conversations, isEmpty);
+      expect(session.conversationError, isNull);
+      expect(session.recovery.active, isFalse);
+    });
+
+    testWidgets('malformed sidebar can be retried without replacing the session', (tester) async {
+      var bad = true;
+      final backend = _Backend(
+        me: () async => _account('a'),
+        folders: () async => bad ? _json({}) : _json([]),
+      );
+      final session = AppSession.demo();
+      addTearDown(session.dispose);
+      await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
+      await tester.pump();
+      expect(session.stage, AppStage.ready);
+      expect(session.conversationError, isNotNull);
+      final login = session.config;
+      bad = false;
+      await session.refreshConversations();
+      expect(session.config, same(login));
+      expect(session.conversations, isEmpty);
+      expect(session.conversationError, isNull);
+    });
+  });
 
   test('status 503 keeps the saved session offline', () async {
     await checkOpen(_Backend(status: _html(503)), AppStage.unreachable);

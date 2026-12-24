@@ -20,6 +20,11 @@ class ChatContextState {
     return _opening = _preview = ++_serial;
   }
 
+  void cancelOpen() {
+    _opening = null;
+    invalidatePreview();
+  }
+
   bool opened(Opened event) {
     if (event.id != _id) return false;
     if (!opening) {

@@ -178,4 +178,23 @@ void main() {
     await t.pump(const Duration(seconds: 2));
     expect(writes, ['0123456789', 'end']);
   });
+  testWidgets('very long replies pace frames without delaying a terminal flush', (tester) async {
+    final writes = <String>[];
+    final buffer = ReplyFrameBuffer(writes.add);
+    addTearDown(buffer.dispose);
+    void add(String s) => buffer.add(s, length: 100000, reading: false);
+    add('first');
+    await tester.pump();
+    add('a');
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(writes, ['first']);
+    add('b');
+    await tester.pump(const Duration(milliseconds: 81));
+    expect(writes, ['first', 'ab']);
+    add('last');
+    buffer.flush();
+    expect(writes, ['first', 'ab', 'last']);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(writes, hasLength(3));
+  });
 }

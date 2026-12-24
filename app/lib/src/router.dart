@@ -896,7 +896,11 @@ class _UnreachableState extends State<_Unreachable> {
               loading: recovery.busy,
               onPressed: recovery.busy
                   ? null
-                  : () => recovery.active ? recovery.retry() : session.open(config!),
+                  : () => recovery.active
+                        ? recovery.retry()
+                        : config == null
+                        ? session.boot()
+                        : session.open(config),
               child: Text(l.routerRetry),
             ),
           ],

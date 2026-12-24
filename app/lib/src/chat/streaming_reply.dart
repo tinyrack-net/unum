@@ -65,6 +65,10 @@ class StreamingReply extends StatefulWidget {
   State<StreamingReply> createState() => _StreamingReplyState();
 }
 
+// A large table, fence or HTML document may never reach a safe split.
+// Bound the input to the live parser, not the canonical reply.
+const _liveBudget = 8192;
+
 class _StreamingReplyState extends State<StreamingReply> {
   late int _added = widget.fresh ? widget.text.length : 0;
   late bool _finishing = widget.latest && widget.complete && widget.fresh;
@@ -82,8 +86,14 @@ class _StreamingReplyState extends State<StreamingReply> {
       return;
     }
     _finishing = widget.complete && (oldWidget.streaming || _finishing);
+    if (widget.text.length > _liveBudget) {
+      // Skip the settling pass: replace any raw preview immediately on finish.
+      _settle?.cancel();
+      _draining = false;
+      _added = 0;
+      return;
+    }
     // Keep the cached document mounted while its final letters settle.
-    // The footer and full copy source are available immediately.
     if (oldWidget.streaming &&
         widget.complete &&
         oldWidget.text.length > 512 &&
@@ -218,6 +228,11 @@ class _LiveDocumentState extends State<_LiveDocument> {
     _splitBeforeLine(text);
   }
 
+  Widget _preview(String text) => ReplyFade.paragraph(
+    context,
+    Text(text, style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text)),
+  );
+
   // Keep the live block mounted as it becomes part of the cached prefix.
   Widget _block(String text, int added) => ReplyFade(
     added: added,
@@ -238,6 +253,7 @@ class _LiveDocumentState extends State<_LiveDocument> {
     final text = widget.source;
     final added = widget.added;
     if (_fullDocument) {
+      if (text.length > _liveBudget) return _preview(text);
       return ReplyFade(added: _invalidated ? 0 : added, child: ChatMarkdown(text, transcript: true));
     }
     if (_plain && text.length >= 16000) {
@@ -251,10 +267,13 @@ class _LiveDocumentState extends State<_LiveDocument> {
         ),
       );
     }
+    final tail = text.substring(_start);
+    // Allow extra space for a single paragraph with inline syntax.
+    final budget = _lineStart > _start ? _liveBudget : 3 * _liveBudget;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: TRChatTypography.blockSpacing,
-      children: [..._blocks, _block(text.substring(_start), added)],
+      children: [..._blocks, tail.length > budget ? _preview(tail) : _block(tail, added)],
     );
   }
 }
