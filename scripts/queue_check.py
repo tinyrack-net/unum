@@ -7,11 +7,11 @@
 import asyncio
 import base64
 import json
-import os
 from uuid import uuid4
 
 import httpx
 
+from ui.mock_fixture import require_mock_url
 from e2e import BASE, CODE, PASSWORD, Chat, answer
 
 
@@ -513,8 +513,8 @@ async def goals(token):
 async def main():
     async with httpx.AsyncClient(base_url=BASE) as client:
         defaults = (await client.get('/api/status')).raise_for_status().json()['llm_defaults']
-        mock = f"http://host.docker.internal:{os.environ['MOCK_LLM_PORT']}/v1"
-        if defaults['base_url'] != mock or defaults['model'] != 'mock-model':
+        mock = require_mock_url(defaults['base_url'])
+        if defaults['model'] != 'mock-model':
             raise RuntimeError('queue tests require the isolated mock LLM fixture')
         setup = await client.post('/api/setup', json={
             'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': PASSWORD, 'device_name': 'queue', 'use_server_key': True,

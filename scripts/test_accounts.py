@@ -21,6 +21,8 @@ from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
+SERVER = ROOT / (os.getenv('CARGO_TARGET_DIR') or 'target') / 'debug' / (
+    'unum-server.exe' if os.name == 'nt' else 'unum-server')
 
 
 @contextlib.contextmanager
@@ -38,9 +40,9 @@ def server(data, code, **settings):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         address = '127.0.0.1:%d' % sock.getsockname()[1]
-    cmd = [ROOT / 'target/debug/unum-server', '--listen', address, '--data-dir', data]
-    with child(cmd, env={'PATH': os.environ['PATH'], 'CORE_SETUP_CODE': code, **settings},
-               stdout=subprocess.DEVNULL) as proc:
+    cmd = [SERVER, '--listen', address, '--data-dir', data]
+    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR') if key in os.environ}
+    with child(cmd, env=dict(env, CORE_SETUP_CODE=code, **settings), stdout=subprocess.DEVNULL) as proc:
         for _ in range(200):
             assert proc.poll() is None, 'server exited'
             try:
@@ -90,7 +92,7 @@ def resources(data, pid):
             assert handles.count(root / db) == 1, db
         for children in proc.glob('task/*/children'):
             try:
-                assert not children.read_text().strip(), 'unexpected server child'
+                assert not children.read_text(encoding='utf-8').strip(), 'unexpected server child'
             except FileNotFoundError:  # short-lived worker thread
                 pass
     return files
@@ -101,12 +103,12 @@ class AccountResources(unittest.TestCase):
         # /proc cannot see per-user Tokio loops. Check both startup sites
         # and the account provisioning/request paths, not the shared worker.
         src = ROOT / 'crates/core/src'
-        main = (src / 'main.rs').read_text()
+        main = (src / 'main.rs').read_text(encoding='utf-8')
         self.assertEqual(main.count('scheduler::worker('), 1)
         self.assertEqual(main.count('.start_maintenance('), 1)
-        scopes, marker, _ = (src / 'tenants.rs').read_text().partition('fn start_maintenance(')
+        scopes, marker, _ = (src / 'tenants.rs').read_text(encoding='utf-8').partition('fn start_maintenance(')
         self.assertTrue(marker)
-        accounts = (src / 'api/accounts.rs').read_text().split('#[cfg(test)]')[0]
+        accounts = (src / 'api/accounts.rs').read_text(encoding='utf-8').split('#[cfg(test)]')[0]
         for source in (scopes, accounts):
             self.assertNotRegex(source, r'\b(?:tokio::spawn|scheduler::worker|AnyPoolOptions::new|'
                                         r'Db::connect|start_maintenance)\s*\(')

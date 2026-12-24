@@ -26,6 +26,13 @@ class ThisComputer extends ChangeNotifier {
       p.join(p.dirname(Platform.resolvedExecutable), Platform.isWindows ? 'envd.exe' : 'envd');
   static bool get bundled => File(envdPath).existsSync();
 
+  // Integration bundles can supply an isolated registry and MCP directory
+  // without changing discovery or storage in the installed application.
+  @visibleForTesting
+  Future<List<WslDistribution>> Function()? discoverForTest;
+  @visibleForTesting
+  Directory? mcpDirectoryForTest;
+
   late SharedPreferences _prefs;
   CoreConfig? _config;
   late String _key;
@@ -56,7 +63,9 @@ class ThisComputer extends ChangeNotifier {
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     if (bundled) {
-      _store = McpStore(Directory(p.join((await getApplicationSupportDirectory()).path, 'mcp')));
+      _store = McpStore(
+        mcpDirectoryForTest ?? Directory(p.join((await getApplicationSupportDirectory()).path, 'mcp')),
+      );
     }
   }
 
@@ -174,7 +183,7 @@ class ThisComputer extends ChangeNotifier {
 
   Future<void> _discover(int epoch) async {
     try {
-      final found = await WslDistribution.discover();
+      final found = await (discoverForTest ?? WslDistribution.discover)();
       if (_epoch != epoch) return;
       distributions = found;
       discoveryError = null;

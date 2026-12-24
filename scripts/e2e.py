@@ -1660,23 +1660,27 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def standalone_checks(c: httpx.AsyncClient, token: str, h: dict):
     """A "My Computer" environment: envd (built for this host) dials the
     server address through core's relay, as the desktop app does."""
-    import pathlib, subprocess, tempfile
-    envd = pathlib.Path(os.environ.get("ENVD_BIN", "target/debug/envd"))
-    if not envd.exists():
+    import tempfile
+
+    binary = 'envd.exe' if os.name == 'nt' else 'envd'
+    envd = Path(os.environ.get('ENVD_BIN', Path('target/debug') / binary)).absolute()
+    if not envd.is_file():
         check(False, f"envd binary missing ({envd})")
         return
-    r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc"})
-    pairing = r.json().get("pairing_token")
-    check(r.status_code == 200 and pairing, "registering an environment gives a pairing token")
-    async def connection_state():
-        envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
-        return next((e["state"] for e in envs if e["name"] == "e2e-pc"), None)
+    with tempfile.TemporaryDirectory(prefix='unum-e2e-') as folder:
+        await _standalone_host(c, token, h, envd, Path(folder).resolve())
 
-    check(await connection_state() == "disconnected", "a paired environment is disconnected before its first connection")
-    root = tempfile.mkdtemp(prefix="unum-e2e-")
-    pathlib.Path(root, "note.txt").write_text("desktop-marker-77\n")
-    config = pathlib.Path(root, 'mcp.json')
-    config.write_text(json.dumps({'mcpServers': {'fixture': {'command': 'python3', 'args': ['-c', '''
+
+async def _standalone_host(c, token, h, envd: Path, root: Path):
+    import subprocess
+
+    # envd runs PowerShell on Windows and /bin/sh elsewhere. Keep host paths
+    # in structured arguments, never interpolated into shell commands.
+    read_note = 'Get-Content -LiteralPath note.txt -Encoding UTF8' if os.name == 'nt' else 'cat note.txt'
+    note = root / 'note.txt'
+    copied = root / 'copied.txt'
+    note.write_text('desktop-marker-77\n', encoding='utf-8', newline='\n')
+    fixture = '''
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
@@ -1688,10 +1692,25 @@ for line in sys.stdin:
     else:
         result = dict(content=[dict(type='text', text='pc-result:' + m['params']['arguments']['text'])])
     print(json.dumps(dict(jsonrpc='2.0', id=m['id'], result=result)), flush=True)
-''']}}}))
-    proc = subprocess.Popen([str(envd), '--mcp-config', str(config), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
-                             "--token", pairing],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+'''
+    config = root / 'mcp.json'
+    config.write_text(json.dumps({'mcpServers': {'fixture': {
+        'command': sys.executable, 'args': ['-I', '-X', 'utf8', '-c', fixture],
+    }}}), encoding='utf-8')
+    r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc"})
+    pairing = r.json().get("pairing_token")
+    check(r.status_code == 200 and pairing, "registering an environment gives a pairing token")
+    async def connection_state():
+        envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
+        return next((e["state"] for e in envs if e["name"] == "e2e-pc"), None)
+
+    check(await connection_state() == "disconnected", "a paired environment is disconnected before its first connection")
+    proc = subprocess.Popen(
+        [str(envd), '--mcp-config', str(config), '--hub-url', BASE.replace('http', 'ws', 1),
+         '--name', 'e2e-pc', '--exit-with-stdin'],
+        env=dict(os.environ, ENVD_TOKEN=pairing),
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
     try:
         state = None
         for _ in range(40):
@@ -1700,7 +1719,7 @@ for line in sys.stdin:
                 break
             await asyncio.sleep(0.25)
         check(state == "connected", f"envd connects through the server address ({state})")
-        _, ev = await chat(token, script(call("env_exec", {"env": "e2e-pc", "cwd": root, "cmd": "cat note.txt"}),
+        _, ev = await chat(token, script(call("env_exec", {"env": "e2e-pc", "cwd": str(root), "cmd": read_note}),
                                          call("env_exec", {"env": "e2e-pc", "cmd": "echo hi"}),
                                          "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
         check("desktop-marker-77" in answer(ev), "the agent reads a file on the computer")
@@ -1711,9 +1730,9 @@ for line in sys.stdin:
         msg = script(execute(tool, {'text':'roundtrip'}), '@say {{last}}')
         try:
             approve=lambda _: {'type':'approve'}
-            cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'printf cross-host-941'}),
-                call('env_exec',{'env':'e2e-pc','cwd':root,'cmd':'cat note.txt'}),
-                call('file_send',{"files": [{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
+            cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'echo cross-host-941'}),
+                call('env_exec',{'env':'e2e-pc','cwd':str(root),'cmd':read_note}),
+                call('file_send',{"files": [{'env':'e2e-pc','path':str(note),'name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
             results=[e['output'] for e in cross if e['type']=='tool_result']
             check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'desktop-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
             check(all('mcp_tools' not in row for row in json.loads(results[0])),
@@ -1730,8 +1749,8 @@ for line in sys.stdin:
             check('legacy-ok' in answer(nested), 'code retains full env_list by default and can opt out')
             check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
             file_id=next(e['file']['id'] for e in cross if e['type']=='assistant_attachment')
-            await chat(token,script(execute('file_copy',{'env':'e2e-pc','id':file_id,'path':root+'/copied.txt'}),'@say done'),cid,on_request=approve)
-            check(pathlib.Path(root,'copied.txt').read_text()=='desktop-marker-77\n','project sends and copies files across hosts')
+            await chat(token,script(execute('file_copy',{'env':'e2e-pc','id':file_id,'path':str(copied)}),'@say done'),cid,on_request=approve)
+            check(copied.read_bytes() == note.read_bytes() == b'desktop-marker-77\n','project sends and copies files across hosts')
             for pid in (None, project['id']):
                 _, ev = await chat(token, discover(names=[tool]), project=pid)
                 check(tool in answer(ev), 'local MCP discoverable across project boundaries')
@@ -1751,8 +1770,13 @@ for line in sys.stdin:
               "agent can identify the parent PC without starting WSL")
         await c.delete(f"{BASE}/api/envs/{guest['name']}", headers=h)
     finally:
-        proc.terminate()
-        proc.wait(5)
+        proc.stdin.close()
+        try:
+            await asyncio.to_thread(proc.wait, 5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            check(False, 'host envd did not exit after stdin closed')
         for _ in range(40):
             if await connection_state() == "disconnected":
                 break

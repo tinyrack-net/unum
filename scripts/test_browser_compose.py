@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -14,25 +15,24 @@ DISABLED = "compose.browser-disabled.yaml"
 
 
 def config(*overlays, profiles=False, **env):
-    cmd = ["docker", "compose", "--env-file", os.devnull, "-f", "compose.yaml"]
-    for overlay in overlays:
-        cmd.extend(["-f", overlay])
-    if profiles:
-        cmd.extend(["--profile", "*"])
-    return subprocess.run(
-        cmd + ["config", "--format", "json"],
-        cwd=DEPLOY,
-        env={
-            "PATH": os.environ["PATH"],
-            "HOME": str(Path.home()),
-            "ENV_FILE": os.devnull,
-            **env,
-        },
-        text=True,
-        capture_output=True,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        empty = Path(tmp).resolve() / 'empty.env'
+        empty.touch()
+        cmd = ['docker', 'compose', '--env-file', str(empty), '-f', 'compose.yaml']
+        for overlay in overlays:
+            cmd.extend(['-f', overlay])
+        if profiles:
+            cmd.extend(['--profile', '*'])
+        # Docker Desktop discovers CLI plugins through the platform's install roots.
+        allowed = {'PATH', 'SYSTEMROOT', 'USERPROFILE', 'TEMP', 'TMP', 'PROGRAMFILES', 'PROGRAMDATA',
+                   'APPDATA', 'LOCALAPPDATA', 'WINDIR', 'COMSPEC', 'PATHEXT', 'HOMEDRIVE', 'HOMEPATH'}
+        host = {k: v for k, v in os.environ.items() if k in allowed}
+        host.update(HOME=str(Path.home()), ENV_FILE=str(empty))
+        return subprocess.run(cmd + ['config', '--format', 'json'], cwd=DEPLOY,
+                              env={**host, **env}, encoding='utf-8', capture_output=True)
 
 
+@unittest.skipIf(os.environ.get("UNUM_LOCAL_DISCOVERY") == "1", "requires Docker Compose CLI")
 class BrowserCompose(unittest.TestCase):
     def services(self, *overlays, **env):
         rendered = config(*overlays, **env)
@@ -45,6 +45,24 @@ class BrowserCompose(unittest.TestCase):
                 self.assertNotIn("cdp", service["networks"])
         self.assertEqual([p["target"] for p in services["core"]["ports"]], [7000])
         return services
+
+    def test_fixture_image_build_is_opt_in_and_isolated(self):
+        services = self.services('compose.envd-test.yaml', UNUM_IMAGE_TAG='verify-local')
+        fixture = services['test-envd']
+        self.assertEqual(fixture['build']['target'], 'test-envd')
+        self.assertEqual(fixture['image'], 'unum-test-envd:verify-local')
+        self.assertFalse(fixture.get('volumes'))
+        self.assertFalse(fixture.get('privileged'))
+        self.assertNotIn('test-envd', services['core'].get('depends_on', {}))
+
+    def test_module_is_only_a_build_target(self):
+        services = self.services('compose.module-test.yaml', UNUM_IMAGE_TAG='verify-local')
+        fixture = services['test-module']
+        self.assertEqual(fixture['build']['target'], 'test-module')
+        self.assertEqual(fixture['image'], 'unum-test-module:verify-local')
+        self.assertFalse(fixture.get('volumes'))
+        self.assertFalse(fixture.get('privileged'))
+        self.assertNotIn('test-module', services['core'].get('depends_on', {}))
 
     def test_default_is_private_and_does_not_gate_core(self):
         services = self.services()
@@ -99,6 +117,16 @@ class BrowserCompose(unittest.TestCase):
         env = services["core"]["environment"]
         self.assertEqual(env["BROWSER_BACKEND"], "cdp")
         self.assertEqual(env["BROWSER_CDP_URL"], url)
+
+    def test_integration_without_cdp_has_no_browser_dependency(self):
+        services = self.services('compose.test.yaml', 'compose.no-cdp-test.yaml', DISABLED,
+                                 NET='10.241.3', BROWSER_CDP_URL='http://old:9222')
+        self.assertEqual(set(services), {'core'})
+        core = services['core']
+        self.assertFalse(core.get('depends_on'))
+        self.assertEqual(core['environment']['BROWSER_BACKEND'], 'disabled')
+        self.assertEqual(core['environment']['BROWSER_CDP_URL'], '')
+        self.assertIn('host.docker.internal', str(core['extra_hosts']))
 
     def test_targeted_integration_stack_still_includes_browser(self):
         services = self.services("compose.test.yaml", NET="10.241.3")

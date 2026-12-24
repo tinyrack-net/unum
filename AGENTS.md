@@ -59,18 +59,37 @@ Read `README.md` for the architecture. Keep these invariants:
   delegation and workflows to the model and user-authored instructions.
   List skills as metadata without prescribing a loading procedure.
 
-## Fast verification (WSL2/Linux)
+## Fast verification (Windows, macOS, Linux)
 
-* Start with scripts/test --plan. Use scripts/check and explicit targets
-  (flutter:<name>, rust:<pkg>, one suite) while iterating; run scripts/test
-  once before reporting. Native suites (android, desktop-*) run last, once. Inspect the plan and
-  add missing coverage for shared code, security, contracts and persistence.
-  Docs alone need no builds. Do not run unrelated builds after each edit.
-* scripts/test ui-mcp e2e runs just those integrations; 'ui-requests*4'
-  repeats a suite concurrently. Reserve scripts/test --full (legacy:
-  scripts/test.sh) for CI, explicit requests or broad risk. Use scripts/test
-  external for Postgres restore + S3 after schema changes, alongside SQLite.
-  Automated tests and CI must use scripts/mock_llm.py (@call,
+Use native Python 3.11+ from the repo root: `python scripts/verify.py test --plan`.
+Below, `scripts/test` and `scripts/check` mean `python scripts/verify.py test`
+and `python scripts/verify.py check`; use `python3` if needed. No WSL or Bash
+is required for the default local path. Use a separate worktree per change;
+there is no process limit across independent worktrees. Do not bypass locks
+protecting outputs in the same tree.
+
+* Inspect `scripts/test --plan --why`. Use `scripts/test --iterate` or named
+  targets during edits. Before reporting run the final scoped `scripts/test`
+  or identify the unverified portion and why. Do not count deferred work as a pass.
+  Keep routine checks Docker-free. Do not run a Docker suite just
+  because it appears under `Deferred`; use it when the change needs that
+  integration or the user requests it. Docs alone need no builds.
+  For focused repeats use `scripts/test --quick flutter:<name>` or
+  `rust:<pkg>`. Never substitute a filtered result for final coverage.
+  See [Tests](README.md#tests) for opt-in commands and host constraints.
+  Prefer named native targets (`queue`, `vault`, `ui-files`, `mock-envd`).
+  Never equate the mock envd contract with a real shell. Use an explicit
+  container profile only for isolation, deployment or backend contracts.
+  `--plan --observe-impact` is informational, never a coverage waiver.
+  Preview named Docker suites through the same Python entry point. Do not
+  switch hosts silently or treat unavailable suites as passed.
+* Before reporting, explicitly run checks needed for shared code, security,
+  contracts, persistence and affected platforms, or report gaps as unverified.
+  CI does not cover every suite. For schema changes, test SQLite and run
+  `scripts/test --profile external` for Postgres restore and S3. Run relevant native
+  suites (`android`, `desktop-*`) last, once. Reserve `scripts/test --full --with-docker`
+  for broad risk or explicit requests.
+* Automated tests and CI must use scripts/mock_llm.py (@call,
   @say, @count, @slow, @fail). Keep suites independent and under a minute;
   prefer readiness signals over sleeps. Logs live in out/runs/<id>/.
 * For explicitly user-authorized, isolated manual live LLM checks, use only
@@ -84,15 +103,17 @@ Read `README.md` for the architecture. Keep these invariants:
   Keep live calls out of automated suites and CI.
 * Assume concurrent worktrees. Use the isolated runners; never stop another
   run, reset shared services, reuse mutable image tags or remove unrelated
-  artifacts. Native Windows tests use local snapshots; no push required.
-  Use only the dedicated unum_test Android emulator. Debug builds include
+  artifacts. Run Windows desktop tests directly on Windows. Keep optional
+  WSL guest checks off unless explicitly requested on a dedicated test guest.
+  Use only the running unum_test Android emulator; never change settings or
+  accept OS prompts on the user's behalf. Debug builds include
   Marionette; release builds do not.
 
 ## Visual feedback, not deployment
 
 * Never run scripts/dev-deploy.sh, reset data, or update localhost:7000
   unless explicitly asked to deploy. This command resets server data.
-* Capture affected screens with scripts/capture (scripts/ui/README.md).
+* Capture affected screens with `uv run scripts/ui/capture.py` (scripts/ui/README.md).
   Use --widget for quick geometry checks. Verify web layout and interactions
   in real Chromium with Playwright (scripts/ui), not desktop automation.
   Inspect desktop and mobile, light and dark for visual changes. Only run
@@ -135,7 +156,7 @@ Read `README.md` for the architecture. Keep these invariants:
   gaps out of individual rows. Use TRDividedRows only inside an existing
   section. Match loading and loaded geometry, including lazy lists. Compare
   measured edges and gaps, not just tokens. Check custom builders manually;
-  run `scripts/ui-check --strict` (cached tinyrack_ui_check).
+  run `python scripts/ui_check.py --strict` (cached tinyrack_ui_check).
   Fix violations upstream or migrate the composition; don't suppress them.
 
 * Put `TRDisclosureRow` directly in a settings, card, divided or navigation

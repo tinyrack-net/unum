@@ -6,12 +6,15 @@ scripts/stats --all      every git worktree of this repository
 """
 
 import json
+import math
 import re
 import subprocess as sp
 import sys
 from collections import defaultdict
 from pathlib import Path
-from statistics import median, quantiles
+from statistics import median
+
+from verify_metrics import MODES
 
 repo = Path(__file__).resolve().parents[1]
 roots = [repo]
@@ -25,10 +28,32 @@ if "--all" in sys.argv[1:]:
 
 ok = defaultdict(list)
 failed = defaultdict(int)
+runs = defaultdict(list)
 hits = misses = 0
 
 
+def read(file):
+    try:
+        return file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def parse(text):
+    try:
+        item = json.loads(text)
+    except ValueError:
+        return {}
+    return item if isinstance(item, dict) else {}
+
+
+def duration(value):
+    return type(value) in (float, int) and 0 <= value < math.inf
+
+
 def record(name, seconds, success):
+    if not duration(seconds):
+        return
     name = re.sub(r"-\d+$", "", name)  # repeated suites: ui-mcp-3 -> ui-mcp
     if success:
         ok[name].append(seconds)
@@ -36,37 +61,60 @@ def record(name, seconds, success):
         failed[name] += 1
 
 
+def nearest(values, percentile):
+    return sorted(values)[math.ceil(len(values) * percentile / 100) - 1]
+
+
 for out in (root / "out" for root in roots):
     for file in out.glob("captures/*/manifest.json"):
-        try:
-            item = json.loads(file.read_text())
-        except (OSError, ValueError):
+        item = parse(read(file))
+        if not item:
             continue
         cache = item.get("cache")
         hits += cache == "hit"
         misses += cache == "miss"
         record("capture:" + str(cache), item.get("seconds", 0), True)
     for file in out.glob("runs/*/timings"):
-        for line in file.read_text().splitlines():
+        for line in read(file).splitlines():
             parts = line.split()
             if len(parts) == 3:
-                record(parts[0], float(parts[1]), parts[2] == "0")
+                try:
+                    record(parts[0], float(parts[1]), parts[2] == "0")
+                except ValueError:
+                    continue
     for file in out.glob("runs/*/timings.jsonl"):
-        for line in file.read_text().splitlines():
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            record(" ".join(item["command"][:3]), item["seconds"], not item["status"])
+        for line in read(file).splitlines():
+            item = parse(line)
+            cmd = item.get("command")
+            if (isinstance(cmd, list) and cmd and all(isinstance(s, str) for s in cmd)
+                    and type(item.get("status")) is int):
+                record(" ".join(cmd[:3]), item.get("seconds"), not item["status"])
+    for file in out.glob("runs/*/summary.json"):
+        item = parse(read(file))
+        if (item.get("mode") in MODES and type(item.get("status")) is int
+                and duration(item.get("wall_seconds"))):
+            runs[item["mode"]].append(item)
 
 print(f"{len(roots)} worktree(s)")
 if hits + misses:
     print(f"Web capture cache hits: {hits}/{hits + misses} ({hits / (hits + misses):.0%})")
+if runs:
+    print("Verification runs (successful timings, nearest rank; wait and execution summed per run)")
+    print(f"{'mode':8} {'ok':>5} {'fail':>5} {'metric':12} {'n':>5} {'p50':>9} {'p90':>9}")
+    for mode in sorted(runs):
+        passed = [r for r in runs[mode] if not r["status"]]
+        counts = f"{mode:8} {len(passed):5} {len(runs[mode]) - len(passed):5}"
+        for metric in ("wall", "first_result", "wait", "execution"):
+            key = metric + "_seconds"
+            values = [r[key] for r in passed if duration(r.get(key))]
+            p50, p90 = (f"{nearest(values, p):.3f}s" if values else "-" for p in (50, 90))
+            print(f"{counts} {metric:12} {len(values):5} {p50:>9} {p90:>9}")
+            counts = " " * len(counts)
 print(f"{'':40} {'median':>8} {'p90':>8} {'ok':>5} {'fail':>5}")
 for name in sorted(set(ok) | set(failed)):
     values = ok.get(name, [])
     med = f"{median(values):7.1f}s" if values else "       -"
-    p90 = f"{quantiles(values, n=10)[-1]:7.1f}s" if len(values) >= 2 else med
+    p90 = f"{nearest(values, 90):7.1f}s" if values else "       -"
     rate = failed[name] / (failed[name] + len(values))
     flag = "  unstable" if failed[name] and rate >= 0.2 else ""
     print(f"{name[:40]:40} {med:>8} {p90:>8} {len(values):5} {failed[name]:5}{flag}")

@@ -37,7 +37,7 @@ async def main():
         sem = page.locator("flt-semantics-host")
         if code := opt("--setup"):
             await sem.get_by_role("textbox").first.click()
-            await page.keyboard.press("Control+A")
+            await page.keyboard.press("ControlOrMeta+a")
             await page.keyboard.type(code)
             await sem.get_by_role("button", name="Continue").click()
             await page.wait_for_timeout(1500)

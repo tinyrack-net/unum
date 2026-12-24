@@ -1,0 +1,6 @@
+# Build only. The test driver starts one disposable container per suite
+# after obtaining a pairing token, never through the normal Compose stack.
+services:
+  test-envd:
+    image: unum-test-envd:${UNUM_IMAGE_TAG:?}
+    build: { context: .., dockerfile: deploy/Dockerfile, target: test-envd }

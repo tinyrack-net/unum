@@ -15,6 +15,8 @@ import httpx
 from PIL import Image
 from playwright.async_api import async_playwright
 
+from mock_fixture import require_mock_url
+
 BASE, CODE, DEST = sys.argv[1:4]
 OUT = Path(DEST)
 
@@ -45,8 +47,9 @@ async def page_turns(browser, token, device, width, height):
     async def send(label):
         await host.get_by_role('textbox', name='Message Unum').click()
         await page.wait_for_timeout(200)
-        await page.keyboard.type(f'{label} @say Reply-{label}')
-        await page.keyboard.press('Enter')
+        # Avoid intermediate @ suggestions stealing the submit action.
+        await page.keyboard.insert_text(f'{label} @say Reply-{label}')
+        await host.get_by_role('button', name='Send', exact=True).click()
         await host.get_by_text('Reply-' + label, exact=True).or_(host.get_by_label('Reply-' + label, exact=True)).first.wait_for()
 
     try:
@@ -164,8 +167,8 @@ async def complex_sessions(browser, token, device, width, height):
         print('ok:', device, 'restored outside the latest page twice', flush=True)
         await host.get_by_role('textbox', name='Message Unum').click()
         await page.wait_for_timeout(200)
-        await page.keyboard.type('Continue @say Back-at-top')
-        await page.keyboard.press('Enter')
+        await page.keyboard.insert_text('Continue @say Back-at-top')
+        await host.get_by_role('button', name='Send', exact=True).click()
         await host.get_by_text('Back-at-top', exact=True).or_(host.get_by_label('Back-at-top', exact=True)).first.wait_for()
         sent = await capture('sent')
         await switch(b)
@@ -181,7 +184,7 @@ async def complex_sessions(browser, token, device, width, height):
 
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
-    assert url.startswith('http://host.docker.internal:')
+    require_mock_url(url)
     token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
         'device_name': 'history-test', 'use_server_key': True, 'provider': {'name': 'Server',
         'preset': 'bifrost', 'base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']

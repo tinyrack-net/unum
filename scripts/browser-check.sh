@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eu
 cd "$(dirname "$0")/.."
-export TEST_CDP="http://$(docker inspect "${STACK:?}-browser-1" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'):9222"
-uv run -q scripts/browser_check.py
+exec python3 scripts/verify.py test --profile container browser

@@ -1,29 +1,5 @@
 #!/usr/bin/env bash
-# `flutter pub run tinyrack_ui:tinyrack_ui_check`, but as a native executable
-# compiled once per pinned tinyrack_ui revision and Dart SDK and shared by all
-# worktrees. JIT-running the analyzer costs ~30-60 s per call; the executable
-# with its persistent analysis cache takes a few seconds.
 set -eu
 cd "$(dirname "$0")/.."
 source scripts/toolchain.sh
-cd app
-[[ -f .dart_tool/package_config.json ]] || flutter pub get >/dev/null
-root=$(python3 -c '
-import json, sys
-from urllib.parse import unquote, urlparse
-pkgs = json.load(open(".dart_tool/package_config.json"))["packages"]
-print(unquote(urlparse(next(p["rootUri"] for p in pkgs if p["name"] == "tinyrack_ui")).path))')
-sdk=$(cd "$(dirname "$(command -v flutter)")" && pwd -P)/..
-export FLUTTER_ROOT=$(cd "$sdk" && pwd -P)
-key=$( { echo "$root"; cat "$root/pubspec.yaml" "$root/bin/tinyrack_ui_check.dart"; find "$root/lib/src/check" -type f -name '*.dart' -print0 | sort -z | xargs -0 cat; dart --version 2>&1; } | sha256sum | cut -c1-16)
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/unum/ui-check
-exe=$cache/tinyrack_ui_check-$key
-if [[ ! -x $exe ]]; then
-  mkdir -p "$cache"
-  tmp=$(mktemp "$exe.XXXXXX")
-  echo "compiling tinyrack_ui_check ($key) once for all worktrees" >&2
-  dart compile exe "$root/bin/tinyrack_ui_check.dart" --packages .dart_tool/package_config.json -o "$tmp" >/dev/null
-  mv -f "$tmp" "$exe"
-  find "$cache" -name 'tinyrack_ui_check-*' -mtime +14 -delete 2>/dev/null || :
-fi
-exec "$exe" "$@"
+exec python3 scripts/ui_check.py "$@"

@@ -1,2 +1,4 @@
 #!/usr/bin/env bash
-exec "$(dirname "$0")/windows-test.sh" desktop-windows "$@"
+set -eu
+cd "$(dirname "$0")/.."
+exec python3 scripts/verify.py test desktop-windows "$@"

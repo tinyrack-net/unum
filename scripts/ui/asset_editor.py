@@ -248,7 +248,7 @@ async def run(browser, mobile):
         await shot("04-reference")
         field = root.get_by_role("textbox").last
         await field.click(timeout=3500)
-        await page.keyboard.press("Control+a")
+        await page.keyboard.press("ControlOrMeta+a")
         await page.keyboard.insert_text("짧고 명확한 문장으로 작성합니다.")
         await click("완료")
         assert not writes

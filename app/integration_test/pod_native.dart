@@ -79,7 +79,7 @@ Future<void> checkNativePod(WidgetTester tester, String base, String token) asyn
     request: const PodRequest(method: 'GET', path: '/api/state'),
   );
   expect(jsonDecode(read.response.body)['value'], '완료');
-  // Marker consumed by scripts/android-test.ps1.
+  // Marker consumed by scripts/android_native.py.
   debugPrint('ok   native pod round trip');
   // Only the disposable Xvfb test display; never capture a real desktop.
   if (Platform.isLinux && Platform.environment['UNUM_TEST_POD_XVFB'] == '1') {

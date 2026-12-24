@@ -14,6 +14,8 @@ import httpx
 from playwright.async_api import async_playwright
 import websockets
 
+from mock_fixture import require_mock_url
+
 BASE, CODE, DEST = sys.argv[1:4]
 OUT = Path(DEST)
 
@@ -111,7 +113,8 @@ async def inspect(browser, token, cid, device, width, height):
         await page.wait_for_timeout(350)
         assert middle == await frame(), 'settings round trip moved the transcript'
         print('ok:', device, 'settings preserves reading position', flush=True)
-        await latest.click()
+        # Synchronize with the actual Flutter transition, not unrelated browser navigation.
+        await latest.click(no_wait_after=True)
         await latest.wait_for(state='hidden')
         await page.mouse.move(x, 360)
         await page.wait_for_timeout(400)
@@ -128,7 +131,8 @@ async def inspect(browser, token, cid, device, width, height):
         await stop.wait_for(state='hidden')
         await page.screenshot(path=OUT / f'{device}-reading.png')
         assert before == await frame(), 'reading position changed during streaming'
-        await latest.click()
+        # Synchronize with the actual Flutter transition, not unrelated browser navigation.
+        await latest.click(no_wait_after=True)
         await latest.wait_for(state='hidden')
         await host.get_by_role('button', name='Branch from here').last.wait_for()
         await page.wait_for_timeout(350)
@@ -158,7 +162,8 @@ async def inspect(browser, token, cid, device, width, height):
         await wheel(-2000)
         assert first == await frame(), 'not anchored to first turn'
         await page.screenshot(path=OUT / f'{device}-first.png')
-        await latest.click()
+        # Synchronize with the actual Flutter transition, not unrelated browser navigation.
+        await latest.click(no_wait_after=True)
         await latest.wait_for(state='hidden')
         await page.wait_for_timeout(400)
         bottom = await frame()
@@ -258,7 +263,7 @@ async def retry_failed_turn(browser, token, device, width, height):
 
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
-    assert url.startswith('http://host.docker.internal:')
+    require_mock_url(url)
     token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
         'device_name': 'history-test', 'use_server_key': True, 'provider': {'name': 'Server',
         'preset': 'bifrost', 'base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']

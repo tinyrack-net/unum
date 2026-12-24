@@ -2,9 +2,9 @@
 // Settings → This device turns location on, the device comes online, and the
 // assistant gets the emulator's GPS fix through device_location.
 //
-//   scripts/android-test.sh <base-url>
+//   python scripts/verify.py test android
 //
-// The emulator reaches the WSL host stack at 10.0.2.2 (adb reverse is not
+// The emulator reaches the native host stack at 10.0.2.2 (adb reverse is not
 // needed). The runner sets the fix with `adb emu geo fix 126.978 37.5665`.
 import 'dart:convert';
 import 'dart:io';

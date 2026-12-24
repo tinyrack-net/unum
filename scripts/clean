@@ -1,28 +1,4 @@
 #!/usr/bin/env bash
-# Only disposable integration runs recorded in this checkout. Preserve logs.
-set -euo pipefail
+set -eu
 cd "$(dirname "$0")/.."
-wt=$(pwd -P | sha256sum | cut -c1-12)
-case ${1:-} in
-  --run) [[ ${2:-} =~ ^[0-9a-f]{16}$ ]] || exit 2; runs=("out/runs/$2");;
-  --stale) mapfile -t runs < <(find out/runs -mindepth 1 -maxdepth 1 -type d -mtime +0);;
-  *) echo 'scripts/clean --run ID | --stale'; exit 2;;
-esac
-for dir in "${runs[@]}"; do
-  run=${dir##*/}
-  [[ $run =~ ^[0-9a-f]{16}$ && ! -L $dir && -f $dir/owner && $(<"$dir/owner") == "$wt" ]] || continue
-  exec 9<>"$dir/active"; flock -n 9 || { echo "Active: $run"; continue; }
-  export UNUM_IMAGE_TAG="verify-$wt-$run" ENV_FILE=/dev/null
-  for file in "$dir"/*.stack; do
-    [[ -f $file ]] || continue
-    read -r STACK NET <"$file"
-    [[ $STACK =~ ^unum-$wt-$run-[0-9]+$ && $NET =~ ^10\.241\.[0-9]+$ ]] || exit 1
-    export STACK NET
-    docker rm -f "$STACK-envd" >/dev/null 2>&1 || :
-    docker compose -p "$STACK" --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml down --remove-orphans -v -t 2
-  done
-  for img in server browser; do
-    ref=unum-$img:$UNUM_IMAGE_TAG
-    if docker image inspect "$ref" &>/dev/null; then docker image rm "$ref"; fi
-  done
-done
+exec python3 scripts/integration_clean.py "$@"

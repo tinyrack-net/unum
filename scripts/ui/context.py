@@ -537,7 +537,7 @@ async def main():
             await page.set_viewport_size({'width': w, 'height': h})
             # Reacquire the editor when adaptive navigation changes the tree.
             await box.click()
-            await page.keyboard.press('Control+a')
+            await page.keyboard.press('ControlOrMeta+a')
             await page.keyboard.press('Backspace')
             await help_option.wait_for(state='hidden')
             await page.keyboard.type('/')

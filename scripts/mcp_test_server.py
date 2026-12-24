@@ -24,8 +24,8 @@ the client to POST the answer, the way 2025 servers do; a client that does
 not answer makes the call hang until `--ask-timeout` seconds.
 
 `--public-url` is the base the server advertises in metadata (issuer,
-endpoints). It defaults to http://host.docker.internal:<port>, which is how
-the compose containers reach a server on the host.
+endpoints). It defaults to http://127.0.0.1:<bound-port>, or
+http://host.docker.internal:<bound-port> for Docker (--host 0.0.0.0).
 """
 
 import argparse
@@ -406,14 +406,16 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8800)
     ap.add_argument("--public-url")
     ap.add_argument("--token-ttl", type=int, default=3600)
     ap.add_argument("--ask-timeout", type=int, default=120)
     a = ap.parse_args()
-    srv = ThreadingHTTPServer(("0.0.0.0", a.port), Handler)
+    srv = ThreadingHTTPServer((a.host, a.port), Handler)
     a.port = srv.server_port
-    Handler.public = (a.public_url or f"http://host.docker.internal:{a.port}").rstrip("/")
+    public_host = "host.docker.internal" if a.host == "0.0.0.0" else a.host
+    Handler.public = (a.public_url or f"http://{public_host}:{a.port}").rstrip("/")
     srv.token_ttl = a.token_ttl
     srv.ask_timeout = a.ask_timeout
     print(f"mcp test server on :{a.port} as {Handler.public}", file=sys.stderr)

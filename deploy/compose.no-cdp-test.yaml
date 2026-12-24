@@ -1,0 +1,5 @@
+# Remove compose.test.yaml's dependency before compose.browser-disabled.yaml
+# removes the service. Keep the network for core's host fixture connections.
+services:
+  core:
+    depends_on: !reset []

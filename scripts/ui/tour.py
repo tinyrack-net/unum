@@ -19,6 +19,8 @@ darker than the background inside the content area. That is how black body
 text on the dark theme shows up, and it fails the run.
 """
 
+from mock_fixture import require_mock_url
+from account_fixture import account as fixture_account
 import asyncio
 import env_fixture
 import pathlib
@@ -454,7 +456,7 @@ async def main():
         )
         if PART == 'capsules':
             from urllib.parse import urlsplit
-            responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+            responses = {'/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                          llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
                          '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
                          '/api/schedules/unread': 0, '/api/settings/features': {}, '/api/capsules':['math'],
@@ -481,6 +483,7 @@ async def main():
                 return json.load(urllib.request.urlopen(req))
 
             st = json.load(urllib.request.urlopen(BASE + "/api/status"))
+            require_mock_url(st["llm_defaults"]["base_url"])
             token = post("/api/setup", {"email":"admin@localhost.invalid", "setup_code": CODE, "password": PASSWORD, "device_name": "tour",
                                         "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"],
                                                 "model": st["llm_defaults"]["model"]}})["token"]
@@ -512,7 +515,7 @@ async def main():
             # Only the mock stack: point the preset at our fixture before discovery.
             status = await (await page.request.get(BASE + "/api/status")).json()
             mock = status["llm_defaults"]["base_url"]
-            assert mock.startswith("http://host.docker.internal:") and mock.endswith("/v1")
+            require_mock_url(mock)
             async def verify_mock(route):
                 payload = route.request.post_data_json
                 if payload.get("provider", {}).get("base_url") != mock.removesuffix("/v1") + "/go":
@@ -530,7 +533,7 @@ async def main():
             await click(page, "API address and headers")
             await sem(page).get_by_role("textbox").first.click()
             await page.wait_for_timeout(200)
-            await page.keyboard.press("Control+a")
+            await page.keyboard.press("ControlOrMeta+a")
             await page.keyboard.type(mock.removesuffix("/v1") + "/go")
             # Public headers and request body precede the secret rows. The last
             # four fields are the new header pair, fixture key and manual model.

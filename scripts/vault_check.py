@@ -3,13 +3,17 @@
 # dependencies = ["httpx>=0.27"]
 # ///
 """Test the sealed vault directly; check authentication against the real server."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import secrets
 import sys
+import threading
+
 import httpx
 from module_check import client
 
-BASE = os.environ["BASE"] + "/api/vault"
-SECRET = "pl41ntext-must-not-leak-77"
+SECRET = secrets.token_hex(24)
 fails = 0
 
 
@@ -19,48 +23,73 @@ def check(cond, msg):
     fails += not cond
 
 
-c = httpx.Client(timeout=60)
-check(c.get(f"{BASE}/secrets").status_code == 401, "no token: 401")
-check(c.get(f"{BASE}/secrets", headers={"authorization": "Bearer wrong"}).status_code == 401, "wrong token: 401")
+@contextmanager
+def endpoint(redirect=None):
+    # Vault.proxy supports HTTP origins (unlike Vault.fetch). Check the header
+    # at the receiver without reflecting it in the response or logs.
+    received = []
 
-c = client()
-BASE = ""
-H = {}
-s = c.post("/secrets", json={
-    "kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
-    "fields": {"token": SECRET},
-}).json()
-sid = s["id"]
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append((self.path, self.headers.get_all('Authorization') == [f'Bearer {SECRET}']))
+            if self.path == '/redirect' and redirect:
+                self.send_response_only(302)
+                self.send_header('Location', redirect)
+            else:
+                self.send_response_only(200)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
 
-r = c.post(f"{BASE}/proxy", headers=H, json={
-    "secret": sid, "method": "GET", "url": "https://postman-echo.com/headers",
-    "secret_headers": {"Authorization": "Bearer {token}"},
-})
-body = r.json()
-check(r.status_code == 200 and f"Bearer {SECRET}" in body["body"], "proxy injects the secret into the request")
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+        thread.start()
+        try:
+            yield f'http://127.0.0.1:{server.server_port}', received
+        finally:
+            server.shutdown()
+            thread.join()
 
-r = c.post(f"{BASE}/proxy", headers=H, json={
-    "secret": sid, "method": "GET", "url": "https://example.com/",
-    "secret_headers": {"Authorization": "Bearer {token}"},
-})
-check(r.status_code == 403 and SECRET not in r.text, "proxy refuses another origin")
 
-r = c.post(f"{BASE}/proxy", headers=H, json={
-    "secret": sid, "method": "GET",
-    "url": "https://postman-echo.com/redirect-to?url=https%3A%2F%2Fexample.com%2F",
-    "secret_headers": {"Authorization": "Bearer {token}"},
-})
-check(r.status_code == 200 and r.json()["status"] in (301, 302, 303, 307, 308),
-      "proxy does not follow redirects with the secret")
+def check_proxy(c, origin, other, received, blocked):
+    created = c.post('/secrets', json={
+        'kind': 'api_token', 'name': 'Fixture', 'origin': origin, 'fields': {'token': SECRET},
+    })
+    sid = created.json()['id']
+    check(SECRET not in created.text and created.json()['last_used_at'] is None, 'new secret is sealed and unused')
 
-r = c.post(f"{BASE}/proxy", headers=H, json={
-    "secret": sid, "method": "GET", "url": "https://postman-echo.com/headers",
-    "secret_headers": {"X-Leak": "{password}"},
-})
-check(r.status_code == 400 and SECRET not in r.text, "unknown placeholders are rejected")
+    def proxy(url, headers=None):
+        return c.post('/proxy', json={
+            'secret': sid, 'method': 'GET', 'url': url,
+            'secret_headers': headers or {'Authorization': 'Bearer {token}'},
+        })
 
-info = c.get(f"{BASE}/secrets/{sid}", headers=H)
-check(SECRET not in info.text and info.json()["last_used_at"] is not None, "info has no value and records use")
+    r = proxy(origin + '/headers')
+    check(r.status_code == 200 and r.json()['status'] == 200 and received == [('/headers', True)],
+          'proxy injects the secret into the request')
 
-c.delete(f"{BASE}/secrets/{sid}", headers=H)
-sys.exit(fails)
+    r = proxy(other + '/forbidden')
+    check(r.status_code == 403 and SECRET not in r.text and not blocked, 'proxy refuses another origin')
+
+    r = proxy(origin + '/redirect')
+    check(r.status_code == 200 and r.json()['status'] == 302 and not blocked,
+          'proxy does not follow redirects with the secret')
+
+    r = proxy(origin + '/unknown', {'X-Leak': '{password}'})
+    check(r.status_code == 400 and SECRET not in r.text, 'unknown placeholders are rejected')
+    check(received == [('/headers', True), ('/redirect', True)] and not blocked,
+          'only authorized requests reached the fixtures')
+
+    info = c.get(f'/secrets/{sid}')
+    check(SECRET not in info.text and info.json()['last_used_at'] is not None, 'info has no value and records use')
+    check(c.delete(f'/secrets/{sid}').is_success, 'delete secret')
+
+
+if __name__ == '__main__':
+    url = os.environ['BASE'] + '/api/vault/secrets'
+    with httpx.Client(timeout=60, trust_env=False) as c:
+        check(c.get(url).status_code == 401, 'no token: 401')
+        check(c.get(url, headers={'authorization': 'Bearer wrong'}).status_code == 401, 'wrong token: 401')
+
+    with endpoint() as (other, blocked), endpoint(other + '/sink') as (origin, received), client() as c:
+        check_proxy(c, origin, other, received, blocked)
+    sys.exit(fails)

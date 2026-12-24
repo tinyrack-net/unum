@@ -18,6 +18,24 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  local-runner:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s scripts -p "test_verify*.py"
+      - run: python scripts/test_capture_contract.py
+      - run: python -m unittest discover -s scripts -p "test_ui_check.py"
+      - run: python scripts/verify.py test --plan rust:unum-proto flutter:loading
+
   version:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -63,7 +81,7 @@ jobs:
   flutter:
     needs: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: app
@@ -71,6 +89,20 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: changes
+        name: Check PR merge for visual changes
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        shell: bash
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- app scripts/ui/capture.py scripts/ui/visual_gate.py deploy/Dockerfile .github/workflows/ci.yml; then
+            echo "No capture inputs changed"
+          else
+            status=$?
+            if [[ $status != 1 ]]; then exit "$status"; fi
+            echo "compare=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ needs.version.outputs.flutter }}
@@ -87,55 +119,33 @@ jobs:
       - run: flutter pub run tinyrack_ui:tinyrack_ui_check --strict
       # Demo widget tests initialize GTK even on headless Linux runners.
       - run: xvfb-run -a flutter test --no-pub
-      # This is an invariant check, not the PR-only visual diff below. Keep it
-      # in the required flutter job so publish-preview cannot bypass failures.
-      - name: Check rendered interaction surfaces
+      # Surface checks stay mandatory, including on main. For visual PRs
+      # visual_gate runs them on the exact merge build being compared.
+      # Keep the two pinned browsers in their own Playwright venvs.
+      - name: Prepare surface browser and check renderer
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
         working-directory: .
         run: |
           python3 -m venv "$RUNNER_TEMP/surfaces"
           py="$RUNNER_TEMP/surfaces/bin/python"
           "$py" -I -m pip install --only-binary=:all: playwright==1.66.1 pillow==12.2.0
           "$py" -I -m playwright install --with-deps --only-shell chromium
+          "$py" -I scripts/ui/renderer_gate.py
+      - name: Check rendered interaction surfaces
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+        if: steps.changes.outputs.compare != 'true'
+        working-directory: .
+        run: |
+          py="$RUNNER_TEMP/surfaces/bin/python"
           (cd app && flutter build web --profile --no-pub --no-web-resources-cdn --no-wasm-dry-run -t test/capture_scene.dart -o build/capture)
           "$py" -I scripts/ui/surface_gate.py app/build/capture out/surfaces
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: failure()
-        with:
-          name: interaction-surfaces
-          path: out/surfaces/
-          retention-days: 2
-          if-no-files-found: ignore
-
-  visual-gate:
-    if: github.event_name == 'pull_request'
-    needs: version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - id: changes
-        name: Check PR merge against base before installing browser and SDK
-        shell: bash
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- app scripts/ui/capture.py scripts/ui/visual_gate.py deploy/Dockerfile .github/workflows/ci.yml; then
-            echo "No capture inputs changed"
-          else
-            status=$?
-            if [[ $status != 1 ]]; then exit "$status"; fi
-            echo "compare=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        if: steps.changes.outputs.compare == 'true'
-        with:
-          flutter-version: ${{ needs.version.outputs.flutter }}
-          channel: stable
-          cache: true
-      - name: Compare exact profile Chromium pixels (base vs PR merge)
+      - name: Check surfaces and compare exact profile Chromium pixels (base vs PR merge)
+        working-directory: .
         if: steps.changes.outputs.compare == 'true'
         env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
           LANG: C.UTF-8
           LC_ALL: C.UTF-8
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -146,7 +156,7 @@ jobs:
           py="$RUNNER_TEMP/visual/bin/python"
           "$py" -I -m pip install --only-binary=:all: playwright==1.56.0 pillow==12.2.0
           "$py" -I -m playwright install --with-deps --only-shell chromium
-          "$py" -I scripts/ui/visual_gate.py "$BASE_SHA" "$HEAD_SHA" "$FLUTTER_PIN"
+          "$py" -I scripts/ui/visual_gate.py "$BASE_SHA" "$HEAD_SHA" "$FLUTTER_PIN" --surface-python "$RUNNER_TEMP/surfaces/bin/python"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && steps.changes.outputs.compare == 'true'
         with:
@@ -154,6 +164,23 @@ jobs:
           path: out/visual-gate/
           retention-days: 2
           if-no-files-found: warn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: interaction-surfaces
+          path: out/surfaces/
+          retention-days: 2
+          if-no-files-found: ignore
+
+  # Preserve the required PR check without handing web artifacts to another job.
+  visual-gate:
+    if: always() && github.event_name == 'pull_request'
+    needs: flutter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require successful Flutter and visual checks
+        run: test "${{ needs.flutter.result }}" = success
 
   web:
     needs: version

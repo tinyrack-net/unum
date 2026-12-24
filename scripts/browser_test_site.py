@@ -3,7 +3,7 @@
 
     python3 scripts/browser_test_site.py --port 8810
 
-Pages (reach it from browsers as http://host.docker.internal:8810):
+Pages (http://127.0.0.1:8810 by default):
 
   /            public page with a link to /account
   /login       sign-in for user "ada" / password "s3cret-Pa55": username, then
@@ -212,10 +212,15 @@ class H(http.server.BaseHTTPRequestHandler):
                                    ("set-cookie", "step=; Path=/; Max-Age=0")])
 
 
-if __name__ == "__main__":
+def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8810)
     a = ap.parse_args()
-    srv = http.server.ThreadingHTTPServer(("0.0.0.0", a.port), H)
+    srv = http.server.ThreadingHTTPServer((a.host, a.port), H)
     print(srv.server_port, flush=True)
     srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,14 +2,18 @@
 # One builder per toolchain; each runtime image is a separate target.
 # CI builds the static web client once on x64, including for ARM64 images.
 ARG WEB_STAGE=web-builder
+# Only the static web compiler needs the pinned x64 Flutter SDK. Docker
+# Desktop can emulate this stage; runtime and fixture images stay native.
+ARG FLUTTER_PLATFORM=linux/amd64
 
 # ---------------------------------------------------------------------------
 # Rust server
 
-FROM rust:1-bookworm AS builder
+FROM rust:1-bookworm AS rust-source
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+FROM rust-source AS builder
 COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
 # Worktrees share this target cache, and a checkout's mtimes say nothing about
 # what the cache last compiled. Compare content with the inputs of the last
@@ -32,7 +36,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ---------------------------------------------------------------------------
 # Flutter web client (same app as mobile/desktop)
 
-FROM debian:bookworm-slim AS flutter
+FROM --platform=${FLUTTER_PLATFORM} debian:bookworm-slim AS flutter
 ARG FLUTTER_VERSION=3.50.0
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils \
@@ -71,6 +75,29 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
+# Integration-only target. Never copy a host binary into a Linux container.
+# Keep cargo outputs in this layer, not in a shared mutable workspace cache.
+FROM rust-source AS test-envd-builder
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --locked -p envd && strip target/debug/envd
+
+FROM debian:trixie-slim AS test-envd
+COPY --from=test-envd-builder /src/target/debug/envd /usr/local/bin/envd
+RUN /usr/local/bin/envd --help >/dev/null
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/envd"]
+
+# stdio-only test fixture; no CDP listener or host mount. Not a release target.
+FROM rust-source AS test-module-builder
+COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p unum-core --example module_check
+
+FROM runtime-base AS test-module
+COPY --from=test-module-builder /src/target/debug/examples/module_check /usr/local/bin/module_check
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/module_check", "/tmp/vault"]
+
 FROM runtime-base AS server
 COPY --from=builder /out/unum-server /usr/local/bin/
 COPY --from=web-files /out/web /srv/web
@@ -87,6 +114,7 @@ RUN apt-get update \
       fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 browser
-COPY deploy/browser/start.sh /usr/local/bin/start-browser
+COPY --chmod=755 deploy/browser/start.sh /usr/local/bin/start-browser
+RUN sed -i 's/\r$//' /usr/local/bin/start-browser
 USER 1000:1000
 ENTRYPOINT ["start-browser"]
