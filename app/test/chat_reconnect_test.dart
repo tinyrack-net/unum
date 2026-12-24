@@ -131,6 +131,97 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('open failure blocks writes and recovers on a fresh socket', (t) async {
+    final b = await _mount(t);
+    final first = b.sockets.single;
+    first.frames.add(const CoreError('load failed'));
+    await t.pump();
+    await t.pump();
+    expect(_composer(t).sendEnabled, isFalse);
+    expect(find.text('Could not load this conversation.'), findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    expect(b.sockets, hasLength(2));
+    b.sockets.last.snapshot(const []);
+    await t.pump();
+    await t.pump();
+    expect(_composer(t).sendEnabled, isTrue);
+    expect(b.sockets.expand((s) => s.writes), isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('heartbeat does not extend open deadline; keep draft and ignore late snapshot', (t) async {
+    final b = await _mount(t);
+    final first = b.sockets.single;
+    first.snapshot(const [UserItem('inspect')], running: true);
+    await t.pump();
+    await t.pump();
+    _composer(t).controller!.text = 'draft';
+    _resume(t);
+    await t.pump();
+    final slow = b.sockets.last;
+    await t.pump(const Duration(seconds: 7));
+    slow.onReceive!();
+    expect(find.text('Syncing conversation…'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    slow.snapshot(const []);
+    await t.pump();
+    expect(_composer(t).sendEnabled, isFalse);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    expect(b.sockets, hasLength(3));
+    b.sockets.last.snapshot(const [UserItem('inspect'), AssistantItem('complete')]);
+    await t.pump();
+    await t.pump();
+    expect(_composer(t).controller!.text, 'draft');
+    expect(_composer(t).running, isFalse);
+    expect(_composer(t).sendEnabled, isTrue);
+    expect(b.sockets.expand((s) => s.writes), isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('activity completion repairs missing TurnDone, not a normal racing completion', (t) async {
+    final b = await _mount(t);
+    final socket = b.sockets.single;
+    final activity = t.widget<ChatPage>(find.byType(ChatPage)).session.activity;
+    socket.snapshot(const [UserItem('inspect')], running: true);
+    await t.pump();
+    activity.seed(const [ConversationActivity(id: 'demo', resultSeq: 1)]);
+    socket.frames.add(const TurnDone(resultSeq: 1));
+    await t.pump();
+    await t.pump(const Duration(seconds: 3));
+    expect(b.sockets, hasLength(1));
+    _composer(t).onSend('second');
+    await t.pump();
+    activity.seed(const [ConversationActivity(id: 'demo', resultSeq: 2)]);
+    await t.pump(const Duration(seconds: 3));
+    await t.pump();
+    expect(b.sockets, hasLength(2));
+    expect(b.sockets.last.writes, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('silent stream probes once despite live heartbeats', (t) async {
+    final b = await _mount(t);
+    final first = b.sockets.single;
+    first.snapshot(const [UserItem('inspect')], running: true);
+    first.frames.add(const AssistantDelta('partial'));
+    await t.pump();
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(seconds: 9));
+      b.sockets.last.onReceive!();
+    }
+    expect(b.sockets, hasLength(2));
+    b.sockets.last.snapshot(const [UserItem('inspect'), AssistantItem('partial')], running: true);
+    await t.pump();
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(seconds: 9));
+      b.sockets.last.onReceive!();
+    }
+    expect(b.sockets, hasLength(2));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   // Active replies animate continuously.
   Future<void> settle(WidgetTester tester) async {
     await tester.pump();

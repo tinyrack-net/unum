@@ -257,7 +257,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _write((conn) => conn.queueChange(change));
   }
 
-  bool get _synced => mounted && _link == _Link.online && !_meter.opening && !_loading;
+  bool get _synced => mounted && _link == _Link.online && !_meter.opening && !_loading && !_openFailed;
 
   // A transport failure is not a rejection. Never replay the write. Check
   // the next user turn, not just the last text (a prompt can be repeated).
@@ -363,7 +363,87 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   bool _loading = false;
 
+  Timer? _openDeadline, _slowOpen, _retryOpen, _checkResult, _stalled;
+  bool _syncing = false, _openFailed = false;
+  int _failures = 0;
+  final _elapsed = Stopwatch();
+
+  // Never expose conversation identifiers, server error text or message contents.
+  void _trace(String event) {
+    if (widget.session.developer) {
+      debugPrint('Chat connection: $event (openMs=${_elapsed.elapsedMilliseconds}, failures=$_failures)');
+    }
+  }
+
+  void _cancelChecks() {
+    _openDeadline?.cancel();
+    _slowOpen?.cancel();
+    _retryOpen?.cancel();
+    _checkResult?.cancel();
+    _stalled?.cancel();
+    _elapsed.stop();
+    _syncing = false;
+  }
+
+  void _failedOpen(String reason) {
+    _cancelChecks();
+    _meter.cancelOpen();
+    _failures++;
+    _trace(reason);
+    setState(() {
+      _openFailed = true;
+      _loading = false;
+    });
+    // The server may reject a deleted conversation indefinitely. Bound automatic
+    // retries; never enable writes against a failed or unknown subscription.
+    if (_failures <= 3) {
+      _retryOpen = Timer(Duration(seconds: 1 << (_failures - 1)), _monitor.start);
+    }
+  }
+
+  void _retryNow() {
+    _failures = 0;
+    _monitor.start();
+  }
+
+  void _watchResult() {
+    if (!_synced || !_running || _open == null) return;
+    final activity = widget.session.activity[_open];
+    if (activity == null ||
+        activity.state != 'idle' ||
+        activity.resultSeq <= _resultSeq ||
+        _checkResult?.isActive == true) {
+      return;
+    }
+    // The independent activity socket can win the race with TurnDone.
+    _checkResult = Timer(const Duration(seconds: 2), () {
+      final latest = widget.session.activity[_open];
+      if (_synced && _running && latest != null && latest.state == 'idle' && latest.resultSeq > _resultSeq) {
+        _trace('missing completion');
+        _monitor.start();
+      }
+    });
+  }
+
+  // Pongs and unrelated control frames are not evidence of turn progress.
+  // Only probe a silent text stream once until it makes progress again.
+  void _watchStream() {
+    _stalled?.cancel();
+    _stalled = Timer(const Duration(seconds: 35), () {
+      if (!_synced ||
+          !_running ||
+          (!_stopping && _approvalNeeded.value) ||
+          _editing != null ||
+          _requestingEdit != null) {
+        return;
+      }
+      _trace('silent stream');
+      _monitor.start();
+    });
+  }
+
   late final ConnectionMonitor _monitor = ConnectionMonitor(
+    idle: const Duration(seconds: 10),
     reconnect: _connect,
     ping: () => _conn?.ping(),
     changed: () {
@@ -504,16 +584,26 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   void _openChat({bool reconnect = false}) {
+    _cancelChecks();
+    if (!reconnect) _failures = 0;
+    _openFailed = false;
     _olderRequest = null;
     _requestedSeq = widget.session.activity[_open]?.resultSeq ?? 0;
     final requestId = _meter.open(_open, reconnect: reconnect);
     if (_link != _Link.online) return;
     _refreshPending = false;
-    _conn?.open(
-      _open,
-      requestId: requestId,
-      project: _open == null ? widget.projectId : null,
-      selection: _pendingModel,
+    _elapsed
+      ..reset()
+      ..start();
+    _slowOpen = Timer(const Duration(seconds: 2), () => setState(() => _syncing = true));
+    _openDeadline = Timer(const Duration(seconds: 12), () => _failedOpen('open timeout'));
+    _write(
+      (conn) => conn.open(
+        _open,
+        requestId: requestId,
+        project: _open == null ? widget.projectId : null,
+        selection: _pendingModel,
+      ),
     );
   }
 
@@ -571,6 +661,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _open = widget.conversationId;
     unawaited(_resolveSummary(_open));
     _loading = _open != null;
+    widget.session.activity.addListener(_watchResult);
     widget.session.activity.networkChange.addListener(_monitor.start);
     _monitor.start();
   }
@@ -615,6 +706,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _finishAdd(accepted: false, update: false);
     _finishSend(accepted: false, update: false);
     _current.flush();
+    _cancelChecks();
+    widget.session.activity.removeListener(_watchResult);
     widget.session.activity.networkChange.removeListener(_monitor.start);
     _monitor.dispose();
     _sub?.cancel();
@@ -634,6 +727,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Future<void> _connect() async {
+    _cancelChecks();
+    _frameBuffer.flush();
+    _trace('connect');
     _interrupted();
     unawaited(_sub?.cancel());
     unawaited(_conn?.close());
@@ -803,12 +899,19 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _onEvent(CoreEvent e) {
     if (e is CoreError && e.message == ChatConnection.disconnected) {
+      _cancelChecks();
+      _trace('lost');
       _frameBuffer.flush();
       _interrupted();
       _monitor.lost();
       return;
     }
     if (_link != _Link.online) return;
+    if (_openFailed) return;
+    if (_meter.opening && e is CoreError) {
+      _failedOpen('open rejected');
+      return;
+    }
     // Ignore queued transcript frames before batching text, but always settle
     // an outstanding send against its original draft.
     if (_meter.opening &&
@@ -817,6 +920,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         e is! QueueAck &&
         !(_sending != null && _sending!.draft != _current && (e is Created || e is TurnActivity))) {
       return;
+    }
+    if (e is AssistantDelta || e is AssistantStart) {
+      _watchStream();
+    } else if (e is TurnDone ||
+        e is ToolCallEvent ||
+        e is RequestEvent ||
+        e is TurnActivity && e.phase != TurnPhase.responding && e.phase != TurnPhase.generating) {
+      _stalled?.cancel();
     }
     final last = _items.lastOrNull;
     if (e is AssistantDelta && last is _AssistantItem && last.visible) {
@@ -836,6 +947,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _frameBuffer.flush();
     if (e is Opened) {
       if (!_meter.opened(e)) return;
+      _cancelChecks();
+      _trace('snapshot');
+      _failures = 0;
     } else if (e is ContextUsage) {
       if (!_meter.update(e)) return;
     }
@@ -956,6 +1070,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _running = running;
           _activity = e.activity;
           _loading = false;
+          _watchResult();
           _seekMatch();
         case ContextChanged():
           _refreshPending = true;
@@ -1181,6 +1296,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _following.value = true;
     });
     _meter.invalidatePreview();
+    _watchStream();
     if (goalArgs != null) {
       _write((conn) => conn.execute(ChatCommand.goal, goalArgs, _pendingModel));
     } else {
@@ -1200,6 +1316,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void _stop() {
     if (!_synced || !_running || _stopping) return;
     setState(() => _stopping = true);
+    _watchStream();
     _write((conn) => conn.stop());
   }
 
@@ -1328,6 +1445,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return l.chatQueueHint;
     }
 
+    final status = _link == _Link.offline
+        ? l.chatOfflineReconnecting
+        : _link != _Link.online
+        ? null
+        : _openFailed
+        ? l.chatSyncFailed
+        : _syncing
+        ? l.chatSyncing
+        : null;
     final floating = !empty && !_needsModel;
     final ready =
         _sending == null && _adding == null && _synced && !missingProject && (!queueing || _open != null);
@@ -1485,6 +1611,20 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               mainAxisSize: MainAxisSize.min,
                               spacing: QueuePanel.gap,
                               children: [
+                                if (status != null && !(waiting && _link == _Link.offline))
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Row(
+                                      children: [
+                                        Expanded(child: AppText.secondary(status)),
+                                        TRButton(
+                                          appearance: AppAction.retry,
+                                          onPressed: _retryNow,
+                                          child: Text(l.routerRetry),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 if (_open == null)
                                   Align(
                                     alignment: AlignmentDirectional.centerStart,

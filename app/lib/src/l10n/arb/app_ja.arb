@@ -752,6 +752,8 @@
   "chatCancelled": "キャンセル済み",
   "chatNotAllowed": "許可されていません",
   "connectionReconnecting": "サーバーに再接続中…",
+  "chatSyncing": "会話を同期中…",
+  "chatSyncFailed": "会話を読み込めませんでした。",
   "chatOfflineReconnecting": "オフライン · 再接続中",
   "chatDropFiles": "ここにファイルをドロップ",
   "chatDropDescription": "この会話にファイルを添付します",

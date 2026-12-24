@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 class ConnectionMonitor {
   ConnectionMonitor({
     this.keepAliveWhenHidden = false,
+    this.idle = const Duration(seconds: 20),
     required this.reconnect,
     required this.ping,
     required this.changed,
@@ -15,6 +16,7 @@ class ConnectionMonitor {
     _lifecycle = AppLifecycleListener(onStateChange: _state);
   }
   final bool keepAliveWhenHidden;
+  final Duration idle;
   final VoidCallback reconnect, ping, changed;
   late final AppLifecycleListener _lifecycle;
   Timer? _retry, _heartbeat, _deadline, _grace;
@@ -66,9 +68,13 @@ class ConnectionMonitor {
     _attempt = 0;
     _deadline?.cancel();
     _heartbeat?.cancel();
-    _heartbeat = Timer(const Duration(seconds: 20), () {
+    _heartbeat = Timer(idle, () {
       _deadline = Timer(const Duration(seconds: 6), lost);
-      ping();
+      try {
+        ping();
+      } catch (_) {
+        lost();
+      }
     });
   }
 

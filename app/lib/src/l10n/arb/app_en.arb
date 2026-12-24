@@ -913,6 +913,8 @@
   "chatCancelled": "Cancelled",
   "chatNotAllowed": "Not allowed",
   "connectionReconnecting": "Reconnecting to server…",
+  "chatSyncing": "Syncing conversation…",
+  "chatSyncFailed": "Could not load this conversation.",
   "chatOfflineReconnecting": "Offline · reconnecting",
   "chatDropFiles": "Drop files here",
   "chatDropDescription": "Attach files to this conversation",

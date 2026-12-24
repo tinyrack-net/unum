@@ -66,7 +66,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     device.flushDrafts = () => _drafts?.flush();
   }
 
-  AppSession.demo() : _store = SettingsStore(), device = DeviceFeatures.inert(), _callback = null;
+  AppSession.demo({SettingsStore? store})
+    : _store = store ?? SettingsStore(),
+      device = DeviceFeatures.inert(),
+      _callback = null;
   bool get isDemo => config?.backend != null;
   VoidCallback? toggleDemo;
   String? initialRoute;
@@ -79,15 +82,17 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   String get preferenceScope => localScope(config!, accountId: _accountId);
   String get _developerKey => 'developer.$preferenceScope';
 
+  static const _initLimit = Duration(seconds: 10);
+
   Future<void> _identify(CoreConfig login) async {
     try {
-      final me = await api.me();
+      final me = await api.me().timeout(_initLimit);
       if (identical(config, login)) _accountId = me.id;
-    } on ApiException {
-      // Older servers have no /me. Fall back to this login alone: never
-      // restore another login's local permissions by server URL.
-    } on TypeError {
-      // Non-account metadata cannot establish an account identity either.
+    } on ApiException catch (e) {
+      // Only a missing endpoint warrants legacy authentication. Never infer
+      // a valid login from a public status response or a proxy error.
+      if (e.status != 404) rethrow;
+      if (identical(config, login)) await api.projects();
     }
   }
 
@@ -141,6 +146,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     } else {
       await prefs.remove(_developerKey);
     }
+    if (config != c) return;
     if (!enabled) mobilePreview.value = false;
     developer = enabled;
     notifyListeners();
@@ -188,6 +194,11 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _folded.clear();
     _links.clear();
     _refreshing = null;
+    _retriedSidebar = false;
+    _refreshAgain = false;
+    conversations = null;
+    projects = null;
+    conversationError = null;
     openSidebarChat = null;
     _loadingMore.clear();
     _legacy = false;
@@ -255,7 +266,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   Future<void> _refreshEnvironmentNames() async {
     try {
       await fetchEnvironments();
-    } on ApiException {
+    } catch (_) {
       // A missing label should never block the chat list. Show the stable ID.
     }
   }
@@ -294,35 +305,47 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (!isDemo) await (await SharedPreferences.getInstance()).setBool(_groupKey, value);
   }
 
+  Future<void>? _deviceInit;
+
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
   Future<void> boot() async {
-    final preferences = await SharedPreferences.getInstance();
-    pageTurns.value = preferences.getBool(_pageTurnsKey) ?? true;
-    groupTools.value = preferences.getBool(_groupKey) ?? true;
-    final stored = await _store.load();
-    await device.init();
-    final origin = webOrigin();
-    final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
-    if (c == null) {
-      _set(AppStage.connect);
-      return;
+    final attempt = ++_attempt;
+    try {
+      final preferences = await SharedPreferences.getInstance().timeout(_initLimit);
+      if (attempt != _attempt) return;
+      pageTurns.value = preferences.getBool(_pageTurnsKey) ?? true;
+      groupTools.value = preferences.getBool(_groupKey) ?? true;
+      final stored = await _store.load().timeout(_initLimit);
+      if (attempt != _attempt) return;
+      // A timeout does not cancel native initialization. Rejoin it on retry.
+      await (_deviceInit ??= device.init().whenComplete(() => _deviceInit = null)).timeout(_initLimit);
+      if (attempt != _attempt) return;
+      error = null;
+      final origin = webOrigin();
+      final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
+      if (c == null) return _set(AppStage.connect);
+      if (c.local) {
+        config = c;
+        return await startLocal();
+      }
+      await open(c);
+    } catch (_) {
+      if (attempt == _attempt) _unreachable(ApiException(0, currentMessages.authConnectionFailed));
     }
-    if (c.local) {
-      config = c;
-      return startLocal();
-    }
-    await open(c);
   }
 
   Future<void> startLocal() async {
+    final attempt = ++_attempt;
     _set(AppStage.loading);
     final server = device.server;
     try {
       if (server == null || !server.bundled) throw StateError('Server not installed');
       server.onUnexpectedExit = _serverStopped;
       if (!server.running) await server.start();
-      final saved = await _store.load();
+      if (attempt != _attempt) return;
+      final saved = await _store.load().timeout(_initLimit);
+      if (attempt != _attempt) return;
       final c = CoreConfig(
         baseUrl: server.url,
         local: true,
@@ -330,11 +353,12 @@ class AppSession extends ChangeNotifier implements ChatObserver {
             ? saved?.token
             : null,
       );
-      await _store.save(c);
-      await open(c);
+      await _persist(c);
+      if (attempt == _attempt) await open(c);
     } catch (_) {
+      if (attempt != _attempt) return;
       await server?.stop();
-      _serverStopped();
+      if (attempt == _attempt) _serverStopped();
     }
   }
 
@@ -378,21 +402,18 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     final retrying = stage == AppStage.unreachable && identical(config, c);
     if (!retrying) recovery.reset();
     final opening = ++_attempt;
-    await device.computer?.signedOut();
-    if (opening != _attempt) return;
-    confirmation = null;
-    setupTicket = null;
-    if (developer && config?.baseUrl != c.baseUrl) await setDeveloper(false);
-    if (opening != _attempt) return;
-    if (config?.baseUrl != c.baseUrl) status = null;
-    config = c;
-    c = config!;
-    conversations = null;
-    projects = null;
-    conversationError = null;
-    error = null;
-    if (!retrying && verified == null) _set(AppStage.loading);
     try {
+      await device.computer?.signedOut().timeout(_initLimit);
+      if (opening != _attempt) return;
+      confirmation = null;
+      setupTicket = null;
+      if (developer && config?.baseUrl != c.baseUrl) await setDeveloper(false).timeout(_initLimit);
+      if (opening != _attempt) return;
+      if (config?.baseUrl != c.baseUrl) status = null;
+      config = c;
+      c = config!;
+      error = null;
+      if (!retrying && verified == null) _set(AppStage.loading);
       final s = verified ?? await api.status();
       if (opening != _attempt) return;
       status = s;
@@ -402,40 +423,42 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       }
       if (!s.configured && !s.oidcSetup) return _set(AppStage.setup);
       if (c.token == null) return await _loggedOut();
-      await _identify(c);
-      if (opening != _attempt) return;
-      try {
-        final q = queries;
-        final folders = await q.fetch(Queries.projects);
-        if (opening != _attempt) return;
-        final rows = await _readConversations(q, folders);
-        if (opening != _attempt) return;
-        projects = folders;
-        _pruneFolders(folders);
-        if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
-        _applyConversations(rows);
-      } on ApiException catch (e) {
-        if (opening != _attempt) return;
-        if (e.expired) return await _endSession(c, expired: true);
-        if (e.connectionFailure) rethrow;
-        conversationError = e.message;
-      }
-      final prefs = await SharedPreferences.getInstance();
-      if (opening != _attempt) return;
-      if (prefs.getString(_developerKey) == c.baseUrl) {
-        await setDeveloper(true);
-      } else {
-        await _forgetDeveloper();
-      }
-      if (opening != _attempt) return;
-      await drafts.load();
-      if (opening == _attempt) _enter(c);
-    } on ApiException catch (e) {
-      if (opening != _attempt) return;
-      _unreachable(e);
-    } on TypeError {
-      if (opening == _attempt) _unreachable(ApiException(0, currentMessages.coreTheServerDidNotAnswerLikeAn));
+      await _finishLogin(c, opening, restoreDeveloper: true);
+    } catch (e) {
+      if (opening == _attempt) await _openingFailed(c, e);
     }
+  }
+
+  Future<void> _openingFailed(CoreConfig c, Object failure) async {
+    if (failure is ApiException && failure.expired && c.token != null && identical(config, c)) {
+      return _endSession(c, expired: true);
+    }
+    _unreachable(failure is ApiException ? failure : ApiException(0, currentMessages.authConnectionFailed));
+  }
+
+  Future<void> _finishLogin(CoreConfig c, int attempt, {required bool restoreDeveloper}) async {
+    bool current() => attempt == _attempt && identical(config, c);
+    await _identify(c);
+    if (!current()) return;
+    if (restoreDeveloper) {
+      final prefs = await SharedPreferences.getInstance().timeout(_initLimit);
+      if (!current()) return;
+      if (prefs.getString(_developerKey) == c.baseUrl) {
+        // A developer grant is optional. Bound the request itself so late
+        // completion cannot switch on diagnostics for a different login.
+        try {
+          await api.diagnostics(true).timeout(_initLimit);
+          if (current()) developer = true;
+        } catch (_) {
+          // Keep the saved preference for the next login.
+        }
+      }
+    }
+    if (!current()) return;
+    await drafts.load().timeout(_initLimit);
+    if (!current()) return;
+    _enter(c);
+    if (current()) unawaited(refreshConversations());
   }
 
   void _unreachable(ApiException failure) {
@@ -446,7 +469,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   Future<bool> _retry() async {
     final c = config;
-    if (c == null) return true;
+    if (c == null) {
+      await boot();
+      return stage != AppStage.unreachable;
+    }
     final attempt = _attempt;
     if (c.local && device.server?.running != true) {
       try {
@@ -476,7 +502,12 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       if (attempt != _attempt || !identical(c, config)) return true;
       status = server;
       error = null;
-      if (recovery.blocked || conversationError != null) unawaited(refreshConversations());
+      // A failed sidebar retry must not recursively start a new probe, or
+      // keep a recovered chat blocked while pages finish loading.
+      if (recovery.blocked || (conversationError != null && !_retriedSidebar)) {
+        _retriedSidebar = true;
+        unawaited(refreshConversations());
+      }
       return true;
     } on ApiException catch (e) {
       if (attempt != _attempt || !identical(c, config)) return true;
@@ -486,13 +517,17 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       }
       error = e.status == 0 ? currentMessages.authConnectionFailed : 'HTTP ${e.status}';
       return !e.connectionFailure;
-    } on TypeError {
+    } catch (_) {
       return false;
     }
   }
 
+  bool _retriedSidebar = false;
+
   Future<void> _loggedOut() async {
+    final attempt = _attempt;
     await _forgetDeveloper();
+    if (attempt != _attempt) return;
     if ((status!.oidcOnly || status!.oidcSetup) && !signedOut) return signInOidc();
     _set(AppStage.login);
   }
@@ -509,12 +544,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       if (proof == null) {
         final random = Random.secure();
         final verifier = base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
-        final start = await client.oidc('start', {
-          'challenge': sha256.convert(utf8.encode(verifier)).toString(),
-          'native': !kIsWeb,
-          'device_name': defaultDeviceName(),
-          'select_account': retry,
-        });
+        final start = await client
+            .oidc('start', {
+              'challenge': sha256.convert(utf8.encode(verifier)).toString(),
+              'native': !kIsWeb,
+              'device_name': defaultDeviceName(),
+              'select_account': retry,
+            })
+            .timeout(_initLimit);
         if (attempt != _attempt) return;
         proof = {'transaction_id': start['transaction_id'] as String, 'verifier': verifier};
         final url = start['authorization_url'] as String;
@@ -537,7 +574,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         final Map<String, dynamic> result;
         try {
           final exchange = client.oidc('exchange', proof);
-          result = kIsWeb ? await exchange : await exchange.timeout(const Duration(seconds: 10));
+          result = await exchange.timeout(_initLimit);
           failures = 0;
         } on ApiException catch (e) {
           // Switching to the browser can interrupt a native connection.
@@ -567,7 +604,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     } finally {
       if (attempt != _attempt && proof != null && !kIsWeb) {
         try {
-          await client.oidc('cancel', proof);
+          await client.oidc('cancel', proof).timeout(_initLimit);
         } catch (_) {}
       }
     }
@@ -582,36 +619,49 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   Future<void> connect(String url, bool Function() current) async {
     final address = CoreConfig.normalize(url);
-    final saved = await _store.load();
+    final attempt = ++_attempt;
+    bool valid() => attempt == _attempt && current();
+    final saved = await _store.load().timeout(_initLimit);
+    if (!valid()) return;
     final c = saved != null && !saved.local && saved.baseUrl == address
         ? saved
         : CoreConfig(baseUrl: address);
     final verified = await CoreApi(c).status().timeout(const Duration(seconds: 12));
-    if (!current()) return;
+    if (!valid()) return;
     await device.server?.stop();
-    await _store.save(c);
-    await open(c, verified: verified);
+    if (!valid()) return;
+    await _persist(c);
+    if (valid()) await open(c, verified: verified);
+  }
+
+  // SharedPreferences updates several keys asynchronously. Keep writes in
+  // order even if an earlier caller timed out or signed out mid-save.
+  Future<void> _writes = Future.value();
+  Future<void> _persist(CoreConfig? next) {
+    final write = _writes.then((_) => next == null ? _store.clear() : _store.save(next));
+    _writes = write.catchError((Object _) {});
+    return write.timeout(_initLimit);
   }
 
   Future<void> signedIn(String token) async {
+    final attempt = ++_attempt;
+    recovery.reset();
     confirmation = null;
     signedOut = false;
     if (config!.local) device.server?.setupCode = null;
     setupTicket = null;
     if (status case final s? when !s.configured) status = ServerStatus.afterSetup(s);
     final next = config!.withToken(token);
-    await _store.save(next);
     config = next;
     final c = config!;
-    projects = null;
-    conversationError = null;
-    conversations = null;
-    await _identify(c);
-    if (!identical(config, c)) return;
-    await drafts.load();
-    if (!identical(config, c)) return;
-    _enter(c);
-    await refreshConversations();
+    _set(AppStage.loading);
+    try {
+      await _persist(next);
+      if (attempt != _attempt || !identical(config, c)) return;
+      await _finishLogin(c, attempt, restoreDeveloper: false);
+    } catch (e) {
+      if (attempt == _attempt && identical(config, c)) await _openingFailed(c, e);
+    }
   }
 
   void _enter(CoreConfig c) {
@@ -651,17 +701,19 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     final forgetting = _forgetDeveloper();
     final next = c.withToken(null);
     config = next;
-    conversations = null;
-    projects = null;
-    conversationError = null;
     confirmation = setupTicket = null;
     _handledCallback = true;
     error = expired ? currentMessages.errorExpired : null;
-    await Future.wait([
-      _store.save(next),
-      forgetting,
-      if (device.computer != null) device.computer!.signedOut(),
-    ]);
+    try {
+      await Future.wait([
+        _persist(next),
+        forgetting,
+        if (device.computer != null) device.computer!.signedOut(),
+      ]).timeout(_initLimit);
+    } catch (_) {
+      if (ending == _attempt) _unreachable(ApiException(0, currentMessages.authConnectionFailed));
+      return;
+    }
     if (ending != _attempt) return;
     if (status != null && (!c.local || device.server?.running == true)) {
       _set(AppStage.login);
@@ -673,22 +725,30 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   Future<void> changeServer() async {
+    final changing = ++_attempt;
     recovery.reset();
-    if (developer && stage == AppStage.ready) await setDeveloper(false);
-    await _forgetDeveloper();
-    _attempt++;
-    signedOut = false;
-    // Drop the capture channel and stop recovery before stopping the child.
-    // Otherwise its disconnect can race a reconnect during server switching.
-    device.link.onOffline = null;
-    _set(AppStage.loading);
-    recovery.reset();
-    await device.computer?.signedOut();
-    await device.server?.stop();
-    await _store.clear();
-    config = null;
-    conversations = null;
-    _set(AppStage.connect);
+    try {
+      if (developer && stage == AppStage.ready) await setDeveloper(false).timeout(_initLimit);
+      if (changing != _attempt) return;
+      await _forgetDeveloper();
+      if (changing != _attempt) return;
+      signedOut = false;
+      // Drop the capture channel and stop recovery before stopping the child.
+      // Otherwise its disconnect can race a reconnect during server switching.
+      device.link.onOffline = null;
+      _set(AppStage.loading);
+      recovery.reset();
+      await device.computer?.signedOut();
+      if (changing != _attempt) return;
+      await device.server?.stop();
+      if (changing != _attempt) return;
+      await _persist(null);
+      if (changing != _attempt) return;
+      config = null;
+      _set(AppStage.connect);
+    } catch (_) {
+      if (changing == _attempt) _unreachable(ApiException(0, currentMessages.authConnectionFailed));
+    }
   }
 
   bool get canChangeServer => webOrigin() == null;
@@ -1095,6 +1155,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     try {
       final q = queries;
       final beforeProjects = projects;
+      final changes = _localChanges;
       final folders = await q.fresh(Queries.projects);
       if (!identical(current, config)) return;
       final before = conversations;
@@ -1104,7 +1165,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       if (!identical(current, config)) return;
       // A socket creation, deep link or load-more completed during this read.
       // Never classify those newer rows as removed from an older response.
-      if (revision != _conversationRevision ||
+      if (changes != _localChanges ||
+          revision != _conversationRevision ||
           before != conversations ||
           beforeProjects != projects ||
           open != openSidebarChat) {
@@ -1115,17 +1177,15 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       _pruneFolders(folders);
       if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
       _checkingConversations = false;
+      _retriedSidebar = false;
       _applyConversations(rows);
       notifyListeners();
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!identical(current, config)) return;
       _checkingConversations = false;
-      if (e.unauthorized) {
-        await unauthorized();
-      } else {
-        conversationError = e.message;
-        notifyListeners();
-      }
+      conversationError = e is ApiException ? e.message : currentMessages.coreTheServerDidNotAnswerLikeAn;
+      notifyListeners();
+      if (e is ApiException && e.unauthorized && identical(current, config)) await unauthorized();
     }
   }
 

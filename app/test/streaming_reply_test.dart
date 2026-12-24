@@ -319,4 +319,43 @@ void main() {
     await tester.pumpWidget(reply(source));
     expect(find.byType(ChatMarkdown), findsNWidgets(2));
   });
+
+  for (final entry in {
+    'code': '```dart\n${'final n = 1;\n' * 1300}',
+    'table': '| A | B |\n|---|---|\n${'| ${'cell ' * 100} | value |\n' * 33}',
+    'HTML': '<div>\n${'example text ' * 1300}',
+    'inline': '**${'example text ' * 2000}',
+  }.entries) {
+    testWidgets('large ${entry.key} previews skip parsing and finish with exact Markdown', (tester) async {
+      var source = entry.value;
+      for (final delta in ['', 'more', '👩‍💻']) {
+        source += delta;
+        await tester.pumpWidget(reply(source, fresh: true));
+        expect(find.byType(ChatMarkdown), findsNothing);
+        expect(find.text(source, findRichText: true), findsOneWidget);
+        expect(leaves(tester).every((span) => alpha(span) == 1), isTrue);
+      }
+      final full = '$source\n```\n\nDone  ';
+      await tester.pumpWidget(reply(full, done: true));
+      expect(visible(tester), full);
+      expect(
+        tester.widgetList<CopyIconButton>(find.byType(CopyIconButton)).map((b) => b.text),
+        contains(full),
+      );
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('oversized tail keeps the cached prefix and resets on rewrite', (tester) async {
+    final prefix = '${'intro ' * 100}\n\n';
+    final source = '${prefix}Example\n\n~~~\n${'line\n' * 3300}';
+    await tester.pumpWidget(reply(source));
+    final first = tester.widget<ChatMarkdown>(find.byType(ChatMarkdown));
+    expect(first.data, prefix);
+    await tester.pumpWidget(reply('${source}more'));
+    expect(tester.widget<ChatMarkdown>(find.byType(ChatMarkdown)), same(first));
+    await tester.pumpWidget(reply('rewritten'));
+    expect(visible(tester), 'rewritten');
+    await tester.pumpAndSettle();
+  });
 }

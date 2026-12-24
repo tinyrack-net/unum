@@ -47,14 +47,20 @@ class ReplyFrameBuffer {
     if (_wake != null || _frame != null) return;
     // Do not request empty frames between updates. A recycled row has no
     // listener, so while reading history even the display tick is optional.
+    final interval = switch (length + _pending.length) {
+      > 65536 => const Duration(milliseconds: 160),
+      > 16384 => const Duration(milliseconds: 96),
+      > 8192 => const Duration(milliseconds: 56),
+      _ => const Duration(milliseconds: 24),
+    };
     if (reading) {
-      _wake = Timer(const Duration(milliseconds: 64), () {
+      final delay = length > 65536 ? interval : const Duration(milliseconds: 64);
+      _wake = Timer(delay, () {
         _wake = null;
         _drain();
       });
       return;
     }
-    final interval = length > 8192 ? const Duration(milliseconds: 40) : const Duration(milliseconds: 24);
     final wait = interval - _sincePaint.elapsed;
     if (_sincePaint.isRunning && wait > Duration.zero) {
       _wake = Timer(wait, _requestFrame);

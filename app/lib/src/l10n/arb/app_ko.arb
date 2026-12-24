@@ -752,6 +752,8 @@
   "chatCancelled": "취소됨",
   "chatNotAllowed": "허용되지 않음",
   "connectionReconnecting": "서버에 다시 연결 중…",
+  "chatSyncing": "대화 동기화 중…",
+  "chatSyncFailed": "대화를 불러오지 못했어요.",
   "chatOfflineReconnecting": "오프라인 · 다시 연결 중",
   "chatDropFiles": "여기에 파일을 놓으세요",
   "chatDropDescription": "이 대화에 파일을 첨부합니다",

@@ -42,7 +42,13 @@ Future<void> main(List<String> args) async {
   // answers every unknown path with index.html.
   usePathUrlStrategy();
   final session = AppSession();
-  final locale = LocaleController(await SharedPreferences.getInstance());
+  late final LocaleController locale;
+  try {
+    locale = LocaleController(await SharedPreferences.getInstance().timeout(const Duration(seconds: 3)));
+  } catch (_) {
+    // Render the recovery UI even when platform storage is unavailable.
+    locale = LocaleController.preview(null);
+  }
   runApp(DemoHost(session: session, locale: locale));
   // Started at sign-in: stay in the tray until opened.
   if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
