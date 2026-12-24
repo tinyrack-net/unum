@@ -119,19 +119,19 @@ void main() {
   });
   test('large files without a renderer are unsupported, not too large', () async {
     const mib = 1024 * 1024;
-    final blend = Uint8List(3 * mib)..setAll(0, utf8.encode('BLENDER-v300'));
-    final unknown = await loadPreview(FileSource.memory('scene.blend', blend));
+    final blend = Uint8List(3 * mib)..setAll(0, utf8.encode('OPAQUE-file'));
+    final unknown = await loadPreview(FileSource.memory('scene.opaque', blend));
     expect(unknown.kind, FileKind.unknown);
     expect(unknown.unavailable, PreviewUnavailable.unsupported);
     final pdf = Uint8List(33 * mib)..setAll(0, utf8.encode('%PDF-1.4'));
     final large = await loadPreview(FileSource.memory('large.pdf', pdf));
     expect(large.kind, FileKind.unknown);
     expect(large.unavailable, PreviewUnavailable.tooLarge);
-    final small = await loadPreview(FileSource.memory('scene.blend', Uint8List(16)));
+    final small = await loadPreview(FileSource.memory('scene.opaque', Uint8List(16)));
     expect(small.unavailable, PreviewUnavailable.unsupported);
   });
   for (final (name, size, tooLarge) in [
-    ('scene.blend', 3 * 1024 * 1024, false),
+    ('scene.opaque', 3 * 1024 * 1024, false),
     ('large.json', maxTextBytes + 1, true),
     ('large.pdf', 33 * 1024 * 1024, true),
   ]) {

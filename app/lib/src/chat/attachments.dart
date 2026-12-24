@@ -11,7 +11,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../files/thumbnail.dart';
 import '../files/viewer.dart';
-import '../files/preview.dart' show languages;
+import '../files/preview.dart' show languages, modelExtensions;
 import '../l10n/localization.dart';
 import '../text_roles.dart';
 import 'chat_layout.dart';
@@ -480,6 +480,7 @@ class _AttachmentTile extends StatefulWidget {
 
 class _AttachmentTileState extends State<_AttachmentTile> {
   IconData _icon(FileSource source) => switch (source.extension) {
+    final ext when modelExtensions.contains(ext) => LucideIcons.box,
     'zip' || 'tar' || 'gz' || 'tgz' => LucideIcons.fileArchive,
     'csv' || 'tsv' || 'xlsx' => LucideIcons.fileSpreadsheet,
     'mp4' || 'webm' || 'mov' => LucideIcons.fileVideo2,

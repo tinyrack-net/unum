@@ -566,6 +566,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     final colors = context.tinyrackTheme;
     final (icon, tint) = switch (preview?.kind) {
       FileKind.image || FileKind.svg => (LucideIcons.fileImage, colors.info),
+      FileKind.model => (LucideIcons.box, colors.info),
       FileKind.table => (LucideIcons.fileSpreadsheet, colors.success),
       FileKind.pdf => (LucideIcons.fileText, colors.danger),
       FileKind.audio => (LucideIcons.audioLines, colors.info),
