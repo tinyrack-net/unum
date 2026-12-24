@@ -249,7 +249,6 @@ class _PermissionEditorState extends State<PermissionEditor> {
       id: widget.skills || i.key.startsWith('service:') ? null : i.key,
       description: i.description,
     );
-    const preview = 3;
     return TRDisclosureRow(
       key: ValueKey('group:$id'),
       label: Text(group.label),
@@ -281,12 +280,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
                 child: Text(l.permClear),
               ),
             ),
-          for (final item in items.take(_filtered ? items.length : preview)) row(item),
-          if (!_filtered && items.length > preview)
-            TRDisclosureButton(
-              label: Text(l.permMore(items.length - preview)),
-              content: TRDividedRows(children: items.skip(preview).map(row).toList()),
-            ),
+          for (final item in items) row(item),
         ],
       ),
     );

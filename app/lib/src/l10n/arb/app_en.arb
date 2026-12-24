@@ -2483,14 +2483,6 @@
       }
     }
   },
-  "permMore": "Show remaining ({count})",
-  "@permMore": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "permApply": "Apply ({count})",
   "@permApply": {
     "placeholders": {

@@ -1671,7 +1671,6 @@
   "permClear": "例外をクリア",
   "permGroup": "グループのデフォルト",
   "permSummary": "{total}件中{available}件が使用可",
-  "permMore": "残り{count}件を表示",
   "permApply": "変更を適用（{count}件）",
   "permConfirm": "権限の変更を適用しますか？",
   "permReview": "変更するルールは{count}件、影響する項目は{affected}件です。すべてのチャットに適用されます。",
