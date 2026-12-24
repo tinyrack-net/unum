@@ -18,6 +18,7 @@ pub struct State {
     wsl: Option<crate::wsl::Distribution>,
     started: Instant,
     searches: crate::search::Searches,
+    guest_searches: crate::wsl::Searches,
     /// Running child groups reported by status.
     pgids: Mutex<HashSet<u32>>,
 }
@@ -27,6 +28,7 @@ impl State {
         Self {
             wsl: wsl.map(crate::wsl::Distribution),
             searches: Default::default(),
+            guest_searches: Default::default(),
             started: Instant::now(),
             pgids: Mutex::new(HashSet::new()),
         }
@@ -43,6 +45,13 @@ impl State {
         if let Some(wsl) = &self.wsl
             && !matches!(op, Op::Exec(_) | Op::Status | Op::McpCall { .. } | Op::McpGet | Op::McpUpdate(_))
         {
+            if let Op::SearchDirs { root, query, hidden, cursor } = op {
+                return tokio::time::timeout(
+                    Duration::from_secs(28),
+                    self.guest_searches.page(wsl, root, query, hidden, cursor),
+                )
+                .await?;
+            }
             return wsl.files(op).await;
         }
         match op {
@@ -94,7 +103,7 @@ impl State {
                     tokio::task::spawn_blocking(move || searches.page(root, query, hidden, cursor)).await??;
                 Ok(OpValue::Search(page))
             }
-            Op::ListDir { path } => {
+            Op::ListDir { path, page } => {
                 // An empty path is the drive picker, not the process working directory.
                 #[cfg(windows)]
                 if path.is_empty() {
@@ -103,7 +112,7 @@ impl State {
                     if mask == 0 {
                         return Err(std::io::Error::last_os_error().into());
                     }
-                    let entries = ('A'..='Z')
+                    let entries: Vec<_> = ('A'..='Z')
                         .enumerate()
                         .filter(|(i, _)| mask & (1 << i) != 0)
                         .map(|(_, drive)| DirEntry {
@@ -113,7 +122,46 @@ impl State {
                             size: 0,
                         })
                         .collect();
+                    if let Some(window) = page {
+                        return Ok(OpValue::Folders(
+                            window.select(entries.into_iter().map(|e| e.name).collect()),
+                        ));
+                    }
                     return Ok(OpValue::Dir { entries });
+                }
+                if let Some(window) = page {
+                    return tokio::task::spawn_blocking(move || {
+                        let mut names = Vec::new();
+                        for entry in std::fs::read_dir(path)? {
+                            let entry = entry?;
+                            let kind = match entry.file_type() {
+                                Ok(kind) => kind,
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(e) => return Err(e.into()),
+                            };
+                            if !kind.is_dir() {
+                                continue;
+                            }
+                            #[cfg(windows)]
+                            if !window.hidden
+                                && entry
+                                    .metadata()
+                                    .map_or(true, |meta| crate::search::hidden_attribute(&meta))
+                            {
+                                continue;
+                            }
+                            names.push(entry.file_name().to_string_lossy().into_owned());
+                        }
+                        Ok(OpValue::Folders(window.select(names)))
+                    })
+                    .await?;
                 }
                 let mut rd = tokio::fs::read_dir(&path).await?;
                 let mut entries = Vec::new();
@@ -296,4 +344,33 @@ fn disk_free_kb() -> Option<u64> {
 #[cfg(windows)]
 fn disk_free_kb() -> Option<u64> {
     None
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use unum_proto::envd::FolderWindow;
+
+    #[tokio::test]
+    async fn pages_filter_before_count_and_order_across_boundaries() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in [".hidden", "Alpha", "beta", "Zulu"] {
+            std::fs::create_dir(root.path().join(name))?;
+        }
+        std::fs::write(root.path().join("a-file"), b"")?;
+        let state = State::new(None);
+        for (offset, hidden, expected, total) in [
+            (0, false, vec!["Alpha", "beta"], 3),
+            (2, false, vec!["Zulu"], 3),
+            (0, true, vec![".hidden", "Alpha"], 4),
+            (usize::MAX, true, vec![], 4),
+        ] {
+            let page = Some(FolderWindow { offset, hidden, limit: 2 });
+            let op = Op::ListDir { path: root.path().display().to_string(), page };
+            let OpValue::Folders(reply) = state.dispatch(op).await? else { panic!() };
+            assert_eq!(reply.total, total);
+            assert_eq!(reply.names, expected);
+        }
+        Ok(())
+    }
 }

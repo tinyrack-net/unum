@@ -24,7 +24,15 @@ const removed = ChatAttachment('d', 'removed.txt', 'text/plain', 1, null, null, 
 class _Api extends CoreApi {
   _Api() : super(const CoreConfig(baseUrl: 'http://localhost'));
   @override
-  Future<List<ChatAttachment>> conversationFiles(String id) async => const [first, second];
+  Future<GalleryPage> conversationFiles(String id, {String? around, String? cursor, int? limit}) async {
+    expect(id, 'chat');
+    if (cursor == null) {
+      expect(around, first.id);
+      return const GalleryPage([first], 0, 2, nextCursor: 'later');
+    }
+    expect(cursor, 'later');
+    return const GalleryPage([second], 1, 2, previousCursor: 'earlier');
+  }
 
   final reads = <String>[];
   final discarded = <String>[];

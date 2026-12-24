@@ -228,6 +228,8 @@ class SettingsPage extends StatelessWidget {
     required this.children,
     this.leading,
     this.tools,
+    this.collection,
+    this.next,
     this.error,
     this.retry,
     super.key,
@@ -244,10 +246,14 @@ class SettingsPage extends StatelessWidget {
     super.key,
   }) : document = false,
        heading = SettingsHeading.secondary(title),
+       collection = null,
+       next = null,
        children = const [],
        error = null,
        retry = null;
   final Widget? viewport;
+  final Widget? collection;
+  final VoidCallback? next;
 
   /// A bounded document owns its scrolling and uses the entire settings pane.
   SettingsPage.document({
@@ -259,6 +265,8 @@ class SettingsPage extends StatelessWidget {
     this.retry,
     super.key,
   }) : tools = null,
+       collection = null,
+       next = null,
        document = true,
        heading = SettingsHeading._custom(title),
        viewport = null;
@@ -330,6 +338,8 @@ class SettingsPage extends StatelessWidget {
             ],
           )
         : PageBody(
+            collection: collection,
+            next: error == null ? next : null,
             contentMaxWidth: limit,
             keepTitle: tools != null || pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,

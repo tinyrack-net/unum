@@ -58,6 +58,7 @@ class _Session extends AppSession {
           'created_at': 1,
           'updated_at': 1,
         },
+        '/api/conversations/archived/count' => 0,
         '/api/conversations/archived' => {'days': 0, 'conversations': []},
         '/api/files' => {'days': 0, 'count': 0, 'bytes': 0, 'transfers': []},
         '/api/diagnostics/prompt' => {'text': 'New chat preview'},
@@ -428,6 +429,7 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'New chat'), findsOneWidget);
     for (final name in ['Project chat', 'General chat']) {
       final row = find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow));
+      expect(row, findsOneWidget, reason: name);
       expect(t.getSize(row).height, TRControlMetrics.heightOf(TRUiSize.xl));
       await t.longPress(row);
       await t.pumpAndSettle();
@@ -788,6 +790,7 @@ void main() {
       await t.tap(find.byIcon(LucideIcons.search).last);
       await t.pumpAndSettle();
       await t.enterText(find.byType(EditableText).last, 'increments');
+      await t.pump(const Duration(milliseconds: 260)); // Library search debounce.
       await t.pumpAndSettle();
       expect(find.text('demo'), findsNothing);
       await t.tap(find.text('Counter'));

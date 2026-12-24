@@ -580,6 +580,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     super.didUpdateWidget(old);
     final id = widget.conversationId;
     if (id == null && _open == null && widget.projectId != old.projectId) {
+      unawaited(_resolveSummary(null));
       _pendingModel = null;
       _savedModel = null;
       _bindDraft(null);
@@ -739,10 +740,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Future<void> _resolveSummary(String? id) async {
-    if (id == null || widget.session.conversations?.any((c) => c.id == id) == true) return;
+    final session = widget.session;
     try {
-      final found = await widget.session.ensureConversation(id);
-      if (found && mounted && _open == id) setState(() {});
+      final missing = id != null && session.conversations?.any((c) => c.id == id) != true;
+      if (!missing && !session.hasMoreProjects) return;
+      if (missing && !await session.ensureConversation(id)) return;
+      if (!mounted || _open != id || session != widget.session) return;
+      final pid = id == null
+          ? widget.projectId
+          : session.conversations?.where((c) => c.id == id).firstOrNull?.project;
+      if (session.hasMoreProjects && pid != null) await session.ensureProject(pid);
+      if (mounted && _open == id && session == widget.session) setState(() {});
     } on ApiException catch (e) {
       // The chat socket can still open the transcript without sidebar metadata.
       if (mounted && e.unauthorized) await widget.session.unauthorized();
@@ -2137,7 +2145,7 @@ class TranscriptLoading extends StatelessWidget {
 
 Widget _hPad(Widget child) => Padding(padding: ChatLayout.messageInsets, child: child);
 
-enum _LocationAction { general, add }
+enum _LocationAction { general, add, more }
 
 /// Project IDs are strings; the two actions never collide with a project ID.
 class _ChatLocation extends StatelessWidget {
@@ -2164,7 +2172,13 @@ class _ChatLocation extends StatelessWidget {
     final navigator = Navigator.of(context, rootNavigator: true);
     afterOverlayPop(navigator, () async {
       if (!context.mounted) return;
-      if (choice == _LocationAction.add) {
+      if (choice == _LocationAction.more) {
+        try {
+          await session.loadMoreProjects();
+        } on ApiException catch (e) {
+          if (context.mounted) TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+        }
+      } else if (choice == _LocationAction.add) {
         final project = await showTREditor<Project>(
           context: context,
           builder: (_) => NewProjectDialog(session: session),
@@ -2212,6 +2226,12 @@ class _ChatLocation extends StatelessWidget {
             description: '${session.environmentName(p.env)} · ${p.path}',
             leading: const Icon(LucideIcons.folder),
             trailing: projectId == p.id ? const Icon(LucideIcons.check) : null,
+          ),
+        if (session.hasMoreProjects)
+          TRSelectItem(
+            value: _LocationAction.more,
+            label: l.commonLoadMore,
+            leading: const Icon(LucideIcons.listPlus),
           ),
         TRSelectItem(
           value: _LocationAction.add,

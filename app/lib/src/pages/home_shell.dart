@@ -1,3 +1,4 @@
+import '../collection_viewport.dart';
 import '../command_lane.dart';
 import '../action_roles.dart';
 import '../shell_layout.dart';
@@ -11,8 +12,9 @@ import 'dart:async';
 
 import 'dart:math' show pi;
 
+import 'package:flutter/rendering.dart' show RenderSliverList;
 import 'package:flutter/services.dart'
-    show HapticFeedback, HardwareKeyboard, KeyEvent, KeyDownEvent, LogicalKeyboardKey;
+    show HapticFeedback, HardwareKeyboard, KeyEvent, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -31,6 +33,7 @@ import '../l10n/localization.dart';
 import '../session.dart';
 import 'project_dialog.dart';
 import 'settings_page.dart';
+import 'sidebar_anchor.dart';
 
 part 'command_center.dart';
 
@@ -131,6 +134,49 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
+  // Row elements can be recycled at any scroll offset, including the selected
+  // folder. Keep expansion with the drawer, not the visible project headers.
+  final _expandedProjects = <String>{};
+  // A mobile drawer lives on a separate route. Rebuilding the shell alone
+  // does not notify the open drawer when a cached folder is toggled.
+  final _folderChanges = ValueNotifier(0);
+  final _directory = _SidebarDirectory();
+  (String, String)? _lastSelection;
+
+  void _selectFolder(String location, String? id) {
+    if (id == null) {
+      _lastSelection = null;
+      return;
+    }
+    if (_lastSelection == (location, id)) return;
+    _lastSelection = (location, id);
+    if (_expandedProjects.add(id)) unawaited(_loadFolder(id));
+  }
+
+  Future<void> _loadFolder(String id) async {
+    final session = widget.session;
+    try {
+      await session.expandProject(id);
+    } on ApiException catch (e) {
+      if (!mounted || widget.session != session || !_expandedProjects.contains(id)) return;
+      _expandedProjects.remove(id);
+      _folderChanges.value++;
+      TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+    }
+  }
+
+  void _toggleFolder(String id) {
+    if (_expandedProjects.contains(id)) {
+      _expandedProjects.remove(id);
+      _folderChanges.value++;
+      widget.session.collapseProject(id);
+    } else {
+      _expandedProjects.add(id);
+      _folderChanges.value++;
+      unawaited(_loadFolder(id));
+    }
+  }
+
   Widget? _leavingSettings;
   int _unread = 0, _unreadRevision = 0;
   String _returnLocation = Routes.chat;
@@ -142,6 +188,8 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
     if (oldWidget.location != widget.location || oldWidget.session != widget.session) _navigation++;
     if (oldWidget.location != widget.location) _leavingRemovedChat = false;
     if (oldWidget.session != widget.session) {
+      _expandedProjects.clear();
+      _lastSelection = null;
       oldWidget.session.removeListener(_checkOpenChat);
       _unread = 0;
       _listen();
@@ -235,6 +283,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
   void dispose() {
     widget.session.removeListener(_checkOpenChat);
     _unbindMenu();
+    _folderChanges.dispose();
     _shell.dispose();
     super.dispose();
   }
@@ -282,7 +331,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
           bucket: _sidebarStorage,
           child: _SidebarScroll(
             builder: (controller) => ListenableBuilder(
-              listenable: Listenable.merge([widget.session, widget.session.activity]),
+              listenable: Listenable.merge([widget.session, widget.session.activity, _folderChanges]),
               builder: (context, _) => _Sidebar(
                 shell: this,
                 scrollController: controller,
@@ -374,6 +423,40 @@ class _SidebarScrollState extends State<_SidebarScroll> {
 
   @override
   Widget build(BuildContext context) => widget.builder(_controller);
+}
+
+// Session updates replace lists. Reuse their indices on the much more frequent
+// activity ticks, without retaining stale conversation or project objects.
+class _SidebarDirectory {
+  List<Project>? _folders;
+  List<ConversationSummary>? _chats;
+  final projectIndices = <String, int>{};
+  final byProject = <String?, List<ConversationSummary>>{};
+  final chatIndices = <String, int>{};
+  final scopes = <String, String?>{};
+
+  void update(AppSession session) {
+    final folders = session.projects;
+    if (!identical(folders, _folders)) {
+      _folders = folders;
+      projectIndices.clear();
+      for (final p in folders ?? const <Project>[]) {
+        projectIndices[p.id] = projectIndices.length;
+      }
+    }
+    final chats = session.conversations;
+    if (identical(chats, _chats)) return;
+    _chats = chats;
+    byProject.clear();
+    chatIndices.clear();
+    scopes.clear();
+    for (final c in chats ?? const <ConversationSummary>[]) {
+      final rows = byProject[c.project] ??= [];
+      scopes[c.id] = c.project;
+      chatIndices[c.id] = rows.length;
+      rows.add(c);
+    }
+  }
 }
 
 class _Sidebar extends StatelessWidget {
@@ -487,11 +570,10 @@ class _Sidebar extends StatelessWidget {
         ) ==
         true,
     perform: (valid) async {
-      final archive = await session.api.archiveList();
+      final archived = await session.api.archiveCount(project: p.id);
       if (!valid()) return;
       final count = await session.freshProjectCount(p.id);
       if (!context.mounted || !valid()) return;
-      final archived = archive.conversations.where((row) => row.conversation.project == p.id).length;
       final l = context.l10n;
       final confirmed = await confirmDanger(
         context,
@@ -534,21 +616,96 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mobile = _mobile(context);
-    final conversations = session.conversations;
-    final byProject = <String?, List<ConversationSummary>>{};
-    final known = <String>{};
-    for (final c in conversations ?? const <ConversationSummary>[]) {
-      (byProject[c.project] ??= []).add(c);
-      known.add(c.id);
-    }
     final projects = session.projects ?? const <Project>[];
-    // Folded and paginated folders can have activity before any rows are loaded.
-    final hidden = <String?, List<ConversationActivity>>{null: [], for (final p in projects) p.id: []};
-    for (final a in session.activity.all) {
-      if (!known.contains(a.id)) (hidden[a.project] ?? hidden[null]!).add(a);
-    }
-    final unmatched = _Signal.highest(hidden[null]!);
+    final directory = shell._directory..update(session);
+    final projectIndices = directory.projectIndices;
     final open = _openConversation;
+    final newProject = _openProject;
+    final selected = newProject ?? directory.scopes[open];
+    final conversations = session.conversations;
+    if (conversations != null) {
+      shell._expandedProjects.removeWhere((id) => !projectIndices.containsKey(id));
+      shell._selectFolder(location, projectIndices.containsKey(selected) ? selected : null);
+    }
+    // Opening a cached folder can restore its pages synchronously.
+    directory.update(session);
+    final byProject = directory.byProject;
+    final hidden = <String?, List<ConversationActivity>>{};
+    for (final a in session.activity.all) {
+      if (!directory.scopes.containsKey(a.id)) {
+        (hidden[projectIndices.containsKey(a.project) ? a.project : null] ??= []).add(a);
+      }
+    }
+    final unmatched = _Signal.highest(hidden[null] ?? const []);
+    final global = byProject[null] ?? const <ConversationSummary>[];
+
+    Widget folder(int index) {
+      final p = projects[index];
+      return _ProjectGroup(
+        key: PageStorageKey(p.id),
+        project: p,
+        session: session,
+        environment: session.environmentName(p.env),
+        conversations: byProject[p.id] ?? const [],
+        hiddenActivity: hidden[p.id] ?? const [],
+        expanded: shell._expandedProjects.contains(p.id),
+        active: selected == p.id,
+        onToggle: () => shell._toggleFolder(p.id),
+        newChatOpen: newProject == p.id,
+        onGo: onGo,
+        onRename: () => _renameProject(context, p),
+        onDeleteProject: () => _deleteProject(context, p),
+      );
+    }
+
+    Widget chats(String? id, List<ConversationSummary> rows) {
+      return _NavigationRun(
+        key: ValueKey(('chats', id)),
+        mobile: mobile,
+        nested: id != null,
+        count: rows.length + (session.hasMoreConversations(id) ? 1 : 0),
+        indexOf: (key) => directory.scopes[key] == id ? directory.chatIndices[key] : null,
+        idAt: (i) => i == rows.length ? 'more' : rows[i].id,
+        buildRow: (i) {
+          if (i == rows.length) return _loadMore(context, session, id);
+          final c = rows[i];
+          return _ConversationRow(
+            key: ValueKey(c.id),
+            conversation: c,
+            activity: session.activity[c.id],
+            selected: c.id == open,
+            onOpen: () => onGo(Routes.conversation(c.id)),
+            onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
+            onDelete: () => _delete(context, c),
+          );
+        },
+      );
+    }
+
+    // Split only at expanded scopes. Collapsed projects share one lazy run,
+    // rather than mounting a sliver (and its first row) for every folder.
+    Iterable<Widget> projectRuns() sync* {
+      final ends = [for (final id in shell._expandedProjects) projectIndices[id]!]..sort();
+      var start = 0;
+      for (final end in [...ends, projects.length - 1]) {
+        if (end < start) continue;
+        final base = start;
+        yield _NavigationRun(
+          key: ValueKey(('folders', base == 0 ? null : projects[base - 1].id)),
+          mobile: mobile,
+          folders: true,
+          firstGap: base != 0,
+          count: end - base + 1,
+          indexOf: (id) => (projectIndices[id] ?? -1) - base,
+          idAt: (i) => projects[base + i].id,
+          buildRow: (i) => folder(base + i),
+        );
+        final id = projects[end].id;
+        if (shell._expandedProjects.contains(id)) yield chats(id, byProject[id] ?? const []);
+        start = end + 1;
+      }
+    }
+
     void newChat() => onGo(Routes.chat);
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
     // One inset for every block, so the brand, the rows, the section label
@@ -607,93 +764,116 @@ class _Sidebar extends StatelessWidget {
               ],
             ),
             body: Builder(
-              // Each navigation group already lays out all its rows. Measure the
-              // few sections together instead of extrapolating the conversation
-              // group's height from the visible projects and section labels.
-              builder: (context) => SingleChildScrollView(
-                key: const PageStorageKey('sidebar'),
+              builder: (context) => CollectionContinuation(
                 controller: scrollController,
-                padding: ShellLayout.sidebarBody(context, hasFooter: true),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _LibraryNavigation(location: location, unread: unread, onGo: onGo, onSearch: onSearch),
-                    if (conversations == null) ...[
-                      if (session.conversationError == null)
-                        const _LoadingConversations()
-                      else ...[
-                        ErrorAlert(session.conversationError!),
-                        TRButton(
-                          onPressed: session.refreshConversations,
-                          child: Text(context.l10n.routerRetry),
-                        ),
-                      ],
-                    ] else ...[
-                      TRNavigationSection.heading(
-                        label: Text(context.l10n.homeProjects),
-                        action: !mobile && projects.isEmpty
-                            ? null
-                            : TRIconButton(
-                                icon: const Icon(LucideIcons.folderPlus),
-                                label: context.l10n.homeNewProject,
-                                appearance: AppAction.auxiliary,
-                                uiSize: UnumSize.navigation(mobile: mobile),
-                                onPressed: () => _newProject(context),
-                              ),
-                      ),
-                      TRNavigationGroup(
-                        children: [
-                          if (!mobile && projects.isEmpty)
-                            TRNavigationRow(
-                              compact: true,
-                              uiSize: UnumSize.desktopChrome,
-                              leading: const Icon(LucideIcons.folderPlus),
-                              label: Text(context.l10n.homeNewProject),
-                              disclosure: false,
-                              onPressed: () => _newProject(context),
-                            ),
-                          for (final p in projects)
-                            _ProjectGroup(
-                              key: PageStorageKey(p.id),
-                              project: p,
-                              session: session,
-                              environment: session.environmentName(p.env),
-                              conversations: byProject[p.id] ?? const [],
-                              hiddenActivity: hidden[p.id]!,
-                              openConversation: open,
-                              newChatOpen: _openProject == p.id,
+                child: CustomScrollView(
+                  key: const PageStorageKey('sidebar'),
+                  controller: scrollController,
+                  slivers: [
+                    SliverPadding(
+                      padding: ShellLayout.sidebarBody(context, hasFooter: true),
+                      sliver: SliverMainAxisGroup(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _LibraryNavigation(
+                              location: location,
+                              unread: unread,
                               onGo: onGo,
-                              archiveBusy: session.archiveBusy,
-                              onArchive: onArchive,
-                              onDelete: (c) => _delete(context, c),
-                              onRename: () => _renameProject(context, p),
-                              onDeleteProject: () => _deleteProject(context, p),
+                              onSearch: onSearch,
                             ),
+                          ),
+                          if (conversations == null)
+                            SliverToBoxAdapter(
+                              child: session.conversationError == null
+                                  ? const _LoadingConversations()
+                                  : Column(
+                                      children: [
+                                        ErrorAlert(session.conversationError!),
+                                        TRButton(
+                                          onPressed: session.refreshConversations,
+                                          child: Text(context.l10n.routerRetry),
+                                        ),
+                                      ],
+                                    ),
+                            )
+                          else ...[
+                            SliverToBoxAdapter(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  TRNavigationSection.heading(
+                                    label: Text(context.l10n.homeProjects),
+                                    action: !mobile && projects.isEmpty
+                                        ? null
+                                        : TRIconButton(
+                                            icon: const Icon(LucideIcons.folderPlus),
+                                            label: context.l10n.homeNewProject,
+                                            appearance: AppAction.auxiliary,
+                                            uiSize: UnumSize.navigation(mobile: mobile),
+                                            onPressed: () => _newProject(context),
+                                          ),
+                                  ),
+                                  TRNavigationGroup(
+                                    children: [
+                                      if (!mobile && projects.isEmpty)
+                                        TRNavigationRow(
+                                          compact: true,
+                                          uiSize: UnumSize.desktopChrome,
+                                          leading: const Icon(LucideIcons.folderPlus),
+                                          label: Text(context.l10n.homeNewProject),
+                                          disclosure: false,
+                                          onPressed: () => _newProject(context),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            ...projectRuns(),
+                            if (session.hasMoreProjects)
+                              SliverToBoxAdapter(
+                                child: TRNavigationGroup(
+                                  children: [
+                                    TRNavigationRow(
+                                      compact: true,
+                                      uiSize: UnumSize.navigation(mobile: mobile),
+                                      leading: const Icon(LucideIcons.listPlus),
+                                      label: Text(context.l10n.commonLoadMore),
+                                      disclosure: false,
+                                      enabled: !session.loadingProjects,
+                                      onPressed: () async {
+                                        try {
+                                          await session.loadMoreProjects();
+                                        } on ApiException catch (e) {
+                                          if (context.mounted) {
+                                            TRToast.show(
+                                              context,
+                                              message: e.message,
+                                              variant: TRStatusVariant.danger,
+                                            );
+                                          }
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            SliverToBoxAdapter(
+                              child: TRNavigationSection.heading(label: Text(context.l10n.homeConversations)),
+                            ),
+                            if (global.isEmpty && !session.hasMoreConversations(null))
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: TRLayoutGap.group),
+                                  child: AppText.support(context.l10n.homeNoConversationsYet),
+                                ),
+                              )
+                            else
+                              chats(null, global),
+                          ],
                         ],
                       ),
-                      TRNavigationSection.heading(label: Text(context.l10n.homeConversations)),
-                      if (!conversations.any((c) => c.project == null) && !session.hasMoreConversations(null))
-                        Padding(
-                          padding: EdgeInsets.symmetric(horizontal: TRLayoutGap.group),
-                          child: AppText.support(context.l10n.homeNoConversationsYet),
-                        )
-                      else
-                        TRNavigationGroup(
-                          children: [
-                            for (final c in conversations.where((c) => c.project == null))
-                              _ConversationRow(
-                                key: ValueKey(c.id),
-                                conversation: c,
-                                activity: session.activity[c.id],
-                                selected: c.id == open,
-                                onOpen: () => onGo(Routes.conversation(c.id)),
-                                onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
-                                onDelete: () => _delete(context, c),
-                              ),
-                            if (session.hasMoreConversations(null)) _loadMore(context, session, null),
-                          ],
-                        ),
-                    ],
+                    ),
                   ],
                 ),
               ),
@@ -854,6 +1034,84 @@ class _LoadingConversations extends StatelessWidget {
   }
 }
 
+/// Equal-height runs use the actual design-system row as a measuring sample.
+/// Unlike a mixed SliverList, this has an exact range before the first drag,
+/// including text scaling, nested rows and the last page of global chats.
+class _NavigationRun extends StatelessWidget {
+  const _NavigationRun({
+    super.key,
+    required this.mobile,
+    required this.count,
+    required this.indexOf,
+    required this.idAt,
+    required this.buildRow,
+    this.nested = false,
+    this.folders = false,
+    this.firstGap = false,
+  });
+
+  final bool mobile, nested, folders, firstGap;
+  final int count;
+  final int? Function(String) indexOf;
+  final String Function(int) idAt;
+  final Widget Function(int) buildRow;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count == 0) return const SliverToBoxAdapter(child: SizedBox.shrink());
+    // The very first project and global chat directly follow their heading.
+    final skip = nested || firstGap ? 0 : 1;
+    Widget slot(Widget child, {Key? key, bool gap = true}) {
+      Widget row = TRNavigationGroup(children: [child]);
+      if (nested) {
+        row = TRDisclosureRegion(
+          open: true,
+          child: Padding(padding: ShellLayout.projectChildren, child: row),
+        );
+      }
+      return Padding(
+        key: key,
+        padding: gap ? const EdgeInsets.only(top: TRLayoutGap.caption) : EdgeInsets.zero,
+        child: row,
+      );
+    }
+
+    int? locate(String id) {
+      final i = indexOf(id);
+      return i == null || i < skip || i >= count ? null : i - skip;
+    }
+
+    return SliverMainAxisGroup(
+      slivers: [
+        if (skip == 1) SliverToBoxAdapter(child: slot(buildRow(0), gap: false)),
+        if (count > skip)
+          SidebarAnchor(
+            count: count - skip,
+            idAt: (i) => idAt(i + skip),
+            indexOf: locate,
+            sliver: SliverPrototypeExtentList.builder(
+              prototypeItem: slot(
+                TRNavigationRow(
+                  compact: true,
+                  uiSize: folders ? UnumSize.project(mobile: mobile) : UnumSize.navigation(mobile: mobile),
+                  label: const Text(' '),
+                  description: folders ? const Text(' ') : null,
+                  leading: folders ? const Icon(LucideIcons.folder) : null,
+                  trailing: mobile
+                      ? null
+                      : const TRSkeleton.iconAction(uiSize: UnumSize.desktopChrome, animate: false),
+                ),
+              ),
+              itemCount: count - skip,
+              findChildIndexCallback: (key) => locate((key as ValueKey<String>).value),
+              itemBuilder: (_, i) => slot(buildRow(i + skip), key: ValueKey(idAt(i + skip))),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// Tap to fold saved chats; the contextual shortcut preselects this project.
 class _ProjectGroup extends StatefulWidget {
   const _ProjectGroup({
@@ -863,12 +1121,11 @@ class _ProjectGroup extends StatefulWidget {
     required this.environment,
     required this.conversations,
     required this.hiddenActivity,
-    required this.openConversation,
+    required this.expanded,
+    required this.active,
+    required this.onToggle,
     required this.newChatOpen,
     required this.onGo,
-    required this.onArchive,
-    required this.onDelete,
-    required this.archiveBusy,
     required this.onRename,
     required this.onDeleteProject,
   });
@@ -878,12 +1135,10 @@ class _ProjectGroup extends StatefulWidget {
   final String environment;
   final List<ConversationSummary> conversations;
   final List<ConversationActivity> hiddenActivity;
-  final String? openConversation;
+  final bool expanded, active;
+  final VoidCallback onToggle;
   final bool newChatOpen;
   final ValueChanged<String> onGo;
-  final bool Function(String) archiveBusy;
-  final ValueChanged<ConversationSummary> onArchive;
-  final ValueChanged<ConversationSummary> onDelete;
   final VoidCallback onRename;
   final VoidCallback onDeleteProject;
 
@@ -892,58 +1147,10 @@ class _ProjectGroup extends StatefulWidget {
 }
 
 class _ProjectGroupState extends State<_ProjectGroup> {
-  bool _expanded = false;
   bool _menuOpen = false;
 
   void _setMenuOpen(bool open) {
     if (mounted && _menuOpen != open) setState(() => _menuOpen = open);
-  }
-
-  // Descendant menus use the implicit PageStorage key for scroll offsets.
-  (Type, String) get _expansionKey => (_ProjectGroup, widget.project.id);
-
-  bool get _active => widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation);
-
-  @override
-  void initState() {
-    super.initState();
-    final saved =
-        PageStorage.maybeOf(context)?.readState(context, identifier: _expansionKey) as (bool, String?)?;
-    _expanded = saved?.$1 == true || (_active && (saved == null || saved.$2 != widget.openConversation));
-    if (_expanded) _load();
-  }
-
-  @override
-  void didUpdateWidget(_ProjectGroup old) {
-    super.didUpdateWidget(old);
-    if (_active &&
-        (old.openConversation != widget.openConversation ||
-            old.newChatOpen != widget.newChatOpen ||
-            !old.conversations.any((c) => c.id == widget.openConversation) && !widget.newChatOpen)) {
-      _expanded = true;
-      _load();
-    }
-  }
-
-  Future<void> _load() async {
-    try {
-      await widget.session.expandProject(widget.project.id);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _expanded = false);
-      TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
-    }
-  }
-
-  void _toggle() {
-    setState(() => _expanded = !_expanded);
-    if (_expanded) {
-      _load();
-    } else {
-      widget.session.collapseProject(widget.project.id);
-    }
-    PageStorage.maybeOf(context)
-        ?.writeState(context, (_expanded, widget.openConversation), identifier: _expansionKey);
   }
 
   @override
@@ -954,7 +1161,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     void newChat() => widget.onGo(Routes.project(p.id));
     final signal = _Signal.highest([
       ...widget.hiddenActivity,
-      if (!_expanded)
+      if (!widget.expanded)
         for (final c in widget.conversations) widget.session.activity[c.id],
     ]);
     final actions = [
@@ -969,94 +1176,68 @@ class _ProjectGroupState extends State<_ProjectGroup> {
         child: Text(l.homeDeleteProject),
       ),
     ];
-    return TRNavigationGroup(
-      children: [
-        _ItemActions(
-          label: l.projectOptions(p.name),
-          onMenuChanged: _setMenuOpen,
-          actions: [
-            TRMenuItem(
-              leadingIcon: const Icon(LucideIcons.plus),
-              onPressed: newChat,
-              child: Text(l.chatNewConversation),
-            ),
-            ...actions,
-          ],
-          child: Semantics(
-            container: true,
-            expanded: _expanded,
-            child: TRNavigationRow(
-              compact: true,
-              revealActions: !mobile,
-              uiSize: UnumSize.project(mobile: mobile),
-              leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
-              keepActionsVisible: _menuOpen,
-              // The folder has two actions. Use only the end (menu) slot for activity.
-              actionPlaceholder: mobile
-                  ? null
-                  : signal == null
-                  ? const SizedBox.shrink()
-                  : Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: SizedBox.square(
-                        dimension: TRControlMetrics.heightOf(UnumSize.desktopChrome),
-                        child: Center(child: _ActivityMarker(signal)),
-                      ),
-                    ),
-              label: _ActivityTitle(p.name, mobile ? signal : null),
-              description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
-              disclosure: false,
-              onPressed: _toggle,
-              selected: _active && (widget.newChatOpen || !_expanded),
-              trailing: mobile
-                  ? null
-                  : Row(
-                      spacing: TRLayoutGap.toolbar,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TRIconButton(
-                          label: l.projectNewChat(p.name),
-                          appearance: AppAction.auxiliary,
-                          uiSize: UnumSize.desktopChrome,
-                          icon: const Icon(LucideIcons.plus),
-                          onPressed: newChat,
-                        ),
-                        TRMenu.icon(
-                          icon: const Icon(LucideIcons.ellipsis),
-                          label: l.projectOptions(p.name),
-                          uiSize: UnumSize.desktopChrome,
-                          menuChildren: actions,
-                          onOpen: () => _setMenuOpen(true),
-                          onClose: () => _setMenuOpen(false),
-                        ),
-                      ],
-                    ),
-            ),
-          ),
+    return _ItemActions(
+      label: l.projectOptions(p.name),
+      onMenuChanged: _setMenuOpen,
+      actions: [
+        TRMenuItem(
+          leadingIcon: const Icon(LucideIcons.plus),
+          onPressed: newChat,
+          child: Text(l.chatNewConversation),
         ),
-        if (widget.conversations.isNotEmpty || widget.session.hasMoreConversations(p.id))
-          TRDisclosureRegion(
-            open: _expanded,
-            child: Padding(
-              padding: ShellLayout.projectChildren,
-              child: TRNavigationGroup(
-                children: [
-                  for (final c in widget.conversations)
-                    _ConversationRow(
-                      key: ValueKey(c.id),
-                      conversation: c,
-                      activity: widget.session.activity[c.id],
-                      selected: c.id == widget.openConversation,
-                      onOpen: () => widget.onGo(Routes.conversation(c.id)),
-                      onArchive: widget.archiveBusy(c.id) ? null : () => widget.onArchive(c),
-                      onDelete: () => widget.onDelete(c),
-                    ),
-                  if (widget.session.hasMoreConversations(p.id)) _loadMore(context, widget.session, p.id),
-                ],
-              ),
-            ),
-          ),
+        ...actions,
       ],
+      child: Semantics(
+        container: true,
+        expanded: widget.expanded,
+        child: TRNavigationRow(
+          compact: true,
+          revealActions: !mobile,
+          uiSize: UnumSize.project(mobile: mobile),
+          leading: Icon(widget.expanded ? LucideIcons.folderOpen : LucideIcons.folder),
+          keepActionsVisible: _menuOpen,
+          // The folder has two actions. Use only the end (menu) slot for activity.
+          actionPlaceholder: mobile
+              ? null
+              : signal == null
+              ? const SizedBox.shrink()
+              : Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: SizedBox.square(
+                    dimension: TRControlMetrics.heightOf(UnumSize.desktopChrome),
+                    child: Center(child: _ActivityMarker(signal)),
+                  ),
+                ),
+          label: _ActivityTitle(p.name, mobile ? signal : null),
+          description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
+          disclosure: false,
+          onPressed: widget.onToggle,
+          selected: widget.active && (widget.newChatOpen || !widget.expanded),
+          trailing: mobile
+              ? null
+              : Row(
+                  spacing: TRLayoutGap.toolbar,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TRIconButton(
+                      label: l.projectNewChat(p.name),
+                      appearance: AppAction.auxiliary,
+                      uiSize: UnumSize.desktopChrome,
+                      icon: const Icon(LucideIcons.plus),
+                      onPressed: newChat,
+                    ),
+                    TRMenu.icon(
+                      icon: const Icon(LucideIcons.ellipsis),
+                      label: l.projectOptions(p.name),
+                      uiSize: UnumSize.desktopChrome,
+                      menuChildren: actions,
+                      onOpen: () => _setMenuOpen(true),
+                      onClose: () => _setMenuOpen(false),
+                    ),
+                  ],
+                ),
+        ),
+      ),
     );
   }
 }

@@ -439,6 +439,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
           "branch references the original delivered file")
     archived_branch = f"{BASE}/api/conversations/{branch['id']}/archive"
     (await c.post(archived_branch, headers=h)).raise_for_status()
+    archived_count = await c.get(f"{BASE}/api/conversations/archived/count", headers=h, params={"project": proj["id"]})
+    check(archived_count.raise_for_status().json() == 1, "project delete counts archived chats separately")
     url = f"{BASE}/api/attachments/{sent['id']}"
     check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
           "delivered file downloads only when signed in")
@@ -1813,7 +1815,13 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
     listing = (await c.get(f"{base}/archived", headers=h)).raise_for_status().json()
     entry = next(x for x in listing["conversations"] if x["conversation"]["id"] == cid)
     check(abs(entry["archived_at"] - time.time()) < 60, "archive timestamp uses Unix seconds")
-    check((await c.get(archive, headers=h)).json() == opened["items"], "archive is a read-only transcript")
+    page = (await c.get(archive, headers=h)).raise_for_status().json()
+    check(page["item_start"] == 0 and page["items"] == opened["items"], "archive is a read-only transcript")
+    check((await c.get(archive, headers=h, params={"before": 0})).status_code == 400, "reject empty archive cursor")
+    check((await c.get(f"{base}/archived", headers=h, params={"limit": 201})).status_code == 400,
+          "reject unbounded archive page")
+    check((await c.get(f"{base}/archived/count", headers=h, params={"days": 7})).raise_for_status().json() >= 0,
+          "preview archive retention without listing chats")
     retention = {"days": listing["days"], "max_deletions": 0}
     check((await c.put(f"{base}/retention", headers=h, json=retention)).status_code == 204,
           "save retention without deleting chats")

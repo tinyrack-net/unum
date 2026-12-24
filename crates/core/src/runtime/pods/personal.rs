@@ -98,10 +98,10 @@ async fn transcript(app: &UserScope, args: &Value, archived: bool) -> Result<Val
     let limit = number(args, "limit", 50)?;
     ensure!((1..=200).contains(&limit), "limit must be 1..200");
     if archived {
-        let mut items = app.conversations.archived_items(id).await?.context("archive not found")?;
-        items.truncate(number(args, "before", items.len())?);
-        let start = items.len().saturating_sub(limit);
-        return Ok(messages(items.split_off(start), start));
+        let before = number(args, "before", usize::MAX)?;
+        let (start, items) =
+            app.conversations.archived_item_page(id, before, limit).await?.context("archive not found")?;
+        return Ok(messages(items, start));
     }
     // The chat page API requires an exclusive cursor even for the latest page.
     // Don't open a socket, instantiate a runtime or mark anything as read.

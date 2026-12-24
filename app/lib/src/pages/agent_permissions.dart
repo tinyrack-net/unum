@@ -140,7 +140,7 @@ class _PermissionPageState extends State<PermissionPage> {
       } else {
         final (connections, library) = await (
           queries.fetch(Queries.mcpServers),
-          queries.fetch(Queries.capsuleLibrary),
+          queries.fetch(Queries.capsuleTools),
         ).wait;
         servers = connections;
         pods = library;

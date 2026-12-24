@@ -69,7 +69,7 @@ async def main():
             assert tail['item_start'] > 0 and early['id'] not in json.dumps(tail['items'])
         gallery_path = f'/api/conversations/{cid}/files'
         assert httpx.get(BASE + gallery_path).status_code == 401
-        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()] == [early['id'], file['id'], sound['id']]
+        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()['items']] == [early['id'], file['id'], sound['id']]
         partial = client.get('/api/attachments/' + file['id'], headers={'Range': 'bytes=0-6'})
         assert partial.status_code == 206 and partial.content == b'Project'
     async with async_playwright() as pw:
@@ -173,7 +173,7 @@ async def main():
                     await visit('/c/' + cid)
                     # A transient metadata failure must not strand the viewer on
                     # the current chat page. No scrolling or transcript paging.
-                    await page.route('**' + gallery_path, lambda route: route.fulfill(status=503, json={}), times=1)
+                    await page.route('**' + gallery_path + '*', lambda route: route.fulfill(status=503, json={}), times=1)
                     await report.click(timeout=5000)
                     await host.get_by_role('group', name='File tools 2 / 3').wait_for(timeout=6500)
                     await tools.get_by_role('button', name='Previous file').click(timeout=3000)

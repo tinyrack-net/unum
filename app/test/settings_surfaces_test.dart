@@ -211,7 +211,7 @@ void main() {
       'provider_dialog': 'Editor Editor Danger Select Select',
       'provider_effort': 'Select',
       'provider_window': 'Select',
-      'schedules_page': 'Select AccessChoice Zone',
+      'schedules_page': 'Select Zone AccessChoice',
       'account_editor': 'Select Select',
       'settings_page': 'Editor Editor Danger Danger Editor Danger Dialog Menu Editor Menu',
       'skill_files': 'Menu Menu Danger Dialog Select',

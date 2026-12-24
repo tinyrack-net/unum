@@ -2,7 +2,7 @@ part of 'capsules_page.dart';
 
 // Reading source and refreshing management data never launch a capsule.
 mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSettings> {
-  List<PodSummary>? pods;
+  Future<void> refreshLibrary();
 
   Widget options(PodSummary item, {VoidCallback? onOpen}) {
     final l = context.l10n;
@@ -70,12 +70,11 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
   // Data writes can advance generation without changing the reviewed source.
   // Resolve it before asking, never between confirmation and the write.
   Future<void> review(PodSummary selected, Future<void> Function(PodSummary) show) => run(() async {
-    final library = await widget.session.queries.fresh(Queries.capsuleLibrary);
+    final current = await _matchingRevision(widget.session, selected);
     if (!mounted) return;
-    pods = library;
-    final current = _matchingRevision(library, selected);
     if (current == null) {
       error = context.l10n.capsuleChanged;
+      await refreshLibrary();
       return;
     }
     await show(current);
@@ -90,7 +89,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
       if (mounted) error = context.l10n.capsuleChanged;
       // A stale action must be reviewed again, never replayed.
     }
-    if (mounted) pods = await widget.session.queries.fresh(Queries.capsuleLibrary);
+    if (mounted) await refreshLibrary();
   }
 
   Future<void> editInfo(PodSummary selected) => review(selected, (item) async {
@@ -254,7 +253,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
     if (!mounted || currentOnly) return;
     if (restore == null) {
-      pods = await session.queries.fresh(Queries.capsuleLibrary);
+      await refreshLibrary();
     } else {
       await mutate((api) async {
         await api.managePod(restore.item, 'restore', sourceRevision: restore.revision);
@@ -319,15 +318,19 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     if (!ok || !mounted) return;
     final api = widget.session.api;
     await api.importPod(source);
-    if (mounted) pods = await widget.session.queries.fresh(Queries.capsuleLibrary);
+    if (mounted) await refreshLibrary();
   });
 }
 
 typedef _Restore = ({PodSummary item, int revision});
 
-PodSummary? _matchingRevision(List<PodSummary> library, PodSummary selected) => library
-    .where((p) => p.id == selected.id && p.revision == selected.revision && p.hasView == selected.hasView)
-    .firstOrNull;
+Future<PodSummary?> _matchingRevision(AppSession session, PodSummary selected) async {
+  final current = await session.queries.fresh(session.queries.capsule(selected.id));
+  if (current == null || current.revision != selected.revision || current.hasView != selected.hasView) {
+    return null;
+  }
+  return current;
+}
 
 final _control = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 bool _validTitle(String title) =>
@@ -439,9 +442,8 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
   });
 
   Future<void> restore() => run(() async {
-    final library = await widget.session.queries.fresh(Queries.capsuleLibrary);
+    final current = await _matchingRevision(widget.session, widget.item);
     if (!mounted) return;
-    final current = _matchingRevision(library, widget.item);
     if (current == null) {
       stale = true;
       error = context.l10n.capsuleChanged;

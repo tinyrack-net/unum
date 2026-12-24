@@ -11,9 +11,15 @@ pub(super) async fn unread(Extension(a): Extension<AppState>, _: Authed) -> ApiR
 fn invalid(e: anyhow::Error) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, e)
 }
-pub(super) async fn index(Extension(a): Extension<AppState>, _: Authed) -> ApiResult<Index> {
+pub(super) async fn index(
+    Extension(a): Extension<AppState>,
+    _: Authed,
+    axum::extract::Query(q): axum::extract::Query<IndexQuery>,
+) -> ApiResult<Index> {
     let db = &a.store.db;
-    Ok(Json(Index { settings: s::settings(db).await?, tasks: s::list(db).await? }))
+    let request = s::TaskRequest::try_from(q).map_err(invalid)?;
+    let (tasks, next_cursor) = s::task_page(db, request).await?;
+    Ok(Json(Index { settings: s::settings(db).await?, tasks, next_cursor }))
 }
 pub(super) async fn configure(
     Extension(a): Extension<AppState>,
@@ -49,5 +55,9 @@ pub(super) async fn history(
     Path(id): Path<Uuid>,
     axum::extract::Query(q): axum::extract::Query<History>,
 ) -> ApiResult<Vec<Run>> {
-    Ok(Json(s::history(&a.store.db, id, q.offset.unwrap_or_default()).await?))
+    let limit = q.limit.unwrap_or(30);
+    if !(1..=100).contains(&limit) || (q.before.is_some() && q.offset.is_some()) {
+        return Err(invalid(anyhow::anyhow!("Invalid history query")));
+    }
+    Ok(Json(s::run_page(&a.store.db, id, q.before, q.offset.unwrap_or_default(), limit).await?))
 }

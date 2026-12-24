@@ -318,11 +318,19 @@ const _icons = {
   'mcp': LucideIcons.plug,
 };
 
+typedef _SearchGroup = ({
+  int first,
+  int slot,
+  Widget heading,
+  Widget Function(int) build,
+  void Function(int) open,
+});
+
 class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
   late final _query = TextEditingController(text: widget.args.prefix);
   final _focus = FocusNode();
-  final _highlight = GlobalKey();
-  final _scroll = ScrollController();
+  final _list = GlobalKey();
+  final _scroll = ScrollController(keepScrollOffset: false);
   String _scope = 'all', _term = '';
   int _index = 0, _epoch = 0;
   Timer? _timer;
@@ -330,7 +338,14 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
   ({String term, String scope})? _previous;
   bool _showProgress = false;
   bool _searchPending = false, _failed = false;
-  SearchPage _page = const SearchPage(items: [], more: []);
+  var _items = <SearchHit>[];
+  List<String> _more = const [];
+
+  void _clearPage() {
+    _items = <SearchHit>[];
+    _more = const [];
+  }
+
   bool get _home => _scope == 'all' && _term.isEmpty;
   AppSession get session => widget.session;
   late final _store = session.drafts;
@@ -364,23 +379,24 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
     _showProgress = false;
     _searchPending = !_home && (_scope == 'all' || _icons.containsKey(_scope));
     _previous = !widget.mobile && _searchPending ? previous : null;
-    if (_previous == null) _page = const SearchPage(items: [], more: []);
+    if (_previous == null) _clearPage();
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    if (!widget.mobile && mounted) {
-      final row = _highlight.currentContext;
-      if (row != null) Scrollable.maybeOf(row)?.position.jumpTo(0);
-    }
     if (_searchPending) _timer = Timer(immediate ? Duration.zero : const Duration(milliseconds: 200), _fetch);
   }
 
   String _previousPrefix = '';
+
+  void _next() {
+    if (_searchPending || !_more.contains(_scope)) return;
+    _fetch();
+  }
 
   Future<void> _fetch() async {
     final version = ++_epoch;
     // Debouncing and fast responses should not flash a spinner.
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 150), () {
-      if (_searchPending && version == _epoch) setState(() => _showProgress = true);
+      if (mounted && _searchPending && version == _epoch) setState(() => _showProgress = true);
     });
     final config = session.config;
     setState(() {
@@ -392,21 +408,21 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
       final page = await session.api.search(
         _term,
         scope: _scope,
-        offset: _previous == null ? _page.items.length : 0,
+        offset: _previous == null ? _items.length : 0,
       );
       if (!mounted || version != _epoch || session.config != config) return;
       setState(() {
         _searchPending = false;
-        _page = _previous != null
-            ? page
-            : SearchPage(items: [..._page.items, ...page.items], more: page.more);
+        if (_previous != null) _clearPage();
+        _items.addAll(page.items);
+        _more = page.more;
         _previous = null;
       });
     } catch (_) {
       if (mounted && version == _epoch) {
         setState(() {
           _searchPending = false;
-          if (_previous != null) _page = const SearchPage(items: [], more: []);
+          if (_previous != null) _clearPage();
           _previous = null;
           _failed = true;
         });
@@ -446,8 +462,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
     _focus.unfocus();
     if (hit.kind == 'file') {
       try {
-        final files = await session.queries.fetch(Queries.fileTimeline);
-        final t = files.transfers.firstWhere((t) => t.file.id == hit.id);
+        final t = await session.api.fileDetail(hit.id);
         if (mounted) viewFile(context, FileSource.attachment(session.api, t.file, transfer: t));
       } catch (_) {
         if (mounted) {
@@ -505,12 +520,37 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
     _close(entry);
   }
 
-  void _move(int index) {
+  void _move(int index, int slot) {
     setState(() => _index = index);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final row = _highlight.currentContext;
-      if (row != null) Scrollable.ensureVisible(row, alignment: .5);
-    });
+    final items = _items;
+    // A wrap or pointer scroll can leave the selected row completely unbuilt.
+    // Seek by the measured range, then center the actual variable-height row.
+    var attempts = 0;
+    void reveal(Duration _) {
+      if (!mounted || items != _items || _previous != null || index != _index || !_scroll.hasClients) return;
+      final list = _list.currentContext?.findRenderObject() as RenderSliverList?;
+      if (list == null || list.firstChild == null) return;
+      final first = list.firstChild!, last = list.lastChild!;
+      final start = list.indexOf(first), end = list.indexOf(last);
+      final position = _scroll.position;
+      if (slot >= start && slot <= end) {
+        var child = first;
+        for (var i = start; i < slot; i++) {
+          child = list.childAfter(child)!;
+        }
+        position.ensureVisible(child, alignment: .5);
+        return;
+      }
+      final top = list.childScrollOffset(first)!;
+      final average = (list.childScrollOffset(last)! + last.size.height - top) / (end - start + 1);
+      final target = top + (slot - start) * average;
+      final offset = target.clamp(0.0, position.maxScrollExtent);
+      if (offset == position.pixels || ++attempts > 8) return;
+      _scroll.jumpTo(offset);
+      WidgetsBinding.instance.addPostFrameCallback(reveal);
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(reveal);
   }
 
   // Keep headings and emphasis from leaking Markdown punctuation into rows.
@@ -565,27 +605,25 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
     };
     final term = _previous?.term ?? _term;
     final scope = _previous?.scope ?? _scope;
-    final activate = <VoidCallback>[];
-    final sections = <Widget>[];
-    TRNavigationRow row(String title, IconData icon, VoidCallback open, {String? detail, Widget? trailing}) {
-      final index = activate.length;
-      activate.add(open);
-      return TRNavigationRow(
-        key: index == _index ? _highlight : null,
-        leading: Icon(icon),
-        label: _marked(title, 1, term),
-        description: detail == null || detail.isEmpty ? null : _marked(detail, 2, term),
-        selected: index == _index && !widget.mobile,
-        disclosure: false,
-        trailing: trailing,
-        onPressed: open,
-      );
-    }
-
-    void section(String title, List<TRNavigationRow> rows, {String? action, VoidCallback? onAction}) {
-      if (rows.isEmpty) return;
-      sections.add(
-        TRNavigationSection.heading(
+    // Each section contributes a heading and an indexed range. Even after many
+    // pages, a key press only rebuilds the visible rows, not all their callbacks.
+    final groups = <_SearchGroup>[];
+    var count = 0;
+    var slots = 0;
+    void section<T>(
+      String title,
+      List<T> items,
+      Widget Function(T, int, VoidCallback) build,
+      void Function(T) open, {
+      String? action,
+      VoidCallback? onAction,
+    }) {
+      if (items.isEmpty) return;
+      final first = count;
+      groups.add((
+        first: first,
+        slot: slots,
+        heading: TRNavigationSection.heading(
           label: Text(title),
           action: action == null
               ? null
@@ -596,17 +634,38 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
                   child: Text(action),
                 ),
         ),
-      );
-      sections.add(TRNavigationGroup(children: rows));
+        build: (i) => build(items[i], first + i, () => open(items[i])),
+        open: (i) => open(items[i]),
+      ));
+      count += items.length;
+      slots += 1 + items.length;
     }
 
-    TRNavigationRow command(_Command e) => row(
+    TRNavigationRow row(
+      String title,
+      IconData icon,
+      int index,
+      VoidCallback open, {
+      String? detail,
+      Widget? trailing,
+    }) => TRNavigationRow(
+      leading: Icon(icon),
+      label: _marked(title, 1, term),
+      description: detail == null || detail.isEmpty ? null : _marked(detail, 2, term),
+      selected: index == _index && !widget.mobile,
+      disclosure: false,
+      trailing: trailing,
+      onPressed: open,
+    );
+
+    TRNavigationRow command(_Command e, int index, VoidCallback open) => row(
       e.title,
       e.icon,
-      () => _run(e),
+      index,
+      open,
       trailing: e.binding == null || widget.mobile ? null : TRBadge(child: Text(e.binding!.label)),
     );
-    TRNavigationRow hitRow(SearchHit h) {
+    TRNavigationRow hitRow(SearchHit h, int index, VoidCallback open) {
       final project = session.project(h.project)?.name;
       final detail = [
         if (h.snippet.isNotEmpty) _excerpt(h.snippet),
@@ -614,27 +673,27 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         ?project,
         if (h.count > 1) l.searchMatches(h.count),
       ].join(' · ');
-      return row(h.title, _icons[h.kind]!, () => _open(h), detail: detail);
+      return row(h.title, _icons[h.kind]!, index, open, detail: detail);
     }
 
     if (scope == 'all' && term.isEmpty) {
       final history = _store.recentSearches;
       section(
         l.searchRecent,
-        [
-          for (final q in history)
-            row(
-              q,
-              LucideIcons.history,
-              () => _setText(q),
-              trailing: TRIconButton(
-                appearance: AppAction.auxiliary,
-                icon: const Icon(LucideIcons.x),
-                label: l.commonRemove,
-                onPressed: () => setState(() => _store.saveSearches(history.where((e) => e != q))),
-              ),
-            ),
-        ],
+        history,
+        (q, index, open) => row(
+          q,
+          LucideIcons.history,
+          index,
+          open,
+          trailing: TRIconButton(
+            appearance: AppAction.auxiliary,
+            icon: const Icon(LucideIcons.x),
+            label: l.commonRemove,
+            onPressed: () => setState(() => _store.saveSearches(history.where((e) => e != q))),
+          ),
+        ),
+        _setText,
         action: l.searchClear,
         onAction: () => setState(() => _store.saveSearches([])),
       );
@@ -643,28 +702,37 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         l.searchRecentChats,
         [
           for (final c in recent.take(4))
-            hitRow(SearchHit(id: c.id, title: c.title, kind: 'chat', project: c.project)),
+            SearchHit(id: c.id, title: c.title, kind: 'chat', project: c.project),
         ],
+        hitRow,
+        _open,
         action: l.searchAllResults,
         onAction: () => _selectScope('chat'),
       );
-      section(l.searchQuick, [
-        for (final e in widget.args.actions.where(
-          (e) => [
-            l.chatNewConversation,
-            l.commandProject,
-            l.settingsTitle,
-            l.commandShortcuts,
-          ].contains(e.title),
-        ))
-          command(e),
-      ]);
+      section(
+        l.searchQuick,
+        widget.args.actions
+            .where(
+              (e) => [
+                l.chatNewConversation,
+                l.commandProject,
+                l.settingsTitle,
+                l.commandShortcuts,
+              ].contains(e.title),
+            )
+            .toList(),
+        command,
+        _run,
+      );
     } else {
       for (final kind in _icons.keys) {
-        final more = scope == 'all' && _page.more.contains(kind);
+        if (scope != 'all' && kind != scope) continue;
+        final more = scope == 'all' && _more.contains(kind);
         section(
           names[kind]!,
-          [for (final h in _page.items.where((h) => h.kind == kind)) hitRow(h)],
+          scope == 'all' ? _items.where((h) => h.kind == kind).toList() : _items,
+          hitRow,
+          _open,
           action: more ? l.searchAllResults : null,
           onAction: () => _selectScope(kind),
         );
@@ -682,49 +750,62 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         final more = scope == 'all' && actions.length > 4;
         section(
           names[kind]!,
-          [for (final e in actions.take(more ? 4 : actions.length)) command(e)],
+          more ? actions.take(4).toList() : actions,
+          command,
+          _run,
           action: more ? l.searchAllResults : null,
           onAction: () => _selectScope(kind),
         );
       }
     }
-    final standalone = sections.isEmpty;
+    final standalone = groups.isEmpty;
+    Widget? footer;
     if (_searchPending) {
-      if (widget.mobile) {
-        sections.add(Center(child: _showProgress ? const TRSpinner() : const SizedBox.shrink()));
+      // Keep the continuation slot at its normal height while appending.
+      if (_previous == null && _more.contains(_scope)) {
+        footer = TRButton(
+          appearance: AppAction.auxiliary,
+          onPressed: null,
+          loading: widget.mobile && _showProgress,
+          child: Text(l.commonLoadMore),
+        );
+      } else if (widget.mobile) {
+        footer = Center(child: _showProgress ? const TRSpinner() : const SizedBox.shrink());
       }
     } else if (_failed) {
-      sections.add(
-        TRButton(
-          appearance: AppAction.auxiliary,
-          onPressed: _fetch,
-          child: Text('${l.searchFailure} · ${l.routerRetry}'),
-        ),
+      footer = TRButton(
+        appearance: AppAction.auxiliary,
+        onPressed: _fetch,
+        child: Text('${l.searchFailure} · ${l.routerRetry}'),
       );
-    } else if (_page.more.contains(_scope)) {
-      sections.add(
-        TRButton(appearance: AppAction.auxiliary, onPressed: _fetch, child: Text(l.commonLoadMore)),
-      );
-    } else if (sections.isEmpty) {
-      sections.add(Center(child: AppText.secondary(l.commandNone, align: TRTextAlign.center)));
+    } else if (_more.contains(_scope)) {
+      footer = TRButton(appearance: AppAction.auxiliary, onPressed: _next, child: Text(l.commonLoadMore));
+    } else if (standalone) {
+      footer = AppText.secondary(l.commandNone, align: TRTextAlign.center);
     }
     void submit() {
-      if (!_searchPending && _index < activate.length) activate[_index]();
+      if ((_searchPending && (_previous != null || _items.isEmpty)) || _index >= count) return;
+      final group = groups.lastWhere((g) => g.first <= _index);
+      group.open(_index - group.first);
     }
 
     final search = Focus(
       canRequestFocus: false,
       onKeyEvent: (_, event) {
-        if (event is! KeyDownEvent || _query.value.composing.isValid) return KeyEventResult.ignored;
         final key = event.logicalKey;
+        final arrow = key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp;
+        if (_query.value.composing.isValid ||
+            (event is! KeyDownEvent && !(arrow && event is KeyRepeatEvent))) {
+          return KeyEventResult.ignored;
+        }
         if ((!widget.mobile && key == LogicalKeyboardKey.escape) || _paletteKey.matches(event)) {
           _close();
         } else if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
           submit();
-        } else if (_previous == null &&
-            activate.isNotEmpty &&
-            (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp)) {
-          _move((_index + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % activate.length);
+        } else if (_previous == null && count > 0 && arrow) {
+          final index = (_index + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % count;
+          final group = groups.lastWhere((g) => g.first <= index);
+          _move(index, group.slot + 1 + index - group.first);
         } else {
           return KeyEventResult.ignored;
         }
@@ -778,10 +859,39 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         ),
       ],
     );
-    final results = Column(
-      key: ValueKey((term, scope)),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: sections,
+    final results = CollectionContinuation(
+      controller: _scroll,
+      next: _failed ? null : _next,
+      child: CustomScrollView(
+        key: const ValueKey('search-results'),
+        controller: _scroll,
+        keyboardDismissBehavior: widget.mobile
+            ? ScrollViewKeyboardDismissBehavior.onDrag
+            : ScrollViewKeyboardDismissBehavior.manual,
+        slivers: [
+          SliverPadding(
+            padding: widget.mobile
+                ? const EdgeInsets.symmetric(horizontal: TRLayoutGap.group)
+                : EdgeInsets.zero,
+            sliver: standalone
+                ? SliverFillRemaining(hasScrollBody: false, child: Center(child: footer))
+                : SliverList.builder(
+                    key: _list,
+                    itemCount: slots + (footer == null ? 0 : 1),
+                    itemBuilder: (_, slot) {
+                      if (slot == slots) return footer;
+                      final group = groups.lastWhere((g) => g.slot <= slot);
+                      if (slot == group.slot) return group.heading;
+                      final i = slot - group.slot - 1;
+                      return Padding(
+                        padding: i == 0 ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.caption),
+                        child: TRNavigationGroup(children: [group.build(i)]),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
     if (widget.mobile) {
       return TRSurface.page(
@@ -798,20 +908,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
                   ),
                   child: tabs,
                 ),
-                Expanded(
-                  child: CustomScrollView(
-                    controller: _scroll,
-                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                    slivers: [
-                      SliverPadding(
-                        padding: const EdgeInsets.symmetric(horizontal: TRLayoutGap.group),
-                        sliver: standalone
-                            ? SliverFillRemaining(hasScrollBody: false, child: Center(child: sections.single))
-                            : SliverToBoxAdapter(child: results),
-                      ),
-                    ],
-                  ),
-                ),
+                Expanded(child: results),
               ],
             ),
           ),
@@ -829,7 +926,12 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         excluding: stale,
         child: IgnorePointer(
           ignoring: stale,
-          child: standalone ? Center(child: sections.firstOrNull) : results,
+          // A fixed TRDialog passes its body height as the minimum inside
+          // its scroll area. Leave that area at zero overflow; only the lazy
+          // viewport should scroll and own the platform scrollbar.
+          child: LayoutBuilder(
+            builder: (_, bounds) => SizedBox(height: bounds.minHeight, child: results),
+          ),
         ),
       ),
       actions: AppText.hintLabel(l.commandKeys),

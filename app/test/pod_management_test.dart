@@ -63,12 +63,12 @@ class _Api implements CoreApi {
   int reads = 0;
   bool conflict = false;
   @override
-  Future<List<PodSummary>> capsuleLibrary() async {
+  Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async {
     reads++;
-    return [
+    return CapsulePage([
       item,
       const PodSummary('automation', 'Daily report', 1, tools: ['run']),
-    ];
+    ]);
   }
 
   @override

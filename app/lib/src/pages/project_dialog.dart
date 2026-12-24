@@ -1,3 +1,6 @@
+import '../collection_viewport.dart';
+import '../queries.dart';
+
 import 'package:go_router/go_router.dart';
 
 import '../router.dart' show Routes;
@@ -32,7 +35,8 @@ class NewProjectDialog extends StatefulWidget {
 class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   final _search = TextEditingController();
   final _results = <String>[];
-  final _scroll = ScrollController();
+  final _scroll = ScrollController(keepScrollOffset: false);
+  String? _cursor;
   Timer? _debounce;
   int _generation = 0;
   int _index = -1;
@@ -47,8 +51,12 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   List<EnvInfo>? _envs;
   EnvInfo? _env;
   final _homes = <String, String>{};
-  List<String>? _dirs;
-  final _hiddenNames = <String>{};
+  static const _pageSize = 64;
+  int? _total;
+  final _pages = <int, List<String>>{};
+  final _pending = <int>{};
+  String? _pageError;
+  bool _listingHidden = false;
   String _path = '';
   String? _error;
   bool _new = false;
@@ -87,8 +95,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     return '/${parts.join('/')}';
   }
 
-  Project? _registered(String path) =>
-      widget.session.projects?.where((p) => p.env == _env?.name && _canonical(p.path) == path).firstOrNull;
+  List<Project>? _registeredProjects;
+  Project? _registered(String path) => (_registeredProjects ?? widget.session.projects)
+      ?.where((p) => p.env == _env?.name && _canonical(p.path) == path)
+      .firstOrNull;
   List<String> get _recent => _prefs?.getStringList(_recentKey) ?? [];
 
   @override
@@ -110,12 +120,16 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     setState(() {
       _envs = null;
       _env = null;
-      _dirs = null;
+      _total = null;
       _path = '';
       _history.clear();
       _error = null;
     });
     try {
+      if (widget.session.hasMoreProjects) {
+        _registeredProjects = await widget.session.queries.fetch(Queries.projects);
+        if (!mounted) return;
+      }
       final envs = (await widget.session.fetchEnvironments()).where((e) => e.enabled).toList();
       if (!mounted) return;
       if (!widget.session.isDemo) _prefs = await SharedPreferences.getInstance();
@@ -133,24 +147,28 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   }
 
   void _pick(EnvInfo env) {
-    if (_env != null && _dirs != null) _locations[_env!.name] = _path;
+    if (_env != null && _total != null) _locations[_env!.name] = _path;
     _env = env;
     _history.clear();
     _browse(_locations[env.name] ?? _home, remember: false);
   }
 
-  Future<void> _browse(String path, {bool remember = true}) async {
+  Future<void> _browse(String path, {bool remember = true, bool preserveInput = false}) async {
     final env = _env!;
     final request = ++_request;
-    FocusScope.of(context).unfocus();
+    if (!preserveInput) FocusScope.of(context).unfocus();
     setState(() {
       if (remember && path != _path) _history.add(_path);
-      _search.clear();
+      if (!preserveInput) _search.clear();
       _resetResults();
       _new = false;
       _name.clear();
       _path = path;
-      _dirs = null;
+      _listingHidden = _hidden;
+      _pages.clear();
+      _pending.clear();
+      _pageError = null;
+      _total = null;
       _error = null;
     });
     if (env.state != 'connected') return;
@@ -161,19 +179,56 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
         _homes[env.name] = home;
         setState(() => _path = path = home);
       }
-      final hiddenNames = <String>{};
-      final dirs = await widget.session.api.envDirs(env.name, path, hiddenNames: hiddenNames);
-      if (mounted && request == _request) {
-        setState(() {
-          _hiddenNames
-            ..clear()
-            ..addAll(hiddenNames);
-          _dirs = dirs;
-        });
-      }
+      await _loadPage(0);
     } on ApiException catch (e) {
       if (mounted && request == _request) setState(() => _error = e.message);
     }
+  }
+
+  Future<void> _loadPage(int offset) async {
+    if (!_pending.add(offset)) return;
+    final request = _request;
+    try {
+      final page = await widget.session.api.envDirPage(
+        _env!.name,
+        _path,
+        offset: offset,
+        limit: _pageSize,
+        hidden: _listingHidden,
+      );
+      if (!mounted || request != _request) return;
+      setState(() {
+        // Directory contents can change between requests.
+        if (_total != page.total) _pages.clear();
+        _total = page.total;
+        _pages[offset] = page.names;
+        if (_pages.length > 12) _pages.remove(_pages.keys.first);
+      });
+    } on ApiException catch (e) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        if (_total == null) {
+          _error = e.message;
+        } else {
+          _pageError = e.message;
+        }
+      });
+    } finally {
+      if (request == _request) _pending.remove(offset);
+    }
+  }
+
+  Widget _folderRow(int index) {
+    final offset = index - index % _pageSize;
+    final name = _pages[offset]?[index - offset];
+    if (name != null) return _row(_join(_path, name));
+    // One request per page even if several rows enter the viewport together.
+    // Cap concurrent scans during a fast scrollbar drag. Completing a page
+    // rebuilds the current viewport, not a queue of obsolete positions.
+    if (_pageError == null && _pending.length < 2 && !_pending.contains(offset)) _loadPage(offset);
+    return const LoadingRegion(
+      child: TRNavigationRow(alignToControl: true, leading: Icon(LucideIcons.folder), label: LoadingLine(.5)),
+    );
   }
 
   void _submitSearch(String value) {
@@ -192,6 +247,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   void _resetResults() {
     _generation++;
     _debounce?.cancel();
+    _cursor = null;
     _results.clear();
     _index = -1;
     _loading = false;
@@ -200,6 +256,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   }
 
   void _changed() {
+    if (!_searching && _listingHidden != _hidden && _env != null) {
+      _browse(_path, remember: false, preserveInput: true);
+      return;
+    }
     setState(() {
       _resetResults();
       if (!_searching || _env == null) return;
@@ -220,24 +280,21 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
           : 2;
     }
 
-    String? cursor;
     try {
-      do {
-        final page = await widget.session.api.searchDirs(_env!.name, query, _hidden, cursor);
-        if (!mounted || id != _generation) return;
-        cursor = page.cursor;
-        setState(() {
-          _results.addAll(page.paths);
-          if (_index < 0) {
-            _results.sort((a, b) {
-              final r = rank(a).compareTo(rank(b));
-              return r == 0 ? a.compareTo(b) : r;
-            });
-          }
-          _limited = page.truncated;
-          _loading = cursor != null;
-        });
-      } while (cursor != null);
+      final page = await widget.session.api.searchDirs(_env!.name, query, _hidden, _cursor);
+      if (!mounted || id != _generation) return;
+      setState(() {
+        _cursor = page.cursor;
+        _results.addAll(page.paths);
+        if (_index < 0 && (!_scroll.hasClients || _scroll.offset == 0)) {
+          _results.sort((a, b) {
+            final r = rank(a).compareTo(rank(b));
+            return r == 0 ? a.compareTo(b) : r;
+          });
+        }
+        _limited = page.truncated;
+        _loading = false;
+      });
     } on ApiException catch (e) {
       if (mounted && id == _generation) {
         setState(() {
@@ -248,9 +305,23 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     }
   }
 
+  void _more() {
+    if (_loading || _cursor == null) return;
+    // A lost response may already have consumed a one-shot cursor.
+    if (_searchError != null) {
+      _changed();
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _searchError = null;
+    });
+    _find(_generation);
+  }
+
   void _toggleHidden() {
     setState(() => _hidden = !_hidden);
-    if (_searching) _changed();
+    _changed();
   }
 
   void _creating(bool value) {
@@ -274,6 +345,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
       } else {
         Navigator.maybePop(context);
       }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown && _cursor != null && _index == _results.length - 1) {
+      _more();
       return KeyEventResult.handled;
     }
     if (_results.isEmpty || (key != LogicalKeyboardKey.arrowDown && key != LogicalKeyboardKey.arrowUp)) {
@@ -305,7 +380,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
         _folder.runes.length > 80) {
       return context.l10n.projectInvalid;
     }
-    if (_dirs?.contains(_folder) == true) return context.l10n.projectExists;
+    if (_pages.values.any((page) => page.contains(_folder))) return context.l10n.projectExists;
     return null;
   }
 
@@ -460,7 +535,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
         _icon(
           LucideIcons.folderPlus,
           l.projectNewFolder,
-          !canBrowse || _dirs == null || _query.isNotEmpty || _path.isEmpty ? null : () => _creating(true),
+          !canBrowse || _total == null || _query.isNotEmpty || _path.isEmpty ? null : () => _creating(true),
         ),
         _icon(
           _hidden ? LucideIcons.eyeOff : LucideIcons.eye,
@@ -531,7 +606,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
     final l = context.l10n;
     if (_envs?.isEmpty == true ||
         (_env != null && _env!.state != 'connected') ||
-        (_dirs == null && _error != null)) {
+        (_total == null && _error != null)) {
       return Center(
         child: SingleChildScrollView(
           child: TRFlowColumn.group(
@@ -558,7 +633,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
         ),
       );
     }
-    if (_dirs == null) {
+    if (_total == null) {
       return const LoadingRegion(
         child: SingleChildScrollView(
           child: LoadingRows(
@@ -581,7 +656,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
         ),
       );
     }
-    if (_searching && _results.isEmpty && (_searchError != null || _limited)) {
+    if (_searching && _results.isEmpty && _cursor == null && (_searchError != null || _limited)) {
       return Center(child: TRText(_searchError ?? l.projectLimited));
     }
     final recent = _path == _home && _query.isEmpty
@@ -589,59 +664,92 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
               .where((p) => p != _path && (_hidden || !p.split(_sep).any((s) => s.startsWith('.'))))
               .toList()
         : <String>[];
-    final matches = _searching
-        ? _results
-        : _dirs!.where((d) => _hidden || (!d.startsWith('.') && !_hiddenNames.contains(d))).toList();
-    if (matches.isEmpty && recent.isEmpty) {
+    final count = _searching ? _results.length : _total!;
+    if (count == 0 && recent.isEmpty && _cursor == null) {
       return Center(child: AppText.secondary(_query.isEmpty ? l.projectNoFoldersHere : l.projectNoMatch));
     }
-    final prefix = recent.isEmpty ? 0 : recent.length + 2;
-    return ListView.separated(
-      separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.caption),
-      controller: _searching ? _scroll : null,
-      key: ValueKey((_env!.name, _path, _query)),
-      padding: EdgeInsets.zero,
-      itemCount: prefix + matches.length,
-      itemBuilder: (context, i) {
-        if (i == 0 && prefix > 0) {
-          return AppText.hintLabel(l.projectRecent);
-        }
-        if (i == prefix - 1) {
-          return AppText.hintLabel(l.projectFolder);
-        }
-        final last = i < prefix;
-        final path = last
-            ? recent[i - 1]
-            : _searching
-            ? matches[i]
-            : _join(_path, matches[i - prefix]);
-        return TRNavigationRow(
-          alignToControl: true,
-          selected: _searching && _index == i,
-          leading: Icon(last ? LucideIcons.history : LucideIcons.folder),
-          label: _searching
-              ? _highlight(_base(path))
-              : Text(_base(path), maxLines: 1, overflow: TextOverflow.ellipsis),
-          description: last || _searching
-              ? TRTooltip(
-                  message: path,
-                  child: _searching
-                      ? _highlight(path, path: true)
-                      : Text(path, maxLines: 1, overflow: TextOverflow.ellipsis),
-                )
-              : null,
-          onPressed: _new ? null : () => _browse(path),
-        );
-      },
+    Widget spaced(Widget row) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        row,
+        const SizedBox(height: TRLayoutGap.caption),
+      ],
+    );
+    Widget item(BuildContext context, int i) =>
+        spaced(_searching ? _row(_results[i], index: i) : _folderRow(i));
+    return CollectionContinuation(
+      next: _searchError == null ? _more : null,
+      controller: _scroll,
+      child: CustomScrollView(
+        key: ValueKey((_env!.name, _path, _query, _hidden)),
+        controller: _scroll,
+        slivers: [
+          if (recent.isNotEmpty)
+            SliverToBoxAdapter(
+              child: spaced(
+                TRNavigationGroup(
+                  children: [
+                    AppText.hintLabel(l.projectRecent),
+                    for (final path in recent) _row(path, recent: true),
+                    AppText.hintLabel(l.projectFolder),
+                  ],
+                ),
+              ),
+            ),
+          if (!_searching && count > _pageSize)
+            SliverPrototypeExtentList.builder(
+              prototypeItem: spaced(
+                const TRNavigationRow(
+                  alignToControl: true,
+                  label: Text(' '),
+                  leading: Icon(LucideIcons.folder),
+                ),
+              ),
+              itemCount: count,
+              itemBuilder: item,
+            )
+          else
+            SliverList.builder(itemCount: count, itemBuilder: item),
+          if (_cursor != null)
+            SliverToBoxAdapter(
+              child: Center(
+                child: TRButton(
+                  loading: _loading,
+                  onPressed: _loading ? null : _more,
+                  child: Text(_searchError == null ? l.commonLoadMore : l.routerRetry),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
+
+  Widget _row(String path, {bool recent = false, int? index}) => TRNavigationRow(
+    alignToControl: true,
+    selected: _searching && _index == index,
+    leading: Icon(recent ? LucideIcons.history : LucideIcons.folder),
+    label: _searching
+        ? _highlight(_base(path))
+        : Text(_base(path), maxLines: 1, overflow: TextOverflow.ellipsis),
+    description: recent || _searching
+        ? TRTooltip(
+            message: path,
+            child: _searching
+                ? _highlight(path, path: true)
+                : Text(path, maxLines: 1, overflow: TextOverflow.ellipsis),
+          )
+        : null,
+    onPressed: _new ? null : () => _browse(path),
+  );
 
   Widget _body(bool phone) {
     final l = context.l10n;
     final unavailable = _envs != null && _env?.state != 'connected';
-    final issue = _problem ?? (_dirs == null ? null : _error);
+    final issue = _problem ?? (_total == null ? null : _error ?? _pageError);
     final ready =
-        _dirs != null &&
+        _total != null &&
         _path.isNotEmpty &&
         _query.isEmpty &&
         (!_new || (_folder.isNotEmpty && _problem == null));
@@ -731,8 +839,12 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
                           _icon(LucideIcons.x, l.projectCancelNew, () => _creating(false)),
                         ],
                       ),
-                    if (_loading && _results.isNotEmpty) const TRProgress(),
                     Expanded(child: _list()),
+                    if (!_searching && _pageError != null)
+                      TRButton(
+                        onPressed: () => setState(() => _pageError = null),
+                        child: Text(l.routerRetry),
+                      ),
                   ],
                 );
                 if (box.maxHeight >= minHeight) return content;

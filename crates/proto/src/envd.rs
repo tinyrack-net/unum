@@ -143,7 +143,8 @@ pub enum Op {
     WriteBytes { path: String, data: String },
     ReadFile { path: String, max_bytes: Option<u64> },
     WriteFile { path: String, content: String },
-    ListDir { path: String },
+    // Old envd ignores the optional field and returns Dir; core pages that reply locally.
+    ListDir { path: String, page: Option<FolderWindow> },
     SearchDirs { root: String, query: String, hidden: bool, cursor: Option<Uuid> },
     Stat { path: String },
     CreateDir { path: String },
@@ -188,6 +189,7 @@ pub enum OpValue {
     Exec(ExecResult),
     File { content: String, truncated: bool },
     Dir { entries: Vec<DirEntry> },
+    Folders(FolderPage),
     Search(DirectoryPage),
     Stat(DirEntry),
     Home { path: String },
@@ -204,6 +206,45 @@ pub struct ExecResult {
     pub truncated: bool,
     pub timed_out: bool,
     pub duration_ms: u64,
+}
+
+/// Random access for a scrollbar, unlike the forward-only recursive search.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct FolderWindow {
+    pub offset: usize,
+    pub limit: usize,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderPage {
+    pub names: Vec<String>,
+    pub total: usize,
+}
+
+impl FolderWindow {
+    pub const MAX_LIMIT: usize = 128;
+
+    /// Same ordering and filtering for local, WSL and legacy envd replies.
+    pub fn select(self, mut names: Vec<String>) -> FolderPage {
+        if !self.hidden {
+            names.retain(|name| !name.starts_with('.'));
+        }
+        let total = names.len();
+        let start = self.offset.min(total);
+        let end = (start + self.limit.clamp(1, Self::MAX_LIMIT)).min(total);
+        // Partition before sorting so a random jump doesn't sort the whole directory.
+        let mut keyed: Vec<_> = names.into_iter().map(|name| (name.to_lowercase(), name)).collect();
+        if end < total {
+            keyed.select_nth_unstable(end);
+        }
+        keyed.truncate(end);
+        if start > 0 && start < end {
+            keyed.select_nth_unstable(start);
+        }
+        keyed[start..].sort_unstable();
+        FolderPage { names: keyed.into_iter().skip(start).map(|(_, name)| name).collect(), total }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,4 +270,24 @@ pub struct EnvdStatus {
     pub load_avg_1m: Option<f64>,
     pub mem_available_kb: Option<u64>,
     pub disk_free_kb: Option<u64>,
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn folder_windows_are_optional_and_bounded() {
+        let old: Op = serde_json::from_value(json!({"op":"list_dir", "path":"/"})).unwrap();
+        assert!(matches!(old, Op::ListDir { page: None, .. }));
+        let window = FolderWindow { offset: 1, limit: usize::MAX, hidden: false };
+        let mut names = vec!["Same".to_owned(), "same".to_owned(), ".hidden".to_owned()];
+        names.extend((0..256).rev().map(|i| format!("z{i:03}")));
+        let page = window.select(names);
+        assert_eq!(page.total, 258);
+        assert_eq!(page.names.len(), FolderWindow::MAX_LIMIT);
+        assert_eq!(page.names[0], "same");
+        assert_eq!(page.names[1], "z000");
+    }
 }

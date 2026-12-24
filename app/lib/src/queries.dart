@@ -21,7 +21,8 @@ abstract final class Queries {
   static final mcpServers = Query((a) => a.mcpServers());
   static final mcpAccess = Query((a) => a.mcpAccess());
   static final fileTimeline = Query((a) => a.fileTimeline());
-  static final capsuleLibrary = Query((a) => a.capsuleLibrary());
+  static final capsuleLibrary = Query((a) => a.capsulePage());
+  static final capsuleTools = Query((a) => a.toolCapsules());
   static final capsules = Query((a) => a.capsules());
   static final secrets = Query((a) => a.secrets());
   static final policy = Query((a) => a.policy());
@@ -90,10 +91,23 @@ class SessionQueries {
     return fresh(key);
   }
 
-  // A permission check must not reuse a library read started before revocation.
+  // Continuations bypass the cache. Only initial pages and stable detail
+  // reads are shared; keyed selections use the bounded session key pool.
+  Future<CapsulePage> readCapsules(String q, String? cursor) => api.capsulePage(q: q, cursor: cursor);
+  Query<ScheduleIndex> scheduleSelection(String? id, String q, String? state) =>
+      key(('schedules', (id, q, state)), (a) => a.schedules(id: id, q: q.isEmpty ? null : q, state: state));
+  Future<ScheduleIndex> readJobs(String q, String? state, String cursor) =>
+      api.schedules(q: q.isEmpty ? null : q, state: state, cursor: cursor);
+
+  Query<PodSummary?> capsule(String id) => key((
+    'capsules',
+    ('summary', id),
+  ), (a) async => (await a.capsulePage(id: id)).items.where((p) => p.id == id).firstOrNull);
+
+  // A permission check must never reuse a read started before revocation.
   Future<bool> checkPodBrowserAccess(PodSummary pod) async {
-    final pods = await fresh(Queries.capsuleLibrary).timeout(const Duration(seconds: 10));
-    return pods.any((p) => p.id == pod.id && p.revision == pod.revision && p.canRunBrowser);
+    final current = await fresh(capsule(pod.id)).timeout(const Duration(seconds: 10));
+    return current != null && current.revision == pod.revision && current.canRunBrowser;
   }
 
   Future<T> fresh<T>(Query<T> key) {
@@ -193,7 +207,7 @@ class SessionQueries {
       case 'files':
         invalidate([Queries.fileTimeline]);
       case 'capsules':
-        invalidate([Queries.capsules, Queries.capsuleLibrary]);
+        invalidate([Queries.capsules, Queries.capsuleLibrary, Queries.capsuleTools]);
       case 'vault':
         invalidate([Queries.secrets]);
       case 'policy':

@@ -27,17 +27,46 @@ async fn guest_operations() -> Result<()> {
         panic!()
     };
     assert!(truncated);
-    let OpValue::Dir { entries } = guest.files(Op::ListDir { path: root.clone() }).await? else { panic!() };
+    let OpValue::Dir { entries } = guest.files(Op::ListDir { path: root.clone(), page: None }).await? else {
+        panic!()
+    };
     assert_eq!(entries.len(), 1);
+    let page = unum_proto::envd::FolderWindow { offset: 0, limit: 1, hidden: false };
+    let OpValue::Folders(folders) = guest.files(Op::ListDir { path: root.clone(), page: Some(page) }).await?
+    else {
+        panic!()
+    };
+    assert_eq!(folders.total, 1);
+    assert_eq!(folders.names[0], entries[0].name);
     assert!(entries[0].is_dir);
     assert_eq!(format!("{root}/{}", entries[0].name), dir);
-    let OpValue::Search(page) = guest
-        .files(Op::SearchDirs { root: root.clone(), query: "테스트".into(), hidden: false, cursor: None })
-        .await?
+    let searches = Searches::default();
+    let OpValue::Search(page) = searches.page(&guest, root.clone(), "테스트".into(), false, None).await?
     else {
         panic!()
     };
     assert_eq!(page.paths, std::slice::from_ref(&dir));
+    guest
+        .run(
+            r#"cd -- "$1"; i=0; while [ "$i" -lt 35 ]; do mkdir "item-$i"; i=$((i+1)); done"#,
+            &root,
+            None,
+            0,
+        )
+        .await?;
+    let OpValue::Search(first) = searches.page(&guest, root.clone(), "item".into(), false, None).await?
+    else {
+        panic!()
+    };
+    assert_eq!(first.paths.len(), 32);
+    assert!(first.cursor.is_some());
+    let OpValue::Search(last) =
+        searches.page(&guest, root.clone(), "item".into(), false, first.cursor).await?
+    else {
+        panic!()
+    };
+    assert_eq!(last.paths.len(), 3);
+    assert!(last.cursor.is_none());
     assert!(guest.files(Op::CreateDir { path: dir.clone() }).await.is_err());
     let out = guest
         .shell(&ExecRequest {

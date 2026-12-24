@@ -851,7 +851,32 @@ class DemoBackend implements LocalBackend {
       });
     }
     if (path == '/api/conversations/page') return reply({}, 404);
-    if (path == '/api/conversations/archived') return reply({'days': archiveDays, 'conversations': archives});
+    if (path == '/api/conversations/archived/count') {
+      final params = request.url.queryParameters;
+      final days = int.tryParse(params['days'] ?? '');
+      if (days == null) {
+        return reply(archives.where((a) => a['conversation']['project'] == params['project']).length);
+      }
+      final cutoff = DateTime.now().millisecondsSinceEpoch ~/ 1000 - days * 86400;
+      return reply(archives.where((a) => (a['archived_at'] as int) <= cutoff).length);
+    }
+    if (path == '/api/conversations/archived') {
+      final params = request.url.queryParameters;
+      final q = (params['q'] ?? '').toLowerCase();
+      final start = int.parse(params['cursor'] ?? '0');
+      final limit = int.parse(params['limit'] ?? '50');
+      final matches = archives.where((a) {
+        final chat = a['conversation'] as _Json;
+        final project = projects.where((p) => p['id'] == chat['project']).firstOrNull;
+        return (chat['title'] as String).toLowerCase().contains(q) ||
+            (project?['name'] as String? ?? '').toLowerCase().contains(q);
+      }).toList();
+      return reply({
+        'days': archiveDays,
+        'conversations': matches.skip(start).take(limit).toList(),
+        if (start + limit < matches.length) 'next_cursor': '${start + limit}',
+      });
+    }
     if (method == 'PUT' && path == '/api/conversations/retention') {
       archiveDays = body()['days'] as int;
       if (archiveDays > 0) {
@@ -875,7 +900,7 @@ class DemoBackend implements LocalBackend {
           }
           if (item is AssistantAttachmentItem) files[item.file.id] = item.file;
         }
-        return reply([
+        final items = [
           for (final file in files.values)
             if (file.removal == null)
               {
@@ -886,7 +911,23 @@ class DemoBackend implements LocalBackend {
                 'width': ?file.width,
                 'height': ?file.height,
               },
-        ]);
+        ];
+        final params = request.url.queryParameters;
+        final limit = int.parse(params['limit'] ?? '60');
+        final anchor = items.indexWhere((f) => f['id'] == params['around']);
+        final cursor = params['cursor'] ?? '';
+        final backwards = cursor.startsWith('before:');
+        final end = backwards ? int.parse(cursor.substring(7)) : items.length;
+        final start = backwards
+            ? (end - limit).clamp(0, end)
+            : int.tryParse(cursor) ?? (anchor - limit ~/ 2).clamp(0, end);
+        return reply({
+          'items': items.take(end).skip(start).take(limit).toList(),
+          'start': start,
+          'total': items.length,
+          if (start > 0) 'previous_cursor': 'before:$start',
+          if (start + limit < items.length) 'next_cursor': '${start + limit}',
+        });
       }
       if (path.endsWith('/summary')) {
         final item = summaries.where((s) => s['id'] == id).firstOrNull;
@@ -894,10 +935,14 @@ class DemoBackend implements LocalBackend {
       }
       final archived = archives.where((a) => a['conversation']['id'] == id).firstOrNull;
       if (path.endsWith('/archive') && method == 'GET' && archived != null) {
-        return reply([
-          {'type': 'user', 'text': 'Summarize the review.'},
-          {'type': 'assistant', 'text': 'The release checklist is complete.'},
-        ]);
+        return reply({
+          'item_start': 0,
+          'turn_start': 0,
+          'items': [
+            {'type': 'user', 'text': 'Summarize the review.'},
+            {'type': 'assistant', 'text': 'The release checklist is complete.'},
+          ],
+        });
       }
       if (path.endsWith('/archive') && method == 'POST') {
         final chat = summaries.firstWhere((s) => s['id'] == id);
@@ -914,7 +959,36 @@ class DemoBackend implements LocalBackend {
         return reply({});
       }
     }
-    if (method == 'GET' && path == '/api/files') return reply(fixtures.timeline);
+    if (method == 'GET' && path == '/api/files') {
+      final params = request.url.queryParameters;
+      final limit = int.parse(params['limit'] ?? '60');
+      final start = int.parse(params['cursor'] ?? '0');
+      final q = (params['q'] ?? '').toLowerCase();
+      final filters = (params['filters'] ?? '').split(',').toSet();
+      final types = filters.intersection({'image', 'audio', 'video', 'archive', 'document', 'other'});
+      final matches = fixtures.files
+          .where(
+            (t) =>
+                !filters.contains(t['received'] == true ? 'sent' : 'received') &&
+                (!filters.contains('kept') || t['kept'] == true) &&
+                !filters.contains('soon') &&
+                !filters.contains('deleted') &&
+                (types.isEmpty || types.contains('image')) &&
+                ('${t['file']['name']}'.toLowerCase().contains(q) ||
+                    '${t['title']}'.toLowerCase().contains(q)),
+          )
+          .toList();
+      final summary = params['summary'] == 'true';
+      return reply({
+        ...fixtures.timeline,
+        'matches': matches.length,
+        'transfers': [
+          if (!summary)
+            for (final t in matches.skip(start).take(limit)) {...t, 'transfer_id': t['file']['id']},
+        ],
+        if (!summary && start + limit < matches.length) 'next_cursor': '${start + limit}',
+      });
+    }
     if (scenario == 'chat.html' &&
         method == 'GET' &&
         path == '/api/attachments/${architectureAttachment.id}') {
@@ -944,7 +1018,52 @@ class DemoBackend implements LocalBackend {
         'default_effort': null,
       });
     }
+    if (method == 'GET' && path == '/api/schedules') {
+      final params = request.url.queryParameters;
+      final start = int.parse(params['cursor'] ?? '0');
+      final rows = fixtures.tasks
+          .where((row) {
+            final t = ScheduledTask.fromJson(row);
+            return (params['id'] == null || params['id'] == t.id) &&
+                (params['state'] == null || params['state'] == t.state) &&
+                t.name.toLowerCase().contains((params['q'] ?? '').toLowerCase());
+          })
+          .skip(start)
+          .take(31)
+          .toList();
+      return reply({
+        'settings': (resources[path] as _Json)['settings'],
+        'tasks': rows.take(30).toList(),
+        if (rows.length > 30) 'next_cursor': '${start + 30}',
+      });
+    }
     if (method == 'GET' && resources.containsKey(path)) {
+      if (path == '/api/capsules/-/library' && request.url.hasQuery) {
+        final params = request.url.queryParameters;
+        final rows = (resources[path] as List).cast<_Json>();
+        if (params['tools'] == 'true') {
+          return reply(rows.where((row) => (row['tools'] as List).isNotEmpty).toList());
+        }
+        final id = params['id'];
+        final q = (params['q'] ?? '').trim().toLowerCase();
+        final offset = int.tryParse(params['cursor'] ?? '') ?? 0;
+        final limit = int.tryParse(params['limit'] ?? '') ?? 48;
+        final items = rows
+            .where((row) {
+              if (id != null) return row['id'] == id;
+              return [
+                'title',
+                'description',
+              ].any((key) => (row[key] as String? ?? '').toLowerCase().contains(q));
+            })
+            .skip(offset)
+            .take(limit + 1)
+            .toList();
+        return reply({
+          'items': items.take(limit).toList(),
+          if (items.length > limit) 'next_cursor': '${offset + limit}',
+        });
+      }
       if (path == '/api/devices' && scenario == 'env.hosts-error') {
         return reply({'error': 'Demo · HTTP 503'}, 503);
       }
@@ -1010,9 +1129,10 @@ class DemoBackend implements LocalBackend {
     if (parts case ['api', 'schedules', final id] when method == 'GET') {
       final row = fixtures.tasks.where((task) => task['id'] == id).firstOrNull;
       if (row == null) return reply({'error': 'Unknown schedule'}, 404);
-      final offset = int.tryParse(request.url.queryParameters['offset'] ?? '0');
-      if (offset == null || offset < 0) return reply({'error': 'Invalid offset'}, 400);
-      return reply(fixtures.scheduleHistory(ScheduledTask.fromJson(row), offset));
+      final params = request.url.queryParameters;
+      final offset = 33 - int.parse(params['before'] ?? '33');
+      final limit = int.parse(params['limit'] ?? '30');
+      return reply(fixtures.scheduleHistory(ScheduledTask.fromJson(row), offset, limit));
     }
     if (parts.length >= 3) {
       final rows = switch (parts[1]) {
@@ -1043,6 +1163,7 @@ class DemoBackend implements LocalBackend {
         }
         final transfer = fixtures.files.where((t) => t['file']['id'] == parts.last).firstOrNull;
         if (transfer != null) {
+          if (method == 'GET') return reply(transfer);
           if (method == 'DELETE') return reply(fixtures.files.remove(transfer));
           if (method == 'PUT') {
             transfer['kept'] = body()['kept'];

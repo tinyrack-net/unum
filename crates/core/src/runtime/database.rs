@@ -266,7 +266,7 @@ impl Resources {
     }
     pub(crate) async fn schedulable_capsules(&self) -> Result<Vec<String>> {
         // Include legacy automations, but never offer a view-only project as a task.
-        Ok(self.pods().await?.into_iter().filter(|p| !p.tools.is_empty()).map(|p| p.id).collect())
+        Ok(self.tool_pods().await?.into_iter().map(|p| p.id).collect())
     }
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.

@@ -7,6 +7,16 @@ abstract final class ShellLayout {
       mobile ? TRSpacing.fourExtraLarge : TRSpacing.threeExtraLarge;
 
   // The standalone loading list has no footer to separate from its last row.
+  static EdgeInsets collectionInsets(
+    double available,
+    double limit,
+    EdgeInsets insets, {
+    required bool footer,
+  }) {
+    final side = ((available - limit) / 2).clamp(insets.left, double.infinity);
+    return insets.copyWith(left: side, right: side, bottom: footer ? 0 : null);
+  }
+
   static const sidebarFooter = EdgeInsets.all(TRSpacing.medium);
   static EdgeInsets sidebarBody(BuildContext context, {required bool hasFooter}) =>
       sidebarFooter.copyWith(top: TRFloatingPane.topInsetOf(context), bottom: hasFooter ? null : 0);

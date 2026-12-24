@@ -23,6 +23,7 @@ class _Session extends AppSession {
 
 class _Api implements CoreApi {
   int reads = 0;
+  final summaries = <bool>[];
   final retry = Completer<void>();
 
   Future<void> read() async {
@@ -31,9 +32,20 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<ArchiveList> archiveList() async {
+  Future<ArchiveList> archiveList({String query = '', String? cursor}) async {
     await read();
     return ArchiveList.fromJson({'days': 0, 'conversations': []});
+  }
+
+  @override
+  Future<FileTimeline> filePage({
+    FileQuery search = const FileQuery(),
+    String? cursor,
+    int? limit,
+    bool summary = false,
+  }) {
+    summaries.add(summary);
+    return fileTimeline();
   }
 
   @override
@@ -120,6 +132,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 200));
       await t.pumpAndSettle();
       expect(session.api.reads, 3);
+      if (page.key == 'files') expect(session.api.summaries, [true, true, true]);
       expect(find.byType(SettingsErrorState), findsNothing);
     });
   }

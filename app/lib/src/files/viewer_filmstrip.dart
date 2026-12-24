@@ -20,6 +20,12 @@ class _ViewerFilmstripState extends State<ViewerFilmstrip> {
   static const strip = FileStripLayout.filmstrip;
   ScrollController? scroll;
   (int, double)? revealed;
+  int previousStart = 0;
+  void nearEdge() {
+    final position = scroll!.position;
+    if (position.extentBefore < strip.extent * 3) widget.gallery.extend?.call(true);
+    if (position.extentAfter < strip.extent * 3) widget.gallery.extend?.call(false);
+  }
 
   @override
   void dispose() {
@@ -35,11 +41,22 @@ class _ViewerFilmstripState extends State<ViewerFilmstrip> {
       final offset = strip.centeredOffset(index: gallery.index, count: gallery.count, viewport: width);
       // Start at the selection even when deep in a long collection. Don't
       // paint (and therefore request) the first thumbnails on the way there.
-      final controller = scroll ??= ScrollController(initialScrollOffset: offset, keepScrollOffset: false);
-      if (revealed != (gallery.index, width)) {
-        revealed = (gallery.index, width);
+      final controller = scroll ??= ScrollController(initialScrollOffset: offset, keepScrollOffset: false)
+        ..addListener(nearEdge);
+      final selection = (gallery.start + gallery.index, width);
+      final prepended = previousStart - gallery.start;
+      if (revealed != selection || prepended != 0) {
+        // When scrolling the strip independently, prepending a page must not
+        // recenter the strip on the selected (possibly offscreen) preview.
+        final target = revealed == selection && controller.hasClients
+            ? controller.offset + prepended * strip.extent
+            : offset;
+        revealed = selection;
+        previousStart = gallery.start;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && controller.hasClients && controller.offset != offset) controller.jumpTo(offset);
+          if (!mounted || !controller.hasClients || revealed != selection) return;
+          final next = target.clamp(0.0, controller.position.maxScrollExtent);
+          if (controller.offset != next) controller.jumpTo(next);
         });
       }
       final colors = context.tinyrackTheme;

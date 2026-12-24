@@ -30,6 +30,7 @@ class _Session extends AppSession {
   final folder = ['p1', 'p2', 'p3', 'p4', 'p5'];
   int? pageError;
   int extraProjects = 0;
+  bool paged = false;
   int concurrent = 0, peak = 0;
   Iterable<Uri> get scopedPages => requests.where((u) => u.queryParameters.containsKey('project'));
   Completer<void>? gate;
@@ -41,7 +42,21 @@ class _Session extends AppSession {
       requests.add(uri);
       http.Response reply(Object value, [int code = 200]) => http.Response(jsonEncode(value), code);
       switch (uri.path) {
+        case '/api/projects/$project':
+          return reply({'id': project, 'name': 'Workspace', 'env': 'box', 'path': '/tmp'});
         case '/api/projects':
+          if (paged) {
+            final first = uri.queryParameters['cursor'] == null;
+            return reply({
+              'items': [
+                if (first)
+                  {'id': 'a', 'name': 'A', 'env': 'box', 'path': '/a'}
+                else
+                  {'id': project, 'name': 'Workspace', 'env': 'box', 'path': '/tmp'},
+              ],
+              if (first) 'next_cursor': cursor,
+            });
+          }
           return reply([
             for (var i = 0; i < extraProjects; i++)
               {'id': 'other$i', 'name': 'Other $i', 'env': 'box', 'path': '/tmp'},
@@ -103,6 +118,22 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Session s;
   setUp(() => s = _Session());
+  test('sidebar only reads one project page, resolves a deep link and merges its eventual page', () async {
+    s.paged = true;
+    await s.refreshConversations();
+    expect(s.projects!.single.id, 'a');
+    expect(s.hasMoreProjects, isTrue);
+    await s.ensureProject(project);
+    expect(s.project(project)?.name, 'Workspace');
+    expect(s.requests.where((u) => u.path == '/api/projects'), hasLength(1));
+    await Future.wait([s.loadMoreProjects(), s.loadMoreProjects()]);
+    expect(s.requests.where((u) => u.path == '/api/projects'), hasLength(2));
+    expect(s.projects!.map((p) => p.id), ['a', project]);
+    expect(s.hasMoreProjects, isFalse);
+    await s.refreshConversations();
+    expect(s.projects!.map((p) => p.id), ['a', project]);
+  });
+
   tearDown(() => s.dispose());
   test('resource sync replays only loaded windows and retains their depth', () async {
     final reload = s.activity.resources.reload!;

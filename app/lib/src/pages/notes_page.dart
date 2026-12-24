@@ -75,6 +75,9 @@ class _NotesPageState extends State<NotesPage>
   final search = TextEditingController(), title = TextEditingController(), body = TextEditingController();
   List<Project> projects = [];
   List<Note> notes = [];
+  // The server counts raw rows. An insertion ahead of an offset can repeat
+  // an ID, so a deduplicated card count is not a continuation position.
+  int _offset = 0;
   String? access, project;
   String appliedSearch = '';
   bool more = false;
@@ -121,6 +124,7 @@ class _NotesPageState extends State<NotesPage>
         initialized = true;
         _listReady = true;
         notes = cached.$1;
+        _offset = notes.length;
         more = cached.$2;
       }
     }
@@ -229,14 +233,15 @@ class _NotesPageState extends State<NotesPage>
           : await api.searchNotes(scope, appliedSearch, results.length);
       results.addAll(page.$1);
       hasMore = page.$2 && page.$1.isNotEmpty;
-    } while (hasMore && results.length < notes.length);
+    } while (hasMore && results.length < _offset);
     if (!mounted) return;
     if (revision != _revision) throw const RetryResource();
     setState(() {
       projects = folders;
       project = scope;
       _listReady = true;
-      notes = results;
+      _offset = results.length;
+      notes = {for (final n in results) n.id: n}.values.toList();
       more = hasMore;
       initialized = true;
       _syncFailed = false;
@@ -293,9 +298,9 @@ class _NotesPageState extends State<NotesPage>
     if (!mounted || _readBlocked || !more || search.text.trim() != appliedSearch) return;
     final scope = project;
     final term = appliedSearch;
-    final offset = notes.length;
+    final offset = _offset;
     runRead(() async {
-      if (project != scope || search.text.trim() != term || appliedSearch != term || notes.length != offset) {
+      if (project != scope || search.text.trim() != term || appliedSearch != term || _offset != offset) {
         return;
       }
       await load(append: true);
@@ -310,11 +315,11 @@ class _NotesPageState extends State<NotesPage>
     try {
       // Keep the loaded range on return from an editor so the list can
       // retain its scroll position even when the edited note is on page 2+.
-      final target = !append && term == appliedSearch ? notes.length : 0;
+      final target = !append && term == appliedSearch ? _offset : 0;
       final rows = <Note>[];
       bool hasMore;
       do {
-        final offset = append ? notes.length : rows.length;
+        final offset = append ? _offset : rows.length;
         final page = term.isEmpty && offset == 0
             ? await widget.session.queries.fetch(_firstPage(project))
             : await api.searchNotes(project, term, offset);
@@ -324,7 +329,12 @@ class _NotesPageState extends State<NotesPage>
       } while (hasMore && rows.length < target);
       appliedSearch = term;
       _listReady = true;
-      notes = append ? [...notes, ...rows] : rows;
+      _offset = (append ? _offset : 0) + rows.length;
+      notes = {
+        if (append)
+          for (final n in notes) n.id: n,
+        for (final n in rows) n.id: n,
+      }.values.toList();
       more = hasMore;
     } on Exception catch (e) {
       if (revision == _revision || (e is ApiException && e.unauthorized)) rethrow;
@@ -371,6 +381,7 @@ class _NotesPageState extends State<NotesPage>
           final cached = search.text.trim().isEmpty ? widget.session.queries.peek(_firstPage(project)) : null;
           _listReady = cached != null;
           notes = cached?.$1 ?? [];
+          _offset = notes.length;
           more = cached?.$2 ?? false;
         }
       });
@@ -390,7 +401,22 @@ class _NotesPageState extends State<NotesPage>
     );
     final hasScope = projects.isNotEmpty || project != null;
     final create = CollectionCreate(l.notesNew, () => open(null));
+    final canAppend = viewing && more && !_readBlocked && appliedSearch == search.text.trim();
     return SettingsPage(
+      collection: viewing && notes.isNotEmpty
+          ? SliverMainAxisGroup(
+              key: ValueKey((project, appliedSearch)),
+              slivers: [
+                if (project != null)
+                  SliverPadding(
+                    padding: const EdgeInsets.only(bottom: TRLayoutGap.section),
+                    sliver: SliverToBoxAdapter(child: TRText('${l.scheduleScope}: ${label(project)}')),
+                  ),
+                _NoteGrid(notes: notes, open: open),
+              ],
+            )
+          : null,
+      next: canAppend ? _loadMore : null,
       tools: viewing
           ? BrowseTools(
               controller: search,
@@ -494,8 +520,8 @@ class _NotesPageState extends State<NotesPage>
             ),
           ],
         ] else if (viewing) ...[
-          if (project != null) TRText('${l.scheduleScope}: ${label(project)}'),
-          if (notes.isNotEmpty || (!_waiting && !_queued && error == null))
+          if (notes.isEmpty && project != null) TRText('${l.scheduleScope}: ${label(project)}'),
+          if (notes.isEmpty && !_waiting && !_queued && error == null)
             ...settingsCollection<Note>(
               items: notes.isEmpty && busy && (!_listReady || appliedSearch != search.text.trim())
                   ? null
@@ -509,12 +535,14 @@ class _NotesPageState extends State<NotesPage>
                       description: l.filesClear,
                       clear: search.clear,
                     ),
-              content: (rows) => [_NoteGrid(notes: rows, open: open)],
+              content: (_) => const [],
             ),
-          if (appending)
-            const LoadingRegion(child: _NoteGrid())
-          else if (more && search.text.trim() == appliedSearch)
-            TRButton(onPressed: busy || _waiting ? null : _loadMore, child: Text(l.commonLoadMore)),
+          if (error == null && more && search.text.trim() == appliedSearch)
+            TRButton(
+              loading: appending,
+              onPressed: canAppend ? _loadMore : null,
+              child: Text(l.commonLoadMore),
+            ),
         ],
       ],
     );
@@ -529,7 +557,7 @@ class _NoteGrid extends StatelessWidget {
   final ValueChanged<Note>? open;
 
   @override
-  Widget build(BuildContext context) => TRPreviewGrid(
+  Widget build(BuildContext context) => (notes == null ? TRPreviewGrid.new : TRPreviewGrid.sliver)(
     itemCount: notes?.length,
     itemBuilder: (context, i) => notes == null
         ? const TRCard(

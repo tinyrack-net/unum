@@ -8,6 +8,8 @@
 //! Store one authoritative original. Derive bounded, oriented model input
 //! at inference and cache a separate, disposable thumbnail for the client.
 mod browse;
+mod pages;
+pub(crate) use pages::{GalleryRequest, TimelineRequest};
 mod thumbnail;
 mod waveform;
 
@@ -479,47 +481,7 @@ impl Attachments {
         Ok(())
     }
 
-    /// Transcript order, not upload time: multiple files in a turn share a
-    /// timestamp and an inherited or re-sent file may predate its message.
-    pub async fn gallery(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
-        use futures::TryStreamExt;
-        use unum_proto::client::TranscriptItem;
-        let mut available = self
-            .list(conversation)
-            .await?
-            .into_iter()
-            .map(|a| (a.id, a))
-            .collect::<std::collections::HashMap<_, _>>();
-        let mut gallery = Vec::with_capacity(available.len());
-        // Legacy entries may use different JSON spacing or field order.
-        // Filter in SQL rather than transferring tool results and inline images.
-        let query = if self.db.sqlite {
-            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items'
-             AND (turn_number IS NOT NULL OR json_extract(payload, '$.type')='assistant_attachment') ORDER BY position"
-        } else {
-            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items'
-             AND (turn_number IS NOT NULL OR payload::json->>'type'='assistant_attachment') ORDER BY position"
-        };
-        let mut rows = sqlx::query_scalar::<_, String>(query)
-            .bind(conversation.to_string())
-            .bind(self.db.owner.to_string())
-            .fetch(&self.db.pool);
-        while !available.is_empty() {
-            let Some(payload) = rows.try_next().await? else { break };
-            let mut take = |id| {
-                if let Some(file) = available.remove(&id) {
-                    gallery.push(file);
-                }
-            };
-            match serde_json::from_str(&payload)? {
-                TranscriptItem::User { attachments, .. } => attachments.into_iter().for_each(|a| take(a.id)),
-                TranscriptItem::AssistantAttachment { file } => take(file.id),
-                _ => {}
-            }
-        }
-        Ok(gallery)
-    }
-
+    #[cfg(test)]
     pub async fn list(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
         sqlx::query(
             "SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id AND f.owner_id=a.owner_id WHERE a.owner_id=$2 AND f.conversation_id=$1 AND a.removal='' ORDER BY a.created_at DESC",
@@ -589,36 +551,6 @@ impl Attachments {
         let file = self.stage(name, bytes).await?;
         Self::publish(&mut *self.db.pool.acquire().await?, self.db.owner, chat, file.id).await?;
         Ok(file)
-    }
-
-    pub async fn timeline(&self) -> Result<unum_proto::client::FileTimeline> {
-        use unum_proto::client::{FileTimeline, FileTransfer};
-        let days = self.days().await?;
-        let totals = sqlx::query("SELECT COUNT(*) AS n, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM attachments WHERE owner_id=$1 AND conversation_id IS NOT NULL AND removal=''")
-            .bind(self.db.owner.to_string()).fetch_one(&self.db.pool).await?;
-        let rows = sqlx::query(
-            "SELECT a.*, t.conversation_id AS transfer_chat, t.origin AS direction, t.sent_at, c.title AS chat_title,
-            MAX(t.sent_at) OVER (PARTITION BY a.id) AS latest
-            FROM file_transfers t JOIN attachments a ON a.id=t.file_id AND t.owner_id=a.owner_id
-            LEFT JOIN conversations c ON t.conversation_id=c.id AND c.owner_id=t.owner_id
-            WHERE a.owner_id=$1 AND a.removal='' ORDER BY t.sent_at DESC,t.transfer_id DESC",
-        )
-        .bind(self.db.owner.to_string()).fetch_all(&self.db.pool)
-        .await?;
-        let mut transfers = Vec::with_capacity(rows.len());
-        for row in rows {
-            let kept = row.get::<i64, _>("kept") != 0;
-            transfers.push(FileTransfer {
-                file: row_to(&row)?,
-                conversation: row.get("transfer_chat"),
-                title: row.try_get("chat_title")?,
-                received: row.get::<String, _>("direction") == "assistant",
-                sent_at: row.get("sent_at"),
-                kept,
-                expires_at: (days > 0 && !kept).then(|| row.get::<i64, _>("latest") + days * 86400),
-            });
-        }
-        Ok(FileTimeline { days, count: totals.get("n"), bytes: totals.get("bytes"), transfers })
     }
 
     // Tombstone first: references in chat history survive, failed object deletes retry.
@@ -792,6 +724,8 @@ mod tests {
         assert_eq!(a.published_text(old, 0).await?, "old");
         assert!(b.bytes(old).await.is_err());
         assert!(b.published(old).await.is_err());
+        assert!(b.file_detail(old).await?.is_none());
+        assert!(a.file_detail(old).await?.unwrap().title.is_none());
         assert!(b.timeline().await?.transfers.is_empty());
         assert!(b.remove(old).await.is_err());
         let chats = crate::chat::Conversations::load(a.db.clone()).await?;
@@ -957,6 +891,10 @@ mod tests {
         a.expire().await?;
         let t = a.timeline().await?;
         assert_eq!((t.count, t.bytes, t.transfers.len()), (2, 6, 3));
+        let original = a.file_detail(f.id).await?.unwrap();
+        assert_eq!(original.sent_at, 0);
+        assert_eq!(original.expires_at, Some(t.transfers[0].sent_at + 7 * 86400));
+        assert_eq!(t.matches, 3);
         assert!(t.transfers.iter().all(|x| x.title.as_deref() == Some("Files") && x.received));
         a.keep(g.id, false).await?;
         a.expire().await?;
@@ -964,6 +902,7 @@ mod tests {
         assert_eq!(a.timeline().await?.bytes, 3);
         a.remove(f.id).await?;
         assert!(a.get(chat, f.id).await.is_err());
+        assert!(a.file_detail(f.id).await?.is_none());
         a.expire().await?;
         // Retention, two keep changes, expiry and removal. No events for empty expiry passes.
         for version in 1..=5 {

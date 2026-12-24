@@ -53,7 +53,7 @@ class _Api implements CoreApi {
   Future<List<McpServerInfo>> mcpServers() async => [];
 
   @override
-  Future<List<PodSummary>> capsuleLibrary() async => [];
+  Future<List<PodSummary>> toolCapsules() async => [];
 
   Completer<void>? saving;
   int writesToInstructions = 0;

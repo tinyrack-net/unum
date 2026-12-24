@@ -27,7 +27,7 @@ async fn collect(app: &UserScope, query: SearchQuery) -> anyhow::Result<SearchPa
     let phrase = normalize(&query.q);
     for mut page in windows(&query, &phrase) {
         scan(app, &mut page).await?;
-        if page.seek(query.offset) {
+        if page.seek() {
             scan(app, &mut page).await?;
         }
         page.finish(&mut result);
@@ -102,7 +102,7 @@ async fn metadata(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
         }
         _ => unreachable!(),
     };
-    let mut rows = sqlx::query(sql).bind(db.owner.to_string()).fetch(&db.pool);
+    let mut rows = page.rows(db, sql).fetch(&db.pool);
     while let Some(row) = rows.try_next().await? {
         let (title, detail, project) = if page.kind == Schedule {
             let task: TaskName = serde_json::from_str(&row.try_get::<String, _>("definition")?)?;
@@ -156,6 +156,23 @@ impl<'a> Window<'a> {
             more: false,
             replay: None,
         }
+    }
+
+    // Only empty searches preserve SQL order without filtering or ranking.
+    // Consume the offset once and retain one lookahead row for `more`.
+    fn rows(
+        &mut self,
+        db: &Db,
+        sql: &'static str,
+    ) -> sqlx::query::Query<'static, sqlx::Any, sqlx::any::AnyArguments> {
+        if !self.needle.is_empty() {
+            return sqlx::query(sql).bind(db.owner.to_string());
+        }
+        let offset = std::mem::take(&mut self.buckets[Rank::Exact as usize].skip);
+        sqlx::query(sqlx::AssertSqlSafe(format!("{sql} LIMIT $2 OFFSET $3")))
+            .bind(db.owner.to_string())
+            .bind((self.limit + 1) as i64)
+            .bind(i64::try_from(offset).unwrap_or(i64::MAX))
     }
 
     fn item(&self, id: String, title: String, detail: String, project: Option<Uuid>) -> SearchHit {
@@ -220,7 +237,8 @@ impl<'a> Window<'a> {
 
     // Keep just the first page per rank in source order. Only the rank containing
     // a nonzero offset can need another scan; never allocate based on user offset.
-    fn seek(&mut self, mut offset: usize) -> bool {
+    fn seek(&mut self) -> bool {
+        let mut offset = self.buckets[Rank::Exact as usize].skip;
         let total: usize = self.buckets.iter().map(|b| b.seen).sum();
         self.more = total.saturating_sub(offset) > self.limit;
         for rank in [Rank::Exact, Rank::Prefix, Rank::Contains, Rank::Metadata, Rank::Body] {
@@ -257,23 +275,17 @@ fn project(row: &sqlx::any::AnyRow) -> anyhow::Result<Option<Uuid>> {
 }
 
 async fn documents(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
-    let query = if page.kind == File {
-        sqlx::query(
-            "SELECT a.id,a.name AS title,c.title AS detail,c.project_id FROM attachments a
-            JOIN conversations c ON c.id=a.conversation_id
-            WHERE a.owner_id=$1 AND c.owner_id=$1 AND a.removal='' AND c.archived_at IS NULL AND c.scheduled=0
-            ORDER BY a.created_at DESC,a.id",
-        )
+    let sql = if page.kind == File {
+        "SELECT a.id,a.name AS title,c.title AS detail,c.project_id FROM attachments a
+         JOIN conversations c ON c.id=a.conversation_id
+         WHERE a.owner_id=$1 AND c.owner_id=$1 AND a.removal='' AND c.archived_at IS NULL AND c.scheduled=0
+         ORDER BY a.created_at DESC,a.id"
     } else if page.needle.is_empty() {
-        sqlx::query(
-            "SELECT id,title,'' AS detail,project_id FROM notes WHERE owner_id=$1 ORDER BY updated_at DESC,id",
-        )
+        "SELECT id,title,'' AS detail,project_id FROM notes WHERE owner_id=$1 ORDER BY updated_at DESC,id"
     } else {
-        sqlx::query(
-            "SELECT id,title,content,'' AS detail,project_id FROM notes WHERE owner_id=$1 ORDER BY updated_at DESC,id",
-        )
+        "SELECT id,title,content,'' AS detail,project_id FROM notes WHERE owner_id=$1 ORDER BY updated_at DESC,id"
     };
-    let mut rows = query.bind(db.owner.to_string()).fetch(&db.pool);
+    let mut rows = page.rows(db, sql).fetch(&db.pool);
     while let Some(row) = rows.try_next().await? {
         let mut hit =
             page.item(row.try_get("id")?, row.try_get("title")?, row.try_get("detail")?, project(&row)?);
@@ -300,11 +312,11 @@ fn record(item: &MessageText, hit: &mut SearchHit, index: usize, terms: &[&str])
 
 async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     if page.needle.is_empty() {
-        let mut rows = sqlx::query(
+        let mut rows = page.rows(db,
             "SELECT id,title,project_id FROM conversations WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0
             ORDER BY updated_at DESC,created_at DESC,id",
         )
-        .bind(db.owner.to_string()).fetch(&db.pool);
+        .fetch(&db.pool);
         while let Some(row) = rows.try_next().await? {
             if page.metadata(
                 row.try_get::<String, _>("id")?,
@@ -368,7 +380,7 @@ mod tests {
             Note | File => documents(db, &mut page).await?,
             _ => metadata(db, &mut page).await?,
         }
-        page.seek(0);
+        page.seek();
         page.finish(&mut result);
         Ok(result.items)
     }
@@ -390,7 +402,7 @@ mod tests {
                 hit.snippet = snippet.into();
                 page.push(hit);
             }
-            assert!(!page.seek(0));
+            assert!(!page.seek());
             page.finish(&mut result);
         }
         assert_eq!(result.more, [Chat, Note]);
@@ -403,6 +415,30 @@ mod tests {
         assert_eq!(result.items.len(), 8);
         let scoped = SearchQuery { scope: Note, ..query };
         assert_eq!(windows(&scoped, &phrase).map(|p| (p.kind, p.limit)).collect::<Vec<_>>(), [(Note, 25)]);
+    }
+
+    #[tokio::test]
+    async fn empty_search_pages_in_sql_with_one_lookahead() -> anyhow::Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        for i in 0..9 {
+            sqlx::query("INSERT INTO notes(owner_id,id,title,content,revision,created_at,updated_at) VALUES ($1,$2,'Title','',1,1,1)")
+                .bind(db.owner.to_string()).bind(i.to_string()).execute(&db.pool).await?;
+        }
+        for (offset, expected, more) in [
+            (4, vec!["4", "5", "6", "7"], true),
+            (5, vec!["5", "6", "7", "8"], false),
+            (8, vec!["8"], false),
+            (usize::MAX, vec![], false),
+        ] {
+            let mut page = Window::new(Note, "", 4, offset);
+            documents(&db, &mut page).await?;
+            assert!(!page.seek());
+            let mut result = SearchPage::default();
+            page.finish(&mut result);
+            assert_eq!(result.items.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(result.more.contains(&Note), more);
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -427,7 +463,7 @@ mod tests {
                 SearchQuery { scope: if offset == 0 { All } else { Note }, offset, ..Default::default() };
             let mut page = windows(&query, "red blue").find(|p| p.kind == Note).unwrap();
             documents(&db, &mut page).await?;
-            if page.seek(offset) {
+            if page.seek() {
                 documents(&db, &mut page).await?;
             }
             let mut result = SearchPage::default();
@@ -515,7 +551,7 @@ mod tests {
             let mut result = SearchPage::default();
             let mut page = Window::new(Note, "%_", remaining, skip);
             documents(&db, &mut page).await?;
-            if page.seek(skip) {
+            if page.seek() {
                 documents(&db, &mut page).await?;
             }
             page.finish(&mut result);

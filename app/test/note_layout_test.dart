@@ -80,15 +80,19 @@ void main() {
     await t.pumpAndSettle();
     final more = find.text(t.element(find.byType(NotesPage)).l10n.commonLoadMore);
     final grid = find.byType(TRPreviewGrid);
-    final flow = find.ancestor(of: grid, matching: find.byType(TRFlowColumn)).first;
+    final first = t.getRect(find.text('Title'));
+    final footer = find.ancestor(of: more, matching: find.byType(SliverPadding));
     expect(more, findsOneWidget);
-    expect(t.getBottomLeft(flow).dy, greaterThan(t.getBottomLeft(grid).dy));
+    expect(footer, findsOneWidget);
+    expect(grid, findsOneWidget);
     await t.enterText(find.byType(EditableText), 'draft');
     await t.pump();
     expect(more, findsNothing);
-    expect(t.getBottomLeft(flow).dy, t.getBottomLeft(grid).dy);
+    expect(t.getRect(find.text('Title')), first);
+    expect(find.byType(SliverPadding), findsOneWidget);
     await t.pump(const Duration(milliseconds: 300));
     await t.pumpAndSettle();
-    expect(t.getBottomLeft(flow).dy, t.getBottomLeft(grid).dy);
+    expect(t.getRect(find.text('Title')), first);
+    expect(find.byType(SliverPadding), findsOneWidget);
   });
 }

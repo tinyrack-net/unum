@@ -2,6 +2,30 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CapsuleLibraryQuery {
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+    pub id: Option<String>,
+    pub tools: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CapsulePage {
+    pub items: Vec<PodSummary>,
+    pub next_cursor: Option<String>,
+}
+
+// Keep the unparameterized endpoint compatible with existing clients.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum CapsuleLibrary {
+    Page(CapsulePage),
+    List(Vec<PodSummary>),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PodPermission {

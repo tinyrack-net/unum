@@ -3,7 +3,17 @@ part of 'chat_page.dart';
 /// Displays a snapshot without opening a socket or binding a draft, composer,
 /// model picker or any live request handlers.
 class ReadOnlyTranscript extends StatefulWidget {
-  const ReadOnlyTranscript({required this.session, required this.items, this.leading, super.key});
+  const ReadOnlyTranscript({
+    required this.session,
+    required this.items,
+    this.leading,
+    this.itemStart = 0,
+    this.turnStart = 0,
+    this.older,
+    super.key,
+  });
+  final int itemStart, turnStart;
+  final Future<TranscriptPage> Function(int before)? older;
   final AppSession session;
   final List<TranscriptItem> items;
   final Widget? leading;
@@ -15,6 +25,43 @@ class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> {
   final _following = ValueNotifier(false);
   late final _scroll = TranscriptController(follow: () => false, live: () => false);
   late final _items = widget.items.map(_fromTranscript).toList();
+  late int _itemStart = widget.itemStart;
+  late int _turnStart = widget.turnStart;
+  _Item? _anchor;
+  bool _loading = false, _failed = false;
+
+  Future<void> _loadOlder() async {
+    final read = widget.older;
+    if (read == null || _itemStart == 0 || _loading) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final page = await read(_itemStart);
+      if (!mounted) return;
+      if (page.items.isEmpty ||
+          page.itemStart < 0 ||
+          page.itemStart + page.items.length != _itemStart ||
+          page.turnStart < 0 ||
+          page.turnStart + page.items.whereType<UserItem>().length != _turnStart) {
+        throw const FormatException('Invalid archive page');
+      }
+      // Keep the original rows and disclosure state in the centered sliver.
+      _anchor ??= _items.firstOrNull;
+      _items.insertAll(0, page.items.map(_fromTranscript));
+      _itemStart = page.itemStart;
+      _turnStart = page.turnStart;
+    } on ApiException catch (e) {
+      if (mounted && e.unauthorized) await widget.session.unauthorized();
+      _failed = true;
+    } on Exception {
+      _failed = true;
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
   @override
   void dispose() {
     _following.dispose();
@@ -27,6 +74,13 @@ class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> {
     session: widget.session,
     leading: widget.leading,
     items: _items,
+    itemStart: _itemStart,
+    turnStart: _turnStart,
+    snapshotStart: _anchor,
+    online: widget.older != null,
+    loadingOlder: _loading,
+    olderFailed: _failed,
+    loadOlder: _loadOlder,
     scroll: _scroll,
     following: _following,
   );

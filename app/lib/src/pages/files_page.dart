@@ -1,3 +1,4 @@
+import '../collection_viewport.dart';
 import '../command_lane.dart';
 import '../action_roles.dart';
 
@@ -182,6 +183,74 @@ class FilesSettings extends StatefulWidget {
   State<FilesSettings> createState() => _FilesState();
 }
 
+// Index only contiguous day boundaries. A selection/hover rebuild must not
+// regroup, date-format or allocate a FileSource for every downloaded file.
+class _FileRows {
+  final _days = <({DateTime date, int start})>[];
+  final _ends = <int>[];
+  List<FileTransfer> _items = const [];
+  int _columns = 0;
+  int get length => _ends.lastOrNull ?? 0;
+
+  void update(List<FileTransfer> items, int columns) {
+    if (identical(items, _items) && _columns == columns) return;
+    if (!identical(items, _items)) {
+      // A continuation shares the old prefix by identity; a refresh decodes
+      // new transfer instances and therefore rebuilds the boundary index.
+      final append =
+          _items.isNotEmpty &&
+          items.length > _items.length &&
+          identical(items.first, _items.first) &&
+          identical(items[_items.length - 1], _items.last);
+      if (!append) _days.clear();
+      for (var i = append ? _items.length : 0; i < items.length; i++) {
+        final date = items[i].sentAt;
+        if (_days.isEmpty || !DateUtils.isSameDay(date, _days.last.date)) _days.add((date: date, start: i));
+      }
+      _items = items;
+    }
+    _columns = columns;
+    _ends.clear();
+    var total = 0;
+    for (var d = 0; d < _days.length; d++) {
+      total += (_end(d) - _days[d].start + columns - 1) ~/ columns;
+      _ends.add(total);
+    }
+  }
+
+  int _end(int d) => d + 1 < _days.length ? _days[d + 1].start : _items.length;
+  int _firstRow(int d) => d == 0 ? 0 : _ends[d - 1];
+  int _dayFor(int value, {required bool row}) {
+    var lo = 0, hi = _ends.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if ((row ? _ends[mid] : _end(mid)) <= value) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  int rowOf(FileTransfer target) {
+    final i = _items.indexOf(target);
+    if (i < 0) return -1;
+    final day = _dayFor(i, row: false);
+    return _firstRow(day) + (i - _days[day].start) ~/ _columns;
+  }
+
+  ({DateTime? date, int start, int end}) operator [](int row) {
+    final day = _dayFor(row, row: true);
+    final offset = row - _firstRow(day);
+    return (
+      date: offset == 0 ? _days[day].date : null,
+      start: _days[day].start + offset * _columns,
+      end: _end(day),
+    );
+  }
+}
+
 class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
@@ -207,16 +276,34 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     super.dispose();
   }
 
-  void updateFilters(Set<_Filter> value) => setState(() {
-    resetPosition();
-    clearSelection();
-    filters = value;
-  });
-  void updateQuery(String value) => setState(() {
-    resetPosition();
-    clearSelection();
-    query = value.trim().toLowerCase();
-  });
+  FileQuery request = const FileQuery();
+  bool pendingSearch = false, appending = false, appendFailed = false;
+  int generation = 0;
+
+  void updateFilters(Set<_Filter> value) => changeSearch(query, value);
+  void updateQuery(String value) => changeSearch(value.trim().toLowerCase(), filters);
+
+  void changeSearch(String term, Set<_Filter> value) {
+    final names = value.map((f) => f.name).toList()..sort();
+    if (term == query && request.filters == names.join(',')) return;
+    setState(() {
+      resetPosition();
+      clearSelection();
+      query = term;
+      filters = value;
+      request = FileQuery(
+        q: term,
+        filters: names.join(','),
+        deletedLabel: term.isEmpty ? '' : context.l10n.filesDeletedChat,
+      );
+      generation++;
+      timeline = null;
+      rows.update(const [], 1);
+      appendFailed = appending = false;
+      pendingSearch = busy;
+    });
+    if (!busy) refresh();
+  }
 
   Widget filterButton() {
     final l = context.l10n;
@@ -331,6 +418,12 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
 
   @override
   void settled() {
+    if (pendingSearch) {
+      pendingSearch = false;
+      Future.microtask(() {
+        if (mounted && !busy) refresh();
+      });
+    }
     _bulkDelete = null;
     if (!reconcilingBulk) return;
     reconcilingBulk = false;
@@ -420,6 +513,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
   );
 
   // Keep thumbnail identity stable across search, filter and layout changes.
+  final rows = _FileRows();
   final sources = Expando<FileSource>();
   FileSource source(FileTransfer t) => sources[t] ??= FileSource.attachment(api, t.file, transfer: t);
 
@@ -427,7 +521,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
   void initState() {
     super.initState();
     popup.addListener(_syncFilterDraft);
-    timeline = widget.session.queries.peek(Queries.fileTimeline);
+    if (widget.viewer) timeline = widget.session.queries.peek(Queries.fileTimeline);
     watchResources(widget.session, {'files'}, () async {
       if (busy) throw const RetryResource();
       await refresh();
@@ -440,8 +534,53 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
 
   Future<void> _read() async {
     if (!mounted) return;
-    final next = await widget.session.queries.fetch(Queries.fileTimeline);
-    if (!mounted) return;
+    final version = ++generation;
+    pendingSearch = appending = appendFailed = false;
+    final previous = timeline;
+    final previousLength = previous?.transfers.length ?? 0;
+    final search = request;
+    late FileTimeline next;
+    try {
+      next = !widget.viewer
+          ? await api.filePage(summary: true)
+          : search.empty
+          ? await widget.session.queries.fetch(Queries.fileTimeline)
+          : await api.filePage(search: search);
+      // Reconcile only the visible prefix, not the entire collection. A live
+      // change must not truncate a deep selection or the pinch anchor.
+      final added = (next.matches ?? 0) - (previous?.matches ?? 0);
+      final target =
+          previousLength +
+          (previousLength > 0 && added > 0 && (selecting || anchorFile != null) ? added.clamp(0, 200) : 0);
+      if (next.transfers.length < target && next.nextCursor != null) {
+        final rows = [...next.transfers];
+        var cursor = next.nextCursor;
+        while (mounted && version == generation && rows.length < target && cursor != null) {
+          final page = await api.filePage(
+            search: search,
+            cursor: cursor,
+            limit: (target - rows.length).clamp(1, 200),
+          );
+          if (page.nextCursor == cursor || (page.transfers.isEmpty && page.nextCursor != null)) {
+            throw const FormatException('Invalid file continuation');
+          }
+          rows.addAll(page.transfers);
+          cursor = page.nextCursor;
+        }
+        next = FileTimeline(
+          next.days,
+          next.count,
+          next.bytes,
+          rows,
+          matches: next.matches,
+          nextCursor: cursor,
+        );
+      }
+    } on Exception catch (e) {
+      if (version == generation || e is ApiException && e.unauthorized) rethrow;
+      return;
+    }
+    if (!mounted || version != generation) return;
     timeline = next;
     // Resource updates replace transfer instances. Reconcile both selection
     // and the pinch anchor instead of retaining stale file/retention state.
@@ -457,8 +596,32 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     }
     if (anchorFile case final old?) {
       anchorFile = next.transfers
-          .where((t) => t.file.id == old.file.id && t.sentAt == old.sentAt)
+          .where((t) => t.transferId == old.transferId && t.file.id == old.file.id && t.sentAt == old.sentAt)
           .firstOrNull;
+    }
+  }
+
+  Future<void> more() async {
+    final data = timeline;
+    if (data == null || data.nextCursor == null || busy || appending) return;
+    final version = generation;
+    setState(() {
+      appending = true;
+      appendFailed = false;
+    });
+    try {
+      final page = await api.filePage(search: request, cursor: data.nextCursor);
+      if (page.nextCursor == data.nextCursor) throw const FormatException('Repeated file cursor');
+      if (mounted && version == generation) setState(() => timeline = data.append(page));
+    } on Exception catch (e) {
+      if (!mounted || version != generation) return;
+      if (e is ApiException && e.unauthorized) {
+        await widget.session.unauthorized();
+      } else {
+        setState(() => appendFailed = true);
+      }
+    } finally {
+      if (mounted && version == generation) setState(() => appending = false);
     }
   }
 
@@ -484,10 +647,10 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     }
   }
 
-  Widget selectable(FileTransfer t, List<FileSource> gallery) =>
-      GestureDetector(onLongPress: busy || selecting ? null : () => toggle(t), child: item(t, gallery));
+  Widget selectable(FileTransfer t) =>
+      GestureDetector(onLongPress: busy || selecting ? null : () => toggle(t), child: item(t));
 
-  Widget item(FileTransfer t, List<FileSource> gallery) {
+  Widget item(FileTransfer t) {
     final l = context.l10n;
     final f = t.file;
     final expires = t.expiresAt;
@@ -507,7 +670,17 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
       if (selecting) {
         toggle(t);
       } else {
-        viewFile(context, file, gallery: gallery);
+        final gallery = timeline!.transfers.map(source).toList(growable: false);
+        viewFile(
+          context,
+          file,
+          gallery: gallery,
+          timeline: (
+            search: request,
+            cursor: timeline?.nextCursor,
+            total: timeline?.matches ?? gallery.length,
+          ),
+        );
       }
     }
 
@@ -611,32 +784,15 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         ],
       );
     }
-    final groups = <String, List<FileTransfer>>{};
+    final items = data?.transfers ?? const <FileTransfer>[];
     final date = DateFormat.yMMMd(l.localeName);
     final today = DateUtils.dateOnly(DateTime.now());
     final yesterday = DateTime(today.year, today.month, today.day - 1);
-    final formats = filters.intersection(_Filter.formats.toSet());
-
-    for (final t in data?.transfers ?? const <FileTransfer>[]) {
-      if (filters.contains(t.received ? _Filter.sent : _Filter.received) ||
-          filters.contains(_Filter.kept) && !t.kept ||
-          filters.contains(_Filter.soon) && !_expiresSoon(t) ||
-          filters.contains(_Filter.deleted) && t.title != null ||
-          formats.isNotEmpty && !formats.contains(_Filter.format(t.file))) {
-        continue;
-      }
-      if (!t.file.name.toLowerCase().contains(query) &&
-          !(t.title ?? l.filesDeletedChat).toLowerCase().contains(query)) {
-        continue;
-      }
-      final day = DateUtils.isSameDay(t.sentAt, today)
-          ? l.filesToday
-          : DateUtils.isSameDay(t.sentAt, yesterday)
-          ? l.filesYesterday
-          : date.format(t.sentAt);
-      (groups[day] ??= []).add(t);
-    }
-    final gallery = groups.values.expand((group) => group).map(source).toList(growable: false);
+    String headingFor(DateTime day) => DateUtils.isSameDay(day, today)
+        ? l.filesToday
+        : DateUtils.isSameDay(day, yesterday)
+        ? l.filesYesterday
+        : date.format(day);
     return SettingsPage.workspace(
       title: selecting ? l.filesSelected(selected.length) : l.settingsFiles,
       tools: selecting
@@ -648,7 +804,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
               searching: searching,
               toggle: () => setState(() => searching = !searching),
               filter: filterButton(),
-              view: viewMenu(l, !busy && gallery.isNotEmpty),
+              view: viewMenu(l, !busy && items.isNotEmpty),
             ),
       leading: widget.leading,
       pattern: Workspace(
@@ -686,11 +842,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
           final columns = layout.columns;
           // A single lazy delegate across dates: a sliver per day would eagerly
           // lay out the first thumbnail of every day, even far offscreen.
-          final rows = <({String? heading, List<FileTransfer> group, int start})>[
-            for (final day in groups.entries)
-              for (var i = 0; i < day.value.length; i += columns)
-                (heading: i == 0 ? day.key : null, group: day.value, start: i),
-          ];
+          rows.update(items, columns);
           Widget centered(Widget child) => Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: pageMaxWidth),
@@ -700,19 +852,30 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
           Widget buildRow(int index) {
             if (index == 0) {
               return centered(
-                AbsorbPointer(absorbing: busy && selecting, child: controls(data, gallery.length, columns)),
+                AbsorbPointer(
+                  absorbing: busy && selecting,
+                  child: controls(data, data?.matches ?? items.length, columns),
+                ),
+              );
+            }
+            if (index > rows.length) {
+              return centered(
+                TRButton(
+                  onPressed: busy || appending ? null : more,
+                  loading: appending,
+                  child: Text(appendFailed ? l.routerRetry : l.commonLoadMore),
+                ),
               );
             }
             final row = rows[index - 1];
             final content = grid
                 ? tiles(
                     columns,
-                    (i) => i + row.start < row.group.length
-                        ? selectable(row.group[i + row.start], gallery)
-                        : const SizedBox.shrink(),
+                    (i) =>
+                        i + row.start < row.end ? selectable(items[i + row.start]) : const SizedBox.shrink(),
                   )
-                : selectable(row.group[row.start], gallery);
-            final heading = row.heading;
+                : selectable(items[row.start]);
+            final heading = row.date == null ? null : headingFor(row.date!);
             final firstHeading = index == 1 && filters.isEmpty && query.isEmpty && error == null;
             return centered(
               Padding(
@@ -734,9 +897,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
           // Split the same lazy timeline at the focal row. The reverse sliver
           // grows upward from it, so no scroll-height estimates are needed.
           final target = anchorFile;
-          final split = target == null
-              ? 0
-              : 1 + rows.indexWhere((r) => r.group.skip(r.start).take(columns).contains(target));
+          final split = target == null ? 0 : 1 + rows.rowOf(target);
           const center = ValueKey('files-center');
           final list = GestureDetector(
             key: viewportKey,
@@ -756,7 +917,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
               );
             },
             child: CustomScrollView(
-              key: ValueKey((target, density)),
+              key: ValueKey((target?.transferId ?? target, density)),
               controller: scroll,
               center: center,
               anchor: split == 0 ? 0 : anchor,
@@ -773,14 +934,14 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
                   key: center,
                   padding: split == 0 ? layout.padding : layout.afterAnchor,
                   sliver: SliverList.builder(
-                    itemCount: rows.length + 1 - split,
+                    itemCount: rows.length + 1 - split + (data?.nextCursor == null ? 0 : 1),
                     itemBuilder: (_, i) => buildRow(split + i),
                   ),
                 ),
               ],
             ),
           );
-          return list;
+          return CollectionContinuation(controller: scroll, next: appendFailed ? null : more, child: list);
         },
       ),
     );
@@ -838,8 +999,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
               description: l.instructionsReset,
               clear: () {
                 search.clear();
-                updateQuery("");
-                updateFilters({});
+                changeSearch('', {});
               },
             )
           else

@@ -60,12 +60,12 @@ Widget capsuleMark(BuildContext context, String icon, String color, String id, {
 }
 
 class _CapsuleGrid extends StatelessWidget {
-  const _CapsuleGrid({this.items, required this.options, required this.open});
+  const _CapsuleGrid({super.key, this.items, required this.options, required this.open});
   final List<PodSummary>? items;
   final Widget Function(PodSummary) options;
   final ValueChanged<PodSummary>? open;
   @override
-  Widget build(BuildContext context) => TRPreviewGrid(
+  Widget build(BuildContext context) => (items == null ? TRPreviewGrid.new : TRPreviewGrid.sliver)(
     itemCount: items?.length,
     itemBuilder: (context, index) {
       final item = items?[index];

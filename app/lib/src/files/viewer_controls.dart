@@ -15,13 +15,19 @@ class ViewerGallery {
     this.count,
     this.select, {
     this.motion,
+    this.start = 0,
+    this.total,
+    this.extend,
     this.toggleFilmstrip,
     this.filmstripVisible = false,
   });
   final GalleryMotion? motion;
   final VoidCallback? toggleFilmstrip;
   final bool filmstripVisible;
-  final int index, count;
+  final int index, count, start;
+  final int? total;
+  final ValueChanged<bool>? extend;
+  int get displayCount => total ?? count;
   final ValueChanged<int> select;
 
   VoidCallback? get previous => index > 0 ? () => select(index - 1) : null;
@@ -117,11 +123,11 @@ class ViewerScaffold extends StatelessWidget {
       return selected == null ? icon : Semantics(toggled: selected, child: icon);
     }
 
-    final galleryReserve = gallery == null ? null : '${gallery.count} / ${gallery.count}';
+    final galleryReserve = gallery == null ? null : '${gallery.displayCount} / ${gallery.displayCount}';
     final counter = gallery == null || galleryReserve == null
         ? null
         : TRViewerReadout(
-            '${gallery.index + 1} / ${gallery.count}',
+            '${gallery.start + gallery.index + 1} / ${gallery.displayCount}',
             reserve: galleryReserve,
             liveRegion: true,
           );

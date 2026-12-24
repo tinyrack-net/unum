@@ -11,7 +11,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../loading.dart';
-import '../queries.dart';
 import '../session.dart';
 import 'file_conversation.dart';
 import 'preview.dart';
@@ -177,11 +176,7 @@ Future<bool> showViewerInfo(
 Future<FileTransfer?> _lookup(CoreApi api, String id, AppSession? session) async {
   try {
     if (session != null && !identical(api, session.api)) return null;
-    final timeline = session == null
-        ? await api.fileTimeline()
-        : await session.queries.fetch(Queries.fileTimeline);
-    // Resends are newest-first; use the original transfer, not a matching name.
-    return timeline.transfers.reversed.where((t) => t.file.id == id).firstOrNull;
+    return await api.fileDetail(id);
   } on Exception {
     // A missing transfer or a failed metadata read must not hide local details.
     return null;

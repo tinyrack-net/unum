@@ -82,6 +82,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/conversations/{id}/files", get(conversation_files))
         .route("/conversations/{id}/summary", get(conversation_summary))
         .route("/conversations/archived", get(list_archived))
+        .route("/conversations/archived/count", get(archive_count))
         .route("/conversations/retention", put(set_retention))
         .route("/conversations/{id}/archive", get(archived_items).post(archive_conversation))
         .route("/conversations/{id}/restore", post(restore_conversation))
@@ -147,7 +148,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/attachments/{id}/thumbnail", get(attachment_thumbnail))
         .route("/files", get(file_timeline))
         .route("/files/retention", axum::routing::put(file_retention))
-        .route("/files/{id}", axum::routing::put(keep_file).delete(remove_file))
+        .route("/files/{id}", get(file_detail).put(keep_file).delete(remove_file))
         .route("/skills", get(list_skills).post(create_skill))
         .route("/skills/import", post(import_skill))
         .route("/skills/{id}", get(get_skill).put(update_skill).delete(delete_skill))
@@ -658,6 +659,11 @@ async fn delete_env(
 #[derive(serde::Deserialize)]
 struct DirQuery {
     path: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    hidden: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -740,13 +746,27 @@ async fn list_env_dir(
     _: Authed,
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<DirQuery>,
-) -> Result<Json<Vec<unum_proto::envd::DirEntry>>, ApiError> {
-    use unum_proto::envd::{Op, OpResult, OpValue};
-    match app.hub.op(&name, &Op::ListDir { path: q.path }).await? {
+) -> Result<Response, ApiError> {
+    use unum_proto::envd::{FolderWindow, Op, OpResult, OpValue};
+    let page = q.limit.map(|limit| FolderWindow {
+        offset: q.offset,
+        limit: limit.clamp(1, FolderWindow::MAX_LIMIT),
+        hidden: q.hidden,
+    });
+    match app.hub.op(&name, &Op::ListDir { path: q.path, page }).await? {
+        OpResult::Ok { value: OpValue::Folders(result) } if page.is_some() => {
+            Ok(Json(result).into_response())
+        }
         OpResult::Ok { value: OpValue::Dir { mut entries } } => {
             entries.retain(|e| e.is_dir);
+            if let Some(window) = page {
+                // Pre-paging envd ignores the optional window on ListDir.
+                let names =
+                    entries.into_iter().filter(|e| window.hidden || !e.hidden).map(|e| e.name).collect();
+                return Ok(Json(window.select(names)).into_response());
+            }
             entries.sort_by_key(|e| e.name.to_lowercase());
-            Ok(Json(entries))
+            Ok(Json(entries).into_response())
         }
         OpResult::Ok { .. } => Err(ApiError::new(StatusCode::BAD_GATEWAY, "unexpected answer")),
         OpResult::Err { message } => Err(ApiError::new(StatusCode::BAD_REQUEST, message)),
@@ -1602,8 +1622,14 @@ async fn chat_session(
 async fn list_projects(
     Extension(app): Extension<AppState>,
     _: Authed,
-) -> Result<Json<Vec<Project>>, ApiError> {
-    Ok(Json(app.projects.list().await?))
+    axum::extract::Query(query): axum::extract::Query<unum_proto::client::ProjectPageQuery>,
+) -> Result<Response, ApiError> {
+    if query.limit.is_none() && query.cursor.is_none() {
+        return Ok(Json(app.projects.list().await?).into_response());
+    }
+    let page = crate::projects::ProjectRequest::try_from(query)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(app.projects.page(page).await?).into_response())
 }
 
 async fn project_conversation_count(
@@ -1837,8 +1863,16 @@ fn bad_request(e: anyhow::Error) -> ApiError {
 async fn list_pods(
     Extension(app): Extension<AppState>,
     _: Authed,
-) -> ApiResult<Vec<unum_proto::pods::PodSummary>> {
-    Ok(Json(app.runtime.pods().await?))
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::CapsuleLibraryQuery>,
+) -> ApiResult<unum_proto::pods::CapsuleLibrary> {
+    use crate::runtime::pods::LibraryRequest;
+    use unum_proto::pods::CapsuleLibrary;
+    let request = LibraryRequest::try_from(query).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(match request {
+        LibraryRequest::Legacy => CapsuleLibrary::List(app.runtime.pods().await?),
+        LibraryRequest::Tools => CapsuleLibrary::List(app.runtime.tool_pods().await?),
+        LibraryRequest::Page(page) => CapsuleLibrary::Page(app.runtime.capsule_page(page).await?),
+    }))
 }
 
 fn pod_error(e: anyhow::Error) -> ApiError {
@@ -2052,15 +2086,31 @@ async fn conversation_files(
     Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
-) -> ApiResult<Vec<unum_proto::client::Attachment>> {
-    Ok(Json(app.attachments.gallery(id).await?))
+    axum::extract::Query(q): axum::extract::Query<unum_proto::client::GalleryQuery>,
+) -> ApiResult<unum_proto::client::GalleryPage> {
+    let page = crate::attachments::GalleryRequest::new(id, q).map_err(bad_request)?;
+    Ok(Json(app.attachments.gallery_page(page).await?))
+}
+
+async fn file_detail(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<unum_proto::client::FileTransfer> {
+    app.attachments
+        .file_detail(id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such file"))
 }
 
 async fn file_timeline(
     Extension(app): Extension<AppState>,
     _: Authed,
+    axum::extract::Query(q): axum::extract::Query<unum_proto::client::FileTimelineQuery>,
 ) -> ApiResult<unum_proto::client::FileTimeline> {
-    Ok(Json(app.attachments.timeline().await?))
+    let page = crate::attachments::TimelineRequest::new(q).map_err(bad_request)?;
+    Ok(Json(app.attachments.timeline_page(page).await?))
 }
 async fn file_retention(
     Extension(app): Extension<AppState>,
@@ -2547,22 +2597,45 @@ async fn conversation_summary(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such conversation"))
 }
 
-async fn list_archived(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<ArchiveList> {
-    Ok(Json(app.conversations.archived().await?))
+async fn list_archived(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::client::ArchiveQuery>,
+) -> ApiResult<ArchiveList> {
+    let page =
+        chat::ArchiveRequest::try_from(query).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(app.conversations.archive_page(page).await?))
+}
+
+async fn archive_count(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::client::ArchiveCountQuery>,
+) -> ApiResult<i64> {
+    match (query.project, query.days) {
+        (Some(project), None) => Ok(Json(app.conversations.project_archive_count(project).await?)),
+        (None, Some(days @ (7 | 30 | 90 | 180 | 365))) => Ok(Json(app.conversations.due_count(days).await?)),
+        _ => Err(ApiError::new(StatusCode::BAD_REQUEST, "expected project or retention days")),
+    }
 }
 
 async fn archived_items(
     Extension(app): Extension<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
-) -> ApiResult<Vec<TranscriptItem>> {
-    let mut items = app
+    axum::extract::Query(query): axum::extract::Query<unum_proto::client::ArchiveTranscriptQuery>,
+) -> ApiResult<unum_proto::client::TranscriptPage> {
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) || query.before == Some(0) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid transcript window"));
+    }
+    let mut page = app
         .conversations
-        .archived_items(id)
+        .transcript_window(id, true, query.before, limit)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such archived conversation"))?;
-    app.attachments.mark_removed(id, &mut items).await?;
-    Ok(Json(items))
+    app.attachments.mark_removed(id, &mut page.items).await?;
+    Ok(Json(page))
 }
 
 async fn archive_conversation(
