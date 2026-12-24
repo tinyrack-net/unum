@@ -12,7 +12,7 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../text_roles.dart';
 
-enum _Panel { queue, agents, goal }
+enum _Panel { queue, agents, browser, goal }
 
 extension on GoalStatus {
   String label(BuildContext context) => switch (this) {
@@ -32,6 +32,8 @@ class QueuePanel extends StatefulWidget {
     this.revealExtent,
     this.requestingEdit = false,
     this.agents,
+    this.browser,
+    this.browserCount = 0,
     this.goal,
     this.goalRequest = 0,
     this.onGoal,
@@ -48,6 +50,8 @@ class QueuePanel extends StatefulWidget {
   final ValueChanged<QueueChange>? onChange;
   final QueueRevealExtent? revealExtent;
   final Widget Function(VoidCallback dismiss)? agents;
+  final Widget Function(VoidCallback dismiss)? browser;
+  final int browserCount;
   final bool requestingEdit;
   final Goal? goal;
   final int goalRequest;
@@ -97,6 +101,7 @@ class _QueuePanelState extends State<QueuePanel> {
       if (switch (panel) {
         _Panel.queue => _hasQueue,
         _Panel.agents => widget.agents != null,
+        _Panel.browser => widget.browser != null,
         _Panel.goal => widget.goal != null || widget.goalRequest > 0,
       }) {
         _show(panel);
@@ -113,6 +118,7 @@ class _QueuePanelState extends State<QueuePanel> {
     if (switch (_open) {
       _Panel.queue => !_hasQueue,
       _Panel.agents => widget.agents == null,
+      _Panel.browser => widget.browser == null,
       _Panel.goal => widget.goal == null && widget.goalRequest == 0,
       null => false,
     }) {
@@ -142,8 +148,8 @@ class _QueuePanelState extends State<QueuePanel> {
     super.dispose();
   }
 
-  void _dismissAgents() {
-    if (_open != _Panel.agents) return;
+  void _dismiss(_Panel panel) {
+    if (_open != panel) return;
     // Remove only the list route, never the inspector pushed by the selection.
     _removeDrawer();
     setState(() => _open = null);
@@ -200,8 +206,14 @@ class _QueuePanelState extends State<QueuePanel> {
     final goal = widget.goal;
 
     switch (panel) {
+      case _Panel.browser:
+        return (
+          title: Text('${l.settingsBrowser} · ${widget.browserCount}'),
+          body: widget.browser!(() => _dismiss(panel)),
+          actions: null,
+        );
       case _Panel.agents:
-        return (title: null, body: widget.agents!(_dismissAgents), actions: null);
+        return (title: null, body: widget.agents!(() => _dismiss(panel)), actions: null);
       case _Panel.goal:
         return (
           title: Text(goal == null ? l.chatGoal : '${l.chatGoal} · ${goal.status.label(context)}'),
@@ -310,6 +322,13 @@ class _QueuePanelState extends State<QueuePanel> {
                 widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
                 '${widget.activeCount}',
                 warning: widget.awaitingApproval,
+              ),
+            if (widget.browser != null)
+              pill(
+                _Panel.browser,
+                '${l.settingsBrowser} · ${widget.browserCount}',
+                LucideIcons.globe,
+                '${widget.browserCount}',
               ),
             if (widget.goal != null || widget.goalRequest > 0)
               pill(

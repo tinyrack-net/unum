@@ -331,7 +331,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.browser => [l.browserResetAction],
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
       SettingsCategory.capsules => <String>[],
-      SettingsCategory.developer => [l.promptInspector, l.demoTitle],
+      SettingsCategory.developer => [l.promptInspector, l.demoTitle, l.directBrowser],
       SettingsCategory.chat => [
         l.chatSteer,
         l.chatQueueTitle,

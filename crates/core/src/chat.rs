@@ -1635,6 +1635,23 @@ impl Conversation {
     }
 
     pub(crate) fn tool_started(&self, id: Uuid, name: &str, arguments: &serde_json::Value) {
+        // Transcript activity is not model context. Never duplicate page contents,
+        // typed values, login references or full URLs in the UI history.
+        let safe;
+        let arguments = if name.starts_with("browser_") {
+            safe = serde_json::Value::Object(
+                arguments
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| matches!(k.as_str(), "profile" | "tab" | "ref" | "submit"))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+            &safe
+        } else {
+            arguments
+        };
         self.progress(Phase::Executing, Some(name));
         // The turn may have waited for the user. Each call reports its own start.
         let started_at = Some(now());
@@ -1716,12 +1733,15 @@ impl Conversation {
         });
     }
 
-    fn publish_tool_result(&self, st: &mut State, id: Uuid, ok: bool, output: String) {
+    fn publish_tool_result(&self, st: &mut State, id: Uuid, ok: bool, mut output: String) {
         for (index, item) in st.stored.items.iter_mut().enumerate().rev() {
-            if let TranscriptItem::Tool { id: tid, ok: o, output: out, .. } = item
+            if let TranscriptItem::Tool { id: tid, name, ok: o, output: out, .. } = item
                 && *tid == id
             {
                 st.persisted.mark(index);
+                if name.starts_with("browser_") {
+                    output.clear();
+                }
                 *o = Some(ok);
                 *out = Some(output.clone());
                 break;
@@ -1822,6 +1842,21 @@ impl Conversation {
         }
     }
 
+    pub(crate) fn browser_turn(&self) -> Option<Uuid> {
+        self.with(|s| s.status.turn_id)
+    }
+    pub(crate) fn browser_key(&self, id: Uuid) -> Option<[u8; 32]> {
+        self.with(|s| {
+            s.stored.items.iter().rev().find_map(|item| match item {
+                TranscriptItem::Request {
+                    id: rid,
+                    request: RequestKind::BrowserHelp { public_key, .. },
+                    state: RequestState::Pending,
+                } if *rid == id => Some(*public_key),
+                _ => None,
+            })
+        })
+    }
     pub(crate) fn browser_pending(&self, id: Uuid) -> bool {
         self.with(|st| st.waiting.contains_key(&id) && st.stored.items.iter().rev().any(|item| matches!(item,
             TranscriptItem::Request{id:rid,request:RequestKind::BrowserHelp{..},state:RequestState::Pending} if *rid==id)))

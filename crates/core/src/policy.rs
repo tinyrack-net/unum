@@ -157,6 +157,7 @@ pub(crate) fn global_decision(
                 | "skill_list"
                 | "skill_tree"
                 | "browser_request_help"
+                | "browser_tabs"
                 | "browser_snapshot"
                 | "browser_screenshot"
                 | "browser_scroll"
@@ -178,6 +179,9 @@ pub(crate) fn global_decision(
         | "skill_write"
         | "mcp_add"
         | "browser_fill_secret"
+        | "browser_popup"
+        | "browser_upload"
+        | "browser_download"
         | "browser_enter_code"
         | "device_location" => Auto,
         _ => Ask,

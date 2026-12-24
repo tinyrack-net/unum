@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 unum-proto.workspace = true
 anyhow.workspace = true
+aho-corasick = "1"
+percent-encoding = "2"
 vault = { path = "../vault" }
 cdp.workspace = true
 base64 = "0.22"

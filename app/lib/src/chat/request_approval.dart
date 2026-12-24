@@ -47,6 +47,37 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
   late final taskName = _approvalTarget(task['name']);
   late final file = _approvalTarget(a['file']);
   late final label = describeAction(tool, a, messages: l).label;
+  if (_approvalHost(a['origin']) case final String origin when tool.startsWith('browser_')) {
+    final profile = _approvalTarget(a['profile']);
+    final site = tool == 'browser_open' && a['scope'] == 'task';
+    final link = tool == 'browser_fill_secret';
+    return _ApprovalDecision(
+      site
+          ? l.browserSiteLabel
+          : link
+          ? l.browserLinkLabel
+          : label,
+      l.settingsBrowser,
+      target: [origin, ?profile].join(' · '),
+      question: switch (tool) {
+        'browser_open' when site => l.browserApproveSite,
+        'browser_fill_secret' => l.browserApproveLogin,
+        'browser_screenshot' => l.browserApproveModel,
+        'browser_upload' => l.browserApproveUpload,
+        'browser_download' => l.browserApproveDownload,
+        'browser_popup' => l.browserApprovePopup,
+        _ => l.browserApproveAction,
+      },
+      description: switch (tool) {
+        'browser_open' when site => l.browserSiteScope,
+        'browser_fill_secret' => l.browserLinkScope,
+        'browser_download' when a['authenticated'] == true => l.browserDownloadRisk,
+        'browser_screenshot' || 'browser_upload' || 'browser_popup' || 'browser_download' => null,
+        _ => l.browserActionRisk,
+      },
+      button: l.requestAllowOnce,
+    );
+  }
   switch (tool) {
     case 'shell':
     case 'env_exec':
@@ -304,6 +335,70 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
   );
 }
 
+// The origin is already in the header. Keep page-supplied text separate
+// from policy copy, and pass unrecognized arguments through normal review.
+Widget? _browserFacts(AppLocalizations l, String tool, Map args) {
+  final data = Map.of(detailArguments(tool, args) as Map);
+  if (data['origin'] == _approvalHost(data['origin'])) data.remove('origin');
+  if (data['scope'] == 'once' || (tool == 'browser_open' && data['scope'] == 'task')) {
+    data.remove('scope');
+  }
+  const navigation = 'One navigation · may send data or make a payment';
+  const download = ' · signed-in browser → Files (agent readable)';
+  if (tool == 'browser_open' && args['scope'] == 'once' && data['control'] == navigation) {
+    data.remove('control');
+  }
+  if (tool == 'browser_download' && data['authenticated'] == true) {
+    data.remove('authenticated'); // Explicitly stated in the risk description.
+    if (data['control'] case final String text when text.endsWith(download)) {
+      data['control'] = text.substring(0, text.length - download.length);
+    }
+  }
+  final lines = <Widget>[];
+  void line(String label, Object value) => lines.add(AppText.selectableDetail('$label: $value'));
+
+  if (args['scope'] != 'task' &&
+      const {
+        'browser_open',
+        'browser_click',
+        'browser_back',
+        'browser_press',
+        'browser_type',
+      }.contains(tool)) {
+    line(l.scheduleAction, describeAction(tool, args, messages: l).label);
+  }
+  for (final (key, label) in [
+    ('profile', l.browserProfileLabel),
+    ('tab', l.browserTabLabel),
+    ('source', l.factSource),
+    ('source_tab', l.browserSourceTab),
+    ('login', l.browserLoginLabel),
+    ('file', l.factFile),
+    ('size', l.browserFileBytes),
+    ('control', l.browserControlLabel),
+    ('destination', l.factDestination),
+    ('key', l.browserKeyLabel),
+    ('submit', l.browserSubmitLabel),
+    ('ref', l.factElement),
+    ('model', l.browserShareModel),
+    ('authenticated', l.browserAuthenticated),
+    ('id', l.factId),
+  ]) {
+    final value = data[key];
+    if (value is Map || value is List) continue;
+    data.remove(key);
+    if (value == null || (key == 'control' && value == '')) continue;
+    line(label, switch (value) {
+      true => l.factYes,
+      false => l.factNo,
+      final String text => _approvalTarget(text) ?? l.factValueEmpty,
+      _ => value,
+    });
+  }
+  if (data.isNotEmpty) lines.add(ActionFacts(tool: tool, arguments: data));
+  return lines.isEmpty ? null : TRFlowColumn.related(children: lines);
+}
+
 class _ApprovalCard extends StatelessWidget {
   const _ApprovalCard({
     required this.id,
@@ -328,10 +423,11 @@ class _ApprovalCard extends StatelessWidget {
     final l = context.l10n;
     final pending = state is RequestPending;
     final decision = _approvalDecision(l, request);
-    // Shell approvals are strictly one-shot, including historical clients
-    // which may advertise an obsolete repeat flag.
+    // Shell and browser confirmations accept only a single decision, even
+    // if a historical client advertises an obsolete repeat flag.
     final shell = tool == 'env_exec' || tool == 'shell';
-    final scoped = !shell && (request.rememberChat || request.rememberService);
+    final browser = tool.startsWith('browser_') && args is Map && _approvalHost(args['origin']) != null;
+    final scoped = !shell && !browser && (request.rememberChat || request.rememberService);
     final description = [
       if (decision.description case final text? when text.isNotEmpty) text,
       if (scoped) l.approvalRepeat,
@@ -340,16 +436,17 @@ class _ApprovalCard extends StatelessWidget {
     return TRChatRequestCard(
       icon: describeAction(tool, args, messages: l).icon,
       intent: AppAction.request(destructive: decision.danger, sensitive: true),
-      eyebrow:
-          decision.route != null ||
-              const {
-                'env_read_file',
-                'env_write_file',
-                'env_list_dir',
-                'read',
-                'write',
-                'file_copy',
-              }.contains(tool)
+      eyebrow: browser
+          ? _approvalHost(args['origin'])
+          : decision.route != null ||
+                const {
+                  'env_read_file',
+                  'env_write_file',
+                  'env_list_dir',
+                  'read',
+                  'write',
+                  'file_copy',
+                }.contains(tool)
           ? decision.context
           : decision.target ?? decision.context,
       title: !pending
@@ -374,6 +471,8 @@ class _ApprovalCard extends StatelessWidget {
       resolvedIcon: state is RequestApproved ? LucideIcons.check : LucideIcons.ban,
       body: !pending
           ? null
+          : browser
+          ? _browserFacts(l, tool, args)
           : decision.route == null
           ? facts
           : TRFlowColumn.group(

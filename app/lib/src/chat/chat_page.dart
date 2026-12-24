@@ -41,6 +41,7 @@ import '../text_roles.dart';
 import 'context_meter.dart';
 import 'context_state.dart';
 
+import 'browser_dock.dart';
 import 'file_drop.dart';
 import 'paste.dart';
 
@@ -96,6 +97,7 @@ class ChatPage extends StatefulWidget {
 }
 
 class _ChatPageState extends State<ChatPage> implements RequestResponder {
+  final _browserChanges = StreamController<void>.broadcast();
   final _approvalNeeded = ValueNotifier(false);
   final _items = <_Item>[];
   int _itemStart = 0, _turnStart = 0;
@@ -717,6 +719,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
+    unawaited(_browserChanges.close());
     _chatSettingsRevision.removeListener(_loadChatSettings);
     _agentRevision.removeListener(_onAgentsChanged);
     _providerRevision.removeListener(_onProvidersChanged);
@@ -1233,6 +1236,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           for (final item in _items.whereType<_ToolItem>()) {
             if (item.id == id) {
               item.finish(ok, output);
+              if (item.name.startsWith('browser_')) _browserChanges.add(null);
             }
           }
         case RequestEvent(:final id, :final request):
@@ -1490,6 +1494,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final waiting = (_loading && _items.isEmpty) || (_restoring != null && !_loading);
     final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
     final pendingRequests = _pendingRequests;
+    // Desktop can clear the session before the chat route finishes unmounting.
+    final browserApi = widget.session.config == null ? null : widget.session.api;
     final browserHelp = pendingRequests.any((item) => item.request is BrowserHelpRequest);
     final secureEntry = _secureEntry;
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
@@ -1687,209 +1693,232 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                             key: _composerKey,
                             canRequestFocus: false,
                             onKeyEvent: _commandKey,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              mainAxisSize: MainAxisSize.min,
-                              spacing: QueuePanel.gap,
-                              children: [
-                                if (status != null && !(waiting && _link == _Link.offline))
-                                  Semantics(
-                                    liveRegion: true,
-                                    child: Row(
-                                      children: [
-                                        Expanded(child: AppText.secondary(status)),
-                                        TRButton(
-                                          appearance: AppAction.retry,
-                                          onPressed: _retryNow,
-                                          child: Text(l.routerRetry),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                if (_open == null)
-                                  Align(
-                                    alignment: AlignmentDirectional.centerStart,
-                                    child: _ChatLocation(
-                                      session: widget.session,
-                                      projectId: widget.projectId,
-                                      enabled: !_running,
-                                    ),
-                                  ),
-                                if (_editing case final message?)
-                                  PopScope(
-                                    canPop: false,
-                                    child: TRChatComposer(
-                                      key: ValueKey(message.id),
-                                      controller: _editInput,
-                                      focusNode: _editFocus,
-                                      scope:
-                                          '${l.chatQueueEdit} · ${queue.pending.indexWhere((m) => m.id == message.id) + 1}/${queue.pending.length}',
-                                      scopeIcon: LucideIcons.pencil,
-                                      attachments: [
-                                        for (final file in message.attachments)
-                                          TRChatAttachment(name: file.name),
-                                      ],
-                                      leading: TRIconButton(
-                                        appearance: AppAction.cancel,
-                                        label: l.commonCancel,
-                                        icon: const Icon(LucideIcons.x),
-                                        onPressed: _savingEdit == null ? _cancelEdit : null,
-                                      ),
-                                      sendLabel: l.commonSave,
-                                      sendIcon: LucideIcons.save,
-                                      canSendEmpty: message.attachments.isNotEmpty,
-                                      enabled: _savingEdit == null,
-                                      sendEnabled: _synced,
-                                      // The composer clears on submit. Keep the edit until the server acknowledges it.
-                                      onSend: (text) {
-                                        _editInput.value = TextEditingValue(
-                                          text: text,
-                                          selection: TextSelection.collapsed(offset: text.length),
-                                        );
-                                        _saveEdit();
-                                      },
-                                    ),
-                                  )
-                                else ...[
-                                  if (queue.pending.isNotEmpty ||
-                                      queue.paused ||
-                                      activeRuns.isNotEmpty ||
-                                      goal != null ||
-                                      _goalRequest > 0)
-                                    QueuePanel(
-                                      revealExtent: _revealExtent,
-                                      requestingEdit: _requestingEdit != null,
-                                      key: ValueKey(_open),
-                                      running: _running,
-                                      queue: queue,
-                                      goal: goal,
-                                      goalRequest: _goalRequest,
-                                      canResumeGoal: !_goalBusy,
-                                      onGoal: ready && !secureEntry && goal != null
-                                          ? (action) {
-                                              if (identical(goal, _goal)) {
-                                                _send('/goal ${action.name}', fromPanel: true);
-                                              }
-                                            }
-                                          : null,
-                                      activeCount: activeRuns.length,
-                                      awaitingApproval: activeRuns.any(
-                                        (r) => r.status == 'waiting_for_approval',
-                                      ),
-                                      agents: activeRuns.isEmpty
-                                          ? null
-                                          : (dismiss) => _AgentTasks(
-                                              dismissList: dismiss,
-                                              session: widget.session,
-                                              conversation: conversation,
-                                              approval: _approvalNeeded,
-                                              runs: activeRuns,
-                                              live: true,
-                                              onStopError: stopError,
-                                            ),
-                                      onChange: _synced && _requestingEdit == null && !secureEntry
-                                          ? (change) => _changeQueue(queue, change)
-                                          : null,
-                                    ),
-                                  TRInlineSuggestions<ChatCommand>(
-                                    controller: _commands,
-                                    open: choices.isNotEmpty,
-                                    sessionKey: _input.text,
-                                    semanticLabel: context.l10n.commandSuggestions,
-                                    acceptOnTab: false,
-                                    items: [
-                                      for (final command in choices)
-                                        TRInlineSuggestionItem(
-                                          value: command,
-                                          label: command.label,
-                                          description: command.description,
-                                          leading: Icon(
-                                            command == ChatCommand.help
-                                                ? LucideIcons.circleHelp
-                                                : LucideIcons.terminal,
+                            child: BrowserTabsScope(
+                              api: browserApi,
+                              changes: _browserChanges.stream,
+                              id:
+                                  !secureEntry &&
+                                      _items.whereType<_ToolItem>().any(
+                                        (item) => item.name.startsWith('browser_'),
+                                      )
+                                  ? conversation
+                                  : null,
+                              builder: (tabs) => Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: QueuePanel.gap,
+                                children: [
+                                  if (status != null && !(waiting && _link == _Link.offline))
+                                    Semantics(
+                                      liveRegion: true,
+                                      child: Row(
+                                        children: [
+                                          Expanded(child: AppText.secondary(status)),
+                                          TRButton(
+                                            appearance: AppAction.retry,
+                                            onPressed: _retryNow,
+                                            child: Text(l.routerRetry),
                                           ),
-                                          matchedIndices: List.generate(_input.text.length, (i) => i),
+                                        ],
+                                      ),
+                                    ),
+                                  if (_open == null)
+                                    Align(
+                                      alignment: AlignmentDirectional.centerStart,
+                                      child: _ChatLocation(
+                                        session: widget.session,
+                                        projectId: widget.projectId,
+                                        enabled: !_running,
+                                      ),
+                                    ),
+                                  if (_editing case final message?)
+                                    PopScope(
+                                      canPop: false,
+                                      child: TRChatComposer(
+                                        key: ValueKey(message.id),
+                                        controller: _editInput,
+                                        focusNode: _editFocus,
+                                        scope:
+                                            '${l.chatQueueEdit} · ${queue.pending.indexWhere((m) => m.id == message.id) + 1}/${queue.pending.length}',
+                                        scopeIcon: LucideIcons.pencil,
+                                        attachments: [
+                                          for (final file in message.attachments)
+                                            TRChatAttachment(name: file.name),
+                                        ],
+                                        leading: TRIconButton(
+                                          appearance: AppAction.cancel,
+                                          label: l.commonCancel,
+                                          icon: const Icon(LucideIcons.x),
+                                          onPressed: _savingEdit == null ? _cancelEdit : null,
                                         ),
-                                    ],
-                                    onSelected: (item) {
-                                      _input.clear();
-                                      _send(item.label);
-                                      _inputFocus.requestFocus();
-                                    },
-                                    child: ChatPaste(
-                                      focus: _inputFocus,
-                                      controller: _input,
-                                      draft: canAttach ? _draft : null,
-                                      builder: (menu, content) => ValueListenableBuilder(
-                                        valueListenable: _input,
-                                        builder: (context, value, _) {
-                                          final hasDraft =
-                                              !secureEntry &&
-                                              (value.text.trim().isNotEmpty || _draft.hasFiles);
-                                          // The editor animates height within a draft, never between conversations.
-                                          return TRChatComposer(
-                                            key: ObjectKey(_current),
-                                            adaptive: true,
-                                            sendWhileComposing: true,
-                                            contextMenuBuilder: menu,
-                                            contentInsertionConfiguration: content,
-                                            leading: secureEntry || widget.session.isDemo
-                                                ? null
-                                                : _draft.menu(context),
-                                            attachments: _draft.chips(context),
-                                            canSendEmpty: _draft.hasFiles && _draft.ready,
-                                            accessory: ContextMeter(
-                                              usage: _meter.usage,
-                                              onReady: (open) =>
-                                                  widget.session.onScenario(context, 'chat.context', open),
-                                              compact: !ready || queueing || secureEntry
-                                                  ? null
-                                                  : () => _send('/compact'),
-                                            ),
-                                            sendLabel: queueing
-                                                ? _steerByDefault
-                                                      ? context.l10n.chatSteer
-                                                      : context.l10n.chatEnqueue
-                                                : context.l10n.requestSend,
-                                            stopLabel: context.l10n.chatStop,
-                                            loadingLabel: context.l10n.demoLoading,
-                                            controller: _input,
-                                            focusNode: _inputFocus,
-                                            enabled: !secureEntry,
-                                            running: _running && !hasDraft,
-                                            showStopProgress: _synced && !_approvalNeeded.value,
-                                            onStop: _synced && !_stopping ? _stop : null,
-                                            // The draft stays editable while the socket reconnects.
-                                            sendEnabled: canSend,
-                                            placeholder: composerHint(),
-                                            onSend: (text) {
-                                              // The composer clears its field before calling onSend.
-                                              if (queueing) {
-                                                final keys = HardwareKeyboard.instance;
-                                                _send(
-                                                  text,
-                                                  steer:
-                                                      _running &&
-                                                      !_queue.paused &&
-                                                      (_steerByDefault !=
-                                                          (keys.isControlPressed || keys.isMetaPressed)),
-                                                );
-                                                return;
-                                              }
-                                              final choice = _commands.highlightedItem;
-                                              _send(
-                                                choice != null && choice.label.startsWith(text)
-                                                    ? choice.label
-                                                    : text,
-                                              );
-                                            },
+                                        sendLabel: l.commonSave,
+                                        sendIcon: LucideIcons.save,
+                                        canSendEmpty: message.attachments.isNotEmpty,
+                                        enabled: _savingEdit == null,
+                                        sendEnabled: _synced,
+                                        // The composer clears on submit. Keep the edit until the server acknowledges it.
+                                        onSend: (text) {
+                                          _editInput.value = TextEditingValue(
+                                            text: text,
+                                            selection: TextSelection.collapsed(offset: text.length),
                                           );
+                                          _saveEdit();
                                         },
                                       ),
+                                    )
+                                  else ...[
+                                    if (queue.pending.isNotEmpty ||
+                                        queue.paused ||
+                                        tabs.isNotEmpty ||
+                                        activeRuns.isNotEmpty ||
+                                        goal != null ||
+                                        _goalRequest > 0)
+                                      QueuePanel(
+                                        browserCount: tabs.length,
+                                        browser: tabs.isEmpty || conversation == null || browserApi == null
+                                            ? null
+                                            : (dismiss) => BrowserDock(
+                                                changes: _browserChanges.stream,
+                                                api: browserApi,
+                                                id: conversation,
+                                                tabs: tabs,
+                                                dismiss: dismiss,
+                                                stop: _running ? _stop : null,
+                                              ),
+                                        revealExtent: _revealExtent,
+                                        requestingEdit: _requestingEdit != null,
+                                        key: ValueKey(_open),
+                                        running: _running,
+                                        queue: queue,
+                                        goal: goal,
+                                        goalRequest: _goalRequest,
+                                        canResumeGoal: !_goalBusy,
+                                        onGoal: ready && !secureEntry && goal != null
+                                            ? (action) {
+                                                if (identical(goal, _goal)) {
+                                                  _send('/goal ${action.name}', fromPanel: true);
+                                                }
+                                              }
+                                            : null,
+                                        activeCount: activeRuns.length,
+                                        awaitingApproval: activeRuns.any(
+                                          (r) => r.status == 'waiting_for_approval',
+                                        ),
+                                        agents: activeRuns.isEmpty
+                                            ? null
+                                            : (dismiss) => _AgentTasks(
+                                                dismissList: dismiss,
+                                                session: widget.session,
+                                                conversation: conversation,
+                                                approval: _approvalNeeded,
+                                                runs: activeRuns,
+                                                live: true,
+                                                onStopError: stopError,
+                                              ),
+                                        onChange: _synced && _requestingEdit == null && !secureEntry
+                                            ? (change) => _changeQueue(queue, change)
+                                            : null,
+                                      ),
+                                    TRInlineSuggestions<ChatCommand>(
+                                      controller: _commands,
+                                      open: choices.isNotEmpty,
+                                      sessionKey: _input.text,
+                                      semanticLabel: context.l10n.commandSuggestions,
+                                      acceptOnTab: false,
+                                      items: [
+                                        for (final command in choices)
+                                          TRInlineSuggestionItem(
+                                            value: command,
+                                            label: command.label,
+                                            description: command.description,
+                                            leading: Icon(
+                                              command == ChatCommand.help
+                                                  ? LucideIcons.circleHelp
+                                                  : LucideIcons.terminal,
+                                            ),
+                                            matchedIndices: List.generate(_input.text.length, (i) => i),
+                                          ),
+                                      ],
+                                      onSelected: (item) {
+                                        _input.clear();
+                                        _send(item.label);
+                                        _inputFocus.requestFocus();
+                                      },
+                                      child: ChatPaste(
+                                        focus: _inputFocus,
+                                        controller: _input,
+                                        draft: canAttach ? _draft : null,
+                                        builder: (menu, content) => ValueListenableBuilder(
+                                          valueListenable: _input,
+                                          builder: (context, value, _) {
+                                            final hasDraft =
+                                                !secureEntry &&
+                                                (value.text.trim().isNotEmpty || _draft.hasFiles);
+                                            // The editor animates height within a draft, never between conversations.
+                                            return TRChatComposer(
+                                              key: ObjectKey(_current),
+                                              adaptive: true,
+                                              sendWhileComposing: true,
+                                              contextMenuBuilder: menu,
+                                              contentInsertionConfiguration: content,
+                                              leading: secureEntry || widget.session.isDemo
+                                                  ? null
+                                                  : _draft.menu(context),
+                                              attachments: _draft.chips(context),
+                                              canSendEmpty: _draft.hasFiles && _draft.ready,
+                                              accessory: ContextMeter(
+                                                usage: _meter.usage,
+                                                onReady: (open) =>
+                                                    widget.session.onScenario(context, 'chat.context', open),
+                                                compact: !ready || queueing || secureEntry
+                                                    ? null
+                                                    : () => _send('/compact'),
+                                              ),
+                                              sendLabel: queueing
+                                                  ? _steerByDefault
+                                                        ? context.l10n.chatSteer
+                                                        : context.l10n.chatEnqueue
+                                                  : context.l10n.requestSend,
+                                              stopLabel: context.l10n.chatStop,
+                                              loadingLabel: context.l10n.demoLoading,
+                                              controller: _input,
+                                              focusNode: _inputFocus,
+                                              enabled: !secureEntry,
+                                              running: _running && !hasDraft,
+                                              showStopProgress: _synced && !_approvalNeeded.value,
+                                              onStop: _synced && !_stopping ? _stop : null,
+                                              // The draft stays editable while the socket reconnects.
+                                              sendEnabled: canSend,
+                                              placeholder: composerHint(),
+                                              onSend: (text) {
+                                                // The composer clears its field before calling onSend.
+                                                if (queueing) {
+                                                  final keys = HardwareKeyboard.instance;
+                                                  _send(
+                                                    text,
+                                                    steer:
+                                                        _running &&
+                                                        !_queue.paused &&
+                                                        (_steerByDefault !=
+                                                            (keys.isControlPressed || keys.isMetaPressed)),
+                                                  );
+                                                  return;
+                                                }
+                                                final choice = _commands.highlightedItem;
+                                                _send(
+                                                  choice != null && choice.label.startsWith(text)
+                                                      ? choice.label
+                                                      : text,
+                                                );
+                                              },
+                                            );
+                                          },
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
                           ),
                         ),

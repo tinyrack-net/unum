@@ -1,8 +1,8 @@
 # Desktop CEF host
 
 Desktop builds include the CEF runtime. Users opt in on the local server;
-there is no first-run download or separate browser updater. One off-screen
-Alloy page and one non-global, off-the-record context per host process.
+there is no first-run download or separate browser updater. Independent off-screen
+Alloy pages and one non-global, off-the-record context per host process.
 Windows, Linux and macOS share `host.h`; Linux and macOS also share
 `pipe-posix.h`. `bundle.py` stages and verifies the runtime and license files.
 
@@ -92,7 +92,10 @@ The host uses a disposable keychain implementation, not personal Keychain data.
   parent supplies a clean environment, private pipes, lifetime timeout and
   cleanup. Keep temp paths short enough for Unix sockets. The trusted parent
   alone may send page CDP JSON terminated by NUL on stdin; replies and events
-  use NUL on stdout. No DevTools port. EOF closes the page. CDP is privileged:
+  use NUL on stdout. The untagged control page handles storage. Normal hosts
+  accept `@<decimal>:` followed by `open`, page CDP JSON or `close`; output
+  on that channel is `ready`, page CDP JSON or `closed`. Offline hosts reject
+  tagged frames. No DevTools port. EOF closes all pages. CDP is privileged:
   never expose these streams to a model, site or untrusted caller.
 * Normal browsing uses Chromium's network stack without host IP filters, DNS
   preflight or proxy overrides. Local and private services may be reachable.

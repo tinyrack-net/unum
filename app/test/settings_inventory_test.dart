@@ -38,6 +38,18 @@ const _destinations = {
 };
 
 class _Api implements CoreApi {
+  final profiles = ['default'];
+  @override
+  Future<List<BrowserProfile>> browserProfiles() async => profiles.map(BrowserProfile.new).toList();
+
+  @override
+  Future<void> addBrowserProfile(String name) async => profiles.add(name);
+
+  @override
+  Future<void> deleteBrowserProfile(String profile) async {
+    profiles.remove(profile);
+  }
+
   int resets = 0;
   @override
   Future<void> resetBrowser() async {
@@ -185,6 +197,30 @@ void main() {
     expect(await next, isFalse);
   });
 
+  testWidgets('browser creates a named profile and deletes only after confirmation', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(BrowserSettings(session: session)));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(BrowserSettings)).l10n;
+    expect(find.text('default'), findsOneWidget);
+    expect(find.text(l.commonDelete), findsNothing);
+    await t.enterText(find.byType(EditableText), 'Studio');
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text(l.browserAddProfile));
+    await t.tap(find.text(l.browserAddProfile));
+    await t.pumpAndSettle();
+    expect(find.text('Studio'), findsOneWidget);
+    await t.ensureVisible(find.text(l.commonDelete));
+    await t.tap(find.text(l.commonDelete));
+    await t.pumpAndSettle();
+    expect(find.text(l.browserDeleteWarning), findsOneWidget);
+    expect(session.api.profiles, ['default', 'Studio']);
+    await t.tap(find.text(l.commonDelete).last);
+    await t.pumpAndSettle();
+    expect(session.api.profiles, ['default']);
+  });
+
   testWidgets('browser reset requires fresh consent after cancellation or failure', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
@@ -196,8 +232,11 @@ void main() {
         ),
       ),
     );
+    await t.pumpAndSettle();
     final l = t.element(find.byType(BrowserSettings)).l10n;
     for (final cancel in [true, false, false]) {
+      await t.ensureVisible(find.text(l.browserResetAction));
+      await t.pumpAndSettle();
       await t.tap(find.text(l.browserResetAction));
       await t.pumpAndSettle();
       expect(find.text(l.browserResetWarning), findsOneWidget);

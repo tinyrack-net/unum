@@ -74,6 +74,26 @@ async def shots(page: Page, name: str):
     await page.wait_for_timeout(400)
 
 
+async def open_observer(page: Page, tag: str):
+    pill = sem(page).get_by_role('button', name=re.compile(r'^Browser · [1-9]\d*$'))
+    expand = sem(page).get_by_role('button', name='Open browser', exact=True)
+    # A resized desktop popover isn't the drawer a phone user opens.
+    for w, h, device in ((390, 844, 'mobile'), (1280, 900, 'desktop')):
+        await page.set_viewport_size({'width': w, 'height': h})
+        await page.wait_for_timeout(400)
+        await pill.last.click(timeout=10000)
+        await expand.wait_for(timeout=6000)
+        for theme in ('light', 'dark'):
+            await page.emulate_media(color_scheme=theme)
+            await page.wait_for_timeout(500)
+            await page.screenshot(path=OUT / f'{tag}-sheet-{device}-{theme}.png')
+        if device == 'mobile':
+            await page.keyboard.press('Escape')
+            await expand.wait_for(state='hidden', timeout=6000)
+    await expand.click(timeout=6000)
+    await sem(page).get_by_role('button', name='Minimize', exact=True).last.wait_for(timeout=6000)
+
+
 async def main():
     c = httpx.Client(timeout=60)
     st = c.get(f"{BASE}/api/status").json()
@@ -109,7 +129,10 @@ async def main():
             '@call browser_enter_code {"refs":[8]} @call browser_click {"ref":9} '
             '@call browser_screenshot {} @say {{out:9}}')
         await page.keyboard.press("Enter")
-        check(await wait(page, r"Sign in to ", 180), "sign-in card shown")
+        # The host is now the eyebrow, not a suffix on the sign-in title.
+        await sem(page).get_by_role('button', name='Save & fill', exact=True).first.wait_for(timeout=30000)
+        check(await wait(page, r'(?m)^Sign in$', 4) and await wait(page, re.escape(SITE), 4),
+              'sign-in card shown with destination')
         check(await wait(page, r"Stored safely in Vault", 2), "sign-in card has a short vault line")
         check(not await wait(page, r"can.t see your password|you.ll enter it next", 1), "sign-in card has no explanation")
         await sem(page).get_by_role('textbox').first.click(timeout=3000)
@@ -126,6 +149,15 @@ async def main():
         await page.keyboard.type("s3cret-Pa55")
         check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
         await sem(page).get_by_role("button", name=re.compile("^Save")).first.click()
+        async def allow(count):
+            for _ in range(count):
+                await sem(page).get_by_role('button', name='Allow once', exact=True).last.click(timeout=15000)
+        assert await wait(page, 'Connect this Vault login', 10)
+        await shots(page, '01-link')
+        await allow(1)
+        assert await wait(page, 'Allow this action', 10)
+        await shots(page, '01-action')
+        await allow(3)
         # The script itself contains the question, so wait for the card's option.
         watch = sem(page).get_by_role("radio", name="Approve on your Watch", exact=True)
         for _ in range(30):
@@ -135,6 +167,7 @@ async def main():
         check(await watch.count() == 1, "the options are the ones the agent read from the page")
         await shots(page, "01a-method")
         await sem(page).get_by_role("radio", name="Acme Guard app", exact=True).click()
+        await allow(1)
         assert await wait(page, r"Verification code", 10), "code card missing"
         check(await wait(page, r"Used once, never saved", 2), "code card has a short reassurance")
 
@@ -158,10 +191,21 @@ async def main():
         await page.keyboard.type(code)
         check(code not in await sem(page).inner_text(), "code is masked")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
+        await allow(1)
         check(await wait(page, r"Browser screenshot", 15), "the screenshot shows in the chat")
         check(await wait(page, r"Signed in as ••••", 5), "sign-in confirmed without username")
         await page.wait_for_timeout(1500)
         await shots(page, "02-after-signin")
+        await open_observer(page, '02')
+        await sem(page).get_by_role('button',name='Take control',exact=True).last.wait_for(timeout=6000)
+        await shots(page,"02-watch")
+        await sem(page).get_by_role('button', name='Activity', exact=True).last.click(timeout=6000)
+        close_history = sem(page).get_by_role('button', name='Close', exact=True).last
+        await close_history.wait_for(timeout=6000)
+        await shots(page, '02-watch-history')
+        await close_history.click(timeout=6000)
+        await sem(page).get_by_role('button',name='Minimize',exact=True).last.click()
+        await page.wait_for_timeout(500)
         html = await page.content()
         check("s3cret-Pa55" not in html and code not in html, "no secret on the page")
 
@@ -200,7 +244,7 @@ async def main():
         await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {{}} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
-        assert await wait(page, r"Open browser", 8), (await labels(page))[-12:]
+        assert await wait(page, r"Only you can see this tab", 10), (await labels(page))[-12:]
         check(await wait(page, r"Only you can see this tab", 2), "help card says the tab is private, briefly")
         await shots(page, "05-help")
         await sem(page).get_by_role("button", name="Open browser", exact=True).click()
@@ -295,6 +339,47 @@ async def main():
         check("한글" not in await m.content(), "Hangul input not in transcript")
         await phone.close()
 
+        async def submit(text):
+            await sem(page).get_by_role('textbox', name='Message Unum').click(timeout=5000)
+            await page.wait_for_timeout(250)
+            await page.keyboard.insert_text(text)
+            await page.keyboard.press('Enter')
+
+        async def consent(question, tag):
+            assert await wait(page, question, 15), tag
+            await shots(page, tag)
+            await allow(1)
+
+        workspace = json.dumps({'url': f'{SITE}/workspace', 'tab': 'reports'})
+        await submit(f'Report @call browser_open {workspace} '
+                     '@call browser_download {"tab":"reports","ref":1} '
+                     '@call browser_screenshot {"tab":"reports","model":true} '
+                     '@call browser_click {"tab":"reports","ref":2} '
+                     '@call browser_popup {"tab":"reports","destination":"docs"} @say Reports ready')
+        await consent('Save this link', '09-download')
+        await consent('share with the model', '09-model')
+        await allow(1)
+        await consent('Open the popup', '09-popup')
+        headers = {'Authorization': f'Bearer {token}'}
+        history = c.get(f'{BASE}/api/files', headers=headers).raise_for_status().json()['transfers']
+        file_id = next(t['file']['id'] for t in history if t['file']['name'] == 'download.bin')
+        await page.wait_for_timeout(1200)
+        await shots(page, '09-tabs')
+        await open_observer(page, '09')
+        for tab in ('reports', 'docs'):
+            await sem(page).get_by_role('button', name=f'default · {tab}', exact=True).click(timeout=6000)
+            await sem(page).get_by_label('Live browser page', exact=True).first.wait_for(timeout=10000)
+            await shots(page, f'09-watch-{tab}')
+        await sem(page).get_by_role('button', name='Minimize', exact=True).last.click()
+        await page.wait_for_timeout(500)
+        upload = json.dumps({'tab': 'upload', 'url': f'{SITE}/upload'})
+        attach = json.dumps({'tab': 'upload', 'ref': 1, 'id': file_id})
+        checkout = json.dumps({'url': f'{SITE}/checkout'})
+        await submit(f'Attach @call browser_open {upload} @call browser_upload {attach} '
+                     f'@call browser_open {checkout} @say Finished')
+        await consent('Upload this file', '09-upload')
+        await consent('Allow this sensitive site', '09-site')
+
         await page.goto(BASE + "/settings/vault")
         await page.wait_for_timeout(2500)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
@@ -306,9 +391,45 @@ async def main():
         await page.wait_for_function("document.querySelector('flt-semantics-placeholder,flt-semantics-host') != null")
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         assert await wait(page, r"Reset browser data", 8), (await labels(page))[-12:]
+        def button(label):
+            return sem(page).get_by_role('button', name=label, exact=True)
+
+        await button('Disconnect').first.wait_for(timeout=6000)
+        await shots(page, '10-default')
+        await sem(page).get_by_role('textbox').first.click()
+        await page.wait_for_timeout(250)
+        await page.keyboard.type('Studio')
+        await button('Create profile').click()
+        await button('Rename profile').wait_for(timeout=6000)
+        await shots(page, '10-profiles')
+        await button('Rename profile').click()
+        await button('Rename').wait_for(timeout=5000)
+        await shots(page, '10-rename')
+        await page.keyboard.press('Control+A')
+        await page.keyboard.type('default')
+        assert await wait(page, 'already exists', 4)
+        await shots(page, '10-duplicate')
+        await page.keyboard.press('Control+A')
+        await page.keyboard.type('Research')
+        await button('Rename').click(timeout=5000)
+        assert await wait(page, 'Research', 5)
+        await shots(page, '10-renamed')
+        await button('Disconnect').first.click()
+        assert await wait(page, 'login stays in Vault', 5)
+        await shots(page, '10-disconnect')
+        await button('Disconnect').last.click()
+        assert await wait(page, 'No Vault logins linked', 5)
+        await shots(page, '10-disconnected')
+        await button('Delete').first.click()
+        assert await wait(page, 'This closes all tabs in this profile', 5)
+        await shots(page, '10-delete')
+        await button('Delete').last.click()
+        await button('Rename profile').wait_for(state='hidden', timeout=6000)
+        await shots(page, '10-deleted')
         action = sem(page).get_by_role('button', name='Reset browser data', exact=True)
         await action.first.click()
         check(await wait(page, r"Credentials in Vault are kept", 5), 'reset explains scope before deletion')
+        await shots(page, '10-reset')
         async with page.expect_response(lambda r: r.url.endswith('/api/browser/reset') and r.request.method == 'POST') as response:
             await action.last.click()
         check((await response.value).status == 204, 'confirmed reset reaches the server')

@@ -74,6 +74,12 @@ class _Api implements CoreApi {
     return chatSettings();
   }
 
+  @override
+  Future<List<BrowserProfile>> browserProfiles() async => [
+    BrowserProfile('default'),
+    BrowserProfile('Studio'),
+  ];
+
   int previews = 0;
   Completer<AgentProfiles>? pending;
   String content = 'initial';

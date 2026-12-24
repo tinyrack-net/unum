@@ -490,10 +490,12 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 name = "browser-hub"
 version = "0.1.21"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "base64 0.22.1",
  "cdp",
  "crypto_box",
+ "percent-encoding",
  "psl",
  "reqwest 0.13.5",
  "serde",

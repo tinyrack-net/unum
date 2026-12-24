@@ -18,6 +18,9 @@ use tokio::sync::{Notify, Semaphore, broadcast::error::RecvError, mpsc};
 use unum_proto::browser::{PointerButton, PointerPhase, StreamCommand, StreamEvent, StreamInput};
 use uuid::Uuid;
 
+mod observe;
+pub(super) use observe::Observers;
+
 const IN_FLIGHT: usize = 2;
 /// The screencast is one pixel per CSS pixel. Once the page rests, dense
 /// screens get one full-resolution picture.
@@ -75,6 +78,7 @@ impl Channel {
 }
 
 struct Live {
+    direct: bool,
     channel: Channel,
     frames: Semaphore,
     /// Focus, cursor or address may have changed.
@@ -101,11 +105,12 @@ impl Session {
             tokio::time::timeout(Duration::from_secs(10), input.recv()).await?.context("viewer closed")?;
         ensure!(hello.len() > 32, "invalid input");
         let key: [u8; 32] = hello[..32].try_into()?;
-        let (live, turn, first) = {
-            let _busy = self.busy.lock().await;
+        let busy = self.busy.lock().await;
+        let (live, mut turn, first) = {
             ensure!(!*self.closed.borrow(), "browser closed");
             let mut state = self.viewer.lock().await;
             let lease = state.as_mut().context("no active handoff")?;
+            ensure!(self.idle_for() < super::HANDOFF_IDLE, "handoff expired");
             let channel = Channel {
                 seal: SalsaBox::new(&PublicKey::from(key), &lease.key),
                 seq: AtomicU64::new(0),
@@ -113,6 +118,7 @@ impl Session {
             };
             // Only a holder of the key can claim or replace the lease.
             let first = channel.open(&hello[32..])?;
+            ensure!(matches!(first.input, StreamInput::Resize { .. }), "open the viewer first");
             if let Some((owner, used, seq, last)) = lease.owner {
                 ensure!(
                     owner == device || last.elapsed() > Duration::from_secs(5),
@@ -121,8 +127,10 @@ impl Session {
                 ensure!(used != key || first.seq > seq, "stale input");
             }
             lease.owner = Some((device, key, first.seq, Instant::now()));
-            lease.stream += 1;
+            let (sender, turn) = tokio::sync::watch::channel(());
+            lease.stream = Some(sender);
             let live = Live {
+                direct: lease.direct,
                 channel,
                 frames: Semaphore::new(IN_FLIGHT),
                 probe: Notify::new(),
@@ -132,16 +140,19 @@ impl Session {
                 pointer: Default::default(),
                 acted: StdMutex::new(Instant::now()),
             };
-            (live, lease.stream, first)
+            (live, turn, first)
         };
         self.touch();
-        ensure!(matches!(first.input, StreamInput::Resize { .. }), "open the viewer first");
         let result = async {
             // Subscribe before the first resize starts the screencast.
             let events = self.shared.cdp.events();
-            self.apply(&live, first).await?;
-            tokio::select! {
-                r = self.read_input(&live, device, key, turn, &mut input) => r,
+            let last = first.seq;
+            let resized = self.apply(&live, first).await;
+            drop(busy);
+            resized?;
+            tokio::select! { biased;
+                _ = turn.changed() => Err(anyhow!("viewer opened elsewhere")),
+                r = self.read_input(&live, device, key, last, &mut input) => r,
                 r = self.push_frames(&live, events) => r.map(|()| false),
                 r = self.push_page(&live) => r.map(|()| false),
                 _ = self.wait_closed() => Err(anyhow!("browser closed")),
@@ -150,8 +161,8 @@ impl Session {
         .await;
         self.remember_typed(&live, true).await;
         // A newer connection owns the page and its screencast now.
-        let current = self.viewer.lock().await.as_ref().is_none_or(|l| l.stream == turn);
-        if current {
+        let _busy = self.busy.lock().await;
+        if turn.has_changed().is_ok() {
             let _ = self.shared.cdp.call("Page.stopScreencast", json!({})).await;
         }
         result
@@ -162,10 +173,9 @@ impl Session {
         live: &Live,
         device: Uuid,
         key: [u8; 32],
-        turn: u64,
+        mut last: u64,
         input: &mut mpsc::Receiver<Vec<u8>>,
     ) -> Result<bool> {
-        let mut last = 0;
         let mut queued = None;
         loop {
             let command = match queued.take() {
@@ -188,16 +198,24 @@ impl Session {
             }
             ensure!(command.seq > last, "stale input");
             last = command.seq;
+            let _busy = self.busy.lock().await;
+            ensure!(!*self.closed.borrow(), "browser closed");
             {
                 let mut state = self.viewer.lock().await;
                 let lease = state.as_mut().context("no active handoff")?;
-                ensure!(lease.stream == turn, "viewer opened elsewhere");
+                ensure!(
+                    lease.stream.is_some()
+                        && lease.owner.is_some_and(|o| o.1 == key && o.0 == device && o.2 < last),
+                    "viewer opened elsewhere"
+                );
                 lease.owner = Some((device, key, last, Instant::now()));
             }
             if matches!(command.input, StreamInput::Return) {
+                ensure!(!live.direct, "not a handoff");
                 if self.hand_back(live).await? {
                     return Ok(true);
                 }
+                drop(_busy);
                 live.channel.send(&StreamEvent::ReturnRefused { seq: live.channel.next() }, &[]).await?;
                 continue;
             }
@@ -210,7 +228,6 @@ impl Session {
 
     async fn hand_back(&self, live: &Live) -> Result<bool> {
         self.remember_typed(live, true).await;
-        let _busy = self.busy.lock().await;
         ensure!(!*self.closed.borrow(), "browser closed");
         let cdp = &self.shared.cdp;
         // Do not return a login form or an unfinished challenge to the agent.
@@ -228,6 +245,7 @@ impl Session {
         cdp.call("Emulation.setTouchEmulationEnabled", json!({"enabled":false})).await?;
         cdp.call("Emulation.clearDeviceMetricsOverride", json!({})).await?;
         self.shared.save().await?;
+        self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
         *self.viewer.lock().await = None;
         Ok(true)
     }
@@ -275,6 +293,7 @@ impl Session {
                 }
                 return Ok(());
             }
+            StreamInput::Watch => return Err(anyhow!("invalid viewer action")),
             StreamInput::Return => return Ok(()),
             StreamInput::Resize { width, height, scale, touch } => {
                 let (width, height) = (width.clamp(240, 4096), height.clamp(160, 4096));
@@ -370,6 +389,15 @@ impl Session {
                 live.typed.lock().unwrap().run.push_str(&text);
                 self.soft("Input.insertText", json!({"text":text})).await?;
                 self.remember_typed(live, false).await;
+            }
+            StreamInput::Navigate { url } => {
+                ensure!(live.direct, "not a standalone tab");
+                self.remember_typed(live, true).await;
+                if direct_address(&url).is_err() || self.navigate(&url).await.is_err() {
+                    live.channel
+                        .send(&StreamEvent::NavigationFailed { seq: live.channel.next() }, &[])
+                        .await?;
+                }
             }
             StreamInput::Back => self.travel(live, "history.back()").await?,
             StreamInput::Forward => self.travel(live, "history.forward()").await?,
@@ -629,4 +657,27 @@ impl Session {
             tokio::time::sleep(Duration::from_millis(60)).await;
         }
     }
+}
+
+// Manual control doesn't have the conversation approval path. Fail closed for
+// direct opens that would require an extra access or execution decision.
+pub(super) fn direct_address(url: &str) -> Result<()> {
+    ensure!(url.len() <= 2048 && !url.chars().any(char::is_control), "invalid address");
+    super::operations::web_origin(url)?;
+    ensure!(!super::sensitive(url), "approval required");
+    Ok(())
+}
+#[test]
+fn direct_addresses_require_plain_web_destinations() {
+    for url in [
+        "file:///tmp",
+        "javascript:1",
+        "https://a:b@example.org",
+        "https://example.org/%64elete",
+        "https://example.org/admin",
+        "http://a\nb",
+    ] {
+        assert!(direct_address(url).is_err());
+    }
+    assert!(direct_address("https://example.org/path").is_ok());
 }

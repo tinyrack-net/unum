@@ -94,7 +94,9 @@ pub enum PointerButton {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamInput {
-    /// Always first; also sent when the panel changes size.
+    /// First on the read-only socket after the hub sends its ephemeral public key.
+    Watch,
+    /// First on a control socket; also sent when the panel changes size.
     Resize {
         width: u32,
         height: u32,
@@ -137,6 +139,9 @@ pub enum StreamInput {
     Back,
     Forward,
     Reload,
+    Navigate {
+        url: String,
+    },
     Return,
 }
 
@@ -145,6 +150,14 @@ pub enum StreamInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    /// No address or browser error text in the reply.
+    NavigationFailed {
+        seq: u64,
+    },
+    /// Clear the observer's last frame. No JPEG follows.
+    Protected {
+        seq: u64,
+    },
     Frame {
         seq: u64,
         width: u32,
@@ -270,4 +283,31 @@ pub struct FillValues {
 pub struct SiteState {
     pub site: String,
     pub state: BrowserState,
+}
+
+/// Owner settings only. Never include login metadata in agent tab listings.
+#[derive(Serialize, Deserialize)]
+pub struct ProfileLogin {
+    pub id: Uuid,
+    pub name: String,
+    pub origin: String,
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct Profiles {
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub logins: BTreeMap<String, Vec<ProfileLogin>>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct NewProfile {
+    pub name: String,
+}
+#[derive(Serialize, Deserialize)]
+pub struct BrowserTab {
+    pub id: Uuid,
+    pub profile: String,
+    pub tab: String,
+    pub origin: String,
+    pub manual: bool,
+    pub activity: Vec<String>,
 }

@@ -42,6 +42,8 @@ use crate::{
 };
 
 pub(crate) mod accounts;
+mod browser_watch;
+mod direct_browser;
 mod instructions;
 pub(crate) mod oidc;
 mod provider_accounts;
@@ -102,6 +104,11 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}/conversation-count", get(project_conversation_count))
         .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
+        .route("/browser/profiles/{name}", delete(remove_browser_profile).put(rename_browser_profile))
+        .route("/browser/profiles/{name}/logins/{id}", delete(unlink_browser_login))
+        .route("/browser/profiles", get(browser_profiles).post(add_browser_profile))
+        .route("/conversations/{id}/browser", get(browser_tabs))
+        .route("/conversations/{id}/browser/{tab}", get(browser_preview).post(take_browser))
         .route("/browser/reset", post(reset_browser))
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
@@ -201,6 +208,8 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/ws", get(ws_handler))
         .route("/ws/subagents/{conversation}/{id}", get(subagent_ws))
         .route("/ws/browser/{conversation}/{request}", get(browser_ws))
+        .route("/ws/direct-browser/{profile}", get(direct_browser::open))
+        .route("/ws/browser-watch/{conversation}/{tab}", get(browser_watch::open))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
         .merge(app.hub.routes())
         .nest("/api", api)
@@ -2442,6 +2451,76 @@ async fn delete_secret(
 // ---------------------------------------------------------------------------
 // Conversations
 
+use unum_proto::browser::{BrowserTab, NewProfile, Profiles, Screenshot};
+async fn rename_browser_profile(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    Json(body): Json<NewProfile>,
+) -> Result<StatusCode, ApiError> {
+    if !app.browsers.rename_profile(&name, &body.name).await? {
+        return Err(ApiError::new(StatusCode::CONFLICT, "browser profile in use"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn unlink_browser_login(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path((name, id)): Path<(String, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    app.browsers.unlink_login(&name, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn remove_browser_profile(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    tokio::spawn(async move { app.browsers.remove_profile(name).await })
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "profile removal failed"))??;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn browser_profiles(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Profiles> {
+    Ok(Json(app.browsers.profile_settings(&app.vault).await?))
+}
+async fn add_browser_profile(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Json(body): Json<NewProfile>,
+) -> ApiResult<Profiles> {
+    Ok(Json(app.browsers.profiles(Some(body.name)).await?))
+}
+async fn browser_tabs(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Vec<BrowserTab>> {
+    Ok(Json(app.browsers.tabs(id).await))
+}
+async fn browser_preview(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path((id, tab)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    let shot: Screenshot = app
+        .browsers
+        .by_id(id, tab)?
+        .preview()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "protected page"))?;
+    Ok(([("cache-control", "private, no-store")], Json(shot)).into_response())
+}
+async fn take_browser(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path((id, tab)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let conv =
+        app.conversations.current(id).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not open"))?;
+    app.browsers.take(conv, tab).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
 async fn reset_browser(Extension(app): Extension<AppState>, _: Authed) -> Result<StatusCode, ApiError> {
     // A disconnected client must not interrupt disposal or the final deletion.
     tokio::spawn(async move { app.browsers.reset().await })
@@ -2463,7 +2542,9 @@ async fn viewer(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "browser request ended"))?;
     let reply = app
         .browsers
-        .viewer(id, device.id, packet)
+        .controller(&conv, request)
+        .await?
+        .viewer(device.id, packet)
         .await
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
     if reply.returned {
@@ -2486,6 +2567,7 @@ async fn browser_ws(
         .current(id)
         .filter(|c| c.browser_pending(request))
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "browser request ended"))?;
+    let browser = app.browsers.controller(&conv, request).await?;
     let guard = app.clone();
     Ok(ws.max_message_size(32 * 1024).on_upgrade(move |socket| {
         guarded(guard, device.id, async move {
@@ -2514,13 +2596,26 @@ async fn browser_ws(
             };
             // Dropping `input` ends the stream, which then releases the screencast.
             let run = async {
-                let result = app.browsers.stream(id, device.id, commands, out).await;
+                let result = browser.stream(device.id, commands, out).await;
                 if matches!(result, Ok(true)) && conv.browser_returned(request).is_ok() {
                     conv.persist_logged().await;
                 }
                 result
             };
-            let ((), (), result) = tokio::join!(receive_until(receive, &conv, request), send, run);
+            // A replacement can revoke a quiet viewer without another input packet.
+            let (finished, done) = tokio::sync::oneshot::channel();
+            let read = async {
+                tokio::select! {
+                    _ = receive_until(receive, &conv, request) => (),
+                    _ = done => (),
+                }
+            };
+            let run = async {
+                let result = run.await;
+                let _ = finished.send(());
+                result
+            };
+            let ((), (), result) = tokio::join!(read, send, run);
             // Codes tell the app whether to reconnect. Reasons stay generic.
             let code = match result {
                 Ok(true) => 4000,

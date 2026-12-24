@@ -5,6 +5,8 @@ import 'package:unum_app/src/chat/request_card.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
+import 'capture_fonts.dart';
+
 class _NoAnswer implements RequestResponder {
   @override
   dynamic noSuchMethod(Invocation invocation) => throw StateError('Unexpected reply: $invocation');
@@ -14,10 +16,13 @@ Future<TRChatRequestCard> _show(
   WidgetTester t,
   ApprovalRequest request, {
   RequestState state = const RequestPending(),
+  Locale locale = const Locale('en'),
 }) async {
   await t.pumpWidget(
     MaterialApp(
       localizationsDelegates: appDelegates,
+      locale: locale,
+      supportedLocales: AppLocalizations.supportedLocales,
       theme: TinyrackTheme.light(),
       home: Scaffold(
         body: SingleChildScrollView(
@@ -30,6 +35,87 @@ Future<TRChatRequestCard> _show(
 }
 
 void main() {
+  setUpAll(loadCaptureFonts);
+  for (final tag in ['en', 'ko', 'ja']) {
+    testWidgets('browser confirmation fits a phone and preserves the target ($tag)', (t) async {
+      t.view
+        ..physicalSize = const Size(360, 800)
+        ..devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final locale = Locale(tag);
+      final l = lookupAppLocalizations(locale);
+      final card = await _show(
+        t,
+        const ApprovalRequest(
+          tool: 'browser_click',
+          summary: '',
+          rememberChat: true,
+          arguments: {
+            'origin': 'https://shop.example',
+            'scope': 'once',
+            'profile': 'default',
+            'tab': 'main',
+            'control': 'Pay',
+            'destination': 'https://bank.example',
+            'key': null,
+            'submit': null,
+            'ref': 2,
+          },
+        ),
+        locale: locale,
+      );
+      expect(card.eyebrow, 'https://shop.example');
+      expect(card.description, l.browserActionRisk);
+      expect(find.text('${l.factDestination}: https://bank.example', findRichText: true), findsOneWidget);
+      expect(find.text('${l.browserControlLabel}: Pay', findRichText: true), findsOneWidget);
+      expect(find.textContaining(l.factNone, findRichText: true), findsNothing);
+      expect(find.byType(TRMenu), findsNothing);
+      expect(find.text(l.requestAllowOnce), findsOneWidget);
+      expect(t.getSize(find.byType(TRChatRequestCard)).height, lessThan(480));
+      expect(t.takeException(), isNull);
+    });
+  }
+  testWidgets('download keeps link, authenticated access and unknown details without server prose', (
+    t,
+  ) async {
+    final card = await _show(
+      t,
+      const ApprovalRequest(
+        tool: 'browser_download',
+        summary: '',
+        arguments: {
+          'origin': 'https://example.test',
+          'control': 'Report · signed-in browser → Files (agent readable)',
+          'authenticated': true,
+          'model': false,
+          'extra': 'additional detail',
+          'token': 'not for display',
+        },
+      ),
+    );
+    expect(card.description, contains('Unum can read'));
+    expect(find.text('Page control: Report', findRichText: true), findsOneWidget);
+    expect(find.text('Share with model: No', findRichText: true), findsOneWidget);
+    expect(find.text('additional detail', findRichText: true), findsOneWidget);
+    expect(find.textContaining('not for display', findRichText: true), findsNothing);
+  });
+
+  testWidgets('browser site consent does not describe one-time execution as a task grant', (t) async {
+    for (final scope in ['task', 'once']) {
+      final card = await _show(
+        t,
+        ApprovalRequest(
+          tool: 'browser_open',
+          summary: '',
+          arguments: {'origin': 'https://shop.example', 'scope': scope},
+        ),
+      );
+      expect(card.title, contains(scope == 'task' ? 'this task' : 'Allow this action'));
+      expect(card.description, contains(scope == 'task' ? 'Actions still need approval' : 'payment'));
+      expect(find.byType(TRMenu), findsNothing);
+    }
+  });
+
   testWidgets('a shell preview never infers purpose or grants a repeated action', (t) async {
     const cmd = '  printf "%s" "a b"\ncat\n';
     const request = ApprovalRequest(

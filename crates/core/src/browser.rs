@@ -1,4 +1,4 @@
-//! Browser tools. One browser per conversation, opened on first use and
+//! Browser tools. Named profile and tab per conversation, opened on first use and
 //! closed by browser-hub when idle (its sign-in state is kept in the vault, so
 //! a new browser picks up where the old one left off).
 //!
@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use unum_proto::{
-    browser::{Action, LoginField, PageView, Screenshot, ViewerPacket, ViewerReply},
+    browser::{Action, LoginField, PageView},
     client::{CredentialField, RequestKind},
     vault::SecretKind,
 };
@@ -31,8 +31,10 @@ use crate::{
 
 use browser_hub::{HANDOFF_IDLE, Services, Session};
 mod backend;
+mod workspace;
 use backend::Backend;
 pub(crate) use backend::Mode;
+use workspace::{Slot, confirm};
 
 /// Only a user cancellation or a stopped turn should abort subsequent tools.
 #[derive(Debug)]
@@ -68,9 +70,10 @@ async fn ask_while_open(session: &Session, conv: &Conversation, request: Request
 #[derive(Default)]
 struct Sessions {
     suspended: HashSet<Uuid>,
-    active: HashMap<(Uuid, Uuid), Arc<Session>>,
+    direct: Vec<(Uuid, Weak<Session>)>,
+    active: HashMap<Slot, Arc<Session>>,
     // Keep detached writers visible to reset until the last close finishes.
-    live: Vec<(Uuid, Weak<Session>)>,
+    live: Vec<(Uuid, String, Weak<Session>)>,
     // At most one open under the reset barrier. A fast suspend + resume
     // must invalidate an in-flight open without retaining owner generations.
     opening: Option<Uuid>,
@@ -78,6 +81,8 @@ struct Sessions {
 
 #[derive(Clone)]
 pub struct Browsers {
+    profile: String,
+    tab: String,
     owner: Uuid,
     backend: Option<Arc<Backend>>,
     vault: ::vault::BrowserVault,
@@ -88,6 +93,8 @@ impl Browsers {
     fn new(backend: Option<Backend>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
         let this = Self {
             owner: crate::PRIMARY,
+            profile: "default".into(),
+            tab: "main".into(),
             backend: backend.map(Arc::new),
             vault,
             sessions: Default::default(),
@@ -95,9 +102,11 @@ impl Browsers {
         };
         if this.configured() {
             let sessions = this.sessions.clone();
+            let barrier = this.barrier.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
+                    let _guard = barrier.lock().await;
                     let stale: Vec<_> = sessions
                         .lock()
                         .unwrap()
@@ -108,7 +117,7 @@ impl Browsers {
                     for s in stale {
                         s.close().await;
                     }
-                    sessions.lock().unwrap().live.retain(|(_, s)| s.strong_count() > 0);
+                    sessions.lock().unwrap().live.retain(|(_, _, s)| s.strong_count() > 0);
                 }
             });
         }
@@ -119,8 +128,8 @@ impl Browsers {
     }
     fn services(&self) -> Option<Services> {
         Some(match self.backend.as_deref()? {
-            Backend::Cdp(url) => Services::new(url.clone(), self.vault.clone()),
-            Backend::Embedded(host) => Services::embedded(host.clone(), self.vault.clone()),
+            Backend::Cdp(url) => Services::new(url.clone(), self.vault.profile(&self.profile)),
+            Backend::Embedded(host) => Services::embedded(host.clone(), self.vault.profile(&self.profile)),
         })
     }
     fn detach(&self, sessions: &mut Sessions) -> Vec<Arc<Session>> {
@@ -130,10 +139,10 @@ impl Browsers {
         let live = sessions
             .live
             .iter()
-            .filter(|(owner, _)| *owner == self.owner)
-            .filter_map(|(_, s)| s.upgrade())
+            .filter(|(owner, _, _)| *owner == self.owner)
+            .filter_map(|(_, _, s)| s.upgrade())
             .collect();
-        sessions.active.retain(|(owner, _), _| *owner != self.owner);
+        sessions.active.retain(|key, _| key.0 != self.owner);
         live
     }
     pub(crate) fn suspend(&self) {
@@ -156,18 +165,14 @@ impl Browsers {
     async fn existing(&self, conv: Uuid) -> Result<Arc<Session>> {
         let sessions = self.sessions.lock().unwrap();
         anyhow::ensure!(!sessions.suspended.contains(&self.owner), "Account disabled");
-        sessions
-            .active
-            .get(&(self.owner, conv))
-            .filter(|s| !s.disconnected())
-            .cloned()
-            .context("browser closed")
+        sessions.active.get(&self.key(conv)).filter(|s| !s.disconnected()).cloned().context("browser closed")
     }
     async fn session(&self, conv: Uuid) -> Result<(Arc<Session>, bool)> {
         let _barrier = self.barrier.lock().await;
-        let key = (self.owner, conv);
+        let known = self.profile == "default" || self.vault.profiles().await?.contains_key(&self.profile);
+        let key = self.key(conv);
         let services = self.services().context("browser not configured")?;
-        {
+        let sibling = {
             let mut sessions = self.sessions.lock().unwrap();
             anyhow::ensure!(!sessions.suspended.contains(&self.owner), "Account disabled");
             if let Some(s) = sessions.active.get(&key)
@@ -175,9 +180,32 @@ impl Browsers {
             {
                 return Ok((s.clone(), false));
             }
+            anyhow::ensure!(
+                sessions
+                    .active
+                    .iter()
+                    .filter(|(k, s)| k.0 == self.owner && k.1 == conv && !s.disconnected())
+                    .count()
+                    < 12,
+                "tab limit reached"
+            );
+            anyhow::ensure!(known, "unknown profile");
             sessions.opening = Some(self.owner);
-        }
-        let opened = tokio::time::timeout(Duration::from_secs(120), Session::open(Arc::new(services))).await;
+            sessions
+                .active
+                .iter()
+                .find(|(slot, tab)| {
+                    slot.0 == self.owner && slot.1 == conv && slot.2 == self.profile && !tab.disconnected()
+                })
+                .map(|(_, tab)| tab.clone())
+        };
+        let opened = tokio::time::timeout(Duration::from_secs(120), async {
+            match sibling {
+                Some(tab) => tab.sibling().await,
+                None => Session::open(Arc::new(services)).await,
+            }
+        })
+        .await;
         let mut sessions = self.sessions.lock().unwrap();
         let valid = sessions.opening.take() == Some(self.owner);
         let session = Arc::new(opened??);
@@ -185,45 +213,40 @@ impl Browsers {
             tokio::spawn(async move { session.discard().await });
             bail!("Account disabled");
         }
-        sessions.live.retain(|(_, s)| s.strong_count() > 0);
-        sessions.live.push((self.owner, Arc::downgrade(&session)));
-        let replaced = sessions.active.insert(key, session.clone()).is_some();
+        sessions.live.retain(|(_, _, s)| s.strong_count() > 0);
+        sessions.live.push((self.owner, self.profile.clone(), Arc::downgrade(&session)));
+        let old = sessions.active.insert(key, session.clone());
+        let replaced = old.is_some();
+        if let Some(old) = old {
+            tokio::spawn(async move {
+                old.discard().await;
+            });
+        }
         Ok((session, replaced))
     }
-    pub async fn act(&self, conv: Uuid, action: &Action) -> Result<(PageView, bool)> {
-        let (session, replaced) = self.session(conv).await?;
-        Ok((session.act(action.clone()).await?, replaced))
-    }
-    pub(crate) async fn outline(&self, conv: Uuid) -> Result<String> {
-        let rows = self.existing(conv).await?.document().await?;
+    pub(crate) async fn outline(&self, conv: &Conversation) -> Result<String> {
+        let session = self.existing(conv.id).await?;
+        let page = session.target(None).await?;
+        self.access(conv, page.url()).await?;
+        let rows = session.document().await?;
+        session.validate_page(&page).await?;
         render_outline(&rows)
     }
-    pub(crate) async fn document(&self, conv: Uuid) -> Result<String> {
-        Ok(self.existing(conv).await?.document().await?.to_string())
+    pub(crate) async fn document(&self, conv: &Conversation) -> Result<String> {
+        let session = self.existing(conv.id).await?;
+        let page = session.target(None).await?;
+        self.access(conv, page.url()).await?;
+        let rows = session.document().await?;
+        session.validate_page(&page).await?;
+        Ok(rows.to_string())
     }
-    pub async fn screenshot(&self, conv: Uuid) -> Result<Screenshot> {
-        self.session(conv).await?.0.screenshot().await
-    }
-    pub async fn viewer(&self, conv: Uuid, device: Uuid, packet: ViewerPacket) -> Result<ViewerReply> {
-        self.existing(conv).await?.viewer(device, packet).await
-    }
-
-    pub async fn stream(
-        &self,
-        conv: Uuid,
-        device: Uuid,
-        input: tokio::sync::mpsc::Receiver<Vec<u8>>,
-        out: tokio::sync::mpsc::Sender<Vec<u8>>,
-    ) -> Result<bool> {
-        self.existing(conv).await?.stream(device, input, out).await
-    }
-
     async fn help(&self, conv: &Conversation) -> Result<String> {
         let session = self.existing(conv.id).await.context("open a website first")?;
-        let result = self.run_handoff(conv, &session).await;
+        let h = session.handoff().await?;
+        let result = self.run_handoff(conv, &session, h).await;
         if result.is_err() {
             // The idle reaper may already have removed or replaced this session.
-            let key = (self.owner, conv.id);
+            let key = self.key(conv.id);
             let removed = {
                 let mut sessions = self.sessions.lock().unwrap();
                 if sessions.active.get(&key).is_some_and(|s| Arc::ptr_eq(s, &session)) {
@@ -240,11 +263,12 @@ impl Browsers {
         result
     }
 
-    async fn run_handoff(&self, conv: &Conversation, session: &Arc<Session>) -> Result<String> {
-        let h = session
-            .handoff()
-            .await
-            .map_err(|_| anyhow::anyhow!("could not hand over this page; open the website first"))?;
+    async fn run_handoff(
+        &self,
+        conv: &Conversation,
+        session: &Arc<Session>,
+        h: unum_proto::browser::Handoff,
+    ) -> Result<String> {
         let request =
             RequestKind::BrowserHelp { conversation: conv.id, origin: h.origin, public_key: h.public_key };
         // Expires after inactivity, not while the user is still working.
@@ -262,7 +286,9 @@ impl Browsers {
         // Never reinterpret losing the original session as success.
         let current = self.existing(conv.id).await?;
         anyhow::ensure!(Arc::ptr_eq(session, &current), "browser closed");
-        let v = session.act(Action::Snapshot).await?;
+        let page = session.target(None).await?;
+        self.access(conv, page.url()).await?;
+        let v = session.perform(Action::Snapshot, None, page).await?;
         Ok(format!("Control returned. Verify the outcome before continuing.\n{}", render(&v, false)))
     }
 
@@ -271,15 +297,36 @@ impl Browsers {
         let _barrier = self.barrier.lock().await;
         let live = self.detach(&mut self.sessions.lock().unwrap());
         futures::future::join_all(live.iter().map(|s| s.discard())).await;
-        self.sessions.lock().unwrap().live.retain(|(owner, _)| *owner != self.owner);
+        self.sessions.lock().unwrap().live.retain(|(owner, _, _)| *owner != self.owner);
         self.vault.reset().await
     }
 
     pub async fn close(&self, conv: Uuid) {
-        let session = self.sessions.lock().unwrap().active.remove(&(self.owner, conv));
-        if let Some(s) = session {
+        let _guard = self.barrier.lock().await;
+        let closed: Vec<_> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .active
+            .extract_if(|k, _| k.0 == self.owner && k.1 == conv)
+            .map(|(_, s)| s)
+            .collect();
+        for s in closed {
             s.close().await;
         }
+    }
+    async fn close_tab(&self, conv: Uuid) -> Result<()> {
+        let guard = self.barrier.clone().lock_owned().await;
+        let current = self.existing(conv).await?;
+        let sessions = self.sessions.clone();
+        // Once revoked, finish the final save and removal even on turn cancellation.
+        tokio::spawn(async move {
+            let _guard = guard;
+            current.close_by_agent().await?;
+            sessions.lock().unwrap().active.retain(|_, s| s.id != current.id);
+            Ok(())
+        })
+        .await?
     }
 }
 
@@ -292,10 +339,30 @@ fn spec(name: &'static str, description: &'static str, parameters: Value) -> Too
 
 pub fn specs() -> Vec<ToolSpec> {
     let r = json!({"type": "integer", "description": "Element number from the page view or browser.document() element.ref"});
-    vec![
+    let mut tools = vec![
+        spec(
+            "browser_popup",
+            "Open the next queued window.open or target=_blank link in a new named tab after approval. Pass tab for the source and destination for the new tab.",
+            json!({"type":"object","properties":{"destination":{"type":"string"}},"required":["destination"]}),
+        ),
+        spec(
+            "browser_upload",
+            "Attach a published Files id to a file input after confirmation (32 MiB maximum).",
+            json!({"type":"object","properties":{"ref":r,"id":{"type":"string"}},"required":["ref","id"]}),
+        ),
+        spec(
+            "browser_download",
+            "Publish a same-origin HTTP(S) link to Files using the current tab’s sign-in after confirmation (32 MiB maximum; redirects blocked).",
+            json!({"type":"object","properties":{"ref":r},"required":["ref"]}),
+        ),
+        spec(
+            "browser_tabs",
+            "List open tabs and profiles. Address a tab by passing profile and tab on each call. Open a new tab with browser_open and a new tab name.",
+            json!({"type":"object","properties":{}}),
+        ),
         spec(
             "browser_open",
-            "Open a web page in your browser (one per conversation; sign-ins are remembered). Returns the page as text with numbered elements.",
+            "Open an HTTP(S) page (named tabs per profile; sign-ins remembered). Returns text with numbered controls. Use only trusted sites: page loads and scripts can have side effects. Cross-origin document redirects may be blocked.",
             json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}),
         ),
         spec(
@@ -328,8 +395,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_screenshot",
-            "Show the user a screenshot of the current page (you get a short note, not the image).",
-            json!({"type": "object", "properties": {}}),
+            "Show a screenshot to the user. model:true asks to also share a non-private page image with the model.",
+            json!({"type": "object", "properties": {"model":{"type":"boolean"}}}),
         ),
         spec(
             "browser_fill_secret",
@@ -351,7 +418,14 @@ pub fn specs() -> Vec<ToolSpec> {
             "Close your browser. Sign-ins stay saved for next time.",
             json!({"type": "object", "properties": {}}),
         ),
-    ]
+    ];
+    for t in &mut tools {
+        let props = &mut t.function.parameters["properties"];
+        props["profile"] = json!({"type":"string","description":"Exact configured browser profile name; defaults to default"});
+        props["tab"] =
+            json!({"type":"string","description":"Tab name (letters, digits, - or _); defaults to main"});
+    }
+    tools
 }
 
 pub fn is_browser_tool(name: &str) -> bool {
@@ -427,6 +501,41 @@ pub async fn call(
     if !browsers.configured() {
         bail!("no browser service is configured on this server");
     }
+    if name == "browser_tabs" {
+        return Ok(
+            json!({"profiles":browsers.profiles(None).await?.names,"tabs":browsers.tabs(conv.id).await})
+                .to_string(),
+        );
+    }
+    let browsers = &browsers.select(args).await?;
+    if !matches!(name, "browser_open" | "browser_close") {
+        let active = browsers.existing(conv.id).await?;
+        browsers.access(conv, &active.agent_url().await?).await?;
+    }
+    if name == "browser_popup" {
+        let dest = browsers.select(&json!({"profile":browsers.profile,"tab":args["destination"]})).await?;
+        anyhow::ensure!(dest.existing(conv.id).await.is_err(), "destination already open");
+        let source = browsers.existing(conv.id).await?;
+        let page = source.target(None).await?;
+        browsers.access(conv, page.url()).await?;
+        let url = source.popup().await?;
+        dest.access(conv, &url).await?;
+        let origin = reqwest::Url::parse(&url)?.origin().ascii_serialization();
+        confirm(
+            conv,
+            name,
+            format!("Open popup at {origin}?"),
+            json!({"profile":dest.profile,"origin":origin,"tab":dest.tab,"source":page.origin()?,"source_tab":browsers.tab,"scope":"once"}),
+        )
+        .await?;
+        source.validate_page(&page).await?;
+        anyhow::ensure!(dest.existing(conv.id).await.is_err(), "destination already open");
+        let (session, _) = dest.session(conv.id).await?;
+        let blank = session.target(None).await?;
+        anyhow::ensure!(blank.url() == "about:blank", "destination already open");
+        source.validate_page(&page).await?;
+        return Ok(render(&session.open_approved(url, blank).await?, false));
+    }
     let r = || serde_json::from_value::<u32>(args["ref"].clone()).context("ref is required");
     let action = match name {
         "browser_open" => Action::Navigate {
@@ -447,12 +556,16 @@ pub async fn call(
         "browser_back" => Action::Back,
         "browser_snapshot" => Action::Snapshot,
         "browser_screenshot" => {
-            let shot = browsers.screenshot(conv.id).await?;
+            let session = browsers.existing(conv.id).await?;
+            let page = session.target(None).await?;
+            browsers.access(conv, page.url()).await?;
+            let shot = session.screenshot().await?;
+            session.validate_page(&page).await?;
             conv.show_image("image/jpeg", &shot.jpeg_base64).await;
             return Ok("The screenshot is shown to the user.".into());
         }
         "browser_close" => {
-            browsers.close(conv.id).await;
+            browsers.close_tab(conv.id).await?;
             return Ok("Closed the browser.".into());
         }
         "browser_request_help" => return browsers.help(conv).await,
@@ -476,8 +589,92 @@ pub async fn call(
         }
         other => bail!("unknown tool {other}"),
     };
-    let (view, reopened) = browsers.act(conv.id, &action).await?;
+    let (view, reopened) = if let Action::Navigate { url } = &action {
+        let previous = match browsers.existing(conv.id).await {
+            Ok(s) => Some(s.target(None).await?),
+            Err(_) => None,
+        };
+        browsers.access(conv, url).await?;
+        if browser_hub::action_url(url) {
+            let origin = reqwest::Url::parse(url)?.origin().ascii_serialization();
+            confirm(
+                conv,
+                "browser_open",
+                format!("Open a potentially consequential URL on {origin} once?"),
+                json!({
+                    "origin":origin,"profile":browsers.profile,"tab":browsers.tab,"scope":"once",
+                    "control":"One navigation · may send data or make a payment"
+                }),
+            )
+            .await?;
+        }
+        let (session, replaced) = browsers.session(conv.id).await?;
+        let source = match previous {
+            Some(p) => p,
+            None => {
+                let blank = session.target(None).await?;
+                anyhow::ensure!(blank.url() == "about:blank", "tab changed");
+                blank
+            }
+        };
+        (session.open_approved(url.clone(), source).await?, replaced)
+    } else {
+        let session = browsers.existing(conv.id).await?;
+        let reference = match action {
+            Action::Click { r#ref } | Action::Type { r#ref, .. } => Some(r#ref),
+            _ => None,
+        };
+        let target = match action {
+            Action::Press { .. } => session.keyboard_target().await?,
+            Action::Type { r#ref, .. } => session.edit_target(r#ref).await?,
+            _ => session.target(reference).await?,
+        };
+        let origin = target.origin()?;
+        browsers.access(conv, target.url()).await?;
+        if matches!(action, Action::Type { .. }) {
+            anyhow::ensure!(target.plain_input(), "invalid password or code field; use secure input");
+        }
+        if let Some(url) = target.destination() {
+            browsers.access(conv, url).await?;
+        }
+        if requires_execution_approval(&action) {
+            let destination = target
+                .destination()
+                .map(reqwest::Url::parse)
+                .transpose()?
+                .map(|u| u.origin().ascii_serialization());
+            let mut control = target.description();
+            if let Action::Press { key } = &action {
+                control = format!("{key} · {control}");
+            }
+            if let Action::Type { submit: true, .. } = &action {
+                control = format!("{control} + Enter");
+            }
+            if let Some(dest) = &destination {
+                control.push_str(&format!(" → {dest}"));
+            }
+            confirm(
+                conv,
+                name,
+                format!("Confirm one action on {origin}"),
+                json!({
+                    "profile":browsers.profile,"tab":browsers.tab,"origin":origin,
+                    "destination":destination,"control":control,"ref":reference,
+                    "key":args["key"],"submit":args["submit"],"scope":"once"
+                }),
+            )
+            .await?;
+        }
+        anyhow::ensure!(browsers.existing(conv.id).await?.id == session.id, "tab changed");
+        (session.perform(action, reference, target).await?, false)
+    };
     Ok(render(&view, reopened))
+}
+
+// Any link, key or input can have delegated listeners. Never infer a safe
+// activation from a label, URL, missing onclick attribute or submit=false.
+fn requires_execution_approval(action: &Action) -> bool {
+    matches!(action, Action::Click { .. } | Action::Type { .. } | Action::Press { .. } | Action::Back)
 }
 
 async fn fill_secret(
@@ -495,16 +692,24 @@ async fn fill_secret(
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
     let session = browsers.existing(conv.id).await?;
-    let origin = session.origin().await?;
+    let target = session.target(Some(a.r#ref)).await?;
+    browsers.access(conv, target.url()).await?;
+    let origin = target.origin()?;
     let secret = match a.secret {
         Some(id) => id,
         None => {
-            let stored: Vec<_> = vault
+            let mut stored: Vec<_> = vault
                 .list()
                 .await?
                 .into_iter()
                 .filter(|s| s.kind == SecretKind::Login && s.origin == origin)
                 .collect();
+            let map = browsers.vault.profiles().await?;
+            if let Some(links) = map.get(&browsers.profile)
+                && stored.iter().any(|s| links.contains(&s.id))
+            {
+                stored.retain(|s| links.contains(&s.id));
+            }
             match stored.as_slice() {
                 [one] => one.id,
                 [] => {
@@ -549,6 +754,8 @@ async fn fill_secret(
             }
         }
     };
+    browsers.link(conv, vault, &session, secret, &origin).await?;
+    anyhow::ensure!(session.target(Some(a.r#ref)).await? == target, "login target changed");
     let view = session.fill_secret(a.r#ref, secret, a.field).await?;
     Ok(format!("Filled from secret {secret}.\n{}", render(&view, false)))
 }
@@ -572,6 +779,30 @@ mod tests {
             })
             .await?;
         assert_eq!(vault.get_state(site).await?.cookies.len(), 1);
+        browsers.profiles(Some("Work".into())).await?;
+        assert!(browsers.profiles(Some("Work".into())).await.is_err());
+        let work = vault.profile("Work");
+        assert!(work.get_state(site).await?.cookies.is_empty());
+        work.put_state(SiteState {
+            site: site.into(),
+            state: BrowserState {
+                cookies: vec![json!(2)],
+                local_storage: std::collections::BTreeMap::from([(
+                    "https://example.org".into(),
+                    std::collections::BTreeMap::from([("key".into(), "value".into())]),
+                )]),
+            },
+        })
+        .await?;
+        assert_eq!(vault.profile("default").get_state(site).await?.cookies[0]["name"], "test");
+        assert!(vault.get_state(site).await?.local_storage.is_empty());
+        assert_eq!(vault.profile("Work").get_state(site).await?.cookies[0], 2);
+        let mut index = vault.profiles().await?;
+        let link = Uuid::new_v4();
+        index.get_mut("Work").unwrap().push(link);
+        vault.save_profiles(&index).await?;
+        assert_eq!(vault.profiles().await?["Work"], vec![link]);
+        assert!(vault.profiles().await?["default"].is_empty());
         let other = browsers.scoped(Uuid::new_v4());
         assert!(other.vault.get_state(site).await?.cookies.is_empty());
         other
@@ -583,7 +814,13 @@ mod tests {
             .await?;
         browsers.reset().await?;
         assert_eq!(other.vault.get_state(site).await?.cookies[0]["name"], "other");
+        assert_eq!(vault.profiles().await?["Work"], vec![link]);
+        assert!(work.get_state(site).await?.cookies.is_empty());
         assert!(vault.get_state(site).await?.cookies.is_empty());
+        browsers.remove_profile("Work".into()).await?;
+        assert!(browsers.remove_profile("default".into()).await.is_err());
+        browsers.profiles(Some("Work".into())).await?;
+        assert!(vault.profiles().await?["Work"].is_empty());
         browsers.reset().await?;
         Ok(())
     }
@@ -617,6 +854,9 @@ mod tests {
                             let result = match req["method"].as_str().unwrap() {
                                 "Target.createBrowserContext" => json!({"browserContextId":"ctx"}),
                                 "Target.createTarget" => json!({"targetId":"page"}),
+                                "Target.getTargetInfo" => {
+                                    json!({"targetInfo":{"targetId":"page","browserContextId":"ctx"}})
+                                }
                                 "Target.disposeBrowserContext" => {
                                     started.add_permits(1);
                                     release.acquire().await.unwrap().forget();
@@ -644,8 +884,15 @@ mod tests {
         assert!(sibling.existing(id).await.is_err());
         let (independent, _) = sibling.session(id).await?;
         assert_ne!(old.id, independent.id);
+        let other_tab = browsers.select(&json!({"tab":"second"})).await?;
+        let (second, _) = other_tab.session(id).await?;
+        assert_ne!(old.id, second.id);
+        // With a single context, closing the first tab cannot enter disposal.
+        tokio::time::timeout(Duration::from_secs(2), other_tab.close_tab(id)).await??;
+        assert_eq!(browsers.existing(id).await?.id, old.id);
+        assert!(second.disconnected());
         // Same window as the idle reaper between extraction and close.
-        browsers.sessions.lock().unwrap().active.remove(&(crate::PRIMARY, id));
+        browsers.sessions.lock().unwrap().active.remove(&browsers.key(id));
         let (current, _) = browsers.session(id).await?;
         let other = browsers.clone();
         let reset = tokio::spawn(async move { other.reset().await });
@@ -713,6 +960,17 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn executions_require_fresh_approval() {
+        for key in ["Enter", "Tab", " ", "Space", "ArrowDown", "Escape", "Backspace"] {
+            assert!(requires_execution_approval(&Action::Press { key: key.into() }));
+        }
+        for submit in [false, true] {
+            assert!(requires_execution_approval(&Action::Type { r#ref: 1, text: "test".into(), submit }));
+        }
+        assert!(requires_execution_approval(&Action::Click { r#ref: 1 }));
+        assert!(!requires_execution_approval(&Action::Snapshot));
+    }
     #[test]
     fn renders_elements() {
         let v = PageView {

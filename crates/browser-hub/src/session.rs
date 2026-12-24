@@ -1,5 +1,4 @@
-//! One browser session: a private Chromium context, one page, and the sign-in state
-//! of every site it touched.
+//! One independent page in a disposable conversation/profile context.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -11,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use cdp::{BrowserContext, Cdp};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use unum_proto::browser::{
     Action, BrowserState, CodeChallenge, Element, FillRequest, FillValues, LoginField, PageView, Screenshot,
@@ -19,16 +18,20 @@ use unum_proto::browser::{
 };
 use uuid::Uuid;
 
+mod operations;
+pub use operations::{Target, action_url, sensitive};
 const MASK: &str = "••••";
 
-/// Runs in every document: links and `window.open` stay in this one page,
-/// since the agent has no way to see other tabs.
-const ONE_TAB_JS: &str = r#"(() => {
-  window.open = (u) => { if (u) location.href = new URL(u, location.href).href; return null; };
-  document.addEventListener('click', (e) => {
-    const a = e.target && e.target.closest && e.target.closest('a[target]');
-    if (a) a.removeAttribute('target');
-  }, true);
+/// Page-provided suggestions only. Never open a popup or follow a URL automatically.
+const POPUPS_JS: &str = r#"(() => {
+ const queue=[];
+ function offer(u){try{const url=new URL(u,location.href);if(queue.length<4&&url.href.length<=2048&&['https:','http:'].includes(url.protocol)&&!url.password&&!url.username)queue.push(url.href);}catch{}}
+ Object.defineProperty(window,'open',{value:u=>{if(u)offer(u);return null;}});
+ const external=t=>t&&!['_self','_top','_parent'].includes(t.toLowerCase());
+ const base=()=>document.querySelector('base[target]')?.target;
+ window.addEventListener('click',e=>{const a=e.composedPath().find(el=>el?.matches?.('a[href],area[href]'));if(a&&external(a.target||base())){e.preventDefault();offer(a.href);}},true);
+ window.addEventListener('submit',e=>{if(external(e.submitter?.formTarget||e.target.target||base()))e.preventDefault();},true);
+ Object.defineProperty(window,'__unumNextPopup',{value:()=>queue.shift()||null});
 })()"#;
 
 enum Backend {
@@ -44,7 +47,7 @@ impl Services {
     pub fn new(cdp_url: String, vault: vault::BrowserVault) -> Self {
         Self { backend: Backend::External(cdp_url), vault }
     }
-    /// Opt in to a bundled, trusted single-page host fixed by the operator.
+    /// Opt in to a bundled, trusted host fixed by the operator.
     pub fn embedded(executable: PathBuf, vault: vault::BrowserVault) -> Self {
         Self { backend: Backend::Embedded(executable), vault }
     }
@@ -62,7 +65,7 @@ impl Services {
                 Ok((context, page, None))
             }
             Backend::Embedded(executable) => {
-                let (context, page, reaper) = embedded::spawn(executable, offline)?;
+                let (context, page, reaper, _) = embedded::spawn(executable, offline)?;
                 Ok((context, page, Some(reaper)))
             }
         }
@@ -101,21 +104,177 @@ fn origin_of(url: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
-/// Shared between the session and its request handler.
-struct Shared {
+/// One disposable cookie jar and storage partition. The private control page
+/// never renders site content; each user tab gets its own independent target.
+struct Profile {
     services: Arc<Services>,
-    cdp: Cdp,
     context: BrowserContext,
-    /// Sites whose saved state is in the browser (or being loaded).
-    loaded: Mutex<HashMap<String, Arc<OnceCell<()>>>>,
-    /// Last saved state per site, to save only what changed.
-    saved: Mutex<HashMap<String, String>>,
-    /// Local storage seen per origin (the page can only read its own).
-    storage: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
-    /// Local storage restore scripts not registered yet. Chromium does not
-    /// answer `addScriptToEvaluateOnNewDocument` while a navigation request
-    /// is paused, so they are added once the request continues.
-    scripts: Mutex<Vec<String>>,
+    control: Cdp,
+    targets: Targets,
+    reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    tabs: Mutex<Vec<std::sync::Weak<Shared>>>,
+    secrets: Arc<StdMutex<Vec<String>>>,
+    state: Mutex<Partition>,
+}
+
+#[derive(Default)]
+struct Partition {
+    saved: HashMap<String, String>,
+    storage: BTreeMap<String, BTreeMap<String, String>>,
+    visited: HashSet<String>,
+}
+
+enum Targets {
+    Socket(std::net::SocketAddr),
+    Pipe(embedded::Channels),
+}
+
+enum Page {
+    Embedded(BrowserContext),
+    External(Cdp, String),
+}
+impl Page {
+    async fn close(self) -> Result<()> {
+        match self {
+            Self::Embedded(pipe) => pipe.dispose().await?,
+            Self::External(root, id) => {
+                root.call("Target.closeTarget", json!({"targetId":id})).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Profile {
+    async fn new(services: Arc<Services>) -> Result<Arc<Self>> {
+        let (context, control, reaper, targets) = match &services.backend {
+            Backend::External(url) => {
+                // Pin discovery and every target to one address. Chrome also
+                // rejects non-local DNS names in the WebSocket Host header.
+                anyhow::ensure!(cdp::valid_endpoint(url), "invalid browser endpoint");
+                let url = reqwest::Url::parse(url)?;
+                let host = url.host_str().context("missing browser host")?.trim_matches(['[', ']']);
+                let port = url.port_or_known_default().context("missing browser port")?;
+                let addr = tokio::net::lookup_host((host, port)).await?.next().context("resolve browser")?;
+                let (context, control) = BrowserContext::open(&format!("http://{addr}")).await?;
+                (context, control, None, Targets::Socket(addr))
+            }
+            Backend::Embedded(path) => {
+                let (context, control, reaper, channels) = embedded::spawn(path, false)?;
+                (context, control, Some(reaper), Targets::Pipe(channels))
+            }
+        };
+        let profile = Arc::new(Self {
+            context,
+            control,
+            services,
+            targets,
+            reaper: Mutex::new(reaper),
+            tabs: Default::default(),
+            secrets: Default::default(),
+            state: Default::default(),
+        });
+        // DOMStorage requires a live frame with that origin. Commit a blank,
+        // intercepted document so even redirects see restored data before JS.
+        let root = &profile.control;
+        root.call("Page.enable", json!({})).await?;
+        root.call("Network.setBypassServiceWorker", json!({"bypass":true})).await?;
+        let mut events = root.events();
+        let weak = Arc::downgrade(&profile);
+        tokio::spawn(async move {
+            while let Ok(ev) = events.recv().await {
+                if ev["method"] == "Fetch.requestPaused" {
+                    let Some(p) = weak.upgrade() else { break };
+                    let response = json!({
+                        "requestId":ev["params"]["requestId"], "responseCode":200,
+                        "responseHeaders":[
+                            {"name":"Content-Type","value":"text/html"},
+                            {"name":"Cache-Control","value":"no-store"}
+                        ],
+                        "body":"PGJvZHk+" // <body>
+                    });
+                    let _ = p.control.call("Fetch.fulfillRequest", response).await;
+                }
+            }
+        });
+        root.call("Fetch.enable", json!({})).await?;
+        Ok(profile)
+    }
+
+    async fn page(&self) -> Result<(Page, Cdp)> {
+        let endpoint = match &self.targets {
+            Targets::Pipe(channels) => {
+                let (pipe, page) = channels.page().await?;
+                return Ok((Page::Embedded(pipe), page));
+            }
+            Targets::Socket(addr) => *addr,
+        };
+        // A cancelled sibling open must not leak an untracked target into
+        // the surviving context. Finish allocation, then close if abandoned.
+        let root = self.control.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let result = Self::socket_page(root, endpoint).await;
+            if let Err(Ok((target, _))) = tx.send(result) {
+                let _ = target.close().await;
+            }
+        });
+        rx.await?
+    }
+
+    async fn socket_page(root: Cdp, endpoint: std::net::SocketAddr) -> Result<(Page, Cdp)> {
+        let info = root.call("Target.getTargetInfo", json!({})).await?;
+        let context = info["targetInfo"]["browserContextId"].as_str().context("missing browser context")?;
+        let created =
+            root.call("Target.createTarget", json!({"browserContextId":context,"url":"about:blank"})).await?;
+        let id = created["targetId"].as_str().context("missing tab id")?;
+        let target = Page::External(root.clone(), id.to_owned());
+        let connected = async {
+            let page = Cdp::connect(&format!("ws://{endpoint}/devtools/page/{id}")).await?;
+            let info = page.call("Target.getTargetInfo", json!({})).await?;
+            anyhow::ensure!(
+                info["targetInfo"]["targetId"] == id && info["targetInfo"]["browserContextId"] == context,
+                "wrong browser target"
+            );
+            Ok(page)
+        }
+        .await;
+        match connected {
+            Ok(page) => Ok((target, page)),
+            Err(e) => {
+                let _ = target.close().await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn remove(&self, id: Uuid) {
+        let mut tabs = self.tabs.lock().await;
+        tabs.retain(|tab| tab.upgrade().is_some_and(|t| t.id != id));
+        if !tabs.is_empty() {
+            return;
+        }
+        if let Err(e) = self.context.dispose().await {
+            warn!(%id,"could not dispose browser context: {e:#}");
+        }
+        if let Some(reaper) = self.reaper.lock().await.take()
+            && !matches!(tokio::time::timeout(Duration::from_secs(10), reaper).await, Ok(Ok(())))
+        {
+            warn!(%id,"embedded browser cleanup did not complete in time");
+        }
+    }
+}
+
+struct Shared {
+    id: Uuid,
+    profile: Arc<Profile>,
+    cdp: Cdp,
+    page: StdMutex<Option<Page>>,
+    // Fail closed on sensitive document redirects, before restoring site state.
+    allowed: StdMutex<operations::Documents>,
+    manual: std::sync::atomic::AtomicBool,
+    direct: std::sync::atomic::AtomicBool,
+    generation: std::sync::atomic::AtomicU64,
 }
 
 mod document;
@@ -154,15 +313,16 @@ impl ElementRegistry {
 }
 
 pub struct Session {
-    reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     viewer: Mutex<Option<viewer::Lease>>,
+    observers: StdMutex<Option<stream::Observers>>,
     private_documents: StdMutex<HashSet<String>>,
     refs: StdMutex<ElementRegistry>,
     verification: StdMutex<Option<Verification>>,
     pub id: Uuid,
     shared: Arc<Shared>,
     /// Values typed from the vault; masked in everything returned.
-    secrets: StdMutex<Vec<String>>,
+    secrets: Arc<StdMutex<Vec<String>>>,
+    history: StdMutex<std::collections::VecDeque<String>>,
     used: StdMutex<Instant>,
     /// Serializes actions and permanently revokes stale handles on close.
     busy: Mutex<()>,
@@ -171,15 +331,27 @@ pub struct Session {
 
 impl Session {
     pub async fn open(services: Arc<Services>) -> Result<Self> {
-        let (context, cdp, reaper) = services.open_page(false).await?;
+        Self::tab(Profile::new(services).await?).await
+    }
+
+    pub async fn sibling(&self) -> Result<Self> {
+        let _guard = self.busy.lock().await;
+        anyhow::ensure!(!self.disconnected(), "browser closed");
+        Self::tab(self.shared.profile.clone()).await
+    }
+
+    async fn tab(profile: Arc<Profile>) -> Result<Self> {
+        let (page, cdp) = profile.page().await?;
+        let id = Uuid::new_v4();
         let shared = Arc::new(Shared {
-            services,
+            id,
+            profile: profile.clone(),
             cdp: cdp.clone(),
-            context,
-            loaded: Mutex::default(),
-            saved: Mutex::default(),
-            storage: Mutex::default(),
-            scripts: Mutex::default(),
+            page: StdMutex::new(Some(page)),
+            allowed: Default::default(),
+            manual: Default::default(),
+            direct: Default::default(),
+            generation: Default::default(),
         });
         // Every request waits until the saved state of its site is loaded.
         let mut events = cdp.events();
@@ -202,31 +374,34 @@ impl Session {
         for m in ["Page.enable", "Runtime.enable", "Network.enable"] {
             cdp.call(m, json!({})).await?;
         }
-        cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": ONE_TAB_JS})).await?;
+        // Keep document checks and authenticated downloads on the intercepted network path.
+        cdp.call("Network.setBypassServiceWorker", json!({"bypass":true})).await?;
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": POPUPS_JS})).await?;
         // The viewer streams the tab, not Chromium's native passkey dialog.
         // No authenticators are attached to this disposable browser. Keep the
         // page interactive so the user can choose another sign-in method.
         cdp.call("WebAuthn.enable", json!({"enableUI": false})).await?;
         cdp.call("Fetch.enable", json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}))
             .await?;
-        let id = Uuid::new_v4();
+        profile.tabs.lock().await.push(Arc::downgrade(&shared));
         Ok(Self {
-            reaper: Mutex::new(reaper),
             id,
             shared,
-            secrets: StdMutex::default(),
+            secrets: profile.secrets.clone(),
             private_documents: StdMutex::default(),
             refs: StdMutex::default(),
             verification: StdMutex::default(),
+            history: Default::default(),
             used: StdMutex::new(Instant::now()),
             busy: Mutex::default(),
             closed: tokio::sync::watch::Sender::new(false),
             viewer: Mutex::default(),
+            observers: StdMutex::default(),
         })
     }
 
     pub fn disconnected(&self) -> bool {
-        self.shared.cdp.disconnected()
+        *self.closed.borrow() || self.shared.cdp.disconnected() || self.shared.profile.control.disconnected()
     }
 
     pub fn idle_for(&self) -> Duration {
@@ -237,7 +412,7 @@ impl Session {
         *self.used.lock().unwrap() = Instant::now();
     }
 
-    /// Saves the state and removes the browser.
+    /// Save the shared state, close this target and dispose on last tab.
     pub async fn close(&self) {
         self.finish(true).await;
     }
@@ -254,23 +429,25 @@ impl Session {
 
     async fn finish(&self, save: bool) {
         let _busy = self.busy.lock().await;
+        self.finish_locked(save).await;
+    }
+    pub async fn close_by_agent(&self) -> Result<()> {
+        let _guard = self.agent_lock().await?;
+        self.finish_locked(true).await;
+        Ok(())
+    }
+    async fn finish_locked(&self, save: bool) {
         if self.closed.send_replace(true) {
             return;
         }
+        self.stop_observing().await;
         if save
-            && self.viewer.lock().await.is_none()
+            && self.viewer.lock().await.as_ref().is_none_or(|lease| lease.direct)
             && let Err(e) = self.shared.save().await
         {
             warn!(id = %self.id, "could not save browser state: {e:#}");
         }
-        if let Err(e) = self.shared.context.dispose().await {
-            warn!(id = %self.id, "could not dispose browser context: {e:#}");
-        }
-        if let Some(reaper) = self.reaper.lock().await.take()
-            && !matches!(tokio::time::timeout(Duration::from_secs(10), reaper).await, Ok(Ok(())))
-        {
-            warn!(id = %self.id, "embedded browser cleanup did not complete in time");
-        }
+        self.shared.close().await;
     }
 
     fn mask(&self, s: &str) -> String {
@@ -282,7 +459,7 @@ impl Session {
     }
 
     fn masked(&self, mut v: PageView) -> PageView {
-        v.url = self.mask(&v.url);
+        v.url = self.mask(v.url.split(['?', '#']).next().unwrap_or_default());
         v.title = self.mask(&v.title);
         v.text = self.mask(&v.text);
         for e in &mut v.elements {
@@ -291,12 +468,48 @@ impl Session {
         v
     }
 
+    pub async fn agent_url(&self) -> Result<String> {
+        let _busy = self.agent_lock().await?;
+        self.frame_value("url").await
+    }
+    pub async fn popup(&self) -> Result<String> {
+        let _guard = self.agent_lock().await?;
+        let v = self.shared.cdp.eval("window.__unumNextPopup?.() ?? null").await?;
+        let url = v.as_str().context("no pending popup")?;
+        anyhow::ensure!(url.len() <= 2048 && origin_of(url).is_some(), "invalid popup");
+        Ok(url.to_owned())
+    }
+    pub fn activity(&self) -> Vec<String> {
+        self.history.lock().unwrap().iter().cloned().collect()
+    }
     pub async fn act(&self, action: Action) -> Result<PageView> {
         let _busy = self.agent_lock().await?;
+        let url = match &action {
+            Action::Navigate { url } => url.clone(),
+            _ => self.frame_value("url").await?,
+        };
+        anyhow::ensure!(!sensitive(&url), "site approval required");
+        let _scope = self.scope(
+            [url.as_str()],
+            Some(&url),
+            matches!(action, Action::Click { .. } | Action::Press { .. } | Action::Type { submit: true, .. }),
+        )?;
+        self.act_locked(action).await
+    }
+    async fn act_locked(&self, action: Action) -> Result<PageView> {
         let cdp = &self.shared.cdp;
         if !matches!(action, Action::Snapshot) {
             self.verification.lock().unwrap().take();
         }
+        let event = match &action {
+            Action::Navigate { .. } => "open",
+            Action::Click { .. } => "click",
+            Action::Type { .. } => "type",
+            Action::Press { .. } => "key",
+            Action::Scroll { .. } => "scroll",
+            Action::Back => "back",
+            Action::Snapshot => "read",
+        };
         match action {
             Action::Navigate { url } => {
                 let url = url.trim();
@@ -340,11 +553,24 @@ impl Session {
             }
             Action::Snapshot => {}
         }
+        self.record_action(event);
         self.result().await
+    }
+
+    fn record_action(&self, event: &str) {
+        let mut h = self.history.lock().unwrap();
+        if h.len() == 12 {
+            h.pop_front();
+        }
+        h.push_back(event.into());
     }
 
     async fn result(&self) -> Result<PageView> {
         let view = self.view().await?;
+        anyhow::ensure!(
+            self.shared.allowed.lock().unwrap().permits(&view.url),
+            "page changed; access required"
+        );
         if let Err(e) = self.shared.save().await {
             warn!(id = %self.id, "could not save browser state: {e:#}");
         }
@@ -353,16 +579,11 @@ impl Session {
 
     async fn navigate(&self, url: &str) -> Result<()> {
         let cdp = &self.shared.cdp;
-        // Load the site's saved state first, so local storage is in place
-        // for the page's own scripts.
-        if let Some(site) = host_of(url).and_then(|h| site_of(&h)) {
-            self.shared.ensure_loaded(site).await;
-            self.shared.flush_scripts().await;
-        }
+        self.shared.profile.load(url, true).await?;
         let mut events = cdp.events();
         let r = cdp.call("Page.navigate", json!({"url": url})).await?;
         if let Some(err) = r.get("errorText").and_then(Value::as_str) {
-            bail!("could not open {url}: {err}");
+            bail!("could not open page: {err}");
         }
         let _ = tokio::time::timeout(Duration::from_secs(20), async {
             while let Ok(ev) = events.recv().await {
@@ -456,7 +677,6 @@ impl Session {
         let tree = self.shared.cdp.call("Accessibility.getFullAXTree", json!({})).await?;
         let nodes = tree["nodes"].as_array().context("no accessibility tree")?;
         let url = self.frame_value("url").await?;
-        self.shared.remember_storage(&url).await;
         anyhow::ensure!(loader == self.frame_value("loaderId").await?, "document changed during capture");
         let mut refs = self.refs.lock().unwrap();
         refs.document(loader);
@@ -501,8 +721,17 @@ impl Session {
         Ok(PageView { url, title, elements, text: lines.join("\n") })
     }
 
+    // Passive observation must never extend a session's idle lifetime.
+    pub async fn preview(&self) -> Result<Screenshot> {
+        let _busy = self.busy.lock().await;
+        anyhow::ensure!(!*self.closed.borrow() && self.viewer.lock().await.is_none(), "unavailable");
+        self.passive_capture(42).await
+    }
     pub async fn screenshot(&self) -> Result<Screenshot> {
         let _busy = self.agent_lock().await?;
+        self.capture(70).await
+    }
+    async fn capture(&self, quality: u32) -> Result<Screenshot> {
         let cdp = &self.shared.cdp;
         // CSS masking misses custom widgets and shadow roots. Don't capture
         // a document that has received private input, even after a SPA update.
@@ -511,8 +740,9 @@ impl Session {
             !self.private_documents.lock().unwrap().contains(&loader),
             "screenshot unavailable on a document with private input"
         );
-        let r = cdp.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 70})).await;
+        let r = cdp.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": quality})).await;
         let jpeg = r?.get("data").and_then(Value::as_str).context("no screenshot")?.to_string();
+        anyhow::ensure!(loader == self.frame_value("loaderId").await?, "page changed");
         Ok(Screenshot { jpeg_base64: jpeg })
     }
 
@@ -528,6 +758,7 @@ impl Session {
     async fn mark_private(&self) -> Result<()> {
         let loader = self.frame_value("loaderId").await?;
         self.private_documents.lock().unwrap().insert(loader);
+        self.hide_observed_page();
         Ok(())
     }
 
@@ -538,7 +769,7 @@ impl Session {
             const valid=()=>this.isConnected && this.ownerDocument===document && window===top &&
               (!url || location.href===url) && !this.disabled && !this.readOnly && this.checkVisibility();
             const password=this.matches('input[type=password]');
-            const code=this.matches('[autocomplete~=one-time-code]');
+            const code=this.matches('[autocomplete~=one-time-code]') || /otp|one.time.code|verification.code|인증.?번호|認証コード/i.test([this.name,this.id,this.placeholder,this.getAttribute('aria-label')].join(' '));
             if(!valid() || !(this.isContentEditable || this.matches('textarea') ||
                (this.matches('input') && ['text','tel','email','number','password','search','url'].includes(this.type)))) return false;
             if(kind==='plain' && (code || this.hasAttribute('data-unum-filled'))) return false;
@@ -553,7 +784,7 @@ impl Session {
             json!(kind),
             json!(url)
         );
-        if self.on_node(node, &script).await? != true {
+        if self.secure_focus(node, &script).await? != true {
             bail!(
                 "invalid password or code field; check the target and use the appropriate secure input tool"
             )
@@ -567,7 +798,8 @@ impl Session {
         let node = self.node(r).await?;
         let url = self.frame_value("url").await?;
         let origin = origin_of(&url).context("open a website first")?;
-        let v = self.shared.services.fill_values(secret, &origin).await?;
+        let _scope = self.scope([url.as_str()], None, false)?;
+        let v = self.shared.profile.services.fill_values(secret, &origin).await?;
         let (kind, value) = match field {
             LoginField::Username => ("username", v.username),
             LoginField::Password => ("password", v.password),
@@ -608,6 +840,7 @@ impl Session {
             .take()
             .filter(|p| p.issued.elapsed() < Duration::from_secs(180))
             .context("code expired")?;
+        let _scope = self.scope([p.url.as_str()], None, false)?;
         let bytes = p.key.unseal(sealed).map_err(|_| anyhow!("invalid verification response"))?;
         anyhow::ensure!(
             (4..=12).contains(&bytes.len())
@@ -635,127 +868,171 @@ struct Verification {
     issued: Instant,
 }
 
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if let Some(page) = self.page.get_mut().unwrap().take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = page.close().await;
+            });
+        }
+    }
+}
 impl Shared {
+    async fn close(&self) {
+        let page = self.page.lock().unwrap().take();
+        if let Some(page) = page
+            && let Err(e) = page.close().await
+        {
+            warn!(id=%self.id,"tab close failed: {e:#}");
+        }
+        self.profile.remove(self.id).await;
+    }
     async fn on_request(&self, p: Value) {
         let id = p["requestId"].as_str().unwrap_or_default().to_string();
         let url = p.pointer("/request/url").and_then(Value::as_str).unwrap_or_default();
-        if let Some(site) = host_of(url).and_then(|h| site_of(&h)) {
-            self.ensure_loaded(site).await;
+        let document = p["resourceType"] == "Document";
+        let grant = |consume: bool| {
+            if self.direct.load(std::sync::atomic::Ordering::Acquire) {
+                // Check redirects and page-driven navigations before restoring site state.
+                stream::direct_address(url).ok().map(|_| Uuid::nil())
+            } else if self.manual.load(std::sync::atomic::Ordering::Acquire) {
+                Some(Uuid::nil())
+            } else {
+                let mut docs = self.allowed.lock().unwrap();
+                if consume { docs.request(&p, url) } else { Some(docs.id) }
+            }
+        };
+        let before = document.then(|| grant(true));
+        if before == Some(None) {
+            let _ = self
+                .cdp
+                .call("Fetch.failRequest", json!({"requestId":id,"errorReason":"BlockedByClient"}))
+                .await;
+            return;
+        }
+        if self.profile.load(url, document).await.is_err() || before != document.then(|| grant(false)) {
+            let _ = self.cdp.call("Fetch.failRequest", json!({"requestId":id,"errorReason":"Failed"})).await;
+            return;
         }
         if let Err(e) = self.cdp.call("Fetch.continueRequest", json!({"requestId": id})).await {
             debug!("continue request: {e:#}");
         }
-        self.flush_scripts().await;
     }
-
-    async fn ensure_loaded(&self, site: String) {
-        let cell = self.loaded.lock().await.entry(site.clone()).or_default().clone();
-        cell.get_or_init(|| self.load(site)).await;
-    }
-
-    async fn flush_scripts(&self) {
-        let scripts = std::mem::take(&mut *self.scripts.lock().await);
-        for src in scripts {
-            if let Err(e) = self
-                .cdp
-                .call(
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    json!({"source": src, "worldName": "unum-storage"}),
-                )
-                .await
-            {
-                warn!("could not add the storage restore script: {e:#}");
-            }
-        }
-    }
-
-    /// Puts a site's saved state into the browser before its first request.
-    async fn load(&self, site: String) {
-        let mut state = match self.services.state(&site).await {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(%site, "could not load saved state: {e:#}");
-                return;
-            }
-        };
-        if let Ok(j) = serde_json::to_string(&state) {
-            self.saved.lock().await.insert(site.clone(), j);
-        }
-        // The Vault groups records by site, not by origin. Never restore a
-        // foreign record or turn an opaque partition into a regular cookie.
-        state.cookies.retain(|c| cookie_site(c).as_ref() == Some(&site));
-        state.local_storage.retain(|origin, _| {
-            origin_of(origin).as_ref() == Some(origin)
-                && host_of(origin).and_then(|h| site_of(&h)).as_ref() == Some(&site)
-        });
-        if !state.cookies.is_empty() {
-            let cookies: Vec<Value> = state.cookies.iter().map(cookie_param).collect();
-            if let Err(e) = self.cdp.call("Network.setCookies", json!({"cookies": cookies})).await {
-                warn!(%site, "could not restore cookies: {e:#}");
-            }
-        }
-        if !state.local_storage.is_empty() {
-            self.storage.lock().await.extend(state.local_storage.clone());
-            // Written once per origin per session, before the page's scripts.
-            let data = serde_json::to_string(&state.local_storage).unwrap_or_default();
-            let src = format!(
-                "(() => {{ if (window !== top) return; const d = {data}[location.origin]; if (!d) return; try {{ \
-                 if (sessionStorage.getItem('__unum_restored')) return; \
-                 for (const [k, v] of Object.entries(d)) if (localStorage.getItem(k) === null) localStorage.setItem(k, v); \
-                 sessionStorage.setItem('__unum_restored', '1'); }} catch (e) {{}} }})()"
-            );
-            self.scripts.lock().await.push(src);
-        }
-    }
-
-    /// Bind the read to the browser-reported origin. Evaluating localStorage
-    /// in the current page after a redirect could save B's data as A's.
-    async fn remember_storage(&self, url: &str) {
-        let Some(origin) = origin_of(url) else { return };
-        let Ok(v) = self
-            .cdp
-            .call(
-                "DOMStorage.getDOMStorageItems",
-                json!({"storageId":{"securityOrigin":origin,"isLocalStorage":true}}),
-            )
-            .await
-        else {
-            return;
-        };
-        let Some(entries) = v["entries"].as_array() else { return };
-        let map: BTreeMap<String, String> = entries
-            .iter()
-            .filter_map(|e| Some((e.get(0)?.as_str()?.to_string(), e.get(1)?.as_str()?.to_string())))
-            .collect();
-        self.storage.lock().await.insert(origin, map);
-    }
-
-    /// Saves every site whose state changed.
     async fn save(&self) -> Result<()> {
+        self.profile.save().await
+    }
+}
+
+impl Profile {
+    async fn storage_frame(&self, origin: &str) -> Result<()> {
+        let root = &self.control;
+        let tree = root.call("Page.getFrameTree", json!({})).await?;
+        if tree["frameTree"]["frame"]["url"].as_str().and_then(origin_of).as_deref() == Some(origin) {
+            return Ok(());
+        }
+        let mut events = root.events();
+        let result =
+            root.call("Page.navigate", json!({"url":format!("{origin}/.unum-{}",Uuid::new_v4())})).await?;
+        anyhow::ensure!(result["errorText"].is_null(), "storage navigation failed");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let ev = events.recv().await?;
+                if ev["method"] == "Page.frameNavigated"
+                    && ev["params"]["frame"]["loaderId"] == result["loaderId"]
+                {
+                    anyhow::ensure!(
+                        ev["params"]["frame"]["url"].as_str().and_then(origin_of).as_deref() == Some(origin),
+                        "storage origin changed"
+                    );
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// The same lock covers first restore, live reads and Vault writes. Never
+    /// queue a per-tab init script: a later tab must not resurrect cleared keys.
+    async fn load(&self, url: &str, document: bool) -> Result<()> {
+        let Some(site) = host_of(url).and_then(|h| site_of(&h)) else { return Ok(()) };
+        let mut p = self.state.lock().await;
+        if !p.saved.contains_key(&site) {
+            let mut state = self.services.state(&site).await?;
+            state.cookies.retain(|c| cookie_site(c).as_ref() == Some(&site));
+            state.local_storage.retain(|o, _| {
+                origin_of(o).as_ref() == Some(o)
+                    && host_of(o).and_then(|h| site_of(&h)).as_ref() == Some(&site)
+            });
+            if !state.cookies.is_empty() {
+                let cookies: Vec<_> = state.cookies.iter().map(cookie_param).collect();
+                self.control.call("Network.setCookies", json!({"cookies":cookies})).await?;
+            }
+            p.saved.insert(site, serde_json::to_string(&state)?);
+            p.storage.extend(state.local_storage);
+        }
+        if document
+            && let Some(origin) = origin_of(url)
+            && !p.visited.contains(&origin)
+        {
+            if let Some(items) = p.storage.get(&origin).filter(|i| !i.is_empty()) {
+                self.storage_frame(&origin).await?;
+                for (key, value) in items {
+                    let params = json!({
+                        "storageId":{"securityOrigin":origin,"isLocalStorage":true},
+                        "key":key,"value":value
+                    });
+                    self.control.call("DOMStorage.setDOMStorageItem", params).await?;
+                }
+            }
+            p.visited.insert(origin);
+        }
+        Ok(())
+    }
+
+    async fn save(&self) -> Result<()> {
+        let mut p = self.state.lock().await;
+        if p.saved.is_empty() {
+            return Ok(());
+        }
+        for origin in p.visited.clone() {
+            self.storage_frame(&origin).await?;
+            let response = self
+                .control
+                .call(
+                    "DOMStorage.getDOMStorageItems",
+                    json!({"storageId":{"securityOrigin":origin,"isLocalStorage":true}}),
+                )
+                .await?;
+            let items = response["entries"]
+                .as_array()
+                .context("invalid local storage response")?
+                .iter()
+                .filter_map(|e| Some((e[0].as_str()?.to_owned(), e[1].as_str()?.to_owned())))
+                .collect();
+            p.storage.insert(origin, items);
+        }
         let cookies = self.context.cookies().await?;
         let mut by_site: HashMap<String, BrowserState> = HashMap::new();
         for c in cookies["cookies"].as_array().context("invalid browser cookie response")? {
-            // Session cookies are kept too: the browser is short-lived, the
-            // sign-in should not be.
             if let Some(site) = cookie_site(c) {
                 by_site.entry(site).or_default().cookies.push(c.clone());
             }
         }
-        for (origin, items) in self.storage.lock().await.iter().filter(|(_, i)| !i.is_empty()) {
+        for (origin, items) in p.storage.iter().filter(|(_, items)| !items.is_empty()) {
             if let Some(site) = host_of(origin).and_then(|h| site_of(&h)) {
                 by_site.entry(site).or_default().local_storage.insert(origin.clone(), items.clone());
             }
         }
-        let touched: HashSet<String> = self.loaded.lock().await.keys().cloned().collect();
-        let mut saved = self.saved.lock().await;
-        for site in touched {
-            let state = by_site.remove(&site).unwrap_or_default();
+        for (site, saved) in &mut p.saved {
+            let state = by_site.remove(site).unwrap_or_default();
             let j = serde_json::to_string(&state)?;
-            if saved.get(&site) == Some(&j) {
-                continue;
+            if *saved != j {
+                self.services.save_state(site, &state).await?;
+                *saved = j;
             }
-            self.services.save_state(&site, &state).await?;
-            saved.insert(site, j);
         }
         Ok(())
     }

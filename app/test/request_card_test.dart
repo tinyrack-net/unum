@@ -371,6 +371,15 @@ void main() {
     expect(find.text('accounts.google.com'), findsOneWidget);
     expect(find.text('Stored safely in Vault.'), findsOneWidget);
     expect(find.byType(EditableText), findsNWidgets(2));
+    final fields = find.byType(EditableText);
+    await tester.enterText(fields.first, 'example');
+    await tester.tap(find.text('Save & fill'));
+    await tester.pumpAndSettle();
+    expect(find.text('Password is required.'), findsOneWidget);
+    expect(tester.widget<EditableText>(fields.last).focusNode.hasFocus, isTrue);
+    await tester.enterText(fields.last, 'example');
+    await tester.pump();
+    expect(find.text('Password is required.'), findsNothing);
   });
 
   decisionLayoutTests();
