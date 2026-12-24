@@ -3,8 +3,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 /// Shared geometry for transcript rows, their placeholders and scroll estimates.
 abstract final class ChatLayout {
-  static const messageInsets = EdgeInsets.symmetric(horizontal: TRLayoutGap.pageBlock);
-
   static EdgeInsets transcriptInsets({double? top, required double bottom}) => EdgeInsets.only(
     top: top == null ? TRLayoutGap.pageBlock : top + TRLayoutGap.pageBlock,
     bottom: bottom + TRLayoutGap.pageBlock,

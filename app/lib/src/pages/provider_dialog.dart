@@ -362,12 +362,12 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 textInputAction: TextInputAction.next,
                 onChanged: (_) => _destinationChanged(),
               ),
-              ProviderConnection(
+              ...ProviderConnection(
                 options: options,
                 busy: busy,
                 onChanged: () => setState(_credentialsChanged),
                 onAuthChanged: _destinationChanged,
-              ),
+              ).fields(context),
               if (options.auth != 'none')
                 TRTextField(
                   label: context.l10n.modelKey,

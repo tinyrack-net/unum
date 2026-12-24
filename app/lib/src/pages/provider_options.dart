@@ -111,57 +111,57 @@ class ProviderConnection extends StatelessWidget {
   final bool busy;
   final VoidCallback onChanged, onAuthChanged;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      TRFlowColumn.fields(mainAxisSize: MainAxisSize.max, children: fields(context));
+
+  List<Widget> fields(BuildContext context) {
     final l = context.l10n;
-    return TRFlowColumn.fields(
-      mainAxisSize: MainAxisSize.max,
-      children: [
-        TRSelect<String>.controlled(
-          presentation: TRSelectPresentation.adaptive(context),
-          width: double.infinity,
-          label: l.providerProtocol,
-          value: options.protocol,
+    return [
+      TRSelect<String>.controlled(
+        presentation: TRSelectPresentation.adaptive(context),
+        width: double.infinity,
+        label: l.providerProtocol,
+        value: options.protocol,
+        enabled: !busy,
+        items: [
+          TRSelectItem(value: 'chat', label: 'OpenAI Chat Completions'),
+          TRSelectItem(value: 'responses', label: 'OpenAI Responses'),
+          TRSelectItem(value: 'messages', label: 'Anthropic Messages'),
+          TRSelectItem(value: 'gemini', label: 'Gemini'),
+        ],
+        onValueChange: (v) {
+          if (v == null || v == options.protocol) return;
+          options.protocol = v;
+          onChanged();
+        },
+      ),
+      TRSelect<String>.controlled(
+        presentation: TRSelectPresentation.adaptive(context),
+        width: double.infinity,
+        label: l.providerAuth,
+        value: options.auth,
+        enabled: !busy,
+        items: [
+          TRSelectItem(value: 'none', label: l.providerNone),
+          TRSelectItem(value: 'bearer', label: 'Bearer'),
+          TRSelectItem(value: 'header', label: l.providerHeaderAuth),
+        ],
+        onValueChange: (v) {
+          if (v == null || v == options.auth) return;
+          options.auth = v;
+          onAuthChanged();
+        },
+      ),
+      if (options.auth == 'header')
+        TRTextField(
+          key: const ValueKey('provider-auth-header'),
+          label: l.providerAuthHeader,
+          controller: options.header,
           enabled: !busy,
-          items: [
-            TRSelectItem(value: 'chat', label: 'OpenAI Chat Completions'),
-            TRSelectItem(value: 'responses', label: 'OpenAI Responses'),
-            TRSelectItem(value: 'messages', label: 'Anthropic Messages'),
-            TRSelectItem(value: 'gemini', label: 'Gemini'),
-          ],
-          onValueChange: (v) {
-            if (v == null || v == options.protocol) return;
-            options.protocol = v;
-            onChanged();
-          },
+          placeholder: 'x-api-key',
+          onChanged: (_) => onAuthChanged(),
         ),
-        TRSelect<String>.controlled(
-          presentation: TRSelectPresentation.adaptive(context),
-          width: double.infinity,
-          label: l.providerAuth,
-          value: options.auth,
-          enabled: !busy,
-          items: [
-            TRSelectItem(value: 'none', label: l.providerNone),
-            TRSelectItem(value: 'bearer', label: 'Bearer'),
-            TRSelectItem(value: 'header', label: l.providerHeaderAuth),
-          ],
-          onValueChange: (v) {
-            if (v == null || v == options.auth) return;
-            options.auth = v;
-            onAuthChanged();
-          },
-        ),
-        if (options.auth == 'header')
-          TRTextField(
-            key: const ValueKey('provider-auth-header'),
-            label: l.providerAuthHeader,
-            controller: options.header,
-            enabled: !busy,
-            placeholder: 'x-api-key',
-            onChanged: (_) => onAuthChanged(),
-          ),
-      ],
-    );
+    ];
   }
 }
 

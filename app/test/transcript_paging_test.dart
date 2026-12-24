@@ -310,6 +310,26 @@ void main() {
     expect(find.text('Question 20').hitTestable(), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('only the previous reply can be forked while streaming', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(0, 2, running: true);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    b.socket.frames.add(const AssistantDelta(' live'));
+    await t.pump();
+    Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+    expect(action('Regenerate answer'), findsNothing);
+    expect(action('Branch from here'), findsOneWidget);
+    await t.tap(action('Branch from here'));
+    await t.pump();
+    expect(b.branchPaths, ['/api/conversations/demo/branch']);
+    expect(b.branches, [
+      {'turn': 0, 'regenerate': false},
+    ]);
+    b.branchReply.complete(http.Response('{}', 400));
+    await t.pump();
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('short tail: load once, preserve live text, use absolute turn for branch', (t) async {
     final b = await _mount(t);
     b.socket.snapshot(26, 27, running: true);
@@ -320,6 +340,7 @@ void main() {
     expect(button, findsNothing);
     await t.pump();
     expect(b.requests, [52]);
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Branch from here'), findsNothing);
     b.socket.frames.add(const AssistantDelta(' live'));
     b.responses.single.complete(http.Response(jsonEncode(_page(0, 26)), 200));
     await t.pump();

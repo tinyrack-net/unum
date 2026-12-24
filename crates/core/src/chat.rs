@@ -92,6 +92,7 @@ struct Stored {
 }
 
 pub(crate) const NO_RESUME: &str = "No safe checkpoint. Check the last action before continuing.";
+const FORK_PENDING: &str = "No result at branch time. Check the original chat before retrying.";
 const INTERRUPTED: &str = "Server restarted during this turn. Check any side effects before retrying.";
 
 // Providers accept images in user messages, but these are tool outputs, not
@@ -189,17 +190,17 @@ impl Stored {
         if !foreground {
             return;
         }
-        self.close_missing_calls();
+        self.close_missing_calls(INTERRUPTED);
         self.items.push(TranscriptItem::Error { message: INTERRUPTED.into() });
     }
 
     // A failed save before dispatch (or between calls) must not leave invalid
     // provider history or turn an uncertain write into a resumable operation.
-    fn close_missing_calls(&mut self) {
+    fn close_missing_calls(&mut self, reason: &str) {
         if let Some(i) = self.history.iter().rposition(|m| m.role != "tool") {
             for call in self.history[i].tool_calls.clone() {
                 if !self.history[i + 1..].iter().any(|m| m.tool_call_id.as_ref() == Some(&call.id)) {
-                    let missing = Message::tool(call.id, INTERRUPTED);
+                    let missing = Message::tool(call.id, reason);
                     if let Some(usage) = &mut self.usage {
                         usage.history += crate::context::message_cost(
                             crate::context::tokenizer_for(&usage.model),
@@ -523,7 +524,10 @@ impl Conversations {
         let mut prefix_items = source.prefix::<TranscriptItem>("items", item_base).await?;
         let mut prefix_history = source.prefix::<Message>("history", history_base).await?;
         let mut stored = source.with(|st| -> Result<Stored> {
-            if st.deleted || st.stored.scheduled || st.activity.is_some() || !st.background.is_empty() {
+            if st.deleted
+                || st.stored.scheduled
+                || (request.regenerate && (st.activity.is_some() || !st.background.is_empty()))
+            {
                 bail!("Conversation unavailable or busy");
             }
             prefix_items.extend_from_slice(&st.stored.items);
@@ -545,6 +549,11 @@ impl Conversations {
             let mut prompts = original.history.iter().enumerate().filter(|(_, m)| owner_prompt(m));
             let (prompt, _) = prompts.nth(request.turn).context("Missing user message")?;
             let limit = prompts.next().map_or(original.history.len(), |(i, _)| i);
+            // While a reply is running, only a later user message in both logs
+            // proves that the requested turn has ended. Never copy the live tail.
+            if st.activity.is_some() && (end == original.items.len() || limit == original.history.len()) {
+                bail!(InvalidBranch("Cannot branch from a reply in progress"));
+            }
             original.items.truncate(if request.regenerate { start + 1 } else { end });
             original.history.truncate(if request.regenerate { prompt + 1 } else { limit });
             Ok(original)
@@ -584,6 +593,25 @@ impl Conversations {
             let _guard = source.save.lock().await;
             self.slice(source, request, files).await?
         };
+        // Only the source owns outstanding work. Seal the copied history without
+        // signalling cancellation or replaying calls in either conversation.
+        for item in &mut stored.items {
+            match item {
+                TranscriptItem::Request { state, .. } if matches!(state, RequestState::Pending) => {
+                    *state = RequestState::Cancelled;
+                }
+                TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
+                    *ok = Some(false);
+                    *output = Some(FORK_PENDING.into());
+                }
+                TranscriptItem::Subagent { run } if run.status.active() => {
+                    run.status = unum_proto::subagents::Status::Interrupted;
+                    run.finished_at = Some(now());
+                }
+                _ => {}
+            }
+        }
+        stored.close_missing_calls(FORK_PENDING);
         let id = Uuid::new_v4();
         stored.summary.id = id;
         stored.summary.created_at = now();
@@ -1933,7 +1961,7 @@ impl Conversation {
 
     pub(crate) async fn error(&self, message: String) {
         self.with(|st| {
-            st.stored.close_missing_calls();
+            st.stored.close_missing_calls(INTERRUPTED);
             st.stored.items.push(TranscriptItem::Error { message: message.clone() });
             self.emit_locked(st, CoreToClient::Error { message });
         });
@@ -2443,6 +2471,45 @@ mod recovery_tests {
         assert_eq!(reloaded.list().await?.len(), 1);
         assert_eq!(files.gallery(source.id).await?, vec![b]);
         assert_eq!(files.list(source.id).await?.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_fork_accepts_only_previous_turns_until_completion() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let source = chats.create("test", None).await?;
+        let files = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
+        let route = TurnModel {
+            agent_id: None,
+            provider: Uuid::nil(),
+            model: "test".into(),
+            context_window: None,
+            effort: None,
+        };
+        prepare_turn(&source, "first".into(), None, route.clone(), false, vec![]).await?;
+        source.on_text("done");
+        source.commit_partial().await;
+        source.finish(Some(TurnOutcome::Completed)).await?;
+        prepare_turn(&source, "next".into(), None, route, false, vec![]).await?;
+        source.on_text("part");
+        let earlier = serde_json::from_value(json!({"turn":0,"regenerate":false}))?;
+        let current = serde_json::from_value(json!({"turn":1,"regenerate":false}))?;
+        let retry = serde_json::from_value(json!({"turn":1,"regenerate":true}))?;
+        assert!(chats.regeneration(&source, &retry, &files).await.is_err());
+        let first = chats.branch(&source, &earlier, &files).await?;
+        assert_eq!(first.active_history().2.len(), 2);
+        assert_eq!(first.open().items.len(), 2);
+        assert!(!first.open().running && source.open().running);
+        assert_eq!(first.active_history().2.last().unwrap().content.as_deref(), Some("done"));
+        assert!(matches!(chats.branch(&source, &current, &files).await, Err(e) if e.is::<InvalidBranch>()));
+        source.on_text("ial");
+        source.commit_partial().await;
+        // A committed assistant step is not the end of the turn.
+        assert!(chats.branch(&source, &current, &files).await.is_err());
+        source.finish(Some(TurnOutcome::Completed)).await?;
+        let finished = chats.branch(&source, &current, &files).await?;
+        assert_eq!(finished.active_history().2.last().unwrap().content.as_deref(), Some("partial"));
         Ok(())
     }
 

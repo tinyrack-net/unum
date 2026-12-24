@@ -381,17 +381,12 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
                 autofocus: true,
                 onChanged: (v) => setState(() => name = v),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  AppText.label('${l.environmentDescription} ($length/1000)'),
-                  TRTextarea(
-                    name: l.environmentDescription,
-                    initialValue: widget.env.description,
-                    minLines: 3,
-                    onChanged: (v) => setState(() => description = v),
-                  ),
-                ],
+              TRTextarea(
+                label: '${l.environmentDescription} ($length/1000)',
+                name: l.environmentDescription,
+                initialValue: widget.env.description,
+                minLines: 3,
+                onChanged: (v) => setState(() => description = v),
               ),
             ],
           ),
