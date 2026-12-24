@@ -47,6 +47,14 @@ void main() {
       final rows = [
         for (final k in ['env_*', 'env_exec', 'env_list']) t.getRect(find.byKey(ValueKey(k))),
       ];
+      final frame = t.getRect(find.byKey(const ValueKey('group:env_*')));
+      final label = t.getRect(find.text('Environments'));
+      for (final row in rows) {
+        expect(row.left, frame.left);
+        expect(row.right, frame.right);
+        expect(label.left, greaterThan(row.left));
+      }
+      expect(t.getRect(find.text('Run commands')).left, label.left);
       expect(rows[1].left, rows[0].left);
       expect(rows[1].right, rows[0].right);
       expect(rows[2].width, rows[1].width);

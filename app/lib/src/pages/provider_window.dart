@@ -8,7 +8,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../l10n/localization.dart';
-import '../loading.dart';
 
 /// A draft within the provider editor. A null token count removes the override.
 class ProviderWindowEditor extends StatefulWidget {
@@ -65,92 +64,95 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
     return AppEditor(
       title: Text(editing ? l.providerEditWindow : l.providerAddWindow),
       fields: {model: widget.initialModel, tokens: initial?.toString() ?? ''},
-      content: TRSettingsForm(
-        children: [
-          if (editing)
-            TRSectionHeader(title: l.modelIdentifier, description: id)
-          else ...[
-            if (discovery != null || widget.models.isNotEmpty)
-              FutureBuilder<List<String>>(
-                future: discovery,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return LoadingRegion(child: LoadingField(label: l.modelAvailable));
-                  }
-                  final ids = {...widget.models, ...?snapshot.data}..removeAll(widget.overrides.keys);
-                  if (ids.isEmpty || snapshot.hasError) {
-                    return AppText.support(snapshot.hasError ? l.providerListFailed : l.providerNoModels);
-                  }
-                  return TRSelect<String>.controlled(
-                    presentation: TRSelectPresentation.adaptive(context),
-                    width: double.infinity,
-                    label: l.modelAvailable,
-                    searchable: true,
-                    value: ids.contains(id) ? id : null,
-                    items: [for (final value in ids) TRSelectItem(value: value, label: value)],
-                    onValueChange: (value) {
-                      if (value != null) setState(() => model.text = value);
+      // Let the form see the actual row type in both states. A FutureBuilder
+      // inside the list turns the entire select into padded plain content.
+      content: FutureBuilder<List<String>>(
+        future: editing ? null : discovery,
+        builder: (context, snapshot) {
+          final ids = {...widget.models, ...?snapshot.data}..removeAll(widget.overrides.keys);
+          return TRSettingsForm(
+            children: [
+              if (editing)
+                TRSectionHeader(title: l.modelIdentifier, description: id)
+              else ...[
+                if (discovery != null || widget.models.isNotEmpty)
+                  if (snapshot.connectionState == ConnectionState.waiting)
+                    TRSelect<String>.loading(label: l.modelAvailable, loadingLabel: l.demoLoading)
+                  else if (ids.isEmpty || snapshot.hasError)
+                    AppText.support(snapshot.hasError ? l.providerListFailed : l.providerNoModels)
+                  else
+                    TRSelect<String>.controlled(
+                      presentation: TRSelectPresentation.adaptive(context),
+                      width: double.infinity,
+                      label: l.modelAvailable,
+                      searchable: true,
+                      value: ids.contains(id) ? id : null,
+                      items: [for (final value in ids) TRSelectItem(value: value, label: value)],
+                      onValueChange: (value) {
+                        if (value != null) setState(() => model.text = value);
+                      },
+                    ),
+                TRTextField(
+                  label: l.modelIdentifier,
+                  controller: model,
+                  textInputAction: TextInputAction.next,
+                  errorText: duplicate ? l.providerWindowDuplicate : null,
+                  onChanged: (_) => setState(() {}),
+                ),
+              ],
+              if (automatic != null)
+                AppText.support(
+                  [
+                    l.providerWindowAutomatic(
+                      NumberFormat.decimalPattern(l.localeName).format(automatic.window),
+                    ),
+                    switch (automatic.windowSource) {
+                      WindowSource.provider => l.contextWindowSourceProvider,
+                      WindowSource.known => l.contextWindowSourceKnown,
+                      WindowSource.fallback => l.contextWindowSourceFallback,
+                      WindowSource.configured => l.contextWindowSourceConfigured,
                     },
-                  );
+                  ].join('\n'),
+                ),
+              TRTextField(
+                key: const ValueKey('provider-window-tokens'),
+                label: l.providerWindowTokens,
+                controller: tokens,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => apply(),
+                errorText: invalid ? l.providerWindowRange : null,
+                onChanged: (_) {
+                  if (invalid) setState(() => invalid = false);
                 },
               ),
-            TRTextField(
-              label: l.modelIdentifier,
-              controller: model,
-              textInputAction: TextInputAction.next,
-              errorText: duplicate ? l.providerWindowDuplicate : null,
-              onChanged: (_) => setState(() {}),
-            ),
-          ],
-          if (automatic != null)
-            AppText.support(
-              [
-                l.providerWindowAutomatic(NumberFormat.decimalPattern(l.localeName).format(automatic.window)),
-                switch (automatic.windowSource) {
-                  WindowSource.provider => l.contextWindowSourceProvider,
-                  WindowSource.known => l.contextWindowSourceKnown,
-                  WindowSource.fallback => l.contextWindowSourceFallback,
-                  WindowSource.configured => l.contextWindowSourceConfigured,
-                },
-              ].join('\n'),
-            ),
-          TRTextField(
-            key: const ValueKey('provider-window-tokens'),
-            label: l.providerWindowTokens,
-            controller: tokens,
-            keyboardType: TextInputType.number,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => apply(),
-            errorText: invalid ? l.providerWindowRange : null,
-            onChanged: (_) {
-              if (invalid) setState(() => invalid = false);
-            },
-          ),
-          TRActionGroup(
-            children: [
-              for (final count in [128000, 200000, 1000000])
-                TRButton(
-                  appearance: AppAction.alternative,
-                  onPressed: () => setState(() {
-                    tokens.text = count.toString();
-                    invalid = false;
-                  }),
-                  child: Text(
-                    count == 1000000 ? '1M' : '${count ~/ 1000}K',
-                    semanticsLabel: l.providerWindowCount(
-                      NumberFormat.decimalPattern(l.localeName).format(count),
+              TRActionGroup(
+                children: [
+                  for (final count in [128000, 200000, 1000000])
+                    TRButton(
+                      appearance: AppAction.alternative,
+                      onPressed: () => setState(() {
+                        tokens.text = count.toString();
+                        invalid = false;
+                      }),
+                      child: Text(
+                        count == 1000000 ? '1M' : '${count ~/ 1000}K',
+                        semanticsLabel: l.providerWindowCount(
+                          NumberFormat.decimalPattern(l.localeName).format(count),
+                        ),
+                      ),
                     ),
-                  ),
+                ],
+              ),
+              if (editing)
+                TRButton(
+                  appearance: AppAction.auxiliary,
+                  onPressed: () => Navigator.pop(context, (id, null)),
+                  child: Text(l.providerWindowReset),
                 ),
             ],
-          ),
-          if (editing)
-            TRButton(
-              appearance: AppAction.auxiliary,
-              onPressed: () => Navigator.pop(context, (id, null)),
-              child: Text(l.providerWindowReset),
-            ),
-        ],
+          );
+        },
       ),
       primaryAction: TRButton(
         intent: AppAction.commit,
