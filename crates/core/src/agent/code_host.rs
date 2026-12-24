@@ -82,6 +82,8 @@ impl<'a> CodeHost<'a> {
                             | "tool_search"
                             | "goal_create"
                             | "goal_update"
+                            | "goal_get"
+                            | "goal_control"
                             | "ask_user"
                             | "request_credential"
                             | "browser_request_help"

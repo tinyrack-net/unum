@@ -355,7 +355,9 @@ async def worker_goal_isolation(token):
     # Nested {{tools}} would expand in the parent, not the worker.
     create = {'objective': 'replace'}
     update = {'status': 'completed', 'reason': 'child'}
-    probe = script(call('goal_create', create), call('goal_update', update),
+    probe = script(call('goal_get', {}), call('goal_control', {'action': 'clear'}),
+                   execute('goal_get', {}), execute('goal_control', {'action': 'clear'}),
+                   call('goal_create', create), call('goal_update', update),
                    execute('goal_create', create), execute('goal_update', update), '@say CHECK_TOOLS')
     for mode in ('subagent_run', 'subagent_spawn'):
         async with Socket(token) as chat:
@@ -386,8 +388,8 @@ async def worker_goal_isolation(token):
                         assert worker and bool(event.get('stopped')) == active, event
                         break
             tools = set(worker['result'].split(','))
-            assert 'tool_search' in tools and not tools.intersection({'goal_create', 'goal_update'}), tools
-            assert [a['ok'] for a in worker['activity']] == [False] * 4, worker['activity']
+            assert 'tool_search' in tools and not tools.intersection({'goal_create', 'goal_update', 'goal_get', 'goal_control'}), tools
+            assert [a['ok'] for a in worker['activity']] == [False] * 8, worker['activity']
             assert all('TOOL_NOT_FOUND' in a['output'] for a in worker['activity'])
             print('ok:  ', mode, 'sees no goal schemas and cannot call goal tools directly or via wrapper')
 
@@ -410,9 +412,30 @@ async def goals(token):
 
     async with Socket(token) as chat:
         await chat.open()
+        await start(chat, '@call goal_control {"action":"pause"} @say should-not-run')
+        paused = await collect(chat)
+        assert changes(paused)[-1]['status'] == 'paused' and paused[-1]['stopped'], paused
+        assert not answer(paused)
+        await chat.send('user_message', text='@call goal_get {} @say {{last}}')
+        assert json.loads(answer(await collect(chat)))['status'] == 'paused'
+        await chat.send('user_message', text='@call goal_control {"action":"resume"} '
+                        '@call goal_update {"status":"completed","reason":"verified"} @say done')
+        resumed = await collect(chat)
+        assert [g['status'] for g in changes(resumed)] == ['active', 'completed'], resumed
+        await chat.send('user_message', text='@call goal_control {"action":"resume"} @say rejected')
+        invalid = await collect(chat)
+        assert [e['ok'] for e in invalid if e['type'] == 'tool_result'] == [False]
+        await chat.send('user_message', text='@call goal_control {"action":"clear"} @call goal_get {} @say {{last}}')
+        cleared = await collect(chat)
+        assert changes(cleared) == [None] and answer(cleared) == 'null', cleared
+        print('ok:   goal_get and automatic pause/resume/clear without approval; invalid resume rejected')
+
+    async with Socket(token) as chat:
+        await chat.open()
         report = '@call goal_update {"status":"completed","reason":"verified"}'
         await chat.send('user_message', text='@say {{tools}}')
         ordinary = await collect(chat)
+        assert 'goal_get' in answer(ordinary) and 'goal_control' not in answer(ordinary)
         assert not changes(ordinary) and 'goal_create' in answer(ordinary) and 'goal_update' not in answer(ordinary)
         cid = next(e['conversation']['id'] for e in ordinary if e['type'] == 'created')
         async with Socket(token) as peer:
@@ -425,6 +448,7 @@ async def goals(token):
             assert event['status'] == 'active' and event['objective'] == 'Verify release', event
             events = await collect(chat)
             assert [e['ok'] for e in events if e['type'] == 'tool_result'] == [True, False, True], events
+            assert 'goal_control' in answer(events)
             assert 'goal_update' in answer(events) and 'goal_create' not in answer(events)
             assert [(g['status'], g['continuations']) for g in changes(events)] == [
                 ('active', 0), ('active', 1), ('completed', 1)]

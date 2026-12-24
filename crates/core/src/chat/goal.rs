@@ -23,6 +23,14 @@ fn new_goal(st: &State, objective: &str) -> Result<Goal> {
     })
 }
 
+fn resumed(mut goal: Goal) -> Result<Goal> {
+    ensure!(matches!(goal.status, GoalStatus::Paused | GoalStatus::Blocked), "Goal is not resumable");
+    goal.status = GoalStatus::Active;
+    goal.continuations = 0;
+    goal.reason = None;
+    Ok(goal)
+}
+
 // Stage the goal and its user message together; neither is visible on a failed write.
 pub(super) fn admit(
     st: &State,
@@ -37,11 +45,7 @@ pub(super) fn admit(
             (goal, text)
         }
         Some(ChatCommand::GoalResume) => {
-            let mut goal = st.stored.goal.clone().context("No goal to resume")?;
-            ensure!(matches!(goal.status, GoalStatus::Paused | GoalStatus::Blocked), "Goal is not resumable");
-            goal.status = GoalStatus::Active;
-            goal.continuations = 0;
-            goal.reason = None;
+            let goal = resumed(st.stored.goal.clone().context("No goal to resume")?)?;
             (goal, "/goal resume".into())
         }
         _ => return Ok(None),
@@ -56,6 +60,25 @@ pub(super) fn admit(
 }
 
 impl Conversation {
+    pub(crate) fn current_goal(&self) -> Option<Goal> {
+        self.with(|st| st.stored.goal.clone())
+    }
+
+    // Resume in the requesting turn, never spawn a competing foreground task.
+    pub(crate) async fn resume_goal(&self, expected: &Goal) -> Result<()> {
+        let guard = self.save.lock().await;
+        self.with(|st| {
+            ensure!(
+                st.activity.is_some() && !st.unattended && !*self.stop.borrow(),
+                "No active foreground turn"
+            );
+            ensure!(st.queue.pending.is_empty(), "Messages are already queued");
+            ensure!(st.stored.goal.as_ref() == Some(expected), "Goal changed during approval");
+            Ok::<_, anyhow::Error>(())
+        })?;
+        self.write_goal(&guard, Some(resumed(expected.clone())?)).await
+    }
+
     pub(crate) fn has_goal(&self) -> bool {
         self.with(|st| st.stored.goal.is_some())
     }
@@ -140,9 +163,16 @@ impl Conversation {
     }
 
     pub(crate) async fn control_goal(&self, clear: bool) -> Result<()> {
+        self.stop_or_clear_goal(clear, None).await
+    }
+
+    pub(crate) async fn stop_or_clear_goal(&self, clear: bool, expected: Option<&Goal>) -> Result<()> {
         let guard = self.save.lock().await;
-        let status =
-            self.with(|st| st.stored.goal.as_ref().map(|g| g.status)).context("No goal to change")?;
+        let goal = self.current_goal().context("No goal to change")?;
+        if let Some(expected) = expected {
+            ensure!(!*self.stop.borrow() && expected == &goal, "Goal changed during approval");
+        }
+        let status = goal.status;
         let stop = if status == GoalStatus::Active {
             self.stop_foreground_locked(&guard).await
         } else {
@@ -217,6 +247,22 @@ mod tests {
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
         assert_eq!(restored.open().goal, c.open().goal);
         assert!(restored.active_goal().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn approval_cannot_target_changed_goals_or_skip_the_queue() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db).await?.create("test", None).await?;
+        command(&c, start()).await?;
+        let stale = c.current_goal().unwrap();
+        c.resolve_goal(GoalStatus::Blocked, "need input".into()).await?;
+        assert!(c.stop_or_clear_goal(true, Some(&stale)).await.is_err());
+        assert!(c.resume_goal(&stale).await.is_err());
+        let blocked = c.current_goal().unwrap();
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        assert!(c.resume_goal(&blocked).await.is_err());
+        assert_eq!(c.current_goal(), Some(blocked));
         Ok(())
     }
 

@@ -6,6 +6,56 @@ use unum_proto::client::GoalStatus;
 
 pub(super) const REMINDER: &str = "The goal is still active. Continue the remaining work without replaying completed actions. Use goal_update for verified completion or a genuine blocker.";
 
+pub(super) fn get_tool() -> ToolSpec {
+    spec(
+        "goal_get",
+        "Read the current conversation goal (including paused, blocked or completed), or null. No side effects.",
+        json!({"type":"object","additionalProperties":false,"properties":{}}),
+    )
+}
+
+pub(super) fn control_tool() -> ToolSpec {
+    spec(
+        "goal_control",
+        "Only for a direct, explicit user request to pause, resume or clear the current goal. Not for status, advice, unrelated tasks, quoted text, finishing or blockers. Use clear ONLY when the user explicitly asks to delete or remove the saved goal. Stopping work is not deletion; never clear for stop, cancel or pause. Changes take effect immediately by default. If the user only says continue or stop without identifying the goal, clarify instead. Call alone.",
+        json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
+            "action":{"type":"string","enum":["pause","resume","clear"]}
+        }}),
+    )
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Action {
+    Pause,
+    Resume,
+    Clear,
+}
+
+pub(super) fn validate_control(
+    conv: &Conversation,
+    args: &Value,
+    policy: &super::Policy,
+) -> Result<(Action, unum_proto::client::Goal)> {
+    ensure!(args.as_object().is_some_and(|a| a.len() == 1), "Expected only action");
+    let action: Action = serde_json::from_value(args["action"].clone())?;
+    let goal = conv.current_goal().context("No goal to change")?;
+    match action {
+        Action::Pause => ensure!(goal.status == GoalStatus::Active, "Goal is not active"),
+        Action::Resume => {
+            ensure!(matches!(goal.status, GoalStatus::Paused | GoalStatus::Blocked), "Goal is not resumable");
+            for name in ["goal_update", "goal_create"] {
+                ensure!(
+                    crate::policy::rule(policy, name) != Some(super::Decision::Deny),
+                    "Goal execution unavailable"
+                );
+            }
+        }
+        Action::Clear => {}
+    }
+    Ok((action, goal))
+}
+
 pub(super) fn create_tool() -> ToolSpec {
     spec(
         "goal_create",
@@ -27,22 +77,25 @@ pub(super) fn tool() -> ToolSpec {
     )
 }
 
-/// Replace only the goal tool in the frozen prefix, and only after a durable save.
-pub(super) async fn create(
-    conv: &Conversation,
-    args: &Value,
-    advertised: &mut std::borrow::Cow<'_, [ToolSpec]>,
-) -> Result<()> {
+/// Keep the frozen provider prefix intact except for state-dependent goal tools.
+pub(super) fn refresh(advertised: &mut std::borrow::Cow<'_, [ToolSpec]>, live: &[ToolSpec]) {
+    let dynamic =
+        |s: &ToolSpec| matches!(s.function.name.as_str(), "goal_create" | "goal_control" | "goal_update");
+    fn names(s: &ToolSpec) -> &str {
+        &s.function.name
+    }
+    if advertised.iter().filter(|s| dynamic(s)).map(names).eq(live.iter().filter(|s| dynamic(s)).map(names)) {
+        return;
+    }
+    let specs = advertised.to_mut();
+    specs.retain(|s| !dynamic(s));
+    specs.extend(live.iter().filter(|s| dynamic(s)).cloned());
+    specs.sort_by(|a, b| a.function.name.cmp(&b.function.name));
+}
+
+pub(super) async fn create(conv: &Conversation, args: &Value) -> Result<()> {
     ensure!(args.as_object().is_some_and(|a| a.len() == 1), "Expected only objective");
-    let objective = args["objective"].as_str().context("Expected objective text")?;
-    let slot = advertised
-        .to_mut()
-        .iter_mut()
-        .find(|s| s.function.name == "goal_create")
-        .context("Goal creation unavailable")?;
-    conv.create_goal(objective).await?;
-    *slot = tool();
-    Ok(())
+    conv.create_goal(args["objective"].as_str().context("Expected objective text")?).await
 }
 
 #[derive(Default)]
@@ -81,6 +134,21 @@ impl Run {
         }
         self.continuing = conv.advance_goal().await?;
         Ok(self.continuing)
+    }
+}
+
+#[test]
+fn goal_refresh_keeps_unrelated_specs_and_tracks_allowed_transitions() {
+    let initial = [create_tool(), get_tool(), spec("other", "frozen", json!({}))];
+    let mut specs = std::borrow::Cow::Borrowed(initial.as_slice());
+    for (live, expected) in [
+        (vec![control_tool(), get_tool(), tool()], vec!["goal_control", "goal_get", "goal_update", "other"]),
+        (vec![control_tool(), get_tool()], vec!["goal_control", "goal_get", "other"]),
+        (vec![get_tool(), tool()], vec!["goal_get", "goal_update", "other"]),
+        (vec![create_tool(), get_tool()], vec!["goal_create", "goal_get", "other"]),
+    ] {
+        refresh(&mut specs, &live);
+        assert_eq!(specs.iter().map(|s| s.function.name.as_str()).collect::<Vec<_>>(), expected);
     }
 }
 

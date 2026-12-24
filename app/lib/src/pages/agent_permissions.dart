@@ -295,7 +295,12 @@ List<PermissionGroup> _tools(AppLocalizations l, List<McpServerInfo> servers, Li
       'chats_search': l.activitySearchChats,
       'chats_read': l.activityReadChat,
     }),
-    group('goal_*', l.chatGoal, {'goal_create': l.environmentsCreate, 'goal_update': l.commonEdit}),
+    group('goal_*', l.chatGoal, {
+      'goal_get': l.permRead,
+      'goal_create': l.environmentsCreate,
+      'goal_update': l.commonEdit,
+      'goal_control': '${l.permPause} / ${l.permResume} / ${l.goalClear}',
+    }),
     group('schedule_*', l.schedulesTitle, {
       'schedule_list': l.activityCheckSchedules,
       'schedule_get': l.approvalReadTask,

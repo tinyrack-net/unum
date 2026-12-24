@@ -135,6 +135,8 @@ pub(crate) fn global_decision(
                 | "tool_execute"
                 | "goal_create"
                 | "goal_update"
+                | "goal_get"
+                | "goal_control"
                 | "ask_user"
                 | "dry_run"
                 | "request_credential"
@@ -260,6 +262,24 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn goal_control_is_automatic_like_goal_update_and_respects_explicit_rules() {
+        use Decision::*;
+        for mode in [Mode::Auto, Mode::Ask, Mode::Smart] {
+            let mut p = Policy { mode, ..Default::default() };
+            let check = |p: &Policy| decide(p, "goal_control", None, false, &Value::Null);
+            assert_eq!(check(&p), Auto);
+            for rule in [Auto, Ask, Deny] {
+                p.rules.insert("goal_*".into(), rule);
+                assert_eq!(check(&p), rule);
+            }
+            p.rules.insert("goal_control".into(), Auto);
+            assert_eq!(check(&p), Auto);
+            restrict(&mut p, &BTreeMap::from([("goal_control".into(), Deny)]));
+            assert_eq!(check(&p), Deny);
+        }
+    }
+
     #[test]
     fn device_list_is_a_read_but_respects_overrides() {
         let mut p = Policy { mode: Mode::Ask, ..Default::default() };
