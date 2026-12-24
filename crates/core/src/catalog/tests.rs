@@ -328,13 +328,13 @@ fn default_deny_routes_only_visible_targets_and_honors_ceilings() {
         assert!(c.resolve(&exposed, "tool_execute", &wrap(denied)).is_err());
     }
     for wrapper in ["tool_search", "tool_execute"] {
-        assert_eq!(policy::decide(&p, wrapper, None, false, false, &Value::Null), Auto);
+        assert_eq!(policy::decide(&p, wrapper, None, false, &Value::Null), Auto);
     }
     p.rules.insert("tool_execute".into(), Deny);
     policy::restrict(&mut p, &BTreeMap::from([("tool_search".into(), Deny)]));
     assert_eq!(names(&prepare(&p).1), ["env_list"]);
     for wrapper in ["tool_search", "tool_execute"] {
-        assert_eq!(policy::decide(&p, wrapper, None, false, false, &Value::Null), Deny);
+        assert_eq!(policy::decide(&p, wrapper, None, false, &Value::Null), Deny);
     }
     policy::restrict(&mut p, &BTreeMap::from([("capsule_*".into(), Deny), ("env_list".into(), Deny)]));
     let (c, exposed) = prepare(&p);

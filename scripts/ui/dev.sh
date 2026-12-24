@@ -40,7 +40,7 @@ case "${1:-}" in
     rm -rf "$DATA"; mkdir -p "$DATA"
     set -a; source deploy/.env; set +a
     CORE_LISTEN=127.0.0.1:$PORT CORE_DATA_DIR=$DATA CORE_WEB_DIR=app/build/web \
-      HUB_INITIAL_TOKEN= RUST_LOG=unum_server=info \
+      RUST_LOG=unum_server=info \
       nohup target/debug/unum-server 9>&- >.tmp/ui-core.log 2>&1 &
     pid=$!
     echo "$pid $(awk '{print $22}' "/proc/$pid/stat")" >"$PIDFILE"

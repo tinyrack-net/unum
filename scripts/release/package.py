@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / 'deploy'
-IMAGES = ('server', 'browser', 'sandbox')
+IMAGES = ('server', 'browser')
 
 
 def resolve(name, commit):
@@ -68,16 +68,14 @@ def verify(directory, images):
         copy = Path(tmp) / 'compose'
         shutil.copytree(directory / 'compose', copy)
         subprocess.run(['sh', 'init.sh'], cwd=copy, check=True)
-        tokens = [line.split('=', 1)[1] for line in (copy / '.env').read_text().splitlines()
-                  if re.fullmatch(r'[A-Z_]+_TOKEN=[0-9a-f]{64}', line)]
-        if len(tokens) != 1 or (copy / '.env').stat().st_mode & 0o077:
-            raise ValueError('Expected one private pairing token')
+        env = copy / '.env'
+        if env.read_bytes() != (copy / '.env.example').read_bytes() or env.stat().st_mode & 0o077:
+            raise ValueError('Expected a private copy of the environment template')
         config = json.loads(subprocess.check_output([
             'docker', 'compose', '--profile', 'postgres', 'config', '--format', 'json',
         ], cwd=copy))
         services = config['services']
-        refs = {'core': images['server']}
-        refs.update(browser=images['browser'], sandbox=images['sandbox'])
+        refs = {'core': images['server'], 'browser': images['browser']}
         if any('build' in item for item in services.values()) or any(
                 services[name]['image'] != ref for name, ref in refs.items()):
             raise ValueError('Compose must use prebuilt images for all Unum services')

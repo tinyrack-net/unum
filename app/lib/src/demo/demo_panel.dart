@@ -82,13 +82,13 @@ class Scenario {
     Scenario('mcp.detail', '/settings/mcp/item-1', (l) => '${l.settingsMcp} · ${l.mcpSignInNeeded}'),
     Scenario(
       'mcp.detail.local',
-      '/settings/mcp/sandbox-1~filesystem',
+      '/settings/mcp/studio-1~filesystem',
       (l) => '${l.settingsMcp} · ${l.mcpCommand}',
     ),
-    Scenario('mcp.detail.error', '/settings/mcp/sandbox-1~github', (l) => '${l.settingsMcp} · ${l.mcpError}'),
+    Scenario('mcp.detail.error', '/settings/mcp/studio-1~github', (l) => '${l.settingsMcp} · ${l.mcpError}'),
     Scenario(
       'mcp.edit',
-      '/settings/mcp/sandbox-1~github/edit',
+      '/settings/mcp/studio-1~github/edit',
       (l) => '${l.settingsMcp} · ${l.mcpEditSettings}',
     ),
     Scenario('browser.reset', '/settings/browser', (l) => l.browserResetAction),

@@ -3,7 +3,7 @@
 # dependencies = ["playwright", "httpx", "websockets", "pillow"]
 # ///
 """Projects in the browser: create one through the dialog (browsing folders
-of the sandbox), chat in it, and see the project and global chats apart.
+of the paired environment), chat in it, and see the project and global chats apart.
 
     scripts/test.sh ui-projects
 
@@ -12,12 +12,12 @@ phone width, dark and light.
 """
 
 import asyncio
+import env_fixture
 import json
 import os
 import pathlib
 import re
 import sys
-import time
 
 import httpx
 from PIL import Image
@@ -119,12 +119,7 @@ async def main():
         "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     }).json()["token"]
     h = {"authorization": f"Bearer {token}"}
-    for _ in range(60):
-        envs = c.get(f"{BASE}/api/envs", headers=h).json()
-        if envs and envs[0]["state"] == "connected":
-            break
-        time.sleep(0.5)
-    env = envs[0]["name"]
+    env = env_fixture.pair(BASE, token)
     c.put(f"{BASE}/api/envs/{env}", headers=h, json={"display_name": "Dev box", "description": "Builds"}).raise_for_status()
     # A folder with instructions, made through the agent (mock LLM script).
     import websockets
@@ -188,7 +183,7 @@ async def main():
 
         await sem(page).get_by_role("button", name="Add project").click()
         check(await wait(page, r"Open this folder", 3), "the new project dialog opens")
-        check(await wait(page, r"^site$"), "the dialog lists folders of the sandbox")
+        check(await wait(page, r"^site$"), "the dialog lists folders of the paired environment")
         await shots(page, "02-dialog", sizes=("desktop", "tablet", "mobile", "small"))
         await sem(page).get_by_role("button", name="New folder", exact=True).first.click(timeout=3000)
         check(await wait(page, r"Create and open", 3), "switches to new folder")
@@ -323,9 +318,20 @@ async def main():
               "new folder never reuses an existing directory")
         check(c.post(f"{BASE}/api/projects", headers=h, json={**payload, "name": "../other"}).status_code == 400,
               "new folder accepts one name only")
+        # No environment: the project action should lead to pairing, not a folder picker.
+        await page.route("**/api/envs", lambda route: route.fulfill(json=[]))
+        await page.goto(BASE + "/")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=10000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await sem(page).get_by_role("button", name="Add project").click(timeout=10000)
+        check(await wait(page, "A project needs a folder", 4), "projects explain the connection requirement")
+        await shots(page, "08-no-environments")
+        await sem(page).get_by_role("button", name="Environments", exact=True).click(timeout=4000)
+        check(await wait(page, "Pair standalone envd", 4), "project action opens environment settings")
+        await page.unroute("**/api/envs")
         # A connected Windows relay advertises Linux without probing the guest.
         # Simulate the first folder operation without requiring WSL in browser CI.
-        guest = {"name": "pc-wsl-ubuntu", "provider": "node", "os": "linux", "state": "connected",
+        guest = {"name": "pc-wsl-ubuntu", "os": "linux", "state": "connected",
                  "display_name": "Office PC · WSL: Ubuntu", "create_dir": True,
                  "wsl": {"parent_env": "pc", "distribution": "Ubuntu", "version": 2}}
         await page.route("**/api/envs", lambda route: route.fulfill(json=[guest]))

@@ -5,7 +5,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use unum_proto::hub::ProviderKind;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,7 +15,6 @@ pub struct EnvRecord {
     pub details: Option<unum_proto::hub::EnvDetails>,
     pub enabled: bool,
     pub name: String,
-    pub provider: ProviderKind,
     /// Token envd presents when it dials home.
     pub token: String,
     /// Local MCP servers last reported, shown while the environment is offline.
@@ -100,7 +98,7 @@ impl Registry {
             .collect()
     }
 
-    async fn try_insert(&self, conn: &mut sqlx::AnyConnection, rec: &EnvRecord) -> Result<bool> {
+    pub async fn insert(&self, rec: &EnvRecord) -> Result<()> {
         let result = sqlx::query(
             "INSERT INTO environments (owner, name, token, record) VALUES ($1, $2, $3, $4) \
              ON CONFLICT DO NOTHING",
@@ -109,46 +107,14 @@ impl Registry {
         .bind(&rec.name)
         .bind(&rec.token)
         .bind(serde_json::to_string(rec)?)
-        .execute(conn)
+        .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn insert(&self, rec: &EnvRecord) -> Result<()> {
-        let mut conn = self.pool.acquire().await?;
-        if !self.try_insert(&mut conn, rec).await? {
+        if result.rows_affected() == 0 {
             bail!("environment {} already exists", rec.name);
         }
         Ok(())
     }
 
-    /// Bootstrap once per database, not once per process. Never take over an existing name.
-    pub async fn seed(&self, token: &str) -> Result<()> {
-        anyhow::ensure!(self.owner == PRIMARY, "only the primary account may seed");
-        anyhow::ensure!(token.trim().len() >= 32, "HUB_INITIAL_TOKEN must be at least 32 characters");
-        let mut tx = self.pool.begin().await?;
-        if sqlx::query("INSERT INTO registry_imports (source) VALUES ('initial-envd') ON CONFLICT DO NOTHING")
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-            == 1
-        {
-            let rec = EnvRecord {
-                enabled: true,
-                wsl: None,
-                details: None,
-                name: "sandbox-1".into(),
-                provider: ProviderKind::Sandbox,
-                token: token.into(),
-                mcp_servers: vec![],
-            };
-            if !self.try_insert(&mut tx, &rec).await? {
-                tracing::warn!("sandbox-1 name or token already registered; preserving existing pairing");
-            }
-        }
-        tx.commit().await?;
-        Ok(())
-    }
     // Caller serializes pairing changes. Never insert or recreate a removed pairing.
     pub async fn update(&self, rec: &EnvRecord) -> Result<()> {
         let result =
@@ -203,17 +169,18 @@ mod tests {
         };
         migrations.run_to(1, &pool).await?;
         let token = new_token();
-        let legacy =
-            serde_json::json!({"enabled":true,"name":"sandbox-1","provider":"sandbox","token":token});
-        sqlx::query("INSERT INTO environments (name, record) VALUES ('sandbox-1', $1)")
+        let legacy = serde_json::json!({"enabled":true,"name":"workstation","provider":"node","token":token});
+        sqlx::query("INSERT INTO environments (name, record) VALUES ('workstation', $1)")
             .bind(legacy.to_string())
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO registry_imports (source) VALUES ('initial-envd')").execute(&pool).await?;
         pool.close().await;
 
         let db = Registry::load(Path::new("."), Some(url)).await?;
-        let (owner, mut record) = db.authenticate("sandbox-1", &token).await?.unwrap();
+        let stored: String =
+            sqlx::query_scalar("SELECT record FROM environments").fetch_one(&db.pool).await?;
+        assert!(serde_json::from_str::<serde_json::Value>(&stored)?.get("provider").is_none());
+        let (owner, mut record) = db.authenticate("workstation", &token).await?.unwrap();
         assert_eq!(owner, PRIMARY);
         assert_eq!(db.list().await?.len(), 1);
         let id = Uuid::new_v4();
@@ -222,16 +189,15 @@ mod tests {
         assert!(other.insert(&record).await.is_err());
         record.token = new_token();
         other.insert(&record).await?;
-        assert_eq!(db.authenticate("sandbox-1", &record.token).await?.unwrap().0, id);
+        assert_eq!(db.authenticate("workstation", &record.token).await?.unwrap().0, id);
         assert!(db.authenticate("wrong", &token).await?.is_none());
         record.enabled = false;
         other.update(&record).await?;
-        assert!(db.get("sandbox-1").await?.unwrap().enabled);
-        db.remove("sandbox-1").await?;
-        db.seed(&new_token()).await?;
+        assert!(db.get("workstation").await?.unwrap().enabled);
+        db.remove("workstation").await?;
         assert!(db.list().await?.is_empty());
         assert!(!other.list().await?[0].enabled);
-        assert!(db.authenticate("sandbox-1", &token).await?.is_none());
+        assert!(db.authenticate("workstation", &token).await?.is_none());
         Ok(())
     }
 
@@ -260,7 +226,6 @@ mod tests {
                 description: "Builds".into(),
             }),
             name: "desktop".into(),
-            provider: ProviderKind::Node,
             token: new_token(),
             mcp_servers: vec![],
         };
@@ -274,8 +239,6 @@ mod tests {
         assert!(db.list().await?.is_empty());
         db.insert(&rec).await?;
         db.update(&EnvRecord { enabled: false, ..rec.clone() }).await?;
-        db.seed(&new_token()).await?;
-        db.remove("sandbox-1").await?;
         db.pool.close().await;
         let fresh = dir.join("empty");
         let url = unum_proto::sqlite::url(&dir.join("hub.db"));
@@ -286,8 +249,7 @@ mod tests {
         assert_eq!(details.display_name, "개발");
         assert_eq!(details.description, "Builds");
         assert!(!saved.enabled);
-        db.seed(&new_token()).await?;
-        assert!(db.get("sandbox-1").await?.is_none());
+        assert_eq!(db.list().await?.len(), 1);
         assert!(!fresh.exists());
         Ok(())
     }

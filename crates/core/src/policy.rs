@@ -85,32 +85,13 @@ pub fn override_for(p: &Policy, name: &str, service: Option<&str>) -> Option<Dec
     global_rule(p, service.unwrap_or(name))
 }
 
-// Never infer safety from the first word of arbitrary shell input. Only simple
-// inspection commands with no expansions, redirects, scripts or stdin qualify.
-pub fn inspection(args: &Value) -> bool {
-    if !args["stdin"].is_null() {
-        return false;
-    }
-    matches!(
-        args["cmd"].as_str().map(str::trim),
-        Some("pwd" | "uname" | "uname -a" | "uname -s" | "ls" | "ls -l" | "ls -la" | "whoami" | "date")
-    )
-}
-
-pub fn decide(
-    p: &Policy,
-    name: &str,
-    service: Option<&str>,
-    read_only: bool,
-    sandbox: bool,
-    args: &Value,
-) -> Decision {
+pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, args: &Value) -> Decision {
     let mut cap = ceiling(p, name, service);
     if service.is_none() && (name == "subagent_spawn" || crate::subagents::is_control(name)) {
         cap = strictest(cap, ceiling(p, "subagent_run", None));
         cap = strictest(cap, ceiling(p, "subagent_spawn", None));
     }
-    strictest(cap, global_decision(p, name, service, read_only, sandbox, args))
+    strictest(cap, global_decision(p, name, service, read_only, args))
 }
 
 pub(crate) fn global_decision(
@@ -118,14 +99,13 @@ pub(crate) fn global_decision(
     name: &str,
     service: Option<&str>,
     read_only: bool,
-    sandbox: bool,
     args: &Value,
 ) -> Decision {
     use Decision::*;
     // Background delegation cannot sidestep existing delegation restrictions.
     if (name == "subagent_spawn" || crate::subagents::is_control(name)) && service.is_none() {
         let parent = if name == "subagent_spawn" { "subagent_run" } else { "subagent_spawn" };
-        let inherited = global_decision(p, parent, None, false, false, args);
+        let inherited = global_decision(p, parent, None, false, args);
         return match (inherited, global_rule(p, name)) {
             (Deny, _) | (_, Some(Deny)) => Deny,
             (Ask, _) | (_, Some(Ask)) => Ask,
@@ -192,8 +172,6 @@ pub(crate) fn global_decision(
         "capsule_list" | "capsule_info" | "capsule_read" | "capsule_validate" | "capsule_create" => Auto,
         "capsule_save" if args["revision"].as_i64() == Some(0) => Auto,
         "browser_click" | "browser_type" | "browser_press" => Auto,
-        "env_exec" if sandbox && inspection(args) => Auto,
-        "file_copy" if sandbox => Auto,
         "notes_write"
         | "skill_write"
         | "mcp_add"
@@ -222,7 +200,7 @@ mod tests {
                 ("subagent_run".into(), Ask),
             ]),
         );
-        let check = |p: &Policy, n: &str, k: Option<&str>| decide(p, n, k, true, false, &Value::Null);
+        let check = |p: &Policy, n: &str, k: Option<&str>| decide(p, n, k, true, &Value::Null);
         assert_eq!(check(&p, "mcp__shop__buy", Some("service:123:buy")), Ask);
         p.rules.insert("service:123:*".into(), Deny);
         assert_eq!(check(&p, "mcp__shop__buy", Some("service:123:buy")), Deny);
@@ -252,7 +230,7 @@ mod tests {
             let mut p = Policy { mode, ..Default::default() };
             let name = "mcp__shop__buy";
             let service = "service:123:627579";
-            let decide = |p: &Policy| super::decide(p, name, Some(service), true, false, &Value::Null);
+            let decide = |p: &Policy| super::decide(p, name, Some(service), true, &Value::Null);
             restrict(&mut p, &BTreeMap::from([("service:123".into(), Ask)]));
             assert_eq!(decide(&p), Ask);
             p.rules.insert(service.into(), Deny);
@@ -276,7 +254,7 @@ mod tests {
                     for rule in [Decision::Ask, Decision::Deny] {
                         p.rules.insert(target.into(), rule);
                         let expected = rule;
-                        assert_eq!(decide(&p, &name, None, false, false, &Value::Null), expected);
+                        assert_eq!(decide(&p, &name, None, false, &Value::Null), expected);
                     }
                 }
             }
@@ -285,7 +263,7 @@ mod tests {
     #[test]
     fn device_list_is_a_read_but_respects_overrides() {
         let mut p = Policy { mode: Mode::Ask, ..Default::default() };
-        let decision = |p: &Policy| decide(p, "device_list", None, false, false, &Value::Null);
+        let decision = |p: &Policy| decide(p, "device_list", None, false, &Value::Null);
         assert_eq!(decision(&p), Decision::Auto);
         p.mode = Mode::Auto;
         p.rules.insert("device_*".into(), Decision::Deny);
@@ -307,7 +285,7 @@ mod tests {
             let key = service.unwrap_or(name);
             for (rule, expected) in [(Decision::Ask, Decision::Ask), (Decision::Deny, Decision::Deny)] {
                 p.rules.insert(key.into(), rule);
-                assert_eq!(decide(&p, name, service, false, false, &Value::Null), expected);
+                assert_eq!(decide(&p, name, service, false, &Value::Null), expected);
             }
         }
     }
@@ -323,45 +301,43 @@ mod tests {
             "capsule_create",
             "capsule_save",
         ] {
-            assert_eq!(decide(&p, name, None, false, false, &json!({"revision":0})), Decision::Auto);
+            assert_eq!(decide(&p, name, None, false, &json!({"revision":0})), Decision::Auto);
         }
         for name in
             ["capsule_save", "capsule_edit", "capsule_delete_file", "capsule_write", "capsule_capture"]
         {
-            assert_eq!(decide(&p, name, None, false, false, &json!({"revision":1})), Decision::Ask);
+            assert_eq!(decide(&p, name, None, false, &json!({"revision":1})), Decision::Ask);
         }
         p.rules.insert("capsule_*".into(), Decision::Deny);
-        assert_eq!(decide(&p, "capsule_save", None, false, false, &json!({"revision":0})), Decision::Deny);
+        assert_eq!(decide(&p, "capsule_save", None, false, &json!({"revision":0})), Decision::Deny);
     }
     #[test]
     fn smart_checks_target_and_effect() {
         let mut p = Policy { mode: Mode::Smart, ..Default::default() };
-        for (name, cmd, sandbox, d) in [
-            ("env_exec", "pwd", true, Decision::Auto),
-            ("env_exec", "pwd", false, Decision::Ask),
-            ("env_exec", "pwd; rm file", true, Decision::Ask),
-            ("file_copy", "", false, Decision::Ask),
-            ("file_copy", "", true, Decision::Auto),
-            ("skill_delete", "", true, Decision::Ask),
-            ("skill_write", "", false, Decision::Auto),
-            ("mcp_add", "", false, Decision::Auto),
-            ("browser_click", "", true, Decision::Auto),
-            ("unknown", "", true, Decision::Ask),
+        for (name, cmd, d) in [
+            ("env_exec", "pwd", Decision::Ask),
+            ("env_exec", "pwd; rm file", Decision::Ask),
+            ("file_copy", "", Decision::Ask),
+            ("skill_delete", "", Decision::Ask),
+            ("skill_write", "", Decision::Auto),
+            ("mcp_add", "", Decision::Auto),
+            ("browser_click", "", Decision::Auto),
+            ("unknown", "", Decision::Ask),
         ] {
-            assert_eq!(decide(&p, name, None, false, sandbox, &json!({"cmd":cmd})), d);
+            assert_eq!(decide(&p, name, None, false, &json!({"cmd":cmd})), d);
         }
         p.mode = Mode::Ask;
-        assert_eq!(decide(&p, "skill_write", None, false, true, &Value::Null), Decision::Ask);
-        assert_eq!(decide(&p, "skill_read", None, false, true, &Value::Null), Decision::Auto);
+        assert_eq!(decide(&p, "skill_write", None, false, &Value::Null), Decision::Ask);
+        assert_eq!(decide(&p, "skill_read", None, false, &Value::Null), Decision::Auto);
         p.mode = Mode::Auto;
         p.rules.insert("env_*".into(), Decision::Deny);
-        assert_eq!(decide(&p, "env_exec", None, false, true, &Value::Null), Decision::Deny);
+        assert_eq!(decide(&p, "env_exec", None, false, &Value::Null), Decision::Deny);
     }
     #[test]
     fn browser_interactions_respect_mode_and_explicit_rules() {
         for name in ["browser_click", "browser_type", "browser_press"] {
             let mut p = Policy::default();
-            let decision = |p: &Policy| decide(p, name, None, false, false, &Value::Null);
+            let decision = |p: &Policy| decide(p, name, None, false, &Value::Null);
             assert_eq!(decision(&p), Decision::Auto);
             p.mode = Mode::Ask;
             assert_eq!(decision(&p), Decision::Ask);

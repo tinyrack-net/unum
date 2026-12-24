@@ -4,6 +4,7 @@
 # ///
 """Fresh mock stack: context window switch, persisted marker, command picker."""
 import asyncio
+import env_fixture
 import base64
 import json
 import pathlib
@@ -371,7 +372,7 @@ async def attachments(token):
         assert (await client.get('/api/attachments/' + note)).status_code == 200
         assert (await send(type='open'))['type'] == 'opened'
         cid, _ = await turn('mock-model', [], '@call file_send ' + json.dumps({'files': [{
-            'env': 'sandbox-1', 'path': '/etc/os-release', 'name': 'system.txt'}]}) + ' @say File attached.')
+            'env': 'test-linux', 'path': '/etc/os-release', 'name': 'system.txt'}]}) + ' @say File attached.')
         items = (await send(type='open', id=cid))['items']
         files = [i['file'] for i in items if i['type'] == 'assistant_attachment']
         assert len(files) == 1, items
@@ -503,6 +504,7 @@ async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
+    env_fixture.pair(BASE, token)
     compact_id = await exercise(token)
     cid, data, chats = await attachments(token)
     print('attachments, image fallback, heartbeat OK', flush=True)

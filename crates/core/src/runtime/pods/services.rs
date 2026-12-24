@@ -18,7 +18,7 @@ fn permitted(policy: &Policy, name: &str, key: &str, args: &Value) -> bool {
     // Check both independently and never grant a read-only hint any authority.
     [None, Some(key)]
         .into_iter()
-        .all(|service| policy::decide(policy, name, service, false, false, args) == Decision::Auto)
+        .all(|service| policy::decide(policy, name, service, false, args) == Decision::Auto)
 }
 
 pub(super) async fn names(app: &UserScope, policy: &Policy, write: bool) -> Result<Vec<String>> {

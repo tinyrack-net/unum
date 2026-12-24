@@ -723,15 +723,9 @@ async fn search_env_dirs(
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<FolderSearch>,
 ) -> ApiResult<unum_proto::envd::DirectoryPage> {
-    use unum_proto::{
-        envd::{Op, OpResult, OpValue},
-        hub::ProviderKind,
-    };
+    use unum_proto::envd::{Op, OpResult, OpValue};
     let env = app.hub.get(&name).await?;
-    let root = match env.provider {
-        ProviderKind::Sandbox => "/workspace".to_owned(),
-        ProviderKind::Node => resolve_home(&app, &env).await?,
-    };
+    let root = resolve_home(&app, &env).await?;
     let op = Op::SearchDirs { root, query: q.query, hidden: q.hidden, cursor: q.cursor };
     match app.hub.op(&name, &op).await? {
         OpResult::Ok { value: OpValue::Search(page) } => Ok(Json(page)),

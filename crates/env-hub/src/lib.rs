@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use unum_proto::{
     envd::{EnvdToHub, ExecRequest, Op, OpResult},
-    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind},
+    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody},
 };
 
 use crate::{
@@ -105,7 +105,6 @@ impl App {
             },
             description: rec.details.as_ref().map(|d| d.description.clone()).unwrap_or_default(),
             name: rec.name.clone(),
-            provider: rec.provider,
             state,
             os: conn.as_ref().map(|c| c.hello.os.clone()),
             hostname: conn.as_ref().map(|c| c.hello.hostname.clone()),
@@ -148,15 +147,8 @@ impl Environments {
         Self(self.0.scoped(owner))
     }
 
-    pub async fn open(
-        data_dir: PathBuf,
-        database_url: Option<&str>,
-        initial_token: Option<&str>,
-    ) -> Result<Self> {
+    pub async fn open(data_dir: PathBuf, database_url: Option<&str>) -> Result<Self> {
         let registry = Registry::load(&data_dir, database_url).await?;
-        if let Some(token) = initial_token.filter(|s| !s.is_empty()) {
-            registry.seed(token).await?;
-        }
         Ok(Self(Arc::new(App { registry, conns: Conns::new(registry::PRIMARY), pairing: Arc::default() })))
     }
     /// Only drop the transport. Pairings and user-operated daemons are untouched.
@@ -192,13 +184,9 @@ impl Environments {
         app.require_active()?;
         registry::validate_name(&req.name).map_err(ApiError::bad_request)?;
         let token = registry::new_token();
-        if req.provider != ProviderKind::Node {
-            return Err(ApiError::bad_request("only external envd pairing is supported").into());
-        }
         if let Some(wsl) = &req.wsl {
             let parent = app.record(&wsl.parent_env).await?;
-            if parent.provider != ProviderKind::Node
-                || parent.wsl.is_some()
+            if parent.wsl.is_some()
                 || wsl.distribution.is_empty()
                 || wsl.distribution.len() > 256
                 || wsl.distribution.chars().any(char::is_control)
@@ -212,13 +200,12 @@ impl Environments {
             enabled: true,
             details: None,
             name: req.name.clone(),
-            provider: ProviderKind::Node,
             token: token.clone(),
             mcp_servers: vec![],
         };
         app.registry.insert(&rec).await.map_err(ApiError::bad_request)?;
         app.conns.changed();
-        Ok(CreateEnvResponse { env: app.info_with_parent(&rec).await?, pairing_token: Some(token) })
+        Ok(CreateEnvResponse { env: app.info_with_parent(&rec).await?, pairing_token: token })
     }
     pub async fn set_details(&self, name: &str, details: unum_proto::hub::EnvDetails) -> Result<EnvInfo> {
         let app = &self.0;
@@ -557,13 +544,30 @@ async fn envd_session(
 }
 
 #[tokio::test]
-async fn scoped_hub_never_seeds_deployment_pairing() -> Result<()> {
+async fn every_account_starts_without_environments() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let token = registry::new_token();
-    let primary = Environments::open(tmp.path().into(), None, Some(&token)).await?;
+    let primary = Environments::open(tmp.path().into(), None).await?;
     let id = uuid::Uuid::new_v4();
     let secondary = primary.scoped(id);
-    assert_eq!(primary.all().await?.len(), 1);
+    assert!(primary.all().await?.is_empty());
     assert!(secondary.all().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_accepts_a_name_and_only_exposes_the_token_at_creation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let hub = Environments::open(tmp.path().into(), None).await?;
+    let request = serde_json::json!({"name": "desktop"});
+    let created = hub.create(&serde_json::from_value(request)?).await?;
+    assert!(!created.pairing_token.is_empty());
+    let info = serde_json::to_value(hub.get("desktop").await?)?;
+    assert_eq!(info, serde_json::to_value(created.env)?);
+    assert!(info.get("provider").is_none());
+    assert!(info.get("pairing_token").is_none());
+    assert!(
+        serde_json::from_value::<CreateEnvRequest>(serde_json::json!({"name":"other", "provider":"node"}))
+            .is_err()
+    );
     Ok(())
 }

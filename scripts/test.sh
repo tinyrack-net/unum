@@ -62,7 +62,7 @@ OUT=out/runs/$run
 mkdir -p out/runs && mkdir "$OUT" || exit 1
 exec 9>"$OUT/active"; flock 9
 export UNUM_IMAGE_TAG="verify-$wt-$run" ENV_FILE=/dev/null
-export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)" DATABASE_URL= HUB_DATABASE_URL= VAULT_DATABASE_URL=
+export DATABASE_URL= HUB_DATABASE_URL= VAULT_DATABASE_URL=
 unset COMPOSE_PROJECT_NAME LLM_BASE_URL LLM_MODEL LLM_API_KEY
 export STACK="unum-$wt-$run"
 echo "$wt" >"$OUT/owner"
@@ -79,7 +79,7 @@ run_bg() {
 cleanup() {
   [[ -z ${KEEP:-} ]] || return 0
   # Dropping our tags does not evict shared BuildKit layers.
-  for image in server sandbox browser; do docker image rm "unum-$image:$UNUM_IMAGE_TAG" >/dev/null 2>&1 || :; done
+  for image in server browser; do docker image rm "unum-$image:$UNUM_IMAGE_TAG" >/dev/null 2>&1 || :; done
 }
 trap cleanup EXIT
 step 'prerequisites'
@@ -88,7 +88,7 @@ if ((full)); then
   run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --example module_check && cargo build -p envd && cargo build --release -p envd'
   run_bg flutter bash -c 'cargo build -p unum-core && export UNUM_TEST_SERVER="$PWD/target/debug/unum-server" && cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && cd .. && scripts/ui-check --strict && cd app && flutter test'
 else
-  if [[ " ${ORDER[*]} " == *' e2e '* ]]; then
+  if [[ " ${ORDER[*]} " =~ " "(e2e|ui-projects|ui-tour|ui-subagents|ui-context|ui-requests)" " ]]; then
     run_bg envd cargo build -p envd
   fi
   # Both Python clients launch this local fixture, not the Compose server.
@@ -123,6 +123,7 @@ fixture() {
 }
 finish_suite() {
   if [[ -z ${KEEP:-} ]]; then
+    docker rm -f "$STACK-envd" >/dev/null 2>&1 || :
     timeout 45 "${compose[@]}" down -v -t 2 >>"$log" 2>&1 || { echo "cleanup failed: $STACK"; echo "$id-cleanup" >>"$root/.failed"; }
   fi
   if ((${#fixtures[@]})); then kill "${fixtures[@]}" 2>/dev/null || :; wait || :; fi
@@ -130,7 +131,6 @@ finish_suite() {
 run_suite() {
   suite=$1; id=$2; root=$OUT; log=$OUT/$id.log
   export STACK="unum-$wt-$run-$n" UNUM_BIND=127.0.0.1 UNUM_PORT=0
-  export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
   reserve_network
   echo "$STACK $NET" >"$OUT/$id.stack"
   if [[ $suite == external ]]; then eval "${SUITES[$suite]}" >"$log" 2>&1; return; fi
@@ -153,7 +153,7 @@ run_suite() {
   export OUT=$root/$id.out ENVD_BIN="$PWD/target/debug/envd"
   mkdir -p "$OUT"
   {
-    "${compose[@]}" up --no-build -d --wait --wait-timeout 60 core sandbox
+    "${compose[@]}" up --no-build -d --wait --wait-timeout 60 core
     address=$("${compose[@]}" port core 7000)
     export BASE="http://$address"
     echo "stack $STACK on $BASE"

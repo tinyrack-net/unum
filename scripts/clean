@@ -12,15 +12,16 @@ for dir in "${runs[@]}"; do
   run=${dir##*/}
   [[ $run =~ ^[0-9a-f]{16}$ && ! -L $dir && -f $dir/owner && $(<"$dir/owner") == "$wt" ]] || continue
   exec 9<>"$dir/active"; flock -n 9 || { echo "Active: $run"; continue; }
-  export UNUM_IMAGE_TAG="verify-$wt-$run" ENV_FILE=/dev/null HUB_INITIAL_TOKEN=cleanup
+  export UNUM_IMAGE_TAG="verify-$wt-$run" ENV_FILE=/dev/null
   for file in "$dir"/*.stack; do
     [[ -f $file ]] || continue
     read -r STACK NET <"$file"
     [[ $STACK =~ ^unum-$wt-$run-[0-9]+$ && $NET =~ ^10\.241\.[0-9]+$ ]] || exit 1
     export STACK NET
+    docker rm -f "$STACK-envd" >/dev/null 2>&1 || :
     docker compose -p "$STACK" --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml down --remove-orphans -v -t 2
   done
-  for img in server sandbox browser; do
+  for img in server browser; do
     ref=unum-$img:$UNUM_IMAGE_TAG
     if docker image inspect "$ref" &>/dev/null; then docker image rm "$ref"; fi
   done

@@ -4,7 +4,7 @@
 ARG WEB_STAGE=web-builder
 
 # ---------------------------------------------------------------------------
-# Rust binaries
+# Rust server
 
 FROM rust:1-bookworm AS builder
 WORKDIR /src
@@ -24,10 +24,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && find Cargo.toml Cargo.lock crates app/web -type f -exec touch -d @1 {} + \
  && xargs -0 -r touch </tmp/changed \
  && rm -f target/.unum-inputs \
- && cargo build --release --locked -p unum-core -p envd \
+ && cargo build --release --locked -p unum-core \
  && cp /tmp/inputs target/.unum-inputs \
  && mkdir -p /out \
- && cp target/release/unum-server target/release/envd /out/
+ && cp target/release/unum-server /out/
 
 # ---------------------------------------------------------------------------
 # Flutter web client (same app as mobile/desktop)
@@ -90,14 +90,3 @@ RUN apt-get update \
 COPY deploy/browser/start.sh /usr/local/bin/start-browser
 USER 1000:1000
 ENTRYPOINT ["start-browser"]
-
-# Default sandbox image. Anything works as long as it runs envd and has /bin/sh.
-FROM debian:bookworm AS sandbox
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      ca-certificates curl wget git jq unzip xz-utils procps less \
-      python3 python3-pip python3-venv build-essential \
- && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /out/envd /usr/local/bin/envd
-WORKDIR /workspace
-ENTRYPOINT ["envd"]
