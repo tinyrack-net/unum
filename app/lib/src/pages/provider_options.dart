@@ -2,11 +2,12 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../l10n/localization.dart';
-import '../widgets.dart';
+import '../text_roles.dart';
 import 'provider_headers.dart';
 
 /// Public request settings are never part of the write-only credential set.
@@ -99,111 +100,138 @@ class ProviderOptions {
   }
 }
 
-class ProviderConnection extends StatelessWidget {
-  const ProviderConnection({
-    super.key,
-    required this.options,
-    required this.busy,
-    required this.onChanged,
-    required this.onAuthChanged,
-  });
-  final ProviderOptions options;
-  final bool busy;
-  final VoidCallback onChanged, onAuthChanged;
-  @override
-  Widget build(BuildContext context) =>
-      TRFlowColumn.fields(mainAxisSize: MainAxisSize.max, children: fields(context));
-
-  List<Widget> fields(BuildContext context) {
-    final l = context.l10n;
-    return [
-      TRSelect<String>.controlled(
-        presentation: TRSelectPresentation.adaptive(context),
-        width: double.infinity,
-        label: l.providerProtocol,
-        value: options.protocol,
-        enabled: !busy,
-        items: [
-          TRSelectItem(value: 'chat', label: 'OpenAI Chat Completions'),
-          TRSelectItem(value: 'responses', label: 'OpenAI Responses'),
-          TRSelectItem(value: 'messages', label: 'Anthropic Messages'),
-          TRSelectItem(value: 'gemini', label: 'Gemini'),
-        ],
-        onValueChange: (v) {
-          if (v == null || v == options.protocol) return;
-          options.protocol = v;
-          onChanged();
-        },
-      ),
-      TRSelect<String>.controlled(
-        presentation: TRSelectPresentation.adaptive(context),
-        width: double.infinity,
-        label: l.providerAuth,
-        value: options.auth,
-        enabled: !busy,
-        items: [
-          TRSelectItem(value: 'none', label: l.providerNone),
-          TRSelectItem(value: 'bearer', label: 'Bearer'),
-          TRSelectItem(value: 'header', label: l.providerHeaderAuth),
-        ],
-        onValueChange: (v) {
-          if (v == null || v == options.auth) return;
-          options.auth = v;
-          onAuthChanged();
-        },
-      ),
-      if (options.auth == 'header')
-        TRTextField(
-          key: const ValueKey('provider-auth-header'),
-          label: l.providerAuthHeader,
-          controller: options.header,
-          enabled: !busy,
-          placeholder: 'x-api-key',
-          onChanged: (_) => onAuthChanged(),
-        ),
-    ];
-  }
+TRSelect<String> providerProtocolField(
+  BuildContext context, {
+  required ProviderOptions options,
+  required bool busy,
+  required VoidCallback onChanged,
+}) {
+  final l = context.l10n;
+  return TRSelect<String>.controlled(
+    inlineValue: true,
+    presentation: TRSelectPresentation.adaptive(context),
+    width: double.infinity,
+    label: l.providerProtocol,
+    value: options.protocol,
+    enabled: !busy,
+    items: [
+      TRSelectItem(value: 'chat', label: 'OpenAI Chat Completions'),
+      TRSelectItem(value: 'responses', label: 'OpenAI Responses'),
+      TRSelectItem(value: 'messages', label: 'Anthropic Messages'),
+      TRSelectItem(value: 'gemini', label: 'Gemini'),
+    ],
+    onValueChange: (v) {
+      if (v == null || v == options.protocol) return;
+      options.protocol = v;
+      onChanged();
+    },
+  );
 }
 
-class ProviderRequestFields extends StatelessWidget {
-  const ProviderRequestFields({
-    super.key,
-    required this.options,
-    required this.headers,
-    required this.busy,
-    required this.onChanged,
-  });
-  final ProviderOptions options;
-  final List<ProviderHeader> headers;
-  final bool busy;
-  final VoidCallback onChanged;
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    return TRFlowColumn.sections(
-      children: [
-        Section(
-          title: l.providerPublic,
-          description:
-              '${l.providerTemplateHint} ${r"$SESSION_ID, $REQUEST_ID, $MODEL_ID, $MESSAGE_ID, $RUN_ID"}',
-          child: ProviderHeaders(public: true, headers: options.templates, busy: busy, onChanged: onChanged),
-        ),
-        TRTextField(
-          key: const ValueKey('provider-extra-body'),
-          label: l.providerBody,
-          controller: options.body,
-          enabled: !busy,
-          minLines: 2,
-          maxLines: 6,
-          placeholder: '{"temperature": 0.5}',
-          helperText: l.providerBodyHint,
-          onChanged: (_) => onChanged(),
-        ),
-        Section(
-          title: l.providerSecret,
-          child: ProviderHeaders(headers: headers, busy: busy, onChanged: onChanged),
-        ),
+List<Widget> providerAuthFields(
+  BuildContext context, {
+  required ProviderOptions options,
+  required bool busy,
+  required VoidCallback onAuthChanged,
+}) {
+  final l = context.l10n;
+  return [
+    TRSelect<String>.controlled(
+      inlineValue: true,
+      presentation: TRSelectPresentation.adaptive(context),
+      width: double.infinity,
+      label: l.providerAuth,
+      value: options.auth,
+      enabled: !busy,
+      items: [
+        TRSelectItem(value: 'none', label: l.providerNone),
+        TRSelectItem(value: 'bearer', label: 'Bearer'),
+        TRSelectItem(value: 'header', label: l.providerHeaderAuth),
       ],
-    );
-  }
+      onValueChange: (v) {
+        if (v == null || v == options.auth) return;
+        options.auth = v;
+        onAuthChanged();
+      },
+    ),
+    if (options.auth == 'header')
+      TRTextField(
+        key: const ValueKey('provider-auth-header'),
+        label: l.providerAuthHeader,
+        controller: options.header,
+        enabled: !busy,
+        placeholder: 'x-api-key',
+        onChanged: (_) => onAuthChanged(),
+      ),
+  ];
+}
+
+List<Widget> providerRequestFields(
+  BuildContext context, {
+  required ProviderOptions options,
+  required List<ProviderHeader> headers,
+  required bool busy,
+  required VoidCallback onChanged,
+}) {
+  final l = context.l10n;
+  return [
+    TRDisclosureRow(
+      label: Text(l.providerPublic),
+      content: TRDividedRows(
+        children: [
+          AppText.support(
+            '${l.providerTemplateHint} ${r"$SESSION_ID, $REQUEST_ID, $MODEL_ID, $MESSAGE_ID, $RUN_ID"}',
+          ),
+          ...providerHeaderRows(
+            context,
+            public: true,
+            headers: options.templates,
+            busy: busy,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    ),
+    TRDisclosureRow(
+      label: Text(l.providerSecret),
+      content: TRDividedRows(
+        children: providerHeaderRows(context, headers: headers, busy: busy, onChanged: onChanged),
+      ),
+    ),
+    TRDisclosureRow(
+      label: Text(l.providerBody),
+      content: TRDividedRows(
+        children: [
+          TRTextField(
+            key: const ValueKey('provider-extra-body'),
+            label: l.scheduleJson,
+            controller: options.body,
+            enabled: !busy,
+            minLines: 2,
+            maxLines: 6,
+            placeholder: '{"temperature": 0.5}',
+            onChanged: (_) => onChanged(),
+          ),
+          AppText.support(l.providerBodyHint),
+        ],
+      ),
+    ),
+  ];
+}
+
+/// A command, not a picker or an independent button inside a field row.
+TRNavigationRow modelLoadRow(
+  BuildContext context, {
+  required bool loading,
+  required bool reload,
+  required VoidCallback? onPressed,
+}) {
+  final l = context.l10n;
+  return TRNavigationRow(
+    disclosure: false,
+    enabled: !loading && onPressed != null,
+    label: Text(reload ? l.modelReload : l.modelLoad),
+    trailing: loading ? TRSpinner(label: l.modelLoading) : const Icon(LucideIcons.refreshCw),
+    onPressed: loading ? null : onPressed,
+  );
 }

@@ -125,7 +125,7 @@ async def exercise(browser, size, width, height):
         def receive(message):
             request = json.loads(message)
             if request['type'] == 'open':
-                ws.send(json.dumps(dict(type='opened', id=None, running=False, items=[])))
+                ws.send(json.dumps(dict(type='opened', id=None, running=False, items=[], request_id=request['request_id'])))
             if request['type'] == 'user_message':
                 sent.set_result(request['selection'])
         ws.on_message(receive)
@@ -133,6 +133,7 @@ async def exercise(browser, size, width, height):
     await page.route_web_socket(re.compile(r'/api/events'), lambda ws: None)
     await page.route_web_socket(re.compile(r'/ws(?:\?|$)'), socket)
     responses = {
+        '/api/me': dict(id='demo', email='demo@example.test', display_name='Demo', role='user', status='active'),
         '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                             llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
         '/api/agents': dict(revision=0, default_id='unum', agents=[dict(

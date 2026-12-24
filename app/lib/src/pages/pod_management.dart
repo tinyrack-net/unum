@@ -121,6 +121,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
                   description: text.isEmpty ? null : Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
                 ),
                 TRTextField(
+                  inlineValue: true,
                   label: l.commonName,
                   initialValue: item.title,
                   invalid: !_validTitle(title),
@@ -136,6 +137,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(c),
                   label: l.capsuleIcon,
+                  inlineValue: true,
                   value: icon,
                   items: [
                     TRSelectItem(value: '', label: l.capsuleAutomatic),
@@ -151,6 +153,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(c),
                   label: l.capsuleColor,
+                  inlineValue: true,
                   value: color,
                   items: [
                     TRSelectItem(value: '', label: l.capsuleAutomatic),
@@ -206,6 +209,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
               children: [
                 if (item.hasBrowser) TRText(l.capsuleBrowserWarning),
                 TRTextField(
+                  inlineValue: true,
                   label: l.commonName,
                   autofocus: true,
                   initialValue: item.title,
@@ -491,7 +495,12 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
             ),
           if (error case final message?) ...[
             TRText(message),
-            if (!stale) TRButton(onPressed: () => load(revision), child: Text(l.commonTryAgain)),
+            if (!stale)
+              TRNavigationRow(
+                disclosure: false,
+                onPressed: () => load(revision),
+                label: Text(l.commonTryAgain),
+              ),
           ] else if (data == null)
             const LoadingRegion(child: LoadingField(lines: 4))
           else ...[
@@ -505,8 +514,8 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
                   if (v != null) setState(() => path = v);
                 },
               ),
-            TRButton(
-              appearance: AppAction.alternative,
+            TRNavigationRow(
+              disclosure: false,
               onPressed: () {
                 Map<String, String> files(PodSource value) =>
                     value.code == null ? value.files : {'view.js': value.code!};
@@ -519,7 +528,7 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
                   comparison: compare,
                 );
               },
-              child: Text(
+              label: Text(
                 revision != current && baseline != null ? l.reviewSourceCompare : l.reviewSourceOpen,
               ),
             ),

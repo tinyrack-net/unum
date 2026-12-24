@@ -73,7 +73,7 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
           return TRSettingsForm(
             children: [
               if (editing)
-                TRSectionHeader(title: l.modelIdentifier, description: id)
+                TRNavigationRow.staticContent(label: Text(l.modelIdentifier), description: Text(id))
               else ...[
                 if (discovery != null || widget.models.isNotEmpty)
                   if (snapshot.connectionState == ConnectionState.waiting)
@@ -115,6 +115,7 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
                   ].join('\n'),
                 ),
               TRTextField(
+                inlineValue: true,
                 key: const ValueKey('provider-window-tokens'),
                 label: l.providerWindowTokens,
                 controller: tokens,
@@ -126,29 +127,25 @@ class _ProviderWindowEditorState extends State<ProviderWindowEditor> {
                   if (invalid) setState(() => invalid = false);
                 },
               ),
-              TRActionGroup(
-                children: [
-                  for (final count in [128000, 200000, 1000000])
-                    TRButton(
-                      appearance: AppAction.alternative,
-                      onPressed: () => setState(() {
-                        tokens.text = count.toString();
-                        invalid = false;
-                      }),
-                      child: Text(
-                        count == 1000000 ? '1M' : '${count ~/ 1000}K',
-                        semanticsLabel: l.providerWindowCount(
-                          NumberFormat.decimalPattern(l.localeName).format(count),
-                        ),
-                      ),
+              for (final count in [128000, 200000, 1000000])
+                TRNavigationRow(
+                  disclosure: false,
+                  onPressed: () => setState(() {
+                    tokens.text = count.toString();
+                    invalid = false;
+                  }),
+                  label: Text(
+                    count == 1000000 ? '1M' : '${count ~/ 1000}K',
+                    semanticsLabel: l.providerWindowCount(
+                      NumberFormat.decimalPattern(l.localeName).format(count),
                     ),
-                ],
-              ),
+                  ),
+                ),
               if (editing)
-                TRButton(
-                  appearance: AppAction.auxiliary,
+                TRNavigationRow(
+                  disclosure: false,
                   onPressed: () => Navigator.pop(context, (id, null)),
-                  child: Text(l.providerWindowReset),
+                  label: Text(l.providerWindowReset),
                 ),
             ],
           );

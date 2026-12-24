@@ -442,32 +442,32 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         if (pod case final item? when item.hasView && error == null && view == null)
           TRButton(onPressed: busy ? null : () => openCapsule(item), child: Text(l.capsuleOpen)),
         if (pod case final item? when item.hasView)
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow.staticContent(
+          for (final (row, hint) in [
+            (
+              TRNavigationRow.toggle(
                 leading: const Icon(LucideIcons.globe),
                 label: Text(l.capsuleInternet),
-                description: Text(l.capsuleInternetHint),
-                trailing: TRSwitch(
-                  checked: item.internet,
-                  disabled: busy,
-                  semanticLabel: l.capsuleInternet,
-                  onCheckedChange: (v) => toggle(item, _Permission.internet, v),
-                ),
+                checked: item.internet,
+                onChanged: busy ? null : (v) => toggle(item, _Permission.internet, v),
               ),
-              TRNavigationRow.staticContent(
+              l.capsuleInternetHint,
+            ),
+            (
+              TRNavigationRow.toggle(
                 leading: const Icon(LucideIcons.database),
                 label: Text(l.capsulePersonalData),
-                description: Text(l.capsulePersonalDataHint),
-                trailing: TRSwitch(
-                  checked: item.personalData,
-                  disabled: busy,
-                  semanticLabel: l.capsulePersonalData,
-                  onCheckedChange: (v) => toggle(item, _Permission.personalData, v),
-                ),
+                checked: item.personalData,
+                onChanged: busy ? null : (v) => toggle(item, _Permission.personalData, v),
               ),
-            ],
-          ),
+              l.capsulePersonalDataHint,
+            ),
+          ])
+            TRFlowColumn.group(
+              children: [
+                TRSettingsGroup(children: [row]),
+                AppText.support(hint),
+              ],
+            ),
         if (showing) ...[
           if (_cursor != null && error == null)
             TRButton(loading: _reading, onPressed: more ? loadMore : null, child: Text(l.commonLoadMore)),

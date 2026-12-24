@@ -1,5 +1,3 @@
-import '../action_roles.dart';
-
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +7,7 @@ import '../core_client.dart';
 import 'provider_headers.dart';
 import 'provider_options.dart';
 import '../text_roles.dart';
+import '../widgets.dart';
 
 enum ModelLookupIssue { empty, failed }
 
@@ -116,6 +115,7 @@ class LlmFieldsController extends ChangeNotifier {
 class LlmFields extends StatefulWidget {
   const LlmFields({
     required this.controller,
+    this.providerSelect,
     required this.api,
     required this.setupCode,
     required this.onChanged,
@@ -123,6 +123,7 @@ class LlmFields extends StatefulWidget {
   });
 
   final LlmFieldsController controller;
+  final TRSelect<String>? providerSelect;
   final CoreApi api;
   final String setupCode;
   final VoidCallback onChanged;
@@ -176,97 +177,86 @@ class _LlmFieldsState extends State<LlmFields> {
     // The saved model stays selectable even when the provider no longer
     // lists it (or the list could not be loaded).
     final models = [if (current.isNotEmpty && !c.models.contains(current)) current, ...c.models];
-    return TRFlowColumn.fields(
-      mainAxisSize: MainAxisSize.max,
+    final l = context.l10n;
+    return TRFlowColumn.sections(
       children: [
-        TRCollapsible(
-          key: ValueKey(c.preset?.id),
-          defaultOpen: c.baseUrl.text.isEmpty || c.preset?.id == 'custom',
-          trigger: Text(c.preset == null ? context.l10n.modelUrl : context.l10n.setupAdvanced),
-          content: TRFlowColumn.group(
-            mainAxisSize: MainAxisSize.max,
-            children: [
-              TRTextField(
-                label: context.l10n.modelUrl,
-                controller: c.baseUrl,
-                keyboardType: TextInputType.url,
-                onChanged: (_) => _destinationChanged(),
-              ),
-              if (c.preset != null) ...[
-                ProviderConnection(
-                  options: c.options,
-                  busy: false,
-                  onChanged: _invalidate,
-                  onAuthChanged: _destinationChanged,
-                ),
-                ProviderRequestFields(
-                  options: c.options,
-                  headers: c.headers,
-                  busy: false,
-                  onChanged: _invalidate,
-                ),
-              ],
-            ],
-          ),
-        ),
-        if (c.options.auth != 'none')
-          TRTextField(
-            label: context.l10n.modelKey,
-            controller: c.apiKey,
-            obscureText: true,
-            onChanged: (_) => _invalidate(),
-            placeholder: c.useServerKey ? context.l10n.modelServerKey : null,
-          ),
-
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          spacing: TRLayoutGap.inline,
+        Section.list(
+          title: l.mcpConnection,
           children: [
-            Expanded(
-              child: c.manual
-                  ? TRTextField(
-                      label: context.l10n.modelIdentifier,
-                      controller: c.model,
-                      onChanged: (_) {
-                        if (c.error != null) setState(() => c.error = null);
-                        widget.onChanged();
-                      },
-                    )
-                  : TRSelect<String>.controlled(
-                      label: context.l10n.modelName,
-                      // Fill the row like the text fields above; without a width the
-                      // trigger shrinks to the selected name.
-                      width: double.infinity,
-                      value: current.isEmpty ? null : current,
-                      placeholder: context.l10n.modelChoose,
-                      enabled: models.isNotEmpty,
-                      searchable: true,
-                      searchPlaceholder: context.l10n.modelSearch,
-                      noResultsText: context.l10n.modelNoResults,
-                      presentation: TRSelectPresentation.adaptive(context),
-                      items: [for (final m in models) TRSelectItem(value: m, label: m)],
-                      onValueChange: (v) {
-                        if (v != null) {
-                          setState(() => c.model.text = v);
-                          widget.onChanged();
-                        }
-                      },
-                    ),
+            ?widget.providerSelect,
+            TRTextField(
+              label: l.modelUrl,
+              controller: c.baseUrl,
+              keyboardType: TextInputType.url,
+              onChanged: (_) => _destinationChanged(),
             ),
+            if (c.preset != null)
+              providerProtocolField(context, options: c.options, busy: false, onChanged: _invalidate),
+          ],
+        ),
+        TRFlowColumn.related(
+          children: [
+            Section.list(
+              title: l.providerAuthentication,
+              children: [
+                if (c.preset != null)
+                  ...providerAuthFields(
+                    context,
+                    options: c.options,
+                    busy: false,
+                    onAuthChanged: _destinationChanged,
+                  ),
+                if (c.options.auth != 'none')
+                  TRTextField(
+                    label: context.l10n.modelKey,
+                    controller: c.apiKey,
+                    obscureText: true,
+                    onChanged: (_) => _invalidate(),
+                  ),
+              ],
+            ),
+            if (c.useServerKey) AppText.support(l.modelServerKey),
+          ],
+        ),
+        Section.list(
+          title: l.modelName,
+          children: [
+            if (c.manual)
+              TRTextField(
+                label: context.l10n.modelIdentifier,
+                controller: c.model,
+                onChanged: (_) {
+                  if (c.error != null) setState(() => c.error = null);
+                  widget.onChanged();
+                },
+              )
+            else
+              TRSelect<String>.controlled(
+                label: context.l10n.modelAvailable,
+                width: double.infinity,
+                value: current.isEmpty ? null : current,
+                placeholder: context.l10n.modelChoose,
+                enabled: models.isNotEmpty,
+                searchable: true,
+                searchPlaceholder: context.l10n.modelSearch,
+                noResultsText: context.l10n.modelNoResults,
+                presentation: TRSelectPresentation.adaptive(context),
+                items: [for (final m in models) TRSelectItem(value: m, label: m)],
+                onValueChange: (v) {
+                  if (v != null) {
+                    setState(() => c.model.text = v);
+                    widget.onChanged();
+                  }
+                },
+              ),
             if (!c.manual || c.models.isNotEmpty)
-              TRIconButton(
-                label: c.manual ? context.l10n.modelChooseList : context.l10n.modelEnterId,
-                appearance: AppAction.auxiliary,
-                icon: Icon(c.manual ? LucideIcons.list : LucideIcons.pencil),
+              TRNavigationRow(
+                disclosure: false,
+                label: Text(c.manual ? l.modelChooseList : l.modelEnterId),
+                trailing: Icon(c.manual ? LucideIcons.list : LucideIcons.pencil),
                 onPressed: () => setState(() => c.manual = !c.manual),
               ),
-            TRIconButton(
-              appearance: AppAction.alternative,
-              label: c.models.isEmpty ? context.l10n.modelLoad : context.l10n.modelReload,
-              loading: c.loading,
-              icon: const Icon(LucideIcons.refreshCw),
-              onPressed: c.loading ? null : _load,
-            ),
+            modelLoadRow(context, loading: c.loading, reload: c.models.isNotEmpty, onPressed: _load),
           ],
         ),
         if (c.error == null && c.manual) AppText.support(context.l10n.setupModelHint),
@@ -275,6 +265,18 @@ class _LlmFieldsState extends State<LlmFields> {
             variant: TRStatusVariant.warning,
             title: Text(
               issue == ModelLookupIssue.empty ? context.l10n.providerNoModels : context.l10n.errorModelList,
+            ),
+          ),
+        if (c.preset != null)
+          Section.list(
+            key: ValueKey(c.preset!.id),
+            title: l.providerAdvanced,
+            children: providerRequestFields(
+              context,
+              options: c.options,
+              headers: c.headers,
+              busy: false,
+              onChanged: _invalidate,
             ),
           ),
       ],

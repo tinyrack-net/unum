@@ -6,6 +6,7 @@ import '../core_client.dart';
 import '../editor.dart';
 import '../l10n/localization.dart';
 import '../widgets.dart';
+import '../text_roles.dart';
 
 String roleLabel(AppLocalizations l, AccountRole role) =>
     role == AccountRole.admin ? l.accountAdmin : l.accountUser;
@@ -99,7 +100,7 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
           _role != (_original?.role ?? AccountRole.user) ||
           _status != (_original?.status ?? AccountStatus.active),
       primaryAction: submitAction(_original == null ? l.accountCreate : l.commonSave),
-      content: TRFlowColumn.fields(
+      content: TRFlowColumn.pageGroups(
         children: [
           TRSettingsForm(
             children: [
@@ -113,21 +114,30 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
                 autofocus: true,
               ),
               TRTextField(
+                inlineValue: true,
                 label: l.environmentDisplayName,
                 errorText: _errorFor(_name),
                 onChanged: (_) => _edited(_name),
                 controller: _name,
               ),
-              if (_original == null)
+            ],
+          ),
+          if (_original == null)
+            TRSettingsForm(
+              children: [
                 TRTextField(
                   label: l.authPassword,
                   errorText: _errorFor(_password),
                   onChanged: (_) => _edited(_password),
                   controller: _password,
                   obscureText: true,
-                  helperText: l.setupLength,
                 ),
-              if (!widget.profile)
+              ],
+            ),
+          if (_original == null) AppText.support(l.setupLength),
+          if (!widget.profile)
+            TRSettingsForm(
+              children: [
                 TRSelect<AccountRole>.controlled(
                   inlineValue: true,
                   presentation: TRSelectPresentation.adaptive(context),
@@ -142,23 +152,23 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
                     if (role != null) setState(() => _role = role);
                   },
                 ),
-              if (!widget.profile && _original != null)
-                TRSelect<AccountStatus>.controlled(
-                  inlineValue: true,
-                  presentation: TRSelectPresentation.adaptive(context),
-                  label: l.accountStatus,
-                  width: double.infinity,
-                  value: _status,
-                  items: [
-                    for (final status in AccountStatus.values)
-                      TRSelectItem(value: status, label: statusLabel(l, status)),
-                  ],
-                  onValueChange: (status) {
-                    if (status != null) setState(() => _status = status);
-                  },
-                ),
-            ],
-          ),
+                if (_original != null)
+                  TRSelect<AccountStatus>.controlled(
+                    inlineValue: true,
+                    presentation: TRSelectPresentation.adaptive(context),
+                    label: l.accountStatus,
+                    width: double.infinity,
+                    value: _status,
+                    items: [
+                      for (final status in AccountStatus.values)
+                        TRSelectItem(value: status, label: statusLabel(l, status)),
+                    ],
+                    onValueChange: (status) {
+                      if (status != null) setState(() => _status = status);
+                    },
+                  ),
+              ],
+            ),
           if (submissionError case final error? when _invalid == null) ErrorAlert(error),
         ],
       ),

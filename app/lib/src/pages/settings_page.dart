@@ -1187,7 +1187,6 @@ class _PasswordDialogState extends State<_PasswordDialog> with CommandLane, Edit
               ),
               TRTextField(
                 label: context.l10n.settingsNewPassword,
-                helperText: context.l10n.setupLength,
                 controller: _next,
                 obscureText: true,
                 onEditingComplete: _next.clearComposing,
@@ -1195,6 +1194,7 @@ class _PasswordDialogState extends State<_PasswordDialog> with CommandLane, Edit
               ),
             ],
           ),
+          AppText.support(context.l10n.setupLength),
           if (submissionError case final message?) ErrorAlert(message),
         ],
       ),

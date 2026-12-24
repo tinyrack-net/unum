@@ -215,13 +215,17 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
       retry: _refresh,
       children: [
         if (offerDesktop)
-          TRSettingsGroup(
+          TRFlowColumn.group(
             children: [
-              TRNavigationRow(
-                leading: const Icon(LucideIcons.monitor),
-                label: Text(context.l10n.thisUseThisComputer),
-                description: Text(context.l10n.environmentDesktopHint),
-                onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.thisDevice)),
+              AppText.support(context.l10n.environmentDesktopHint),
+              TRSettingsGroup(
+                children: [
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.monitor),
+                    label: Text(context.l10n.thisUseThisComputer),
+                    onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.thisDevice)),
+                  ),
+                ],
               ),
             ],
           ),
@@ -444,17 +448,22 @@ class _CreateDialogState extends State<_CreateDialog> {
   Widget build(BuildContext context) {
     return AppEditor(
       title: Text(context.l10n.environmentsAddEnvironment),
-      content: TRSettingsForm(
+      content: TRFlowColumn.group(
         children: [
-          TRTextField(
-            label: context.l10n.commonName,
-            controller: _name,
-            errorText: _nameError,
-            helperText: context.l10n.environmentsUseLowercaseLettersDigitsAndMax,
-            autofocus: true,
-            onChanged: (_) => setState(() => _nameError = null),
-            onEditingComplete: _name.clearComposing,
-            onSubmitted: (_) => _submit(),
+          AppText.support(context.l10n.environmentsUseLowercaseLettersDigitsAndMax),
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                inlineValue: true,
+                label: context.l10n.commonName,
+                controller: _name,
+                errorText: _nameError,
+                autofocus: true,
+                onChanged: (_) => setState(() => _nameError = null),
+                onEditingComplete: _name.clearComposing,
+                onSubmitted: (_) => _submit(),
+              ),
+            ],
           ),
         ],
       ),

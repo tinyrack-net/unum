@@ -113,6 +113,10 @@ void main() {
       expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, isEmpty);
       expect(permissionControl(t, 'env_exec').value, 'deny');
       expect(find.byKey(const ValueKey('env_list')), findsOneWidget);
+      final clear = find.widgetWithText(TRNavigationRow, l.permClear);
+      expect(t.widget<TRNavigationRow>(clear).disclosure, isFalse);
+      await pressPermission(t, l.permClear);
+      expect(permissionControl(t, 'env_exec').value, 'inherit');
     });
   }
 

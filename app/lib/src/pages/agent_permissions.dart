@@ -51,24 +51,27 @@ class PermissionLinks extends StatelessWidget {
       };
       return TRNavigationRow(
         label: Text(skills ? l.permSkills : l.permTools),
-        description: policy == null
-            ? const LoadingRegion(child: LoadingLine(.4))
-            : Text([value, if (count > 0) l.policyExceptionCount(count)].join(' · ')),
-        onPressed: disabled
-            ? null
-            : () => openPermissions(
-                context,
-                session,
-                skills,
-                policy: policy,
-                agentName: agentName,
-                onProfile: onProfile,
-                onSaved: onSaved,
-              ),
+        description: count > 0 ? Text(l.policyExceptionCount(count)) : null,
+        trailing: policy == null ? LoadingRegion(child: LoadingSlot(Text(value))) : Text(value),
+        onPressed: () {
+          if (disabled) return;
+          openPermissions(
+            context,
+            session,
+            skills,
+            policy: policy,
+            agentName: agentName,
+            onProfile: onProfile,
+            onSaved: onSaved,
+          );
+        },
       );
     }
 
-    return TRSettingsGroup(children: [row(false), row(true)]);
+    final links = TRSettingsGroup(children: [row(false), row(true)]);
+    // Keep the same chevron and trailing rail while excluding all interaction.
+    if (!disabled) return links;
+    return LoadingRegion(child: links);
   }
 }
 

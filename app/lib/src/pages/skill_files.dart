@@ -193,42 +193,42 @@ extension _SkillFiles on _AssetContentState {
           return AppEditor(
             changed: location != initialLocation || file != initialFile,
             title: Text(title),
-            content: TRSettingsForm(
+            content: TRFlowColumn.group(
               children: [
-                TRSelect<String>.controlled(
-                  presentation: TRSelectPresentation.adaptive(c),
-                  label: l.projectFolder,
-                  value: location,
-                  items: [
-                    for (final dir in directories.toList()..sort())
-                      TRSelectItem(value: dir, label: dir.isEmpty ? l.skillsRoot : dir),
-                  ],
-                  onValueChange: (v) {
-                    if (v != null) {
-                      update(() {
-                        location = v;
+                TRSettingsForm(
+                  children: [
+                    TRSelect<String>.controlled(
+                      presentation: TRSelectPresentation.adaptive(c),
+                      label: l.projectFolder,
+                      value: location,
+                      items: [
+                        for (final dir in directories.toList()..sort())
+                          TRSelectItem(value: dir, label: dir.isEmpty ? l.skillsRoot : dir),
+                      ],
+                      onValueChange: (v) {
+                        if (v != null) {
+                          update(() {
+                            location = v;
+                            error = null;
+                          });
+                        }
+                      },
+                    ),
+                    TRTextField(
+                      label: folder ? l.projectFolderName : l.skillsFileName,
+                      initialValue: initialFile,
+                      autofocus: true,
+                      placeholder: folder ? 'references' : 'guide.md',
+                      errorText: error,
+                      onChanged: (v) => update(() {
+                        file = v;
                         error = null;
-                      });
-                    }
-                  },
+                      }),
+                      onSubmitted: (_) => submit(),
+                    ),
+                  ],
                 ),
-                TRTextField(
-                  label: folder ? l.projectFolderName : l.skillsFileName,
-                  initialValue: initialFile,
-                  autofocus: true,
-                  placeholder: folder ? 'references' : 'guide.md',
-                  helperText: folder
-                      ? null
-                      : rename
-                      ? l.skillsLinksHint
-                      : l.skillsExtHint,
-                  errorText: error,
-                  onChanged: (v) => update(() {
-                    file = v;
-                    error = null;
-                  }),
-                  onSubmitted: (_) => submit(),
-                ),
+                if (!folder) AppText.support(rename ? l.skillsLinksHint : l.skillsExtHint),
               ],
             ),
             primaryAction: TRButton(

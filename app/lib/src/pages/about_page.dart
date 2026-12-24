@@ -95,26 +95,23 @@ class _AboutPageState extends State<AboutPage> {
                   ),
                   ?update,
                   if ((session.isDemo || update != null) && enabled != null)
-                    TRNavigationRow.staticContent(
+                    TRNavigationRow.toggle(
                       leading: const Icon(LucideIcons.download),
                       label: Text(l.updateAutomatic),
-                      trailing: TRSwitch(
-                        checked: enabled,
-                        semanticLabel: l.updateAutomatic,
-                        onCheckedChange: (v) async {
-                          if (session.isDemo) {
-                            _preview.value = v;
-                            return;
+                      checked: enabled,
+                      onChanged: (v) async {
+                        if (session.isDemo) {
+                          _preview.value = v;
+                          return;
+                        }
+                        try {
+                          await setAutomaticUpdates(v);
+                        } catch (_) {
+                          if (context.mounted) {
+                            TRToast.show(context, message: l.updateFailed, variant: TRStatusVariant.danger);
                           }
-                          try {
-                            await setAutomaticUpdates(v);
-                          } catch (_) {
-                            if (context.mounted) {
-                              TRToast.show(context, message: l.updateFailed, variant: TRStatusVariant.danger);
-                            }
-                          }
-                        },
-                      ),
+                        }
+                      },
                     ),
                   TRNavigationRow(
                     leading: const Icon(LucideIcons.server),

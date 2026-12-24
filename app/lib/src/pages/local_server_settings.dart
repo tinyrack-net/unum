@@ -10,6 +10,7 @@ import '../l10n/localization.dart';
 import '../device/local_server.dart';
 import '../session.dart';
 
+import '../text_roles.dart';
 import '../widgets.dart';
 
 class LocalServerSettings extends StatefulWidget {
@@ -54,7 +55,6 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
     final valid = !missing && (!external || LocalServer.validBrowser(value));
     return Section(
       title: l.desktopServer,
-      description: server.url,
       footer: [
         TRButton(
           intent: AppAction.commit,
@@ -67,42 +67,49 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
           child: Text(l.desktopRestart),
         ),
       ],
-      child: TRSettingsForm(
+      child: TRFlowColumn.group(
         children: [
           if (widget.session.error case final error?) ErrorAlert(error),
-          TRNavigationRow.staticContent(
-            label: Text(l.desktopShare),
-            description: Text(l.desktopShareHint),
-            trailing: TRSwitch(
-              checked: shared,
-              onCheckedChange: (v) => setState(() => shared = v),
-              semanticLabel: l.desktopShare,
-            ),
-          ),
-          TRSelect<BrowserBackend>.controlled(
-            presentation: TRSelectPresentation.adaptive(context),
-            label: l.desktopBrowserMode,
-            value: missing ? null : backend,
-            helperText: l.desktopRestartHint,
-            errorText: missing ? l.desktopBrowserMissing : null,
-            items: [
-              TRSelectItem(value: BrowserBackend.disabled, label: l.desktopBrowserDisabled),
-              if (available) TRSelectItem(value: BrowserBackend.embedded, label: l.desktopBrowserBundled),
-              TRSelectItem(value: BrowserBackend.cdp, label: l.desktopBrowserExternal),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow.staticContent(label: Text(l.authAddress), description: Text(server.url)),
+              TRNavigationRow.toggle(
+                label: Text(l.desktopShare),
+                checked: shared,
+                onChanged: (v) => setState(() => shared = v),
+              ),
             ],
-            onValueChange: (v) {
-              if (v != null) setState(() => backend = v);
-            },
           ),
-          if (external)
-            TRTextField(
-              label: l.desktopBrowser,
-              controller: browser,
-              placeholder: 'http://127.0.0.1:9222',
-              helperText: l.desktopBrowserHint,
-              errorText: valid || value.isEmpty ? null : l.desktopInvalid,
-              onChanged: (_) => setState(() {}),
-            ),
+          AppText.support(l.desktopShareHint),
+          TRSettingsForm(
+            children: [
+              TRSelect<BrowserBackend>.controlled(
+                inlineValue: true,
+                presentation: TRSelectPresentation.adaptive(context),
+                label: l.desktopBrowserMode,
+                value: missing ? null : backend,
+                errorText: missing ? l.desktopBrowserMissing : null,
+                items: [
+                  TRSelectItem(value: BrowserBackend.disabled, label: l.desktopBrowserDisabled),
+                  if (available) TRSelectItem(value: BrowserBackend.embedded, label: l.desktopBrowserBundled),
+                  TRSelectItem(value: BrowserBackend.cdp, label: l.desktopBrowserExternal),
+                ],
+                onValueChange: (v) {
+                  if (v != null) setState(() => backend = v);
+                },
+              ),
+              if (external)
+                TRTextField(
+                  label: l.desktopBrowser,
+                  controller: browser,
+                  placeholder: 'http://127.0.0.1:9222',
+                  errorText: valid || value.isEmpty ? null : l.desktopInvalid,
+                  onChanged: (_) => setState(() {}),
+                ),
+            ],
+          ),
+          if (external) AppText.support(l.desktopBrowserHint),
+          AppText.support(l.desktopRestartHint),
         ],
       ),
     );

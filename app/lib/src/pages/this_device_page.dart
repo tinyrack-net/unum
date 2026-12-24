@@ -17,6 +17,7 @@ import '../device/this_computer.dart';
 import '../notifications/settings_section.dart';
 import '../session.dart';
 import '../settings.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import '../router.dart';
 
@@ -133,14 +134,18 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
             ),
           if (device.computer case final c? when c.enabled) ...[
             // Commands for this computer are managed with every other MCP service.
-            TRSettingsGroup(
+            TRFlowColumn.group(
               children: [
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.plug),
-                  label: Text(context.l10n.mcpLocalLink),
-                  description: Text(context.l10n.mcpLocalLinkHint),
-                  onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.mcp)),
+                TRSettingsGroup(
+                  children: [
+                    TRNavigationRow(
+                      leading: const Icon(LucideIcons.plug),
+                      label: Text(context.l10n.mcpLocalLink),
+                      onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.mcp)),
+                    ),
+                  ],
                 ),
+                AppText.support(context.l10n.mcpLocalLinkHint),
               ],
             ),
             if (c.discoveryError case final error?) ErrorAlert(error),

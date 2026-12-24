@@ -42,7 +42,11 @@ void main() {
     final identity = form('Name');
     expect(form('Role'), identity);
     const delegate = 'Let other agents assign work to this agent';
-    expect(form(delegate), identity);
+    final delegation = form(delegate);
+    expect(form('Use as the default agent'), delegation);
+    expect(delegation.left, identity.left);
+    expect(delegation.right, identity.right);
+    expect(delegation.top, greaterThan(identity.bottom));
     await t.enterText(find.byType(EditableText).first, 'Coach');
     await t.pumpAndSettle();
     final save = find.widgetWithText(TRButton, 'Save');
@@ -57,7 +61,7 @@ void main() {
     final instructions = form('Instructions');
     expect(instructions.left, identity.left);
     expect(instructions.right, identity.right);
-    expect(instructions.top, greaterThan(form('Name').bottom));
+    expect(instructions.top, greaterThan(form(delegate).bottom));
     Rect navigation(String label) =>
         t.getRect(find.ancestor(of: find.text(label), matching: find.byType(TRNavigationRow)));
     final tools = navigation('Tool permissions');
@@ -105,7 +109,7 @@ void main() {
     );
     await t.pumpAndSettle();
     await press(t, 'Open');
-    await press(t, 'Advanced');
+    await press(t, 'Model context windows');
     Rect text(String s) => t.getRect(find.text(s, findRichText: true).last);
     final title = text('Model context windows');
     final hint = text('Models not listed here use automatic limits.');
