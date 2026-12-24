@@ -11,6 +11,41 @@ import 'permission_test_helpers.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadCaptureFonts);
+  for (final skills in [false, true]) {
+    for (final profile in [false, true]) {
+      testWidgets('one expansion exposes every permission (skills=$skills, profile=$profile)', (t) async {
+        final group = skills ? 'skill:user:*' : 'browser_*';
+        final items = [
+          for (var i = 0; i < 12; i++) PermissionItem(skills ? 'skill:user:$i' : 'browser_$i', 'Item $i'),
+        ];
+        await t.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: appDelegates,
+            theme: TinyrackTheme.light(),
+            home: Scaffold(
+              body: PermissionEditor(
+                skills: skills,
+                profile: profile,
+                fallback: 'inherit',
+                policy: ToolPolicy(mode: 'smart', rules: {}),
+                groups: [PermissionGroup(group, 'Group', items)],
+                save: (next) async => next,
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await pressPermission(t, 'Group');
+        for (final item in items) {
+          expect(find.byKey(ValueKey(item.key)), findsOneWidget);
+        }
+        await pressPermission(t, 'Item 11');
+        final l = t.element(find.byType(PermissionEditor)).l10n;
+        await pressPermission(t, skills ? l.permOff : l.permDeny);
+        expect(permissionControl(t, items.last.key).value, 'deny');
+      });
+    }
+  }
   for (final width in [390.0, 1280.0]) {
     testWidgets('permission rows retain their rails, labels activate the choice at $width', (t) async {
       await t.binding.setSurfaceSize(Size(width, 1300));

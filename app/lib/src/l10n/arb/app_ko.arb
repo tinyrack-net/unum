@@ -1671,7 +1671,6 @@
   "permClear": "예외 초기화",
   "permGroup": "그룹 기본값",
   "permSummary": "{total}개 중 {available}개 사용 가능",
-  "permMore": "나머지 {count}개 보기",
   "permApply": "변경 {count}개 적용",
   "permConfirm": "권한 변경을 적용할까요?",
   "permReview": "규칙 {count}개가 변경되고 항목 {affected}개에 영향을 줍니다. 모든 대화에 적용됩니다.",
