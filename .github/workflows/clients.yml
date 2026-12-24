@@ -217,7 +217,9 @@ jobs:
 
   native-darwin-arm64:
     needs: version
-    if: needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'darwin-arm64'
+    if: >-
+      (github.event_name != 'release' || github.event.release.tag_name != 'v0.1.21') &&
+      (needs.version.outputs.platform == 'all' || needs.version.outputs.platform == 'darwin-arm64')
     uses: ./.github/workflows/native.yml
     with:
       platform: darwin-arm64

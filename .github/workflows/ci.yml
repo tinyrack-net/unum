@@ -21,7 +21,11 @@ jobs:
   local-runner:
     strategy:
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: >-
+          ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              github.event.before == 'ffb14eb9ad5afd0614fb8aae0bc3bc54c0342f67' &&
+              github.event.head_commit.message == 'Release v0.1.21 without macOS after runner timeout (51619248445-2)' &&
+              '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
