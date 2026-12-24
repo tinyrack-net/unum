@@ -892,16 +892,20 @@ can fall back when that shared library is missing.
 The Flutter client resolves a file source to a bounded snapshot. The renderer
 never receives a bearer URL. Only authenticated CoreApi requests fetch data;
 core streams object-store reads including single byte ranges. Text previews
-show complete files up to 5 MiB. Larger text files are export-only; known
+show complete files up to 5 MiB (32 MiB for HTML/HTM). Larger text files are export-only; known
 oversized text attachments skip both body and thumbnail reads. Rich formatting
-is limited to 512 KiB of input. JSON falls back to plain text beyond 64 levels
+is limited to 512 KiB of input except for HTML/HTM (32 MiB, 131072 nodes and 256 levels). JSON falls back to plain text beyond 64 levels
 of nesting or 1 Mi UTF-16 units of formatted output. Large or long-line text
 uses virtualized blocks, including during search (first 10,000 hits). Archives
 are limited to 8 MiB (16 MiB inflated gzip); other binary previews to 32 MiB.
 Media playback uses a local snapshot, not a network playlist. HTML and HTM previews rebuild allowlisted static HTML, inline CSS and basic
-SVG in an opaque sandbox with a restrictive CSP. Scripts, navigation and
-remote resources are disabled. Single small HTML attachments (up to 64 KiB)
-can preview inline. Without a supported surface, the viewer falls back to
+SVG in an opaque sandbox with a restrictive CSP. Automatic previews disable scripts, navigation and remote resources.
+In the detail viewer, Run JavaScript asks for consent for this snapshot only.
+Inline scripts run inside a separate opaque sandbox with no API bridge. CSP
+restricts connections, resource loads and navigation; this is not an OS-level
+network or CPU boundary. Only run trusted files. Stop, source view, search or
+closing the viewer discards the session. Each HTML attachment up to 2 MiB can preview inline,
+including in groups. Without a supported surface, the viewer falls back to
 inert text. Source view and downloads retain the unmodified original; external
 apps do not apply these restrictions. Standalone SVG supports passive vector primitives only.
 No document is sent to an external conversion service.

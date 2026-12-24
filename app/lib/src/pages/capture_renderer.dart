@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 
 const _channel = MethodChannel('net.tinyrack.unum/capsule-capture');
@@ -41,11 +41,83 @@ Future<String> _shell(Map<String, dynamic> bundle) async {
 <script data-bundle="${base64Encode(bytes)}">${script.replaceAll('</script>', r'<\/script>')}</script></body></html>''';
 }
 
+// WebView2 NavigateToString has a 2 MiB limit. Leave only the trusted
+// shell in the navigation and send file data to that top-level view in
+// bounded replies. The sandboxed child has no channel to request more data.
+class FilePayload {
+  String? _data;
+  int _offset = 0;
+  bool get pending => _data != null;
+  String encode(String data) {
+    if (data.length < 900 * 1024) return "mount('$data');";
+    _data = data;
+    return """
+const parts = [];
+const receive = event => {
+  parts.push(event.data);
+  if (parts.length === ${(data.length + chunk - 1) ~/ chunk}) {
+    window.chrome.webview.removeEventListener('message', receive);
+    mount(parts.join(''));
+    parts.length = 0;
+  } else window.chrome.webview.postMessage('file-part');
+};
+window.chrome.webview.addEventListener('message', receive);
+window.chrome.webview.postMessage('file-part');""";
+  }
+
+  static const chunk = 512 * 1024;
+  String next() {
+    final data = _data!;
+    final end = (_offset + chunk).clamp(0, data.length);
+    final part = data.substring(_offset, end);
+    _offset = end;
+    if (end == data.length) _data = null;
+    return part;
+  }
+}
+
+FilePayload? windowsFilePayload() =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows ? FilePayload() : null;
+
+// Only the trusted shell can reach the native readiness channel. On web the
+// shell is itself sandboxed, with frame-src limiting its child's navigation.
+String interactiveFileShell(String source, {required bool dark, required bool native, FilePayload? payload}) {
+  const prelude = """<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">
+<script>
+for (const name of ['RTCPeerConnection','webkitRTCPeerConnection','RTCIceTransport']) {
+  try { Object.defineProperty(window, name, {value: undefined, configurable: false}); } catch (_) {}
+}
+</script>""";
+  return _fileShell(
+    prelude + source,
+    dark: dark,
+    thumbnail: false,
+    interactive: true,
+    native: native,
+    payload: payload,
+  );
+}
+
 String staticFileShell(
   String document, {
   required bool dark,
   required bool thumbnail,
   bool snapshot = false,
+  FilePayload? payload,
+}) {
+  return _fileShell(document, dark: dark, thumbnail: thumbnail, snapshot: snapshot, payload: payload);
+}
+
+String _fileShell(
+  String document, {
+  required bool dark,
+  required bool thumbnail,
+  bool snapshot = false,
+  bool interactive = false,
+  bool native = true,
+  FilePayload? payload,
 }) {
   // Only the trusted parent signals readiness. Never install pod_host, a
   // message listener, or a reply path. File bytes are data, not shell markup.
@@ -53,19 +125,33 @@ String staticFileShell(
   return '''<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
-<style>body{margin:0}iframe{display:block;width:100vw;height:100vh;border:none}</style></head>
+<style>html{color-scheme:${dark ? 'dark' : 'light'};background:Canvas}body{margin:0}iframe{display:block;width:100vw;height:100vh;border:none}</style></head>
 <body><script>
+function mount(encoded) {
 const frame = document.createElement('iframe');
-frame.setAttribute('sandbox', '');
+frame.setAttribute('sandbox', '${interactive ? 'allow-scripts' : ''}');
+frame.allow = "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; display-capture 'none'; fullscreen 'none'; payment 'none'; usb 'none'; serial 'none'";
 frame.style.colorScheme = '${dark ? 'dark' : 'light'}';
 frame.referrerPolicy = 'no-referrer';
 if ($thumbnail) frame.setAttribute('inert','');
-frame.srcdoc = new TextDecoder().decode(Uint8Array.from(atob('$data'), c=>c.charCodeAt(0)));
+const bytes = new Uint8Array(Math.floor(encoded.length / 4) * 3);
+let length = 0;
+for (let i = 0; i < encoded.length; i += 65536) {
+  const block = atob(encoded.slice(i, i + 65536));
+  for (let j = 0; j < block.length; j++) bytes[length++] = block.charCodeAt(j);
+}
+frame.srcdoc = new TextDecoder().decode(bytes.subarray(0, length));
+let loaded = false;
 frame.onload = () => {
+  if (loaded) { frame.remove(); return; }
+  loaded = true;
+  if (!$native) return;
   const channel = window.UnumCapsule || window.chrome?.webview || window.webkit?.messageHandlers?.UnumCapsule;
   ${snapshot ? "setTimeout(() => channel.postMessage('done:{}'), 150);" : "channel.postMessage('ready');"}
 };
 document.body.append(frame);
+}
+${payload?.encode(data) ?? "mount('$data');"}
 </script></body></html>''';
 }
 
@@ -76,16 +162,32 @@ class CaptureRenderer {
   static _Capture? _active;
   _Capture? _owned;
 
+  // Serialize adjacent HTML cards on the shared native snapshot surface.
+  static Future<void> _thumbnailTail = Future.value();
+  int _generation = 0;
   static int _snapshotId = 0;
   Future<Uint8List?> staticThumbnail(String document, {required bool dark}) async {
-    if (_active != null || !await captureSupported() || _active != null) return null;
-    final shot = await _run(
-      _Capture('file-${++_snapshotId}', null, dark),
-      Future.value(staticFileShell(document, dark: dark, thumbnail: true, snapshot: true)),
-      512,
-      512,
-    );
-    return base64Decode(shot.jpeg);
+    final previous = _thumbnailTail;
+    final done = Completer<void>();
+    _thumbnailTail = done.future;
+    final generation = _generation;
+    try {
+      await previous;
+      if (generation != _generation || _active != null) return null;
+      if (!await captureSupported() || generation != _generation || _active != null) return null;
+      final payload = windowsFilePayload();
+      final shot = await _run(
+        _Capture('file-${++_snapshotId}', null, dark, payload),
+        Future.value(
+          staticFileShell(document, dark: dark, thumbnail: true, snapshot: true, payload: payload),
+        ),
+        512,
+        512,
+      );
+      return base64Decode(shot.jpeg);
+    } finally {
+      done.complete();
+    }
   }
 
   Future<({String jpeg, Map<String, dynamic> info})> render({
@@ -119,11 +221,15 @@ class CaptureRenderer {
     }
   }
 
-  void cancel() => _owned?.fail(StateError('Capture cancelled'));
+  void cancel() {
+    _generation++;
+    _owned?.fail(StateError('Capture cancelled'));
+  }
 }
 
 class _Capture {
-  _Capture(this.id, this.request, this.dark);
+  _Capture(this.id, this.request, this.dark, [this.payload]);
+  final FilePayload? payload;
   final String id;
   final Future<String> Function(String)? request;
   final bool dark;
@@ -161,6 +267,11 @@ class _Capture {
       final data = args['data'];
       if (data is! String || data == 'stopped' || data.length > 70000 || pending || taking) {
         throw StateError('Capture bridge stopped');
+      }
+      if (payload?.pending == true) {
+        if (data != 'file-part') throw StateError('Invalid file request');
+        await _channel.invokeMethod<void>('reply', {'id': id, 'data': payload!.next()});
+        return;
       }
       if (data.startsWith('done:')) {
         taking = true;

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart' as html;
@@ -7,6 +8,33 @@ import 'package:unum_app/src/files/preview.dart';
 import 'package:unum_app/src/files/source.dart';
 
 void main() {
+  test('offer execution only for inline code, not remote scripts or JSON', () {
+    expect(hasInlineJavaScript('<button onclick="go()">Run</button>'), isTrue);
+    expect(hasInlineJavaScript('<script type="module">go()</script>'), isTrue);
+    expect(
+      hasInlineJavaScript('<script src="remote.js"></script><script type="application/json">{}</script>'),
+      isFalse,
+    );
+    expect(hasInlineJavaScript('<p>Static</p>'), isFalse);
+  });
+  test('HTML accepts 32 MiB while automatic previews stop at 2 MiB', () async {
+    expect(maxHtmlThumbnailBytes, 2 * 1024 * 1024);
+    const size = 32 * 1024 * 1024;
+    final data = Uint8List(size)..fillRange(0, size, 65);
+    final head = utf8.encode('<script>let data="');
+    final tail = utf8.encode('";</script><p>한글</p>');
+    data.setAll(0, head);
+    data.setAll(size - tail.length, tail);
+    final preview = await loadPreview(FileSource.memory('page.HTM', data));
+    expect(preview.kind, FileKind.html);
+    final prepared = prepareHtml(preview.text!);
+    expect(prepared.executable, isTrue);
+    expect(prepared.document, contains('<p>한글</p>'));
+    expect(prepared.document, isNot(contains('<script>')));
+  });
+  test('expanded HTML structure budget preserves nested content', () {
+    expect(staticHtml('${'<div>' * 100}${'<p>x</p>' * 9000}'), contains('<p>x</p>'));
+  });
   test('static HTML retains responsive CSS, passive SVG and disclosures', () async {
     const source = '''<style>@media(max-width:480px){.node{display:grid}}</style>
       <main class="node" style="color:red"><svg viewBox="0 0 100 40">
@@ -46,7 +74,11 @@ void main() {
     expect(doc.querySelector('div')!.text, '<script>');
   });
   test('limits malformed or oversized documents before display', () {
-    for (final input in ['<div>' * 70, '<br>' * 8300, 'a' * (maxRichBytes + 1)]) {
+    for (final input in [
+      '<div>' * (maxHtmlDepth + 1),
+      '<br>' * (maxHtmlNodes + 1),
+      'a' * (maxHtmlBytes + 1),
+    ]) {
       expect(() => staticHtml(input), throwsFormatException);
     }
   });

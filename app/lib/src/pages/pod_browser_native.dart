@@ -67,18 +67,19 @@ String podShell(String host, PodBundle bundle, {bool internet = false}) {
 </script></body></html>''';
 }
 
-/// A caller-keyed snapshot of an allowlist-sanitized document with its own CSP.
+/// Static by default. Only the detail viewer may opt into a sandboxed script session.
 class StaticHtmlSurface extends StatefulWidget {
   const StaticHtmlSurface({
     required this.document,
     required this.fallback,
     this.thumbnail = false,
+    this.interactive = false,
     required this.dark,
     super.key,
   });
   final String document;
   final Widget fallback;
-  final bool thumbnail, dark;
+  final bool thumbnail, dark, interactive;
 
   @override
   State<StaticHtmlSurface> createState() => _StaticHtmlSurfaceState();
@@ -93,7 +94,15 @@ class _StaticHtmlSurfaceState extends _NativeSurfaceState<StaticHtmlSurface> {
       return null;
     }
     if (!await podBrowserAvailable() || !_active) return null;
-    return staticFileShell(widget.document, dark: widget.dark, thumbnail: widget.thumbnail);
+    if (widget.interactive && !widget.thumbnail) {
+      return interactiveFileShell(widget.document, dark: widget.dark, native: true, payload: _payload);
+    }
+    return staticFileShell(
+      widget.document,
+      dark: widget.dark,
+      thumbnail: widget.thumbnail,
+      payload: _payload,
+    );
   }
 
   @override
@@ -237,6 +246,7 @@ abstract class _NativeSurfaceState<T extends StatefulWidget> extends State<T> wi
   bool get _overlay => Platform.isWindows || Platform.isLinux;
   MethodChannel? _channel;
   Timer? _startup;
+  final _payload = windowsFilePayload();
   bool _active = true;
   String? _html;
   Rect? _rect;
@@ -316,6 +326,11 @@ abstract class _NativeSurfaceState<T extends StatefulWidget> extends State<T> wi
       }
       if (call.method != 'message' || data is! String || data.length > 70000) return _stop();
       if (_startup != null) {
+        if (_payload?.pending == true) {
+          if (data != 'file-part') return _stop();
+          await _channel!.invokeMethod<void>('reply', {'id': _id, 'data': _payload!.next()});
+          return;
+        }
         if (data != 'ready') return _stop();
         _startup!.cancel();
         _startup = null;

@@ -16,6 +16,29 @@ import 'package:unum_app/src/files/viewer_find.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 void main() {
+  testWidgets('HTML playback lives in the viewer rail and requires explicit consent', (t) async {
+    final preview = await loadPreview(FileSource.memory('demo.html', utf8.encode('<script>go()</script>')));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: PreviewBody(preview: preview)),
+      ),
+    );
+    await t.pumpAndSettle(const Duration(seconds: 3));
+    final play = find.descendant(of: find.byType(TRViewerToolbar), matching: find.byIcon(LucideIcons.play));
+    expect(play, findsOneWidget);
+    expect(find.text('Run JavaScript'), findsNothing);
+    await t.tap(play);
+    await t.pumpAndSettle();
+    expect(find.text('Run JavaScript in this file?'), findsOneWidget);
+    await t.tap(find.text('Run JavaScript'));
+    await t.pumpAndSettle(const Duration(seconds: 3));
+    expect(find.byIcon(LucideIcons.square), findsOneWidget);
+    await t.tap(find.byIcon(LucideIcons.square));
+    await t.pumpAndSettle(const Duration(seconds: 3));
+    expect(play, findsOneWidget);
+  });
   test('sniff before extension; playlists cannot open as media', () async {
     expect(identify(utf8.encode('%PDF-1.4'), 'txt'), FileKind.pdf);
     expect(identify(utf8.encode('PK\x03\x04'), 'xlsx'), FileKind.unknown);
@@ -56,7 +79,7 @@ void main() {
       final file = FileSource(
         'a.$ext',
         () async => fail('full read'),
-        size: maxTextBytes + 1,
+        size: (ext == 'html' ? maxHtmlBytes : maxTextBytes) + 1,
         prefix: (_) async => fail('probe'),
       );
       final p = await loadPreview(file);

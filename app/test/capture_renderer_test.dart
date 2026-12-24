@@ -53,6 +53,33 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  test('large HTML shells use bounded WebView2 data messages', () {
+    final source = '한글' * 360000;
+    final payload = FilePayload();
+    final shell = staticFileShell(source, dark: false, thumbnail: true, snapshot: true, payload: payload);
+    expect(shell.length, lessThan(10000));
+    expect(shell, isNot(contains('allow-scripts')));
+    final parts = <String>[];
+    while (payload.pending) {
+      final part = payload.next();
+      expect(part.length, lessThanOrEqualTo(FilePayload.chunk));
+      parts.add(part);
+    }
+    expect(utf8.decode(base64Decode(parts.join())), source);
+  });
+  test('interactive preview isolates file bytes without a capsule bridge', () {
+    for (final native in [true, false]) {
+      final shell = interactiveFileShell(attack, dark: false, native: native);
+      expect(shell, contains("frame.setAttribute('sandbox', 'allow-scripts')"));
+      expect(shell, isNot(contains('allow-same-origin')));
+      expect(shell, isNot(contains('unumMountPod')));
+      expect(shell, isNot(contains('parent.evil')));
+      final payload = RegExp(r"mount\('([^']+)'\)").firstMatch(shell)![1]!;
+      final child = utf8.decode(base64Decode(payload));
+      expect(child, contains("connect-src 'none'"));
+      expect(child, endsWith(attack));
+    }
+  });
   test('static preview shell keeps files opaque and never serves API requests', () async {
     final pending = renderer.staticThumbnail(attack, dark: true);
     final args = await started.future;
@@ -65,6 +92,22 @@ void main() {
     await message(packet, id: args['id'] as String);
     await check;
     expect(calls.map((c) => c.method), ['supported', 'start', 'stop']);
+  });
+  test('adjacent static previews serialize and skip cancelled cards', () async {
+    final first = renderer.staticThumbnail('one', dark: false);
+    final skipped = CaptureRenderer();
+    final second = skipped.staticThumbnail('two', dark: false);
+    final third = CaptureRenderer().staticThumbnail('three', dark: false);
+    final args = await started.future;
+    skipped.cancel();
+    started = Completer();
+    await message('done:{}', id: args['id'] as String);
+    expect(await first, isNotNull);
+    expect(await second, isNull);
+    final last = await started.future;
+    await message('done:{}', id: last['id'] as String);
+    expect(await third, isNotNull);
+    expect(calls.where((c) => c.method == 'start'), hasLength(2));
   });
   test('static preview snapshot is scoped to the matching ID', () async {
     final pending = renderer.staticThumbnail('sample', dark: false);

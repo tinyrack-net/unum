@@ -4,13 +4,18 @@ Read `README.md` for the architecture. Keep these invariants:
 
 * One unum-server process owns the API, env-hub, Vault and browser modules.
   Run agent and capsule backend JavaScript only in disposable
-  `unum-server runtime` children. Sole frontend exception: capsule HTML/CSS/JS
+  `unum-server runtime` children. Frontend exceptions: capsule HTML/CSS/JS
   may run in an isolated, unprivileged browser context, never in the Unum
   document. Require explicit owner consent per source revision for browser
   execution with possible network egress; otherwise keep the inert renderer.
   Do not expose Unum credentials, arbitrary host calls or privileged bindings.
   Restrict the bridge to the approved capsule, session, view and revision; disable
-  it on navigation, revocation or disposal. The parent authorizes all host
+  it on navigation, revocation or disposal. HTML attachments may execute inline
+  JavaScript only after explicit consent for the current snapshot in the detail
+  viewer. Keep all automatic previews inert. Use an opaque sandbox without
+  host bindings, credentials or API access, restrict network and navigation,
+  disclose residual egress risk and discard execution on stop or viewer exit.
+  The parent authorizes all host
   calls. This is crash isolation,
   not a separate OS security boundary. Environment operations go through env-hub.
 * No service mounts a container runtime socket or manages containers.

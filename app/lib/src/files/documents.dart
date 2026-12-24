@@ -7,6 +7,8 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:xml/xml.dart';
 
+import 'preview.dart';
+
 /// Inert document projection. No WebView, resource resolver, CSS, form or
 /// link actions. Keep semantic blocks instead of evaluating author markup.
 List<({String tag, String text})> htmlBlocks(String source) {
@@ -18,7 +20,7 @@ List<({String tag, String text})> htmlBlocks(String source) {
   }
   final result = <({String tag, String text})>[];
   void visit(dom.Node node, int depth) {
-    if (depth > 64 || result.length > 4096) throw const FormatException();
+    if (depth > maxHtmlDepth || result.length > maxHtmlNodes) throw const FormatException();
     final tag = node is dom.Element ? node.localName ?? '' : 'text';
     if (const {
       'body',

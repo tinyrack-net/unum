@@ -303,7 +303,7 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     ));
     specs.push(spec(
         "file_send",
-        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or published Files id. Shows files to the user without model input. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG, no scripts or external resources). Returns an array with published IDs.",
+        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or published Files id. Shows files to the user without model input. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG; embedded JavaScript requires explicit user execution in the detail viewer; no external resources). Returns an array with published IDs.",
         json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
             "files":{"type":"array","minItems":1,"items":{
                 "type":"object","additionalProperties":false,"properties":{

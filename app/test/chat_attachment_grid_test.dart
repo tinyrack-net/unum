@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -59,6 +59,31 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('grouped HTML cards opt into static previews independently', (t) async {
+    const channel = MethodChannel('net.tinyrack.unum/capsule-capture');
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (_) async => false);
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      _app(
+        ReadOnlyTranscript(
+          session: session,
+          items: const [
+            AssistantAttachmentItem(ChatAttachment('x', 'a.htm', 'text/html', 1, null, null)),
+            AssistantAttachmentItem(first),
+            AssistantAttachmentItem(ChatAttachment('y', 'b.HTML', 'text/html', 1, null, null)),
+          ],
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.widgetList<FileThumbnail>(find.byType(FileThumbnail)).map((tile) => tile.renderHtml), [
+      true,
+      false,
+      true,
+    ]);
+  });
   testWidgets('user files and adjacent assistant files form separate grids across text', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
