@@ -86,6 +86,7 @@ $shots = @{'pod-android' = 'native pod round trip'; 'files-page' = 'android coll
 foreach ($state in 'foreground','queue','agents','keyboard','stopped') {
   $shots["pills-$state"] = "android pills: $state"
 }
+foreach ($state in "initial","sent","other","returned","history","newchat","fling") { $shots["turn-$state"] = "android turns: $state" }
 $captured = @{}
 $log = @()
 for ($i = 0; $i -lt 120; $i++) {
@@ -108,7 +109,7 @@ for ($i = 0; $i -lt 120; $i++) {
   Start-Sleep 1
 }
 Stop-Job $feed; Remove-Job $feed -Force
-$log | Select-String -Pattern 'All tests passed|Some tests failed|android collections|android pills|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
+$log | Select-String -Pattern 'All tests passed|Some tests failed|android turns|android collections|android pills|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
 } finally {
   if ($handwriting -eq 'null') {
