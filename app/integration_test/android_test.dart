@@ -10,8 +10,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:unum_app/main.dart';
-import 'package:unum_app/src/chat/transcript_scroll.dart';
-import 'package:unum_app/src/core_client.dart' as wire;
 import 'package:unum_app/src/collection_viewport.dart';
 import 'package:unum_app/src/demo/demo_panel.dart' show Scenario;
 import 'package:unum_app/src/demo/options.dart' show DemoFlag;
@@ -36,10 +34,10 @@ import 'package:tinyrack_ui/tinyrack_ui.dart'
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
+import 'page_turns.dart';
 import 'pod_native.dart';
 
 import '../test/support/decision_layout.dart';
-import '../test/support/chat_navigation.dart';
 
 const base = String.fromEnvironment('UNUM_TEST_BASE');
 
@@ -52,7 +50,7 @@ Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) asyn
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('Android chat page turns and session restoration', _pageTurns);
+  testWidgets('Android chat page turns and session restoration', pageTurns);
   decisionLayoutTests();
   testWidgets('Android Files: lazy grid continues without moving the anchor', (t) async {
     final session = Scenario.find('settings.files.browse')!.withFlags({DemoFlag.many}).create();
@@ -297,119 +295,4 @@ Future<void> _backgroundPills(WidgetTester t) async {
   t.widget<EditableText>(field).focusNode.unfocus();
   await _until(t, () => t.view.viewInsets.bottom == 0);
   debugPrint('android pills: passed');
-}
-
-Future<void> _pageTurns(WidgetTester t) async {
-  final binding = IntegrationTestWidgetsFlutterBinding.instance;
-  final previous = binding.framePolicy;
-  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
-  addTearDown(() => binding.framePolicy = previous);
-  final (socket, visit) = await mountChatNavigation(t);
-  final history = <wire.TranscriptItem>[
-    for (var i = 0; i < 12; i++) ...[wire.UserItem('Question $i'), wire.AssistantItem('Answer $i')],
-  ];
-  final field = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(EditableText));
-  final viewport = find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController);
-  TranscriptController scroll() => t.widget<Scrollable>(viewport).controller! as TranscriptController;
-  double y(String text) => t.getTopLeft(find.text(text)).dy;
-  Future<void> shot(String name) async {
-    debugPrint('android turns: $name');
-    await t.pump(const Duration(seconds: 2));
-  }
-
-  Future<void> send(String text, {bool fresh = false, bool fling = false}) async {
-    // On cold launch Flutter can paint before Android serves the view.
-    for (var attempt = 0; attempt < 3; attempt++) {
-      await t.tap(field);
-      await _until(t, () => t.view.viewInsets.bottom > 0, seconds: 2);
-      if (t.view.viewInsets.bottom > 0) break;
-      t.widget<EditableText>(field).focusNode.unfocus();
-      await t.pump();
-    }
-    expect(t.view.viewInsets.bottom, isPositive);
-    t.widget<EditableText>(field).controller.text = text;
-    await t.pump();
-    await t.pump(TRMotion.slow);
-    final button = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Send');
-    if (fling) {
-      await t.fling(viewport, const Offset(0, 160), 2200);
-      await t.pump();
-      expect(scroll().position.isScrollingNotifier.value, isTrue);
-    }
-    final previous = fresh ? null : scroll();
-    final start = previous?.position.pixels ?? 0;
-    final samples = <int>[];
-    void sample() => samples.add(previous!.position.pixels.round());
-    previous?.addListener(sample);
-    await t.tap(button);
-    await t.pump();
-    if (fresh) {
-      socket.frames.add(
-        wire.Created(
-          wire.ConversationSummary.fromJson({
-            'id': 'fresh',
-            'title': 'Fresh chat',
-            'created_at': 1,
-            'updated_at': 1,
-          }),
-        ),
-      );
-    }
-    socket.frames
-      ..add(const wire.AssistantStart())
-      ..add(const wire.AssistantDelta('A short reply.'))
-      ..add(const wire.TurnDone());
-    if (!fresh) history.addAll([wire.UserItem(text), const wire.AssistantItem('A short reply.')]);
-    await t.pump(const Duration(seconds: 1));
-    previous?.removeListener(sample);
-    final c = scroll();
-    if (fling) await shot('fling');
-    debugPrint(
-      'android turns: $text $start -> $samples end=${c.position.maxScrollExtent} y=${find.text(text).evaluate().isEmpty ? "offscreen" : y(text)} ime=${t.view.viewInsets.bottom} mode=${c.mode} reduced=${c.reduceMotion}',
-    );
-    if (!fresh && !c.reduceMotion) {
-      expect(samples.any((p) => p > start + 1 && p < c.position.maxScrollExtent - 1), isTrue);
-    }
-    expect(c.atTail, isTrue);
-    expect(c.mode, TranscriptScrollMode.anchored);
-    expect(y(text), lessThan(155));
-  }
-
-  socket.snapshot(history);
-  await t.pumpAndSettle();
-  await shot('initial');
-  await send('First follow-up');
-  await shot('sent');
-  await send('Second follow-up');
-  await visit('other');
-  socket.snapshot(const [wire.UserItem('Another session'), wire.AssistantItem('Welcome.')]);
-  await t.pumpAndSettle();
-  await shot('other');
-  await visit('demo');
-  socket.snapshot(history);
-  await t.pumpAndSettle();
-  await shot('returned');
-  expect(y('Second follow-up'), lessThan(155));
-  await t.drag(viewport, const Offset(0, 260));
-  await t.pumpAndSettle();
-  final reading = scroll().position.pixels;
-  expect(scroll().mode, TranscriptScrollMode.detached);
-  await visit('other');
-  await visit('demo');
-  socket.snapshot(history);
-  await t.pumpAndSettle();
-  debugPrint('android turns: reading $reading -> ${scroll().position.pixels}');
-  expect(scroll().position.pixels, closeTo(reading, 1));
-  await send('From history');
-  await shot('history');
-  await visit(null);
-  socket.snapshot(const []);
-  await t.pump();
-  await send('New conversation', fresh: true);
-  await shot('newchat');
-  await visit('demo');
-  socket.snapshot(history);
-  await t.pumpAndSettle();
-  await send('While scrolling', fling: true);
-  await t.pumpWidget(const SizedBox.shrink());
 }

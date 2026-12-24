@@ -99,6 +99,13 @@ class Scope(unittest.TestCase):
         self.assertNotIn("flutter:all", tasks)
         self.assertTrue(any(t.startswith("flutter:") for t in tasks))
 
+    def test_turn_changes_exercise_real_clients(self):
+        native = {"android", "desktop-linux", "desktop-windows"}
+        self.assertTrue(native.issubset(select(["app/integration_test/page_turns.dart"])))
+        for source in ("chat_page", "conversation_transcript", "transcript_scroll", "recent_transcripts"):
+            tasks = select([f"app/lib/src/chat/{source}.dart"])
+            self.assertTrue((native | {"ui-turns"}).issubset(tasks), source)
+
     def test_workflows_only_lint(self):
         tasks = select([".github/workflows/ci.yml"])
         self.assertEqual(tasks, ["workflows"])

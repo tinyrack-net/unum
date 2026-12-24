@@ -8,6 +8,16 @@ typedef _PageRange = ({int first, int last});
 /// out on a hit and back on departure. Never retain a controller, widget,
 /// request form, optimistic send or a subscription to the live tail.
 class _RecentTranscripts {
+  // A reading position must outlive a preview miss (large tool output,
+  // pending form, or an older page not kept in the preview).
+  final _positions = <String, _ReadingPosition>{};
+  _ReadingPosition? takePosition(String id) => _positions.remove(id);
+  void rememberPosition(String id, _ReadingPosition? position) {
+    if (position == null || id.length > 256) return;
+    if (_positions.length >= 64) _positions.remove(_positions.keys.first);
+    _positions[id] = position;
+  }
+
   static const maxRows = 128;
   final _entries = <String, _RecentTranscript>{};
 
@@ -88,4 +98,23 @@ class _RecentTranscript {
   final bool running;
   final int? origin;
   final double? offset;
+}
+
+// The coordinate system is the top of one absolute user turn. Keep only
+// bounded identity metadata, never the transcript, attachments or form data.
+class _ReadingPosition {
+  const _ReadingPosition(this.index, this.turn, this.first, this.offset, this.signature);
+  final int index, turn, first, signature;
+  final double offset;
+
+  static int identify(_UserItem item) => Object.hash(item.text, Object.hashAll(item.files.map((f) => f.id)));
+
+  bool matches(List<_Item> rows, int start, int turnStart) {
+    final i = index - start;
+    if (i < 0 || i >= rows.length) return false;
+    final row = rows[i];
+    return row is _UserItem &&
+        identify(row) == signature &&
+        turn == turnStart + rows.take(i).whereType<_UserItem>().length;
+  }
 }

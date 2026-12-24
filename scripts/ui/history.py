@@ -223,7 +223,7 @@ async def retry_failed_turn(browser, token, device, width, height):
         composer = host.get_by_role('textbox', name='Message Unum')
         await composer.click()
         await page.wait_for_timeout(200)
-        await page.keyboard.type('Check status @fail 503 unavailable')
+        await page.keyboard.type('Check status @fail 503 unavailable-on-resume')
         await page.keyboard.press('Enter')
         await retry.wait_for()
         cid = page.url.split('/c/')[1]

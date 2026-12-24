@@ -10,6 +10,106 @@ import 'package:unum_app/src/core_client.dart';
 import 'support/chat_navigation.dart';
 
 void main() {
+  testWidgets('a locally started chat keeps its viewport across the first refresh', (t) async {
+    final (socket, visit) = await mountChatNavigation(t);
+    socket.snapshot(const [UserItem('First'), AssistantItem('Short')]);
+    await t.pumpAndSettle();
+    t.widget<TRChatComposer>(find.byType(TRChatComposer)).onSend('Second');
+    socket.frames
+      ..add(const AssistantStart())
+      ..add(const AssistantDelta('Reply'))
+      ..add(const TurnDone());
+    await t.pumpAndSettle();
+    final view = find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController);
+    final scroll = t.widget<ScrollView>(view).controller! as TranscriptController;
+    scroll.position.pointerScroll(-170);
+    await t.pumpAndSettle();
+    double top() => t.getTopLeft(find.text('Second')).dy;
+    final expected = top();
+    await visit('other');
+    await visit('demo');
+    expect(top(), closeTo(expected, 1));
+    socket.snapshot(const [
+      UserItem('First'),
+      AssistantItem('Short'),
+      UserItem('Second'),
+      AssistantItem('Reply'),
+    ]);
+    await t.pumpAndSettle();
+    expect(top(), closeTo(expected, 1));
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('a large tool payload prevents preview but not reading position restoration', (t) async {
+    final (socket, visit) = await mountChatNavigation(t);
+    final rows = <TranscriptItem>[
+      const UserItem('Large report'),
+      ToolItem('large', 'read', const {}, ok: true, output: 'x' * 300000),
+      AssistantItem('Report details\n\n' * 60),
+    ];
+    socket.snapshot(rows);
+    await t.pumpAndSettle();
+    final view = find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController);
+    final scroll = t.widget<ScrollView>(view).controller! as TranscriptController;
+    scroll.position.pointerScroll(-510);
+    await t.pumpAndSettle();
+    final offset = scroll.offset;
+    expect(scroll.mode, TranscriptScrollMode.detached);
+    await visit('other');
+    socket.snapshot(const [UserItem('Other'), AssistantItem('Other reply')]);
+    await t.pumpAndSettle();
+    await visit('demo');
+    expect(view, findsNothing);
+    socket.snapshot(rows);
+    await t.pumpAndSettle();
+    expect(scroll.mode, TranscriptScrollMode.detached);
+    expect(scroll.offset, closeTo(offset, 1));
+    await visit('other');
+    await visit('demo');
+    socket.snapshot([const UserItem('Replacement'), AssistantItem('New report\n\n' * 90)]);
+    await t.pumpAndSettle();
+    expect(scroll.atTail, isTrue);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('reading a report survives a shifted socket window in another session', (t) async {
+    final (socket, visit) = await mountChatNavigation(t);
+    final items = <TranscriptItem>[
+      for (var i = 0; i < 24; i++) ...[UserItem('Q$i'), AssistantItem('A$i')],
+      const UserItem('Report'),
+      AssistantItem('Long section\n\n' * 80),
+    ];
+    socket.snapshot(items);
+    await t.pumpAndSettle();
+    TranscriptController scroll() =>
+        t
+                .widget<Scrollable>(
+                  find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController),
+                )
+                .controller!
+            as TranscriptController;
+    scroll().position.pointerScroll(-800);
+    await t.pumpAndSettle();
+    final reading = scroll().offset;
+    expect(scroll().mode, TranscriptScrollMode.detached);
+    await visit('other');
+    socket.snapshot([const UserItem('Other'), AssistantItem('Other text\n\n' * 60)]);
+    await t.pumpAndSettle();
+    await visit('demo');
+    socket.frames.add(
+      Opened(
+        'demo',
+        [...items.skip(2), const UserItem('Background'), const AssistantItem('Updated')],
+        running: false,
+        itemStart: 2,
+        turnStart: 1,
+        requestId: socket.request,
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(scroll().mode, TranscriptScrollMode.detached);
+    expect(scroll().offset, closeTo(reading, 1));
+    await t.pumpWidget(const SizedBox());
+  });
+
   for (final accepted in [true, false]) {
     testWidgets('rapid round trip validates the pending turn (accepted: $accepted)', (t) async {
       final (socket, visit) = await mountChatNavigation(t);

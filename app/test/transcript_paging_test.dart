@@ -24,10 +24,11 @@ class _Socket extends ChatConnection {
   Future<void> connect() async {}
   @override
   Future<void> close() => frames.close();
+  String? current;
   late int request;
   @override
   void open(String? id, {String? project, required int requestId, ModelSelection? selection}) {
-    expect(id, 'demo');
+    current = id;
     request = requestId;
   }
 
@@ -35,7 +36,7 @@ class _Socket extends ChatConnection {
     frames.add(
       CoreEvent.fromJson({
         'type': 'opened',
-        'id': 'demo',
+        'id': current,
         'running': running,
         'request_id': request,
         'revision': 1,
@@ -60,6 +61,7 @@ class _Backend implements LocalBackend {
   _Backend(this.demo);
   final DemoBackend demo;
   late _Socket socket;
+  late void Function(String) navigate;
   @override
   ChatConnection chat(CoreConfig config, void Function()? onReceive) => socket = _Socket(config);
   final requests = <int>[];
@@ -97,6 +99,7 @@ Future<_Backend> _mount(WidgetTester t) async {
   final backend = _Backend(session.backend);
   session.config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
   final router = buildRouter(session);
+  backend.navigate = (id) => router.go(Routes.conversation(id));
   addTearDown(session.dispose);
   addTearDown(router.dispose);
   addTearDown(backend.client.close);
@@ -112,6 +115,79 @@ Future<_Backend> _mount(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('a failed restore releases the composer and never loops on a bad page', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(0, 25);
+    await t.pumpAndSettle();
+    final view = find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController);
+    final scroll = t.widget<ScrollView>(view).controller! as TranscriptController;
+    scroll.position.pointerScroll(-460);
+    await t.pumpAndSettle();
+    for (final id in ['other', 'demo']) {
+      b.navigate(id);
+      await t.pump();
+      await t.pump();
+      b.socket.snapshot(id == 'demo' ? 25 : 0, id == 'demo' ? 50 : 25);
+      await t.pump();
+      await t.pump();
+    }
+    expect(b.requests, [50]);
+    b.responses.single.complete(http.Response(jsonEncode(_page(15, 22)), 200));
+    await t.pumpAndSettle();
+    expect(find.text('Question 49').hitTestable(), findsOneWidget);
+    expect(t.widget<TRChatComposer>(find.byType(TRChatComposer)).sendEnabled, isTrue);
+    expect(b.requests, [50]);
+    await t.pumpWidget(const SizedBox());
+  });
+  for (final leaveEarly in [false, true]) {
+    testWidgets('restore the same paragraph outside the socket window (stale: $leaveEarly)', (t) async {
+      final b = await _mount(t);
+      Future<void> visit(String id, int first) async {
+        b.navigate(id);
+        await t.pump();
+        await t.pump();
+        b.socket.snapshot(first, first + 25);
+        await t.pump();
+        await t.pump();
+      }
+
+      ScrollPosition position() => t
+          .widget<ScrollView>(
+            find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController),
+          )
+          .controller!
+          .position;
+      b.socket.snapshot(0, 25);
+      await t.pumpAndSettle();
+      position().pointerScroll(-480);
+      await t.pumpAndSettle();
+      final target = find.text('Question 22');
+      final original = t.getTopLeft(target).dy;
+      await visit('other', 0);
+      await visit('demo', 50);
+      expect(b.requests, [100]);
+      expect(find.text('Question 74'), findsNothing);
+      if (leaveEarly) {
+        await visit('other', 0);
+        await visit('demo', 50);
+        expect(b.requests, [100, 100]);
+        b.responses.first.complete(http.Response(jsonEncode(_page(25, 50)), 200));
+        await t.pump();
+        await t.pump();
+        expect(b.requests, [100, 100]);
+      }
+      b.responses.last.complete(http.Response(jsonEncode(_page(25, 50)), 200));
+      for (var i = 0; i < 6; i++) {
+        await t.pump();
+      }
+      expect(b.requests.last, 50);
+      b.responses.last.complete(http.Response(jsonEncode(_page(0, 25)), 200));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(target).dy, closeTo(original, 1));
+      expect(find.text('Question 74'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   testWidgets('search loads pages to an absolute message and rebases the same virtual viewport', (t) async {
     final session = DemoSession('chat.markdown', Routes.conversation('demo'), AppStage.ready);
     final b = _Backend(session.backend);

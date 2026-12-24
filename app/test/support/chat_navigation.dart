@@ -36,7 +36,7 @@ class NavigationSocket extends ChatConnection {
 }
 
 class _Backend extends DemoBackend {
-  _Backend() : super('chat.new', {});
+  _Backend(String scenario) : super(scenario, {});
   late final NavigationSocket socket;
   @override
   ChatConnection chat(CoreConfig config, void Function()? onReceive) =>
@@ -46,8 +46,9 @@ class _Backend extends DemoBackend {
 Future<(NavigationSocket, Future<void> Function(String?))> mountChatNavigation(
   WidgetTester t, {
   VoidCallback? afterFrame,
+  String scenario = 'chat.new',
 }) async {
-  final backend = _Backend();
+  final backend = _Backend(scenario);
   final session = DemoSession('chat.new', Routes.conversation('demo'), AppStage.ready)
     ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
   final router = buildRouter(session);
