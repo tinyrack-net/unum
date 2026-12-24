@@ -278,6 +278,8 @@ def select(files):
     tasks = {t for t in tasks if not t.startswith("flutter:graph:")}
     if graph:
         tasks.update("flutter:" + name for name in widget_users(graph))
+    if any(f.startswith(("app/lib/", "app/pubspec.", "scripts/ui/surface_gate.py")) for f in files):
+        tasks.add("surfaces")
     if "flutter:all" in tasks:
         tasks = {t for t in tasks if not t.startswith("flutter:") or t == "flutter:all"}
     return sorted(tasks)
@@ -364,7 +366,7 @@ def commands(tasks, check):
         ]
         if len(locales) != 3 or not all(x == locales[0] for x in locales):
             raise SystemExit("Locale keys differ")
-    flutter = any(t.startswith(("flutter:", "capture:")) for t in tasks)
+    flutter = "surfaces" in tasks or any(t.startswith(("flutter:", "capture:")) for t in tasks)
     if "dart" in tasks or flutter or "l10n" in tasks:
         # A fresh worktree has no package config; without it dart format falls
         # back to the default language version and reports every file.
@@ -399,7 +401,7 @@ def commands(tasks, check):
             captures.append(arg)
         elif t.split("*")[0] in SUITES and re.fullmatch(r"[\w-]+(?:\*[1-9]\d*)?", t):
             suites.append(t)
-        elif t not in ("scripts", "dart", "compose", "l10n", "workflows", "accounts"):
+        elif t not in ("surfaces", "scripts", "dart", "compose", "l10n", "workflows", "accounts"):
             raise SystemExit("Unknown target: " + t)
     if check:
         return
@@ -418,6 +420,11 @@ def commands(tasks, check):
         yield "app", ["flutter", "test", *sorted(set(tests))]
     if captures:
         yield ".", ["scripts/capture", *captures]
+    if "surfaces" in tasks:
+        if not captures:
+            yield "app", ["flutter", "build", "web", "--profile", "--no-web-resources-cdn",
+                          "--no-wasm-dry-run", "-t", "test/capture_scene.dart", "-o", "build/capture"]
+        yield ".", ["uv", "run", "-q", "scripts/ui/surface_gate.py", "app/build/capture", "out/surfaces"]
     if suites:
         yield ".", ["scripts/test.sh", *suites]
 

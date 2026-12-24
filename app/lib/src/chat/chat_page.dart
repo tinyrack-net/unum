@@ -385,12 +385,27 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _syncing = false;
   }
 
+  // An initial open can show a cached preview. Never leave that preview
+  // visible on rejection, or discard a confirmed transcript on reconnect.
+  void _discardUnconfirmedPreview() {
+    if (_loading) {
+      _pages = null;
+      _items.clear();
+      _origin = null;
+      _snapshotStart = null;
+      _itemStart = _turnStart = 0;
+      _following.value = true;
+      _scroll.restoreOffset = null;
+    }
+  }
+
   void _failedOpen(String reason) {
     _cancelChecks();
     _meter.cancelOpen();
     _failures++;
     _trace(reason);
     setState(() {
+      _discardUnconfirmedPreview();
       _openFailed = true;
       _loading = false;
     });
@@ -1188,15 +1203,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           final pending = _sending;
           _finishSend(accepted: false);
           if (otherDraft) return;
-          if (_loading) {
-            _pages = null;
-            _items.clear();
-            _origin = null;
-            _snapshotStart = null;
-            _itemStart = _turnStart = 0;
-            _following.value = true;
-            _scroll.restoreOffset = null;
-          }
+          _discardUnconfirmedPreview();
           if (_activity == null) {
             _running = false;
             if (!_meter.opening && _refreshPending) _previewUsage();

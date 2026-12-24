@@ -87,6 +87,24 @@ jobs:
       - run: flutter pub run tinyrack_ui:tinyrack_ui_check --strict
       # Demo widget tests initialize GTK even on headless Linux runners.
       - run: xvfb-run -a flutter test --no-pub
+      # This is an invariant check, not the PR-only visual diff below. Keep it
+      # in the required flutter job so publish-preview cannot bypass failures.
+      - name: Check rendered interaction surfaces
+        working-directory: .
+        run: |
+          python3 -m venv "$RUNNER_TEMP/surfaces"
+          py="$RUNNER_TEMP/surfaces/bin/python"
+          "$py" -I -m pip install --only-binary=:all: playwright==1.66.1 pillow==12.2.0
+          "$py" -I -m playwright install --with-deps --only-shell chromium
+          (cd app && flutter build web --profile --no-pub --no-web-resources-cdn --no-wasm-dry-run -t test/capture_scene.dart -o build/capture)
+          "$py" -I scripts/ui/surface_gate.py app/build/capture out/surfaces
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: interaction-surfaces
+          path: out/surfaces/
+          retention-days: 2
+          if-no-files-found: ignore
 
   visual-gate:
     if: github.event_name == 'pull_request'

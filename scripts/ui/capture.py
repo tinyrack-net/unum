@@ -50,7 +50,7 @@ def build(force):
     stamp = WEB / ".inputs"
     if (
         not force
-        and (WEB / "main.dart.js").is_file()
+        and all((WEB / name).is_file() for name in ("main.dart.js", "pod_host.js", "assets/FontManifest.json"))
         and stamp.exists()
         and stamp.read_text() == fingerprint()
     ):

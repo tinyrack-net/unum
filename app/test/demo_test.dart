@@ -9,6 +9,8 @@ import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 
+import 'surface_audit.dart';
+
 class _OfflineSession extends AppSession {
   @override
   Future<void> boot() async {
@@ -318,7 +320,7 @@ void main() {
   });
   testWidgets('controller switches routes, resets and returns to the original session', (tester) async {
     final prefs = await SharedPreferences.getInstance();
-    final live = AppSession();
+    final live = _OfflineSession();
     final locale = LocaleController(prefs);
     addTearDown(live.dispose);
     addTearDown(locale.dispose);
@@ -391,6 +393,7 @@ void main() {
       final locale = LocaleController(prefs);
       addTearDown(live.dispose);
       addTearDown(locale.dispose);
+      final audit = SurfaceAudit();
       for (final base in Scenario.all) {
         final scenario = stress
             ? base.withFlags(
@@ -410,9 +413,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pump(const Duration(milliseconds: 350));
         expect(tester.takeException(), isNull, reason: scenario.id);
+        audit.inspect(scenario.id);
         expect(find.byType(DemoPanel), findsOneWidget);
         expect(live.config, isNull);
       }
+      audit.verify();
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

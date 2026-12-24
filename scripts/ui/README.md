@@ -364,3 +364,19 @@ is a type alias for `TRFieldSkeleton`: use `.input` for a growing text field
 with helper text, and `lines` for a textarea. Use the same loading and loaded
 slot layout, including toggle groups. Do not retain a zero-height child in a
 flow when an action disappears: omit the child and its associated gap.
+
+## Interaction surface gate
+
+Run `scripts/test surfaces` with Playwright Chromium installed. Like the required
+Flutter CI job (including pushes to main), it builds the offline capture entry
+point. `out/surfaces` contains the Korean tool permissions group expanded in
+both themes at desktop and phone widths. The gate checks parent vs child
+bounds, hover and pressed paint at both edges, and unchanged neighbors.
+These are invariants, not a comparison against an approved screenshot.
+
+`flutter test` also audits direct rows in mounted demo forms, groups and
+divided lists at normal and stress sizes. New interaction paths, custom
+builders and overlays need explicit state tests: mount the actual host,
+compare its bounds with the painted child, exercise the edges and verify
+focus and loading transitions. Reproduce a bug on the old implementation
+before accepting its fix. An unmounted route is not covered by the sweep.
