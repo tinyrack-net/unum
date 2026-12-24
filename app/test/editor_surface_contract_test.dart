@@ -51,7 +51,7 @@ void main() {
   final tokens = find.byKey(const ValueKey('provider-window-tokens'));
   final model = find.byType(EditableText).first;
   final apply = find.widgetWithText(TRButton, 'Apply');
-  final preset = find.widgetWithText(TRButton, '128K');
+  final preset = find.widgetWithText(TRNavigationRow, '128K');
 
   testWidgets('model limit dialog keeps form and footer rails through discovery and validation', (t) async {
     final discovery = Completer<List<String>>();

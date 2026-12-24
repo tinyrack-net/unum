@@ -266,19 +266,16 @@ class _PermissionEditorState extends State<PermissionEditor> {
               description: group.key == 'skill:system:*' ? l.permSystem : null,
             ),
           if (!_filtered && exceptions > 0)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TRButton(
-                appearance: AppAction.auxiliary,
-                onPressed: _busy
-                    ? null
-                    : () => setState(() {
-                        for (final item in group.items) {
-                          _rules.remove(item.key);
-                        }
-                      }),
-                child: Text(l.permClear),
-              ),
+            TRNavigationRow(
+              label: Text(l.permClear),
+              disclosure: false,
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      for (final item in group.items) {
+                        _rules.remove(item.key);
+                      }
+                    }),
             ),
           for (final item in items) row(item),
         ],

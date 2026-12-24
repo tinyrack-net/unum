@@ -536,9 +536,8 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
                   onChanged: (v) => update(() => text = v),
                 ),
                 if (path != null)
-                  TRButton(
-                    appearance: AppAction.inlineRemoval,
-                    intent: AppAction.destructive,
+                  TRNavigationRow(
+                    disclosure: false,
                     onPressed: () async {
                       final yes = await confirmSettingsDanger(
                         c,
@@ -548,7 +547,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
                       );
                       if (yes == true && c.mounted) Navigator.pop(c, '');
                     },
-                    child: Text(l.skillsRemoveFile),
+                    label: AppText.destructive(l.skillsRemoveFile),
                   ),
               ],
             ),
@@ -573,32 +572,28 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
     });
   }
 
-  Iterable<Widget> _references() sync* {
+  Iterable<TRSettingsRow> _references() sync* {
     final l = context.l10n;
     final paths = _draft.docs.keys.where((p) => p.isNotEmpty).toList()..sort();
     if (paths.isNotEmpty) {
-      yield TRDisclosureButton(
+      yield TRDisclosureRow(
         open: _filesOpen,
         onOpenChange: (open) => setState(() => _filesOpen = open),
         label: Text('${l.skillsReferences} (${paths.length})'),
-        content: TRNavigationGroup(
+        content: TRDividedRows(
           children: [
             for (final path in paths)
-              TRNavigationRow(compact: true, label: Text(path), onPressed: () => _file(path)),
+              TRNavigationRow(disclosure: false, label: Text(path), onPressed: () => _file(path)),
           ],
         ),
       );
     }
-    // Keep the same action rail even when references are collapsed.
-    yield Align(
+    yield TRNavigationRow(
       key: const ValueKey('reference-add'),
-      alignment: AlignmentDirectional.centerStart,
-      child: TRButton(
-        appearance: AppAction.auxiliary,
-        leading: const Icon(LucideIcons.plus),
-        onPressed: _loading || commandBusy ? null : () => _file(),
-        child: Text(l.skillsAddReference),
-      ),
+      disclosure: false,
+      leading: const Icon(LucideIcons.plus),
+      onPressed: _loading || commandBusy ? null : () => _file(),
+      label: Text(l.skillsAddReference),
     );
   }
 
@@ -621,42 +616,56 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
       );
     }
     final l = context.l10n;
-    final form = TRSettingsForm(
+    final form = TRFlowColumn.group(
       children: [
-        TRTextField(
-          label: l.commonName,
-          controller: _name,
-          placeholder: 'pdf-report',
-          focusNode: _nameFocus,
-          textInputAction: TextInputAction.next,
-          onChanged: (_) => setState(() => _nameEdited = true),
-          errorText:
-              (_validateFields || (_nameEdited && _name.text.isNotEmpty)) &&
-                  !_validSkillName(_name.text.trim())
-              ? l.skillsLowercaseLettersDigitsAndDashes
-              : null,
-          helperText: _isNew ? l.skillsLowercaseLettersDigitsAndDashes : null,
+        TRSettingsForm(
+          children: [
+            TRTextField(
+              inlineValue: true,
+              label: l.commonName,
+              controller: _name,
+              placeholder: 'pdf-report',
+              focusNode: _nameFocus,
+              textInputAction: TextInputAction.next,
+              onChanged: (_) => setState(() => _nameEdited = true),
+              errorText:
+                  (_validateFields || (_nameEdited && _name.text.isNotEmpty)) &&
+                      !_validSkillName(_name.text.trim())
+                  ? l.skillsLowercaseLettersDigitsAndDashes
+                  : null,
+            ),
+            TRTextField(
+              label: l.skillsWhenToUseIt,
+              controller: _description,
+              focusNode: _whenFocus,
+              onChanged: (_) {
+                if (_validateFields) setState(() {});
+              },
+              errorText: _validateFields && !_validWhen ? l.skillsWhenRequired : null,
+              maxLines: null,
+              placeholder: l.skillsUseWhenTheUserAsksForA,
+            ),
+          ],
         ),
-        TRTextField(
-          label: l.skillsWhenToUseIt,
-          controller: _description,
-          focusNode: _whenFocus,
-          onChanged: (_) {
-            if (_validateFields) setState(() {});
-          },
-          errorText: _validateFields && !_validWhen ? l.skillsWhenRequired : null,
-          helperText: l.skillsSelectionHint,
-          maxLines: null,
-          placeholder: l.skillsUseWhenTheUserAsksForA,
+        AppText.support(
+          [
+            if (_isNew && !(_validateFields || (_nameEdited && _name.text.isNotEmpty)))
+              l.skillsLowercaseLettersDigitsAndDashes,
+            l.skillsSelectionHint,
+          ].join('\n'),
         ),
-        TRTextField(
-          label: l.skillsInstructions,
-          controller: _body,
-          minLines: 10,
-          maxLines: null,
-          placeholder: l.skillsSteps,
+        TRSettingsForm(
+          children: [
+            TRTextField(
+              label: l.skillsInstructions,
+              controller: _body,
+              minLines: 10,
+              maxLines: null,
+              placeholder: l.skillsSteps,
+            ),
+          ],
         ),
-        ..._references(),
+        TRSettingsGroup(children: _references().toList()),
       ],
     );
     return SettingsPage(

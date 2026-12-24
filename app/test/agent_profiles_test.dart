@@ -97,6 +97,14 @@ void main() {
     expect(withoutDelegation.agents.single.toJson(), {...migrated.toJson(), 'allow_subagent': false});
     await press('Let other agents assign work to this agent');
     await press('Save');
+    final duplicate = find.widgetWithText(TRNavigationRow, 'Duplicate');
+    expect(t.widget<TRNavigationRow>(duplicate).disclosure, isFalse);
+    final l = t.element(duplicate).l10n;
+    for (final hint in [l.instructionsHint, l.instructionsAgentEditHint, l.permProfileReview]) {
+      final help = find.text(hint, findRichText: true);
+      expect(help, findsOneWidget);
+      expect(find.ancestor(of: help, matching: find.byType(TRSettingsForm)), findsNothing);
+    }
     await press('Duplicate');
     await t.enterText(find.byType(EditableText).first, 'Reviewer');
     await t.pumpAndSettle();

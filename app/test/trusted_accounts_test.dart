@@ -194,6 +194,12 @@ void main() {
       await t.tap(find.text('Create user'));
       await t.pumpAndSettle();
       final l = t.element(fields.first).l10n;
+      final role = find.byType(TRSelect<AccountRole>);
+      expect(t.widget<TRSelect<AccountRole>>(role).inlineValue, isTrue);
+      final access = find.ancestor(of: role, matching: find.byType(TRSettingsForm));
+      expect(access, findsOneWidget);
+      expect(find.descendant(of: access, matching: fields), findsNothing);
+      expect(find.text(l.setupLength), findsOneWidget);
       final create = find.widgetWithText(TRButton, l.accountCreate);
       await t.tap(create);
       await t.pumpAndSettle();

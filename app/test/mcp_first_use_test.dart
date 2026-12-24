@@ -27,12 +27,16 @@ void main() {
 
   testWidgets('all-chat scope and remote address precede optional paste help', (tester) async {
     await open(tester, 'mcp.create');
+    expect(find.byType(TRStepsRoot), findsNothing);
+    expect(find.byType(TRRadioGroup), findsNothing);
+    expect(find.byType(TRSectionHeader), findsNWidgets(3));
     expect(find.text(l.mcpSharedScope).hitTestable(), findsOneWidget);
-    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first).value, 'remote');
+    expect(tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first).value, 'remote');
     final paste = find.byType(TRTextField).first;
     final field = tester.widget<TRTextField>(paste);
     expect(field.label, l.mcpServerURL);
-    expect(field.help, isNotNull);
+    expect(field.help, isNull);
+    expect(find.ancestor(of: find.text(l.mcpPasteHelp), matching: find.byType(TRSettingsForm)), findsNothing);
     expect(find.text(l.mcpPasteHint), findsNothing);
     const url = 'https://mcp.notion.com/mcp';
     await tester.enterText(paste, url);

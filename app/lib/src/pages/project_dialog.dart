@@ -713,12 +713,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
             SliverList.builder(itemCount: count, itemBuilder: item),
           if (_cursor != null)
             SliverToBoxAdapter(
-              child: Center(
-                child: TRButton(
-                  loading: _loading,
-                  onPressed: _loading ? null : _more,
-                  child: Text(_searchError == null ? l.commonLoadMore : l.routerRetry),
-                ),
+              child: TRNavigationGroup(
+                children: [
+                  TRNavigationRow(
+                    disclosure: false,
+                    trailing: _loading ? const TRSpinner(uiSize: TRVisualSize.sm) : null,
+                    onPressed: _loading ? null : _more,
+                    label: Text(_searchError == null ? l.commonLoadMore : l.routerRetry),
+                  ),
+                ],
               ),
             ),
         ],
@@ -841,9 +844,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
                       ),
                     Expanded(child: _list()),
                     if (!_searching && _pageError != null)
-                      TRButton(
+                      TRNavigationRow(
+                        disclosure: false,
                         onPressed: () => setState(() => _pageError = null),
-                        child: Text(l.routerRetry),
+                        label: Text(l.routerRetry),
                       ),
                   ],
                 );

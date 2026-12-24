@@ -127,27 +127,19 @@ async def main():
               'an older envd explains why it cannot be edited')
         await settings()
 
-        async def choose(label: str):
-            for role in ("radio", "button"):
-                target = sem(page).get_by_role(role, name=re.compile("^" + re.escape(label)))
-                if await target.count():
-                    await target.last.click()
-                    await page.wait_for_timeout(400)
-                    return
-            (OUT / "aria-options.txt").write_text(await sem(page).aria_snapshot())
-            check(False, f"option {label}")
+        def choice(label: str):
+            return sem(page).get_by_role("button", name=re.compile("^" + re.escape(label))).last
 
         async def add(name: str, url: str):
             await sem(page).get_by_role("button", name="Add server", exact=True).first.click()
             await page.wait_for_timeout(800)
-            await choose("Internet")
+            await expect(choice("Runs on")).to_have_accessible_name(re.compile("Internet"))
             # Typing an address keeps "Internet" and suggests a name; a typed name wins.
             await fill(page, 0, url)
             address = sem(page).get_by_role("textbox", name=re.compile("^Server URL"))
             await address.click()
             await expect(address).to_have_value(url)
-            check(await sem(page).get_by_role("radio", name=re.compile("^Internet")).is_checked(),
-                  "typing an address keeps Internet")
+            await expect(choice("Runs on")).to_have_accessible_name(re.compile("Internet"))
             title = sem(page).get_by_role("textbox", name=re.compile("^Name"))
             await title.click()
             await expect(title).to_have_value(re.compile(r".+"))
@@ -155,7 +147,8 @@ async def main():
             await expect(title).to_have_value(name)
 
         await add("Tokens", f"{HOST}/token/mcp")
-        await choose("API key or token")
+        await choice("Authentication").click()
+        await choice("API key or token").click()
         token_box = sem(page).get_by_role("textbox", name=re.compile("^Token"))
         # Flutter attaches the editable input on focus; filling before then can
         # leave the controller empty even though the semantics input changed.

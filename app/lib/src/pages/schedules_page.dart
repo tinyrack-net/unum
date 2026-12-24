@@ -421,54 +421,63 @@ class _SchedulesState extends State<_SchedulesView>
           description: '${_state(t.state)} · ${scheduleDescription(t.trigger)}',
           child: TRSettingsForm(
             children: [
-              TRFlowColumn.group(
-                mainAxisSize: MainAxisSize.max,
-                children: [
-                  if (t.state == 'active') Text(context.l10n.schedulesNextLocal((_local(t.next)).toString())),
-                  Text(
-                    t.action['prompt'] as String? ??
-                        t.action['message'] as String? ??
-                        context.l10n.schedulesCapsule((t.action['name']).toString()),
-                  ),
-                  Text(
-                    context.l10n.scheduleScopeValue(
-                      (t.definition['project_id'] == null
-                              ? context.l10n.notesGlobal
-                              : widget.page.session.projects
-                                        ?.where((p) => p.id == t.definition['project_id'])
-                                        .firstOrNull
-                                        ?.name ??
-                                    context.l10n.scheduleMissingProject)
-                          .toString(),
-                    ),
-                  ),
-                ],
+              if (t.state == 'active')
+                TRNavigationRow.staticContent(label: Text(l.schedulesNextLocal(_local(t.next)))),
+              TRNavigationRow.staticContent(
+                label: Text(l.scheduleScope),
+                description: Text(
+                  t.definition['project_id'] == null
+                      ? l.notesGlobal
+                      : widget.page.session.projects
+                                ?.where((p) => p.id == t.definition['project_id'])
+                                .firstOrNull
+                                ?.name ??
+                            l.scheduleMissingProject,
+                ),
               ),
-              TRActionGroup(
-                children: [
-                  if (['running', 'queued'].contains(t.last))
-                    TRButton(
-                      onPressed: busy ? null : () => change('stop'),
-                      child: Text(context.l10n.chatStop),
-                    )
-                  else ...[
-                    TRButton(
-                      intent: AppAction.commit,
-                      onPressed: busy || data?.enabled != true ? null : () => change('run'),
-                      child: Text(context.l10n.schedulesRun),
-                    ),
-                    if (t.state == 'active' || t.state == 'paused')
-                      TRButton(
-                        onPressed: busy ? null : () => change(t.state == 'active' ? 'pause' : 'resume'),
-                        child: Text(
-                          t.state == 'active' ? context.l10n.commonPause : context.l10n.commonResume,
-                        ),
-                      ),
-                  ],
-                ],
-              ),
+              if (t.action['prompt'] case final String prompt)
+                TRNavigationRow.staticContent(
+                  label: Text(l.skillsInstructions),
+                  description: AppText.selectableDetail(prompt),
+                )
+              else if (t.action['message'] case final String message)
+                TRNavigationRow.staticContent(
+                  label: Text(l.scheduleMessage),
+                  description: AppText.selectableDetail(message),
+                )
+              else ...[
+                TRNavigationRow.staticContent(
+                  label: Text(l.commonCapsule),
+                  description: Text('${t.action['name']}'),
+                ),
+                if (t.action['tool'] case final String tool)
+                  TRNavigationRow.staticContent(label: Text(l.capsuleTool), description: Text(tool)),
+              ],
             ],
           ),
+        ),
+        TRSettingsGroup(
+          children: [
+            if (['running', 'queued'].contains(t.last))
+              TRNavigationRow(
+                disclosure: false,
+                label: Text(l.chatStop),
+                onPressed: busy ? null : () => change('stop'),
+              )
+            else ...[
+              TRNavigationRow(
+                disclosure: false,
+                label: Text(l.schedulesRun),
+                onPressed: busy || data?.enabled != true ? null : () => change('run'),
+              ),
+              if (t.state == 'active' || t.state == 'paused')
+                TRNavigationRow(
+                  disclosure: false,
+                  label: Text(t.state == 'active' ? l.commonPause : l.commonResume),
+                  onPressed: busy ? null : () => change(t.state == 'active' ? 'pause' : 'resume'),
+                ),
+            ],
+          ],
         ),
         if (!['running', 'queued'].contains(t.last)) ...[
           TRSettingsGroup(
@@ -502,9 +511,10 @@ class _SchedulesState extends State<_SchedulesView>
           TRSettingsForm(
             children: [
               if (t.unread > 0)
-                TRButton(
+                TRNavigationRow(
+                  disclosure: false,
                   onPressed: busy ? null : () => change('read'),
-                  child: Text(context.l10n.schedulesMarkRead(t.unread.toString())),
+                  label: Text(context.l10n.schedulesMarkRead(t.unread.toString())),
                 ),
               if (!historyReady)
                 for (final width in [.58, .38, .69])
@@ -550,9 +560,10 @@ class _SchedulesState extends State<_SchedulesView>
               group: (start, end) => TRSettingsForm(
                 children: [
                   if (start == 0 && t.unread > 0)
-                    TRButton(
+                    TRNavigationRow(
+                      disclosure: false,
                       onPressed: busy ? null : () => change('read'),
-                      child: Text(context.l10n.schedulesMarkRead(t.unread.toString())),
+                      label: Text(context.l10n.schedulesMarkRead(t.unread.toString())),
                     ),
                   for (final r in rows.getRange(start, end))
                     TRDisclosureRow(
@@ -574,9 +585,13 @@ class _SchedulesState extends State<_SchedulesView>
                             Text(context.l10n.schedulesDuration((r.finished! - r.started!).toString())),
                           if (r.result.isNotEmpty) TRText.selectable(r.result),
                           if (r.conversation != null)
-                            TRButton(
-                              onPressed: () => context.go(Routes.conversation(r.conversation!)),
-                              child: Text(context.l10n.schedulesOpenChat),
+                            TRDividedRows(
+                              children: [
+                                TRNavigationRow(
+                                  onPressed: () => context.go(Routes.conversation(r.conversation!)),
+                                  label: Text(context.l10n.schedulesOpenChat),
+                                ),
+                              ],
                             ),
                         ],
                       ),
@@ -669,7 +684,16 @@ class _SchedulesState extends State<_SchedulesView>
         ] else if (rows.isEmpty)
           ...details,
         if (more != null || appending)
-          TRButton(onPressed: more, loading: appending, child: Text(l.commonLoadMore)),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                disclosure: false,
+                onPressed: more,
+                trailing: appending ? const TRSpinner(uiSize: TRVisualSize.sm) : null,
+                label: Text(l.commonLoadMore),
+              ),
+            ],
+          ),
       ],
     );
   }

@@ -59,7 +59,7 @@ class _ProviderEffortEditorState extends State<ProviderEffortEditor> {
         builder: (context, options) => TRSettingsForm(
           children: [
             if (editing)
-              TRSectionHeader(title: l.modelIdentifier, description: id)
+              TRNavigationRow.staticContent(label: Text(l.modelIdentifier), description: Text(id))
             else ...[
               if (ids.isNotEmpty)
                 TRSelect<String>.controlled(

@@ -33,7 +33,7 @@ Widget _app(AppSession session, String id) => MaterialApp(
 );
 
 void main() {
-  Finder toggle(String label) => find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label);
+  Finder toggle(String label) => find.widgetWithText(TRNavigationRow, label);
   Future<void> press(WidgetTester tester, Finder target) async {
     if (target.hitTestable().evaluate().isEmpty) {
       await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
@@ -178,6 +178,9 @@ void main() {
     expect(toggle('Run JavaScript in the browser'), findsNothing);
     final net = toggle('Internet');
     final data = toggle('Personal data access');
+    for (final row in [net, data]) {
+      expect(t.widget<TRNavigationRow>(row).description, isNull);
+    }
     for (final (control, action) in [
       (net, 'I understand, allow access'),
       (data, 'I understand, allow access'),
@@ -189,14 +192,14 @@ void main() {
           findsOneWidget,
         );
         await press(t, find.text(decision));
-        expect(t.widget<TRSwitch>(control).checked, decision != 'Cancel');
+        expect(t.widget<TRNavigationRow>(control).checked, decision != 'Cancel');
       }
     }
-    expect(t.widget<TRSwitch>(data).checked, isTrue);
+    expect(t.widget<TRNavigationRow>(data).checked, isTrue);
     expect(find.text('Open capsule'), findsOneWidget);
     await press(t, net);
 
-    expect(t.widget<TRSwitch>(data).checked, isTrue);
+    expect(t.widget<TRNavigationRow>(data).checked, isTrue);
     await press(t, data);
     expect(revision, 5);
     expect(find.text('Open capsule'), findsOneWidget);
@@ -339,7 +342,7 @@ void main() {
     await press(t, find.text('I understand, allow access'));
     await press(t, find.text('Reload capsule'));
     expect(writes, 1);
-    expect(t.widget<TRSwitch>(toggle('Internet')).checked, isFalse);
+    expect(t.widget<TRNavigationRow>(toggle('Internet')).checked, isFalse);
     expect(find.text('Native'), findsNothing);
     await press(t, find.text('Open capsule'));
     expect(find.text('Native'), findsOneWidget);
@@ -535,7 +538,7 @@ void main() {
     await tester.pumpWidget(_app(session, 'counter-0'));
     await tester.pumpAndSettle();
     final data = toggle('Personal data access');
-    await press(tester, data);
+    await press(tester, find.text('Personal data access'));
     await press(tester, find.text('I understand, allow access'));
     expect((await session.api.capsulePage()).items.first.personalData, isTrue);
     await press(tester, data);

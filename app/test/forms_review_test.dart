@@ -109,13 +109,21 @@ void main() {
     await open(t, ProviderDialog(session: session, presets: const [], provider: provider));
     final key = t.widget<TRTextField>(field(l.modelKey));
     expect(key.obscureText, isTrue);
-    expect(key.helperText, l.providerKeeping);
+    expect(key.helperText, isNull);
+    final hint = find.text(l.providerKeeping, findRichText: true);
+    expect(hint, findsOneWidget);
+    expect(find.ancestor(of: hint, matching: find.byType(TRSettingsForm)), findsNothing);
     expect(key.placeholder, isNull);
     await t.enterText(field(l.modelUrl), 'https://new.example.test');
     await t.pumpAndSettle();
-    final checkbox = find.byType(TRCheckbox);
-    await t.ensureVisible(checkbox);
+    expect(hint, findsNothing);
+    final removal = find.widgetWithText(TRNavigationRow, l.providerRemoveCredentials);
+    await t.ensureVisible(removal);
     await t.pumpAndSettle();
-    expect(t.getSemantics(checkbox).label, l.providerRemoveCredentials);
+    expect(find.bySemanticsLabel(l.providerRemoveCredentials), findsOneWidget);
+    expect(t.widget<TRNavigationRow>(removal).checked, isFalse);
+    await t.tap(find.text(l.providerRemoveCredentials));
+    await t.pumpAndSettle();
+    expect(t.widget<TRNavigationRow>(removal).checked, isTrue);
   });
 }

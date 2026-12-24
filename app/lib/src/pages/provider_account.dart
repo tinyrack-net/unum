@@ -129,35 +129,45 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
       content: TRFlowColumn.sections(
         children: [
           AppText.support(l.accountProviderNotice),
-          TRSettingsForm(
+          Section.list(
+            title: l.mcpConnection,
             children: [
-              TRTextField(controller: name, label: l.providerName),
+              TRTextField(inlineValue: true, controller: name, label: l.providerName),
               TRTextField(controller: model, label: l.modelIdentifier),
-              if (login != null) ...[
-                TRButton(
-                  appearance: AppAction.alternative,
-                  loading: _active == _AccountAction.open,
-                  onPressed: commandBusy ? null : open,
-                  child: Text(l.authSignInTitle(brand)),
-                ),
-                TRTextField(
-                  controller: callback,
-                  label: l.accountProviderCallback,
-                  helperText: widget.vendor == 'codex'
-                      ? l.accountProviderCodexHint
-                      : l.accountProviderClaudeHint,
-                  obscureText: true,
-                  maxLines: 1,
-                ),
-              ] else if (widget.saved != null)
-                TRButton(
-                  appearance: AppAction.alternative,
-                  loading: _active == _AccountAction.start,
-                  onPressed: commandBusy ? null : start,
-                  child: Text(l.mcpSignInAgain),
-                ),
             ],
           ),
+          if (login != null || widget.saved != null)
+            Section.list(
+              title: l.providerAuth,
+              children: [
+                if (login != null) ...[
+                  TRNavigationRow(
+                    disclosure: false,
+                    enabled: !commandBusy,
+                    trailing: _active == _AccountAction.open ? TRSpinner(label: l.demoLoading) : null,
+                    onPressed: commandBusy ? null : open,
+                    label: Text(l.authSignInTitle(brand)),
+                  ),
+                  TRTextField(
+                    controller: callback,
+                    label: l.accountProviderCallback,
+                    obscureText: true,
+                    maxLines: 1,
+                  ),
+                ] else if (widget.saved != null)
+                  TRNavigationRow(
+                    disclosure: false,
+                    enabled: !commandBusy,
+                    trailing: _active == _AccountAction.start ? TRSpinner(label: l.demoLoading) : null,
+                    onPressed: commandBusy ? null : start,
+                    label: Text(l.mcpSignInAgain),
+                  ),
+              ],
+            ),
+          if (login != null)
+            AppText.support(
+              widget.vendor == 'codex' ? l.accountProviderCodexHint : l.accountProviderClaudeHint,
+            ),
           if (widget.canRemove)
             TRButton(
               intent: AppAction.destructive,

@@ -311,25 +311,32 @@ class _McpSettingsState extends State<McpSettings>
           ],
         ),
         if (_access != null || error == null)
-          Section(
-            title: l.mcpAdvanced,
-            child: TRSettingsGroup(
-              children: [
-                if (_access == null)
-                  TRNavigationRow.staticContent(
-                    label: Text(l.mcpLetUnumAddServices),
-                    description: Text(l.mcpYouStillChooseWhetherToSignIn),
-                    trailing: const LoadingRegion(child: loadingSwitch),
-                  )
-                else
-                  TRNavigationRow.toggle(
-                    label: Text(l.mcpLetUnumAddServices),
-                    description: Text(l.mcpYouStillChooseWhetherToSignIn),
-                    checked: _access == 'manage',
-                    onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
-                  ),
-              ],
-            ),
+          TRSettingsGroup(
+            children: [
+              TRDisclosureRow(
+                label: Text(l.mcpAdvanced),
+                content: TRFlowColumn.group(
+                  children: [
+                    AppText.support(l.mcpYouStillChooseWhetherToSignIn),
+                    TRDividedRows(
+                      children: [
+                        if (_access == null)
+                          TRNavigationRow.staticContent(
+                            label: Text(l.mcpLetUnumAddServices),
+                            trailing: const LoadingRegion(child: loadingSwitch),
+                          )
+                        else
+                          TRNavigationRow.toggle(
+                            label: Text(l.mcpLetUnumAddServices),
+                            checked: _access == 'manage',
+                            onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
       ],
     );
@@ -545,12 +552,13 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
         children: [
           if (loading)
             LoadingRegion(
-              child: TRSettingsGroup(
+              child: TRFlowColumn.group(
                 children: [
-                  TRNavigationRow.staticContent(
-                    label: Text(l.mcpUseService),
-                    description: Text(l.mcpUseServiceHint),
-                    trailing: loadingSwitch,
+                  AppText.support(l.mcpUseServiceHint),
+                  TRSettingsGroup(
+                    children: [
+                      TRNavigationRow.staticContent(label: Text(l.mcpUseService), trailing: loadingSwitch),
+                    ],
                   ),
                 ],
               ),
@@ -569,26 +577,26 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
       retry: reload,
       children: [
         ?status,
-        TRSettingsGroup(
+        TRFlowColumn.group(
           children: [
-            TRNavigationRow.toggle(
-              label: Text(l.mcpUseService),
-              description: Text(l.mcpUseServiceHint),
-              checked: e.enabled,
-              onChanged: !e.manageable || commandActive(e.id) ? null : (v) => setEnabled(e, v),
+            AppText.support(l.mcpUseServiceHint),
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow.toggle(
+                  label: Text(l.mcpUseService),
+                  checked: e.enabled,
+                  onChanged: !e.manageable || commandActive(e.id) ? null : (v) => setEnabled(e, v),
+                ),
+              ],
             ),
           ],
         ),
         _tools(e),
         if (e.server case final s? when s.tools.isNotEmpty)
-          TRSettingsGroup(
+          TRFlowColumn.group(
             children: [
-              TRDisclosureRow(
-                key: ValueKey(s.id),
-                label: Text(l.settingsPolicy),
-                description: Text(l.mcpPermissionsHint),
-                content: ServicePermissions(session: session, server: s),
-              ),
+              AppText.support(l.mcpPermissionsHint),
+              ServicePermissions(key: ValueKey(s.id), session: session, server: s),
             ],
           ),
         Section.list(title: l.mcpConnection, children: _connection(e)),
@@ -648,19 +656,23 @@ class _TokenDialogState extends State<_TokenDialog> with CommandLane, EditorSubm
   @override
   Widget build(BuildContext context) => AppEditor(
     title: Text(context.l10n.mcpTokenFor(widget.server.title)),
-    content: TRSettingsForm(
+    content: TRFlowColumn.group(
       children: [
-        TRTextField(
-          label: context.l10n.mcpToken,
-          controller: _token,
-          obscureText: true,
-          maxLines: 1,
-          autofocus: true,
-          helperText: context.l10n.mcpSavedInTheVaultItIsNever,
-          onEditingComplete: _token.clearComposing,
-          onSubmitted: (_) => submit(),
+        AppText.support(context.l10n.mcpSavedInTheVaultItIsNever),
+        TRSettingsForm(
+          children: [
+            TRTextField(
+              label: context.l10n.mcpToken,
+              controller: _token,
+              obscureText: true,
+              maxLines: 1,
+              autofocus: true,
+              onEditingComplete: _token.clearComposing,
+              onSubmitted: (_) => submit(),
+            ),
+            if (submissionError case final message?) ErrorAlert(message),
+          ],
         ),
-        if (submissionError case final message?) ErrorAlert(message),
       ],
     ),
     busy: submitting,
