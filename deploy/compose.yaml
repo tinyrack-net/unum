@@ -8,7 +8,7 @@
 # Then open http://<host>:7000 and finish setup in the browser. Mobile and
 # desktop apps connect to the same address.
 #
-# Networks: only the server joins both the envd and private CDP networks.
+# Networks: only core and browser share the private CDP network.
 name: ${STACK:-unum}
 services:
   core:
@@ -20,14 +20,13 @@ services:
       DATABASE_URL: ${DATABASE_URL:-}
       HUB_DATABASE_URL: ${HUB_DATABASE_URL:-}
       VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:-}
-      HUB_INITIAL_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
       BROWSER_BACKEND: cdp
       BROWSER_CDP_URL: http://browser:9222
     ports:
       - "${UNUM_BIND:-0.0.0.0}:${UNUM_PORT:-7000}:7000"
     volumes:
       - server-data:/data
-    networks: [control, cdp, sandbox]
+    networks: [control, cdp]
 
   # Optional. Used when DATABASE_URL points at it; SQLite needs nothing.
   postgres:
@@ -46,18 +45,6 @@ services:
       test: ["CMD-SHELL", "pg_isready -U unum"]
       interval: 2s
       retries: 30
-
-  # Owned by the operator, not by env-hub. Unlinking never stops this service.
-  sandbox:
-    image: unum-sandbox:${UNUM_IMAGE_TAG:-dev}
-    build: { context: .., dockerfile: deploy/Dockerfile, target: sandbox }
-    restart: unless-stopped
-    networks: [sandbox]
-    environment:
-      ENVD_HUB_URL: ws://core:7000
-      ENVD_NAME: sandbox-1
-      ENVD_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
-    volumes: [workspace:/workspace]
 
   # Never publish CDP. Only the server shares this network.
   browser:
@@ -89,12 +76,9 @@ services:
       retries: 4
 
 volumes:
-  workspace:
   server-data:
   postgres-data:
 
 networks:
   control: {internal: true}
   cdp: {}
-  sandbox:
-    name: ${STACK:-unum}-sandbox

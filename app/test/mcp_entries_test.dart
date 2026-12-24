@@ -24,7 +24,6 @@ EnvInfo env(
   Map<String, List<String>> tools = const {},
 }) => EnvInfo.fromJson({
   'name': name,
-  'provider': 'node',
   'state': connected ? 'connected' : 'disconnected',
   'mcp_config': config,
   'mcp_servers': servers,

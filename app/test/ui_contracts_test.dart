@@ -196,6 +196,10 @@ void main() {
     testWidgets('$id uses the same create action in the header and empty state', (tester) async {
       await mount(tester, id);
       final page = tester.widget<SettingsPage>(find.byType(SettingsPage));
+      if (id == 'env.empty') {
+        expect(find.text('Pair standalone envd'), findsOneWidget);
+        expect(find.textContaining('Use this computer'), findsOneWidget);
+      }
       final create = (page.pattern as Collection).create!.invoke;
       expect(create, isNotNull);
       expect(tester.widget<SettingsEmptyState>(find.byType(SettingsEmptyState)).onPressed, same(create));

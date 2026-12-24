@@ -389,13 +389,11 @@ class EnvInfo {
       createDir = j['create_dir'] == true,
       enabled = j['enabled'] as bool? ?? true,
       name = j['name'] as String,
-      provider = j['provider'] as String,
       state = j['state'] as String,
       hostname = j['hostname'] as String?,
       os = j['os'] as String?;
 
   final String name;
-  final String provider;
   final String? os;
 
   /// `connected` or `disconnected`, based on the current envd connection.
@@ -406,7 +404,7 @@ class EnvInfo {
 class CreatedEnv {
   const CreatedEnv(this.env, this.pairingToken);
   final EnvInfo env;
-  final String? pairingToken;
+  final String pairingToken;
 }
 
 /// Metadata of a vault secret. Never holds a value.
@@ -1894,18 +1892,15 @@ class CoreApi {
   Future<String> envHome(String name) async =>
       await _json(_http.get(config.http('/api/envs/$name/home'), headers: _headers)) as String;
 
-  Future<CreatedEnv> createEnv({required String name, required String provider, WslOrigin? wsl}) async {
+  Future<CreatedEnv> createEnv({required String name, WslOrigin? wsl}) async {
     final body = await _json(
       _http.post(
         config.http('/api/envs'),
         headers: _headers,
-        body: jsonEncode({'name': name, 'provider': provider, if (wsl != null) 'wsl': wsl.toJson()}),
+        body: jsonEncode({'name': name, if (wsl != null) 'wsl': wsl.toJson()}),
       ),
     ) as Map<String, dynamic>;
-    return CreatedEnv(
-      EnvInfo.fromJson(body['env'] as Map<String, dynamic>),
-      body['pairing_token'] as String?,
-    );
+    return CreatedEnv(EnvInfo.fromJson(body['env'] as Map<String, dynamic>), body['pairing_token'] as String);
   }
 
   Future<EnvInfo> setEnvDetails(String name, String displayName, String description) async =>

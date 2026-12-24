@@ -2,7 +2,7 @@
 # Rebuild and redeploy the local stack on http://localhost:7000 with fresh data.
 #
 #   scripts/dev-deploy.sh            # server (all roles + web client)
-#   scripts/dev-deploy.sh --all      # also Chromium and sandbox images
+#   scripts/dev-deploy.sh --all      # also the Chromium image
 #   DB=postgres scripts/dev-deploy.sh  # use the compose Postgres instead of SQLite
 #
 # The server comes up unconfigured with the fixed setup code from
@@ -20,12 +20,6 @@ if [[ "${DB:-sqlite}" == "postgres" ]]; then
 fi
 
 grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
-for t in HUB_INITIAL_TOKEN; do
-  if ! grep -q "^$t=." deploy/.env; then
-    sed -i "/^$t=$/d" deploy/.env
-    echo "$t=$(openssl rand -hex 32)" >>deploy/.env
-  fi
-done
 code=$(sed -n 's/^CORE_SETUP_CODE=//p' deploy/.env)
 # Admin password pre-filled by the printed URL (client-side only).
 password=${DEV_PASSWORD:-00000000}
@@ -36,7 +30,7 @@ else
   "${compose[@]}" build --quiet core
 fi
 
-# Reset server data only. Leave the operator's workspace volume alone.
+# Reset server data only.
 "${compose[@]}" down --remove-orphans >/dev/null 2>&1
 docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
 docker volume rm unum_server-data unum_postgres-data >/dev/null 2>&1 || true

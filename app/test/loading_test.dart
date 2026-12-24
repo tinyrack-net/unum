@@ -400,6 +400,35 @@ void main() {
   });
 
   for (final width in [390.0, 800.0]) {
+    testWidgets('project picker offers connection help, then opens the online home at $width', (t) async {
+      SharedPreferences.setMockInitialValues({'picker.test-account': 'offline'});
+      await t.binding.setSurfaceSize(Size(width, 720));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final session = _Session();
+      await t.pumpWidget(_app(NewProjectDialog(session: session)));
+      session.api.environments.single.complete([]);
+      await t.pumpAndSettle();
+      expect(find.textContaining('standalone envd'), findsOneWidget);
+      expect(find.text('Environments'), findsOneWidget);
+      expect(find.text('Open this folder'), findsNothing);
+      await t.tap(find.text('Retry'));
+      await t.pump();
+      final offline = EnvInfo.fromJson({'name': 'offline', 'state': 'disconnected'});
+      session.api.environments.last.complete([offline]);
+      await t.pumpAndSettle();
+      expect(find.textContaining('No computers are online'), findsOneWidget);
+      await t.tap(find.text('Retry'));
+      await t.pump();
+      session.api.environments.last.complete([
+        offline,
+        EnvInfo.fromJson({'name': 'studio', 'state': 'connected', 'home': '/home/alex'}),
+      ]);
+      session.api.folders.complete(['docs']);
+      await t.pumpAndSettle();
+      expect(find.text('/home/alex'), findsOneWidget);
+      expect(find.text('docs'), findsOneWidget);
+    });
+
     testWidgets('project picker keeps actions fixed through loading, retry and inline creation at $width', (
       tester,
     ) async {
@@ -417,7 +446,7 @@ void main() {
       await tester.tap(find.text('Retry'));
       await tester.pump();
       session.api.environments.last.complete([
-        EnvInfo.fromJson({'name': 'example', 'provider': 'node', 'state': 'connected', 'create_dir': true}),
+        EnvInfo.fromJson({'name': 'example', 'state': 'connected', 'create_dir': true}),
       ]);
       await tester.pump();
       await tester.pump();
@@ -477,7 +506,7 @@ void main() {
     );
     await tester.pump();
     session.api.environments.single.complete([
-      EnvInfo.fromJson({'name': 'example', 'provider': 'node', 'state': 'connected', 'create_dir': true}),
+      EnvInfo.fromJson({'name': 'example', 'state': 'connected', 'create_dir': true}),
     ]);
     session.api.folders.complete([]);
     await tester.pumpAndSettle();

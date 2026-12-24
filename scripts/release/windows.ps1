@@ -10,6 +10,11 @@ python native/browser/bundle.py "windows-$Arch" $env:BUNDLE
 if ($LASTEXITCODE) { throw 'CEF packaging failed' }
 python "$PSScriptRoot/desktop.py" verify "windows-$Arch" $env:BUNDLE
 if ($LASTEXITCODE) { throw 'Invalid desktop bundle' }
+# The updater runs outside the installation directory. Statically link the CRT.
+& "$PSScriptRoot/test_windows_update.ps1"
+$target = if ($Arch -eq 'amd64') { 'x86_64-pc-windows-msvc' } else { 'aarch64-pc-windows-msvc' }
+& rustc --edition 2024 --target $target -C target-feature=+crt-static -O native/windows_updater.rs -o "$env:BUNDLE/unum-updater.exe"
+if ($LASTEXITCODE) { throw 'Updater build failed' }
 # Include the matching Visual C++ runtime for machines without Visual Studio.
 $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath
 $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/$cpu/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
@@ -40,6 +45,12 @@ public static class MediaCheck {
 Set-Content -Path "$env:BUNDLE/portable.txt" -Value 'GitHub portable distribution'
 Compress-Archive -Path "$env:BUNDLE/*" -DestinationPath "$env:DIST/$env:BASENAME.zip" -Force
 Remove-Item "$env:BUNDLE/portable.txt"
+# Only snapshot files owned by this version, never user data in a shared folder.
+$manifest = Join-Path $env:BUNDLE 'unum-files.txt'
+$files = Get-ChildItem -LiteralPath $env:BUNDLE -File -Recurse |
+  Where-Object { $_.FullName -ne $manifest } |
+  ForEach-Object { $_.FullName.Substring($env:BUNDLE.Length + 1) }
+[IO.File]::WriteAllLines($manifest, [string[]]$files, [Text.UTF8Encoding]::new($false))
 $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
 if (!(Test-Path $compiler)) { choco install innosetup --yes --no-progress }
 & $compiler /Qp "$PSScriptRoot/windows.iss"

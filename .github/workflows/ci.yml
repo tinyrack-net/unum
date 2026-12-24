@@ -181,7 +181,7 @@ jobs:
         with:
           name: web
           path: out/web
-      - name: Build and smoke-test three native Linux images
+      - name: Build and smoke-test the server and browser images
         env:
           REVISION: ${{ github.sha }}
           EXPORT_IMAGES: ${{ needs.version.outputs.package }}

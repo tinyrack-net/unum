@@ -141,6 +141,12 @@ Settings → About offers a manual check and, on [key-provisioned desktop builds
 automatic installation and restart. Automatic installation defaults **off**. Windows
 Setup can opt in on first install; a saved app preference takes precedence.
 
+On the final page of interactive Windows Setup, **Launch Unum** is checked by
+default. Clear it to finish without opening the app. Setup skips this launch for
+silent installs and in-app updates. For both Setup and portable installations,
+a native Windows updater replaces the PowerShell script and handles the restart.
+In-app updates preserve your automatic update preference.
+
 On those desktops, signed-in sessions on the same account can always request the
 latest stable update from Settings → Account → Signed-in devices. This is independent
 of automatic installation and does not require shell access. There is no remote
@@ -152,8 +158,9 @@ to check progress and the running version after reconnection.
 
 Unattended updates require the signed release index in addition to GitHub size and
 SHA-256 checks. Manual updates still trust GitHub and the release publisher.
-Unattended installs wait for quiet input and known conversation and device activity;
-this does not guarantee that all external work has stopped. Desktop updates stop the
+Automatic and remotely requested installs wait until Unum has seen no input for
+30 seconds and no known conversation or device work is in progress.
+This does not guarantee that all external work has stopped. Desktop updates stop the
 local server and envd; hosted clients temporarily disconnect. Keep personal files
 outside portable bundles. GitHub Android builds check every 12 hours when active.
 
@@ -233,14 +240,14 @@ crates/
   vault/     sealed credentials and origin-bound requests
   env-hub/   envd pairing and operation relay
   browser-hub/ private CDP sessions on a dedicated service or desktop CEF host
-  envd/      daemon inside every environment (sandbox or "My Computer")
+  envd/      user-installed or desktop-bundled environment daemon
 app/         Flutter client (tinyrack_ui), mobile and desktop
 deploy/      Dockerfile and compose stack for local development
 scripts/     smoke tests
 ```
 
 ```text
-Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox or My Computer)
+Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop or standalone)
                            ├─► Chromium via private CDP (optional)
                            └─► LLM API
 ```
@@ -289,8 +296,8 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
 * Compose requires Linux user namespaces and a Chromium-compatible seccomp
   profile (BROWSER_SECCOMP_PROFILE, bundled under deploy/security/). Keep Chromium sandboxing enabled. Restrict browser
   egress to public sites using host or cluster firewall policies.
-* The sandbox connects to the authenticated server on port 7000. Its pairing
-  token is not a user session. Keep secrets out of the sandbox.
+* Each envd connects out to the server. Its pairing token is not a user session.
+  Anything accessible to its OS account can be read or changed by the agent.
 * Vault seals credentials with AES-256-GCM. The agent gets metadata and can
   request origin-bound operations, not raw credentials. Only the browser module
   receives the capability to fill a sign-in and save site state.
@@ -302,13 +309,11 @@ JSON files or convert previous settings. Keep independent backups before switchi
 
 ## Environments
 
-Compose and Kubernetes include one independently deployed envd (sandbox-1).
-Set HUB_INITIAL_TOKEN to a unique random value (openssl rand -hex 32) shared
-only by that envd and the hub. The hub registers it once per database. A name
-collision preserves the existing pairing. Disconnecting revokes the pairing,
-not the process; restarting the hub never recreates it. To reconnect, register
-an external environment in Settings and configure envd with the newly issued
-name and token. Changing the bootstrap token alone does not rotate a pairing.
+Every installation starts without an execution environment. Chat, the JavaScript
+runtime, remote MCP services and the browser do not require one. Connect a
+computer for shell access, local files, projects or environment-hosted MCP.
+
+### Use this computer
 
 In desktop releases, **Use this computer** is off until you opt in locally
 at sign-in or in Settings → This device. While signed in and running (including
@@ -316,12 +321,18 @@ in the tray), the app allows file changes in every folder accessible to your OS
 account and command execution as that account. Turning it off stops the local
 daemon and keeps its pairing. The choice is separate for each server.
 
-Stop standalone envd to withdraw access locally. You own provisioning, isolation, restarts, backups, resets and removal.
-No environment lifecycle or snapshot tools are available. Compose mounts a
-workspace volume; Kubernetes uses emptyDir (lost on Capsule replacement). Supply
-your own volume if needed. Existing Docker containers, images and volumes are
-not adopted or deleted: stop any old sandbox-1 and migrate its files and pairing
-before enabling the bundled one. Do not use compose down -v to upgrade.
+### Connect another computer or server
+
+1. Install the [standalone envd](#standalone-envd-and-desktop-reuse) on the target.
+2. Register an environment in **Settings → Environments**. Use the issued name
+   and one-time display of the pairing token to configure envd locally.
+3. Set `ENVD_HUB_URL` (use `wss://` for a remote server), `ENVD_NAME` and
+   `ENVD_TOKEN` in the process environment and start `envd`. Check that the
+   environment shows as connected before choosing a project folder.
+
+Stop standalone envd to withdraw access locally. Unlinking revokes the pairing,
+not the process. You own provisioning, isolation, restarts, backups, resets and
+removal. No environment lifecycle or snapshot tools are available.
 
 ### MCP services in environments
 
@@ -435,7 +446,7 @@ To build from source instead:
 1. Deploy the server with Docker Compose:
 
    ```bash
-   cp deploy/.env.example deploy/.env   # set a unique HUB_INITIAL_TOKEN
+   cp deploy/.env.example deploy/.env
    docker compose -f deploy/compose.yaml build
    docker compose -f deploy/compose.yaml up -d
    docker compose -f deploy/compose.yaml logs core | grep "setup code"
@@ -466,8 +477,8 @@ PostgreSQL databases with distinct roles (each runs its own migrations):
   32-byte key mounted read-only from a Secret. For Compose set VAULT_KEY_PATH
   to its absolute host path, readable by UID 65532. Back up this key separately;
   never regenerate it for an existing vault. An explicit missing key fails startup.
-* Keep HUB_INITIAL_TOKEN stable.
-  Do not set a fixed setup code in production.
+
+Do not set a fixed setup code in production.
 
 ```bash
 docker compose -f deploy/compose.yaml -f deploy/compose.external.yaml up -d
@@ -487,7 +498,7 @@ directory instead. Securely back up the original Vault key and deployment
 secrets separately. Restore to empty databases and a matching bucket, supply the
 same secrets and start one instance per service. Check sign-in, a known file,
 Vault decryption and paired devices before retiring the old deployment. This
-never restores a sandbox filesystem. Do not run two servers against the same DB.
+does not restore files on connected computers. Do not run two servers against the same DB.
 
 On restart, unfinished turns are marked interrupted and pending approvals
 cancelled. Inspect side effects before resubmitting; no action is replayed.
@@ -1120,18 +1131,8 @@ No live environment or browser is paired.
 
 ### gVisor
 
-Configure the runtime on the user-operated sandbox service itself.
 Configure the browser runtime on the browser service itself.
 
 ```json
 { "runtimes": { "runsc": { "path": "/usr/local/bin/runsc" } } }
-```
-
-### Connect "My Computer"
-
-Create a `node` environment in the app, then run envd with the pairing token:
-
-```bash
-ENVD_HUB_URL=ws://127.0.0.1:7000 ENVD_NAME=my-desktop ENVD_TOKEN=<token> \
-  envd
 ```

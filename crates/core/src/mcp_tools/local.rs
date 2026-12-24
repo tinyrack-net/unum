@@ -60,7 +60,7 @@ impl McpTurn {
             let key = route.key();
             if [snapshot, current]
                 .into_iter()
-                .all(|p| decide(p, name, Some(&key), false, false, &Value::Null) != Decision::Deny)
+                .all(|p| decide(p, name, Some(&key), false, &Value::Null) != Decision::Deny)
             {
                 allowed.insert((route.env.as_str(), route.server.as_str(), route.tool.as_str()));
             }
@@ -141,10 +141,11 @@ mod tests {
             turn.local.insert(route.name(), route);
         }
         let mut envs: Vec<unum_proto::hub::EnvInfo> = serde_json::from_value(json!([{
-            "name":"pc", "display_name":"pc", "description":"", "enabled":true, "provider":"node", "state":"connected",
+            "name":"pc", "display_name":"pc", "description":"", "enabled":true, "state":"connected",
             "mcp_tools":{"s":["read","write"],"other":["unknown"]},
             "mcp_servers":[{"name":"s","transport":"stdio","state":"ready","tools":2}]
-        }])).unwrap();
+        }]))
+        .unwrap();
         turn.filter_inventory(&mut envs, &p, &p);
         assert_eq!(envs[0].mcp_tools["s"], ["read"]);
         assert_eq!(envs[0].mcp_tools.len(), 1);

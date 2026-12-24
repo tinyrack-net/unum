@@ -107,7 +107,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/linux.sh ${{ inputs.arch }}
       - if: runner.os == 'Windows'
-        run: ./scripts/release/windows.ps1 -Arch ${{ inputs.arch }}
+        run: |
+          rustup default stable
+          rustup target add ${{ inputs.arch == 'amd64' && 'x86_64' || 'aarch64' }}-pc-windows-msvc
+          ./scripts/release/windows.ps1 -Arch ${{ inputs.arch }}
       - name: Sign and notarize Developer ID disk image
         if: runner.os == 'macOS'
         env:

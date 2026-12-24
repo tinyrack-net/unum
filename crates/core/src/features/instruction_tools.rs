@@ -32,7 +32,7 @@ impl Tool {
         a.instructions.enabled
             && a.instructions.agent_edit
             && !a.unattended
-            && policy::decide(a.policy, self.name(), None, false, false, &Value::Null) != Decision::Deny
+            && policy::decide(a.policy, self.name(), None, false, &Value::Null) != Decision::Deny
     }
     pub(super) fn spec(self) -> ToolSpec {
         let (description, parameters) = match self {

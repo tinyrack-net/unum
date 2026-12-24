@@ -19,14 +19,14 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "env_list",
-            "List environments with user-provided display_name and purpose (description), connection state, OS and hostname. Use name, not display_name, for tool calls. A wsl entry is a Linux distribution on parent_env. Target it directly with Linux paths and its default shell, not via Windows. Operations start it on demand.",
+            "List paired environments with user-provided display_name and purpose (description), connection state, OS and hostname. Use name, not display_name, for tool calls. A wsl entry is a Linux distribution on parent_env. Target it directly with Linux paths and its default shell, not via Windows. Operations start it on demand.",
             json!({"type": "object", "properties": {
                 "include_mcp_tools": {"type": "boolean", "description": "Include MCP tool names by server. Default false for direct calls, true in code."}
             }}),
         ),
         spec(
             "env_exec",
-            "Run a shell command in an environment with the exec capability. Shell output is text only, not visual or audio input.",
+            "Run a shell command in a paired environment. Shell output is text only, not visual or audio input.",
             json!({"type": "object", "properties": {
                 "env": env,
                 "cmd": {"type": "string"},

@@ -86,7 +86,7 @@ async def main():
     h = {"authorization": f"Bearer {token}"}
 
     # Only advertise public metadata. No shell or local process for this UI fixture.
-    pair = c.post(f"{BASE}/api/envs", headers=h, json={"name":"ui-desktop", "provider":"node"}).raise_for_status().json()
+    pair = c.post(f"{BASE}/api/envs", headers=h, json={"name":"ui-desktop"}).raise_for_status().json()
     async with websockets.connect(BASE.replace('http','ws',1)+'/envd/connect?name=ui-desktop',
                                   additional_headers={'Authorization':'Bearer '+pair['pairing_token']}) as ws, async_playwright() as p:
         await ws.send(json.dumps({'type':'hello','env_name':'ui-desktop','envd_version':'test','os':'linux','hostname':'test',

@@ -29,7 +29,7 @@ class _Api extends Fake implements CoreApi {
   Future<List<EnvInfo>> envs() async {
     environmentReads++;
     return [
-      EnvInfo.fromJson({'name': 'studio', 'provider': 'node', 'state': 'connected'}),
+      EnvInfo.fromJson({'name': 'studio', 'state': 'connected'}),
     ];
   }
 

@@ -26,7 +26,6 @@ def config(*overlays, profiles=False, **env):
             "PATH": os.environ["PATH"],
             "HOME": str(Path.home()),
             "ENV_FILE": os.devnull,
-            "HUB_INITIAL_TOKEN": "fixture",
             **env,
         },
         text=True,
@@ -49,6 +48,7 @@ class BrowserCompose(unittest.TestCase):
 
     def test_default_is_private_and_does_not_gate_core(self):
         services = self.services()
+        self.assertEqual(set(services), {"core", "browser"})
         core, browser = services["core"], services["browser"]
         self.assertNotIn("browser", core.get("depends_on", {}))
         self.assertEqual(core["environment"]["BROWSER_BACKEND"], "cdp")
@@ -73,7 +73,7 @@ class BrowserCompose(unittest.TestCase):
 
     def test_disabled_clears_stale_url(self):
         services = self.services(DISABLED, profiles=True, BROWSER_CDP_URL="http://old:9222")
-        self.assertEqual(set(services), {"core", "sandbox", "postgres"})
+        self.assertEqual(set(services), {"core", "postgres"})
         env = services["core"]["environment"]
         self.assertEqual(env["BROWSER_BACKEND"], "disabled")
         self.assertEqual(env["BROWSER_CDP_URL"], "")
@@ -95,7 +95,7 @@ class BrowserCompose(unittest.TestCase):
             CORE_FILES_S3_BUCKET="fixture",
             AWS_REGION="us-east-1",
         )
-        self.assertEqual(set(services), {"core", "sandbox"})
+        self.assertEqual(set(services), {"core"})
         env = services["core"]["environment"]
         self.assertEqual(env["BROWSER_BACKEND"], "cdp")
         self.assertEqual(env["BROWSER_CDP_URL"], url)

@@ -308,10 +308,10 @@ void main() {
   });
 
   testWidgets('reviewing a command does not grant permission', (tester) async {
-    const args = {'env': 'sandbox-1', 'cmd': 'echo test'};
+    const args = {'env': 'studio-1', 'cmd': 'echo test'};
     await tester.pumpWidget(approval('env_exec', args));
     expect(find.text('Run command?'), findsOneWidget);
-    expect(find.text('sandbox-1'), findsOneWidget);
+    expect(find.text('studio-1'), findsOneWidget);
     expect(tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, contains('echo test'));
     expect(responses.replies, isEmpty);
     await tester.tap(find.text('Deny'));
@@ -327,10 +327,10 @@ void main() {
     final args = {'env': 'linux', 'cmd': cmd};
     await tester.pumpWidget(approval('env_exec', args));
     expect(tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, cmd);
-    await tester.pumpWidget(approval('env_exec', {...args, 'cwd': '/workspace', 'stdin': 'example'}));
+    await tester.pumpWidget(approval('env_exec', {...args, 'cwd': '/home/alex', 'stdin': 'example'}));
     final preview = tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code;
     expect(preview, cmd);
-    expect(find.text('/workspace', findRichText: true), findsOneWidget);
+    expect(find.text('/home/alex', findRichText: true), findsOneWidget);
     expect(find.text('example', findRichText: true), findsOneWidget);
     expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, cmd);
     expect(responses.replies, isEmpty);

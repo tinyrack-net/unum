@@ -86,7 +86,7 @@ impl Catalog {
                 return false;
             }
             let key = crate::agent::service_key(mcp, name);
-            policy::decide(p, name, key.as_deref(), crate::agent::is_read(mcp, name), false, &Value::Null)
+            policy::decide(p, name, key.as_deref(), crate::agent::is_read(mcp, name), &Value::Null)
                 != Decision::Deny
         });
         // A wildcard does not itself disable discovery. Only advertise the

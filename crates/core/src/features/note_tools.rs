@@ -29,7 +29,7 @@ impl Tool {
             Self::Search | Self::Read => s.notes != Access::Off,
             Self::Write => s.notes == Access::ReadWrite,
         };
-        access && policy::decide(p, self.name(), None, false, false, &Value::Null) != Decision::Deny
+        access && policy::decide(p, self.name(), None, false, &Value::Null) != Decision::Deny
     }
     pub(super) fn spec(self) -> ToolSpec {
         let (description, properties, required) = match self {

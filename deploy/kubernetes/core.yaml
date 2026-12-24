@@ -23,7 +23,6 @@ spec:
           env:
             - {name: BROWSER_CDP_URL, value: 'http://browser:9222'}
             - {name: HUB_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-hub, key: HUB_DATABASE_URL}}}
-            - {name: HUB_INITIAL_TOKEN, valueFrom: {secretKeyRef: {name: unum-pairing, key: token}}}
             - {name: VAULT_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-vault, key: VAULT_DATABASE_URL}}}
             - {name: VAULT_KEY_FILE, value: /run/keys/master.key}
             - {name: CORE_FILES_S3_BUCKET, valueFrom: {secretKeyRef: {name: unum-core, key: CORE_FILES_S3_BUCKET}}}

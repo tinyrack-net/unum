@@ -33,9 +33,11 @@ from pathlib import Path
 
 import httpx
 import websockets
+from ui import env_fixture
 
 BASE, CODE = sys.argv[1].rstrip("/"), sys.argv[2]
-ENV = "sandbox-1"
+
+ENV = env_fixture.NAME
 PASSWORD = "e2e-password-123"
 MCP_URL = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
 MCP_LOCAL = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
@@ -348,7 +350,7 @@ async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
         call("env_exec", {"env": ENV, "cmd": "uname -s > /workspace/uname.txt"}),
         call("env_exec", {"env": ENV, "cmd": "cat /workspace/uname.txt"}),
         "@say content: {{last}}"), on_request=lambda e: {"type": "approve"})
-    check(calls(ev) == ["env_exec", "env_exec"], f"tools ran in the sandbox ({calls(ev)})")
+    check(calls(ev) == ["env_exec", "env_exec"], f"tools ran through the paired envd ({calls(ev)})")
     check("Linux" in answer(ev), f"the file holds the command output ({answer(ev)[:80]!r})")
     r = await c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
     check(r.status_code in (404,405), "no environment repair endpoint")
@@ -408,7 +410,9 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(conv["project"] == proj["id"], "the conversation belongs to the project")
 
     _, ev = await chat(token, script(call("env_exec", {"cmd": "pwd"}), call("env_exec", {"cwd": "sub/deep", "cmd": "pwd"}),
-                                     "@say {{out:0}} || {{out:1}}"), cid)
+                                     "@say {{out:0}} || {{out:1}}"), cid, on_request=lambda _: {"type": "approve"})
+    check(any(e["type"] == "request" and e["request"].get("tool") == "env_exec" for e in ev),
+          "Smart asks before even an inspection command in a project")
     out = answer(ev)
     check(root in out.split("||")[0], f"commands run in the project folder by default ({out[:100]!r})")
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
@@ -494,7 +498,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
     _, ev = await chat(token, script(call('env_list'), '@say {{last}}'), cid)
     out = answer(ev)
-    check(ENV in out, 'default environment is listed')
+    check(ENV in out, 'paired environment is listed')
     _, runtime = await chat(token, script(call('tool_search', {'namespace':'runtime'}),
         execute('dry_run', {'code':'return 31+11'}),execute('runtime_run', {'code':'return 400+23'}),
         '@say done'), cid, on_request=lambda _: {'type':'approve'})
@@ -1651,7 +1655,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(rejected, "a revoked token cannot connect a device")
 
 
-async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
+async def standalone_checks(c: httpx.AsyncClient, token: str, h: dict):
     """A "My Computer" environment: envd (built for this host) dials the
     server address through core's relay, as the desktop app does."""
     import pathlib, subprocess, tempfile
@@ -1659,16 +1663,16 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     if not envd.exists():
         check(False, f"envd binary missing ({envd})")
         return
-    r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc", "provider": "node"})
+    r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc"})
     pairing = r.json().get("pairing_token")
-    check(r.status_code == 200 and pairing, "a node environment gives a pairing token")
-    async def node_state():
+    check(r.status_code == 200 and pairing, "registering an environment gives a pairing token")
+    async def connection_state():
         envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
         return next((e["state"] for e in envs if e["name"] == "e2e-pc"), None)
 
-    check(await node_state() == "disconnected", "a paired node is disconnected before its first connection")
+    check(await connection_state() == "disconnected", "a paired environment is disconnected before its first connection")
     root = tempfile.mkdtemp(prefix="unum-e2e-")
-    pathlib.Path(root, "note.txt").write_text("node-marker-77\n")
+    pathlib.Path(root, "note.txt").write_text("desktop-marker-77\n")
     config = pathlib.Path(root, 'mcp.json')
     config.write_text(json.dumps({'mcpServers': {'fixture': {'command': 'python3', 'args': ['-c', '''
 import json, sys
@@ -1689,7 +1693,7 @@ for line in sys.stdin:
     try:
         state = None
         for _ in range(40):
-            state = await node_state()
+            state = await connection_state()
             if state == "connected":
                 break
             await asyncio.sleep(0.25)
@@ -1697,7 +1701,7 @@ for line in sys.stdin:
         _, ev = await chat(token, script(call("env_exec", {"env": "e2e-pc", "cwd": root, "cmd": "cat note.txt"}),
                                          call("env_exec", {"env": "e2e-pc", "cmd": "echo hi"}),
                                          "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
-        check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
+        check("desktop-marker-77" in answer(ev), "the agent reads a file on the computer")
         check("hi" in answer(ev).split("|")[1], "locally started envd accepts shell commands")
         project = (await c.post(f'{BASE}/api/projects', headers=h,
                                 json={'name':'Cross MCP','env':ENV,'path':'/workspace'})).raise_for_status().json()
@@ -1709,7 +1713,7 @@ for line in sys.stdin:
                 call('env_exec',{'env':'e2e-pc','cwd':root,'cmd':'cat note.txt'}),
                 call('file_send',{"files": [{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
             results=[e['output'] for e in cross if e['type']=='tool_result']
-            check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
+            check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'desktop-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
             check(all('mcp_tools' not in row for row in json.loads(results[0])),
                   'direct env_list omits local MCP inventories by default')
             _, full = await chat(token, script(call('env_list', {'include_mcp_tools': True}), '@say {{last}}'),
@@ -1725,7 +1729,7 @@ for line in sys.stdin:
             check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
             file_id=next(e['file']['id'] for e in cross if e['type']=='assistant_attachment')
             await chat(token,script(execute('file_copy',{'env':'e2e-pc','id':file_id,'path':root+'/copied.txt'}),'@say done'),cid,on_request=approve)
-            check(pathlib.Path(root,'copied.txt').read_text()=='node-marker-77\n','project sends and copies files across hosts')
+            check(pathlib.Path(root,'copied.txt').read_text()=='desktop-marker-77\n','project sends and copies files across hosts')
             for pid in (None, project['id']):
                 _, ev = await chat(token, discover(names=[tool]), project=pid)
                 check(tool in answer(ev), 'local MCP discoverable across project boundaries')
@@ -1736,7 +1740,7 @@ for line in sys.stdin:
         finally:
             await c.delete(f"{BASE}/api/projects/{project['id']}", headers=h)
         origin = {"parent_env": "e2e-pc", "distribution": "Ubuntu", "version": 2}
-        guest = {"name": "e2e-pc-wsl-ubuntu", "provider": "node", "wsl": origin}
+        guest = {"name": "e2e-pc-wsl-ubuntu", "wsl": origin}
         r = await c.post(f"{BASE}/api/envs", headers=h, json=guest)
         check(r.status_code == 200 and r.json()["env"]["wsl"] == origin, "WSL is paired independently")
         _, ev = await chat(token, script(call("env_list"), "@say {{last}}"), on_request=lambda e: {"type": "approve"})
@@ -1748,10 +1752,10 @@ for line in sys.stdin:
         proc.terminate()
         proc.wait(5)
         for _ in range(40):
-            if await node_state() == "disconnected":
+            if await connection_state() == "disconnected":
                 break
             await asyncio.sleep(0.05)
-        check(await node_state() == "disconnected", "a stopped node is disconnected")
+        check(await connection_state() == "disconnected", "a stopped environment is disconnected")
         await c.delete(f"{BASE}/api/envs/e2e-pc", headers=h)
     try:
         async with websockets.connect(BASE.replace("http", "ws", 1) + "/envd/connect?name=e2e-pc",
@@ -2343,8 +2347,10 @@ async def main():
         await provider_checks(c, token, h, llm)
         check((await c.get(f"{BASE}/api/envs")).status_code == 401, "API requires a session")
 
-        r = await c.post(f"{BASE}/api/envs", headers=h, json={"name":"forbidden", "provider":"docker"})
-        check(r.status_code >= 400, "cannot create a Docker environment")
+        check((await c.get(f"{BASE}/api/envs", headers=h)).json() == [], "setup creates no environments")
+        _, events = await chat(token, script(call('env_list'), '@say {{last}}'))
+        check(json.loads(answer(events)) == [], "agent can list an empty registry")
+        await asyncio.to_thread(env_fixture.pair, BASE, token)
         await note_checks(c, token, h)
         await chat_recall_checks(token)
         await subagent_checks(c, token, h)
@@ -2355,10 +2361,10 @@ async def main():
         await harness_checks(c,token,h)
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
-            browser_checks(c, token, h), node_checks(c, token, h),
+            browser_checks(c, token, h), standalone_checks(c, token, h),
             return_exceptions=True)
         envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
-        check(any(e['name']==ENV and e['state']=='connected' and e['enabled'] for e in envs), "deployed envd connected")
+        check(any(e['name']==ENV and e['state']=='connected' and e['enabled'] for e in envs), "paired envd connected")
         dependent = asyncio.gather(environment_checks(c, token, h), request_checks(c, token, h),
                                    skill_checks(c, token, h), project_checks(c, token, h), return_exceptions=True)
         for res in [*await independent, *await dependent]:

@@ -129,7 +129,6 @@ class _Session extends ChangeNotifier implements AppSession {
 EnvInfo _env(String name, {required bool enabled}) => EnvInfo.fromJson({
   'name': name,
   'state': 'connected',
-  'provider': 'node',
   'enabled': enabled,
   'hostname': 'workstation.local',
   'description': 'Build · 개발 환경 · テスト',

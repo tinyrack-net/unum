@@ -5,10 +5,10 @@ use unum_proto::envd::{Hello, HubToEnvd, OpValue};
 #[tokio::test]
 async fn only_the_advertising_connection_receives_calls() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let hub = Environments::open(tmp.path().into(), None, None).await?;
+    let hub = Environments::open(tmp.path().into(), None).await?;
     let (changes, mut events) = mpsc::unbounded_channel();
     hub.on_owner_change(move |_| changes.send(()).unwrap());
-    hub.create(&CreateEnvRequest { name: "desktop".into(), provider: ProviderKind::Node, wsl: None }).await?;
+    hub.create(&CreateEnvRequest { name: "desktop".into(), wsl: None }).await?;
     let hello: Hello = serde_json::from_value(
         json!({"env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp":[{"server":"demo","name":"echo","schema":{"type":"object"}}]}),
     )?;
@@ -55,11 +55,9 @@ async fn only_the_advertising_connection_receives_calls() -> Result<()> {
 async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> {
     use unum_proto::envd::{LocalMcpConfig, LocalServer, LocalServerState, LocalTool};
     let tmp = tempfile::tempdir()?;
-    let hub = Environments::open(tmp.path().into(), None, None).await?;
-    let created = hub
-        .create(&CreateEnvRequest { name: "desktop".into(), provider: ProviderKind::Node, wsl: None })
-        .await?;
-    let token = created.pairing_token.unwrap();
+    let hub = Environments::open(tmp.path().into(), None).await?;
+    let created = hub.create(&CreateEnvRequest { name: "desktop".into(), wsl: None }).await?;
+    let token = created.pairing_token;
     let server =
         |state| LocalServer { name: "demo".into(), transport: "stdio".into(), state, tools: 1, error: None };
     let hello: Hello = serde_json::from_value(json!({
@@ -137,28 +135,27 @@ async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> 
 #[tokio::test]
 async fn owner_scoped_pairings_connections_and_suspension() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let root = Environments::open(tmp.path().into(), None, None).await?;
+    let root = Environments::open(tmp.path().into(), None).await?;
     let id = uuid::Uuid::new_v4();
     let other = root.scoped(id);
     let (tx, mut changes) = mpsc::unbounded_channel();
     root.on_owner_change(move |owner| tx.send(owner).unwrap());
-    let node = CreateEnvRequest { name: "pc".into(), provider: ProviderKind::Node, wsl: None };
+    let parent = CreateEnvRequest { name: "pc".into(), wsl: None };
     let child = CreateEnvRequest {
         name: "linux".into(),
-        provider: ProviderKind::Node,
         wsl: Some(unum_proto::hub::WslOrigin {
             parent_env: "pc".into(),
             distribution: "Ubuntu".into(),
             version: 2,
         }),
     };
-    root.create(&node).await?;
+    root.create(&parent).await?;
     assert_eq!(changes.try_recv()?, registry::PRIMARY);
     assert!(other.create(&child).await.is_err());
-    let token = other.create(&node).await?.pairing_token.unwrap();
+    let token = other.create(&parent).await?.pairing_token;
     assert_eq!(changes.try_recv()?, id);
     assert_eq!(root.0.registry.authenticate("pc", &token).await?.unwrap().0, id);
-    assert!(other.create(&node).await.is_err());
+    assert!(other.create(&parent).await.is_err());
     for (hub, label) in [(&root, "first"), (&other, "second")] {
         hub.set_details(
             "pc",

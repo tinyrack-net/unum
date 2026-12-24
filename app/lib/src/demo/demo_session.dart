@@ -144,10 +144,17 @@ class DemoBackend implements LocalBackend {
     'created_at': 1750000000,
     'updated_at': 1750000000,
   };
-  late final _folders = {'/', '/workspace', '/workspace/docs', '/workspace/unum', '/workspace/unum/app'};
+  late final _folders = {
+    '/',
+    '/home',
+    '/home/alex',
+    '/home/alex/docs',
+    '/home/alex/unum',
+    '/home/alex/unum/app',
+  };
   late final projects = <_Json>[
     if (scenario == 'chat.activity')
-      {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
+      {'id': 'workspace', 'name': 'Workspace', 'env': 'studio-1', 'path': '/home/alex'},
   ];
   late final summaries = [
     summary('demo', switch (scenario) {
@@ -309,15 +316,14 @@ class DemoBackend implements LocalBackend {
   late final envs = <_Json>[
     for (var i = 1; i <= size(3); i++)
       {
-        'name': 'sandbox-$i',
-        'provider': 'node',
+        'name': 'studio-$i',
         'state': i.isOdd && scenario != 'env.offline' && !flags.contains(DemoFlag.offline)
             ? 'connected'
             : 'disconnected',
         'enabled': i != 3,
         'hostname': 'studio-$i',
         'os': 'linux',
-        'home': '/workspace',
+        'home': '/home/alex',
         if (scenario == 'chat.new' && i == 1) 'create_dir': true,
         'display_name': scenario == 'env.many' || flags.contains(DemoFlag.longNames)
             ? 'Workspace $i ${'Release candidate ' * 6}'
@@ -327,10 +333,10 @@ class DemoBackend implements LocalBackend {
 
   /// `mcpServers` saved by each environment's envd, and its last test results.
   late final localMcp = <String, Map<String, _Json>>{
-    'sandbox-1': {
+    'studio-1': {
       'filesystem': {
         'command': 'npx',
-        'args': ['-y', '@modelcontextprotocol/server-filesystem', '/workspace'],
+        'args': ['-y', '@modelcontextprotocol/server-filesystem', '/home/alex'],
       },
       'github': {
         'command': 'github-mcp-server',
@@ -343,7 +349,7 @@ class DemoBackend implements LocalBackend {
         'enabled': false,
       },
     },
-    'sandbox-2': {
+    'studio-2': {
       'browser': {
         'command': 'npx',
         'args': ['@playwright/mcp'],
@@ -351,7 +357,7 @@ class DemoBackend implements LocalBackend {
     },
   };
   late final _localErrors = <String, String>{
-    'sandbox-1/github': 'Command or folder not found: github-mcp-server',
+    'studio-1/github': 'Command or folder not found: github-mcp-server',
   };
 
   List<_Json> _localStatus(String env) => [
@@ -445,7 +451,7 @@ class DemoBackend implements LocalBackend {
     'servers': localMcp[env] ?? {},
     'status': _localStatus(env),
     'writable': true,
-    'path': '/workspace/.config/unum/envd/mcp.json',
+    'path': '/home/alex/.config/unum/envd/mcp.json',
   };
 
   /// Mirrors envd: changed servers are tested before the file is written.
@@ -574,7 +580,7 @@ class DemoBackend implements LocalBackend {
           'session': session['id'],
           'name': session['name'],
           'app_version': '0.1.1',
-          if (i == 2) 'update_host': 'sandbox-1',
+          if (i == 2) 'update_host': 'studio-1',
           if (i.isEven) 'update_state': i == 0 ? 'current' : 'available',
         },
     ],
@@ -741,10 +747,10 @@ class DemoBackend implements LocalBackend {
     }
     if (method == 'POST' && path == '/api/auth/reset') return http.Response('', 204, request: request);
     if (scenario == 'chat.new' &&
-        envs.any((e) => e['name'] == 'sandbox-1' && e['enabled'] == true && e['state'] == 'connected')) {
+        envs.any((e) => e['name'] == 'studio-1' && e['enabled'] == true && e['state'] == 'connected')) {
       String prefix(String parent) => parent == '/' ? '/' : '$parent/';
       final params = request.url.queryParameters;
-      if (method == 'GET' && path == '/api/envs/sandbox-1/dir') {
+      if (method == 'GET' && path == '/api/envs/studio-1/dir') {
         final parent = params['path']!;
         if (!_folders.contains(parent)) return reply({'error': 'Unknown folder'}, 404);
         final start = prefix(parent);
@@ -754,7 +760,7 @@ class DemoBackend implements LocalBackend {
               {'name': folder.split('/').last, 'hidden': folder.startsWith('.', start.length)},
         ]);
       }
-      if (method == 'GET' && path == '/api/envs/sandbox-1/search-dirs') {
+      if (method == 'GET' && path == '/api/envs/studio-1/search-dirs') {
         final query = params['query']!.toLowerCase();
         return reply({
           'paths': [
@@ -771,7 +777,7 @@ class DemoBackend implements LocalBackend {
         final input = body();
         final name = (input['name'] as String).trim();
         var folder = input['path'] as String;
-        if (input['env'] != 'sandbox-1' || !_folders.contains(folder)) {
+        if (input['env'] != 'studio-1' || !_folders.contains(folder)) {
           return reply({'error': 'Unknown folder'}, 404);
         }
         if (name.isEmpty || name.runes.length > 80) return reply({'error': 'Invalid name'}, 400);
@@ -787,7 +793,7 @@ class DemoBackend implements LocalBackend {
         final project = {
           'id': 'project-${projects.length + 1}',
           'name': name,
-          'env': 'sandbox-1',
+          'env': 'studio-1',
           'path': folder,
         };
         projects.add(project);

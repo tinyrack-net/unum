@@ -286,7 +286,7 @@ async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
         "delegated file publishing unavailable"
     );
     let current = turn.current_policy().await?;
-    let decision = crate::policy::decide(&current, name, None, false, false, &Value::Null);
+    let decision = crate::policy::decide(&current, name, None, false, &Value::Null);
     ensure!(decision != Decision::Deny, "policy denies {name}");
     Ok(decision)
 }
@@ -309,7 +309,7 @@ fn review_limit_counts_escaped_bytes_and_never_truncates() {
 }
 
 fn can_review(policy: &policy::Policy) -> bool {
-    policy::decide(policy, "capsule_read", None, false, false, &Value::Null) != Decision::Deny
+    policy::decide(policy, "capsule_read", None, false, &Value::Null) != Decision::Deny
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn profile_limits_disable_smart_shortcuts_and_source_disclosure() {
     for name in ["runtime_run", "capsule_write"] {
         assert_eq!(policy::rule(&p, name), Some(Decision::Ask));
     }
-    assert_eq!(policy::decide(&p, "capsule__demo__lookup", None, false, false, &Value::Null), Decision::Deny);
+    assert_eq!(policy::decide(&p, "capsule__demo__lookup", None, false, &Value::Null), Decision::Deny);
 }
 
 async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> {
@@ -499,7 +499,7 @@ pub(crate) async fn call(
         return Ok(pods::capture::run(host, turn, args, renderer, files).await?.to_string());
     }
     let current = turn.current_policy().await?;
-    let decision = policy::decide(&current, name, None, false, false, args);
+    let decision = policy::decide(&current, name, None, false, args);
     ensure!(decision != Decision::Deny, "policy denies {name}");
     let mut ask = decision == Decision::Ask;
     let r = turn.runtime;

@@ -26,12 +26,8 @@ Read `README.md` for the architecture. Keep these invariants:
   or destroy user environments. Unlink only revokes pairing. No multi-replica support. Test
   restart with a fresh filesystem; do not assume multi-replica coordination.
 * Running envd grants full shell access as the OS user. Never enable it remotely.
-* Deployment maintenance exception: only when the operator explicitly requests
-  it, a coding agent may replace, reset or re-pair the existing bundled
-  `sandbox-1` in the specified Compose or Kubernetes deployment. Perform only
-  the requested actions. Erasing workspace data requires explicit approval.
-  This exception does not let Unum manage environments or enable shell access
-  on other devices or environments.
+* A new account has no execution environments. Only explicit pairing grants
+  access; never infer a default host from an environment name.
 * The Flutter app is one codebase for web, mobile and desktop. The web build
   is served by core. Desktop releases offer local hosting or a remote URL;
   mobile apps ask for a remote URL. Hosting does not enable envd or sharing.
@@ -48,7 +44,7 @@ Read `README.md` for the architecture. Keep these invariants:
 * Device capabilities are offered by the device itself (Settings → This
   device); nothing remote turns one on. "This computer" runs the bundled
   envd only with local consent for the current server (`--exit-with-stdin`).
-* Sandbox secrets are readable by the agent by design. Credentials in the
+* Treat data accessible to envd as readable by the agent. Credentials in the
   vault (sign-ins, tokens, saved browser state) are never readable by the
   agent, core or any environment; only the vault and, for typing a sign-in
   into a page of its own origin, browser-hub handle their values.

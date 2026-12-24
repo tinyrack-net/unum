@@ -72,9 +72,9 @@ void main() {
     expect(radios.first.value, 'remote');
     expect(
       radios.where((r) => r.disabled).map((r) => r.value),
-      containsAll(['env:sandbox-2', 'env:sandbox-3']),
+      containsAll(['env:studio-2', 'env:studio-3']),
     );
-    expect(radios.where((r) => !r.disabled).map((r) => r.value), contains('env:sandbox-1'));
+    expect(radios.where((r) => !r.disabled).map((r) => r.value), contains('env:studio-1'));
   });
 
   testWidgets('each environment option names where the program runs', (tester) async {
@@ -157,7 +157,7 @@ void main() {
     // A pasted command moves the service to a computer that can run it.
     await tester.enterText(paste, 'npx -y @playwright/mcp');
     await tester.pump();
-    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first).value, 'env:sandbox-1');
+    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first).value, 'env:studio-1');
   });
 
   // Overflow and layout errors fail the test, so every MCP screen is laid

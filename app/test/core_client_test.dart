@@ -1,9 +1,29 @@
+import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('pairing sends only a name and optional WSL origin', () async {
+    const origin = WslOrigin('studio', 'Ubuntu', 2);
+    for (final wsl in [null, origin]) {
+      final api = CoreApi(
+        const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+        client: MockClient((request) async {
+          expect(request.method, 'POST');
+          expect(request.url.path, '/api/envs');
+          expect(jsonDecode(request.body), {'name': 'work', if (wsl != null) 'wsl': wsl.toJson()});
+          return http.Response('{"env":{"name":"work","state":"disconnected"},"pairing_token":"demo"}', 200);
+        }),
+      );
+      final paired = await api.createEnv(name: 'work', wsl: wsl);
+      expect(paired.env.name, 'work');
+      expect(paired.pairingToken, 'demo');
+    }
+  });
+
   test('Vault excludes legacy browser storage and browser reset accepts 204', () async {
     final calls = <String>[];
     final api = CoreApi(

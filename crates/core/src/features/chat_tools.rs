@@ -33,7 +33,7 @@ impl Tool {
         }
     }
     pub(super) fn allowed(self, a: &super::Access<'_>) -> bool {
-        policy::decide(a.policy, self.name(), None, false, false, &Value::Null) != Decision::Deny
+        policy::decide(a.policy, self.name(), None, false, &Value::Null) != Decision::Deny
     }
     pub(super) fn spec(self) -> ToolSpec {
         let (description, properties, required) = match self {

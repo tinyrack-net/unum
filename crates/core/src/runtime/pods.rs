@@ -74,7 +74,7 @@ struct Snapshot {
 }
 
 fn can_fetch(policy: &crate::policy::Policy) -> bool {
-    crate::policy::decide(policy, "fetch", None, false, false, &Value::Null) == crate::policy::Decision::Auto
+    crate::policy::decide(policy, "fetch", None, false, &Value::Null) == crate::policy::Decision::Auto
 }
 
 fn validate_fields(fields: &BTreeMap<String, String>) -> Result<()> {

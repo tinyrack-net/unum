@@ -37,6 +37,9 @@ Type: files; Name: "{app}\distribution.ini"
 [Icons]
 Name: "{autoprograms}\Unum"; Filename: "{app}\unum.exe"
 
+[Run]
+Filename: "{app}\unum.exe"; Description: "Launch Unum"; Flags: nowait postinstall skipifsilent; Check: not IsAppUpdate
+
 [Code]
 function IsAppUpdate: Boolean;
 begin

@@ -3,5 +3,3 @@ kind: Kustomization
 resources:
   - core.yaml
   - browser.yaml
-  - sandbox.yaml
-  - isolation.yaml
