@@ -28,6 +28,8 @@ fn direct(name: &str) -> bool {
             name,
             "goal_create"
                 | "goal_update"
+                | "goal_get"
+                | "goal_control"
                 | "ask_user"
                 | "request_credential"
                 | "device_list"

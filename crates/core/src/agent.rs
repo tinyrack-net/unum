@@ -197,7 +197,9 @@ impl Turn<'_> {
 
 fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: bool) -> bool {
     match name {
-        n if matches!(n, "goal_create" | "goal_update") || crate::subagents::is_tool(n) => {
+        n if matches!(n, "goal_create" | "goal_update" | "goal_get" | "goal_control")
+            || crate::subagents::is_tool(n) =>
+        {
             !unattended && !delegated
         }
         "file_send" | "instructions_write" | "instructions_read" => !delegated,
@@ -213,6 +215,8 @@ fn foreground_tools_are_owner_only() {
     for tool in crate::subagents::controls().into_iter().chain([
         crate::subagents::spec(),
         crate::subagents::spawn_spec(),
+        goal::get_tool(),
+        goal::control_tool(),
         goal::create_tool(),
         goal::tool(),
     ]) {
@@ -279,6 +283,10 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
         unattended: turn.conv.unattended(),
     });
     if !delegated && !turn.conv.unattended() {
+        specs.push(goal::get_tool());
+        if turn.session.is_some() && turn.conv.has_goal() {
+            specs.push(goal::control_tool());
+        }
         if turn.conv.active_goal().is_some() {
             specs.push(goal::tool());
         } else if turn.session.is_some()
@@ -393,7 +401,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatComma
     let resume = matches!(command, Some(unum_proto::client::ChatCommand::Resume));
     if resume {
         // Continuing a saved task is not a new request for persistent execution.
-        specs.retain(|s| s.function.name != "goal_create");
+        specs.retain(|s| !matches!(s.function.name.as_str(), "goal_create" | "goal_control"));
     }
     let command = command.filter(|_| !resume);
     let runner = Runner {
@@ -536,7 +544,9 @@ impl Runner<'_> {
                     } => result?,
                 };
                 if resume {
-                    registry.specs.retain(|s| s.function.name != "goal_create");
+                    registry
+                        .specs
+                        .retain(|s| !matches!(s.function.name.as_str(), "goal_create" | "goal_control"));
                 }
                 if let Some(text) = next {
                     prefix_policy = live.policy.clone();
@@ -544,6 +554,7 @@ impl Runner<'_> {
                     prompt = std::borrow::Cow::Owned(text);
                     advertised = std::borrow::Cow::Owned(registry.specs.clone());
                 }
+                goal::refresh(&mut advertised, &registry.specs);
                 prepared = registry;
                 refreshed = Runner {
                     turn: &live,
@@ -728,6 +739,7 @@ impl Runner<'_> {
                 if let Some(w) = worker {
                     w.tool(name, &args);
                 }
+                let mut control = None;
                 let mut authorized = false;
                 let mut delivered = Vec::new();
                 let result = tokio::select! {
@@ -745,11 +757,23 @@ impl Runner<'_> {
                         if resume && !repeatable_read(mcp, name) && conv.already_completed(name, &args) {
                             bail!("Already completed. Use the saved result; do not repeat this action.");
                         }
+                        if name == "goal_control" {
+                            anyhow::ensure!(!resume && turn.session.is_some() && reply.tool_calls.len()==1, "Call goal_control alone in a user turn");
+                            let current = turn.current_policy().await?;
+                            let action = goal::validate_control(conv, &args, &current)?;
+                            authorize(turn,mcp,name,&args,worker).await?;
+                            control = Some(action);
+                            return Ok(String::new());
+                        }
                         authorize(turn,mcp,name,&args,worker).await?;
                         authorized = true;
+                        if name == "goal_get" {
+                            anyhow::ensure!(args == json!({}), "goal_get takes no arguments");
+                            return Ok(serde_json::to_string(&conv.current_goal())?);
+                        }
                         if name == "goal_create" {
                             anyhow::ensure!(!goal_mode && !resume && turn.session.is_some(), "Not a new foreground request");
-                            goal::create(conv, &args, &mut advertised).await?;
+                            goal::create(conv, &args).await?;
                             goal_mode = true;
                             return Ok("Goal active. Replies continue until goal_update reports completion or a blocker.".into());
                         }
@@ -775,6 +799,25 @@ impl Runner<'_> {
                         tool_media.append(&mut host.tool_media);
                         result
                     } => Some(r),
+                };
+                // Pause/clear may signal our own stop. Finish the serialized write
+                // outside select! so cancellation cannot interrupt it mid-commit.
+                let result = if let Some((action, expected)) = control {
+                    let result = match action {
+                        goal::Action::Resume => conv.resume_goal(&expected).await,
+                        _ => conv.stop_or_clear_goal(action == goal::Action::Clear, Some(&expected)).await,
+                    };
+                    Some(result.map(|()| {
+                        goal_mode = action == goal::Action::Resume;
+                        if goal_mode {
+                            "Goal resumed. Continue from saved progress."
+                        } else {
+                            "Goal control applied."
+                        }
+                        .into()
+                    }))
+                } else {
+                    result
                 };
                 // A cancelled handoff must not run later tool calls in the same
                 // model response, even when the model requested them in advance.
@@ -851,6 +894,7 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
         || matches!(
             name,
             "subagent_list"
+                | "goal_get"
                 | "subagent_wait"
                 | "device_list"
                 | "time_now"
@@ -1164,6 +1208,14 @@ async fn environment_call(
 
 /// One line for the approval card.
 fn describe(name: &str, args: &Value) -> String {
+    if name == "goal_control" {
+        return match args["action"].as_str() {
+            Some("pause") => "Pause this goal and stop the current turn.",
+            Some("resume") => "Resume this goal and continue working automatically.",
+            _ => "Remove this goal and stop any active goal work.",
+        }
+        .into();
+    }
     let env = args.get("env").and_then(Value::as_str);
     let detail = ["cmd", "path", "level", "label"]
         .iter()

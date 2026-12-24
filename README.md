@@ -974,8 +974,13 @@ Send `/goal <objective>` to keep working toward one verifiable outcome in
 this conversation. When you explicitly ask Unum to keep working until an
 outcome is reached, it can also call `goal_create` in the current turn.
 This cannot replace an existing goal or change permissions. Only the main
-agent receives `goal_create` and `goal_update`. Synchronous and background
-subagents cannot discover or invoke either tool.
+agent can use goal tools. `goal_get` reads this conversation's goal (including
+inactive states) or returns null. For an existing goal, `goal_control` can
+pause, resume or clear on explicit user request. Like `goal_update`, it runs
+automatically unless a permission rule requires approval or denies it.
+Pausing or clearing an active goal stops
+this turn and holds queued messages. Resume continues in the requesting turn.
+Synchronous and background subagents cannot discover or invoke goal tools.
 The target button above the composer, beside the queue,
 opens the goal and its controls. `/goal` opens the same panel. Use
 `/goal pause`, `/goal resume` or `/goal clear` to manage it. Clear the previous
