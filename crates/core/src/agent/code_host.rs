@@ -118,7 +118,7 @@ impl<'a> CodeHost<'a> {
                     self.stack.is_empty() && r.worker.is_none() && !conv.unattended(),
                     "browser.document requires interactive inline code"
                 );
-                r.turn.browsers.document(conv.id).await?
+                r.turn.browsers.document(conv).await?
             } else {
                 self.dispatch(name, &args).await?
             };
@@ -143,7 +143,7 @@ impl<'a> CodeHost<'a> {
                 self.stack.is_empty() && r.worker.is_none() && !r.turn.conv.unattended(),
                 "DOM inspection requires an interactive owner session"
             );
-            return r.turn.browsers.outline(r.turn.conv.id).await;
+            return r.turn.browsers.select(args).await?.outline(r.turn.conv).await;
         }
         let visible;
         let turn = if let Some(w) = r.worker {
@@ -153,6 +153,15 @@ impl<'a> CodeHost<'a> {
         } else {
             r.turn
         };
+        if matches!(name, "browser_upload" | "browser_download")
+            || (name == "browser_screenshot" && args["model"] == true)
+        {
+            ensure!(
+                self.stack.is_empty() && r.worker.is_none() && !turn.conv.unattended(),
+                "browser media requires interactive owner"
+            );
+            return turn.browsers.transfer(turn, name, args, &mut self.tool_media).await;
+        }
         if name == "file_read" {
             return crate::media::read(turn, args, &mut self.tool_media).await;
         }

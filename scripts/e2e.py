@@ -1443,8 +1443,13 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     origin = SITE
     seen = []
 
+    approved = []
     def sign_in(e):
         r = e["request"]
+        if r['kind'] == 'approval':
+            assert not r.get('remember_chat') and not r.get('remember_service')
+            approved.append(r['tool'])
+            return {'type':'approve'}
         seen.append(r)
         if r["kind"] == "credential":
             check(r["origin"] == origin and "purpose" not in r, f"the card names only the page's origin ({r['origin']})")
@@ -1497,6 +1502,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     cid, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/account"}), *credentials, *verify(5),
         call("browser_screenshot"), "@say {{out:6}}"), on_request=sign_in)
+    check(approved == ['browser_fill_secret'] + ['browser_click']*3, 'link once and confirm each submission')
     check("Signed in as ••••" in answer(ev), "signed in with masked username")
     check([r["kind"] for r in seen] == ["credential", "verification"], f"only the forms the agent asked for ({[r['kind'] for r in seen]})")
     check(any(e["type"] == "image" for e in ev), "the screenshot is shown in the chat")
@@ -1520,12 +1526,14 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     # A passkey page, then ways to verify that match no keyword: the server
     # asks nothing on its own; the agent reads, asks and clicks.
     seen.clear()
+    approved.clear()
     question = {"question": "How do you want to verify?", "options": ["Acme Guard 앱", "Approve on your Watch"]}
     _, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/choose"}),
         *credentials, call("browser_click", {"ref": 5}), call("ask_user", question),
         call("browser_click", {"ref": 6}), *verify(8),
         "@say {{out:4}} || {{out:5}} || {{out:9}}"), on_request=sign_in)
+    check(approved == ['browser_click']*5, 'linked login remains scoped to default')
     passkey, methods, done = answer(ev).split(" || ")
     check("Try another way" in passkey, "the passkey page reaches the agent as it is")
     listed = methods.split("\nText:")[0]
@@ -1537,13 +1545,60 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
     check("login" in kinds and "browser_state" not in kinds, f"the vault lists credentials only ({kinds})")
 
+    profiles = f"{BASE}/api/browser/profiles"
+    assert (await c.get(profiles)).status_code == 401
+    profile = (await c.post(profiles, headers=h, json={'name':'Studio'})).raise_for_status().json()
+    check(set(profile['names']) == {'default','Studio'}, 'owner creates browser profile')
+    _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','url':f'{SITE}/account'}), '@say {{last}}'), cid)
+    check('Signed in as' not in answer(ev) and 'username' in answer(ev).lower(), 'new profile starts empty in same chat')
+    _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','tab':'docs','url':f'{SITE}/app'}), '@say {{last}}'), cid)
+    tabs_url=f'{BASE}/api/conversations/{cid}/browser'
+    tabs=(await c.get(tabs_url,headers=h)).raise_for_status().json()
+    check({(t['profile'],t['tab']) for t in tabs} == {('Studio','main'),('Studio','docs'),('default','main')},'three independent tabs in one chat')
+    docs=next(t for t in tabs if t['tab']=='docs')
+    assert docs['activity']==['open'] and docs['origin']==SITE
+    preview=f"{tabs_url}/{docs['id']}"
+    frame=(await c.get(preview,headers=h)).raise_for_status()
+    check('no-store' in frame.headers['cache-control'] and frame.json()['jpeg_base64'].startswith('/9j/'),'read-only live preview')
+    async with Chat(token) as ch:
+        await ch.open(cid)
+        assert (await c.post(preview,headers=h)).status_code==204
+        for _ in range(12):
+            pending=await ch.recv(10)
+            if pending['type']=='request':break
+        assert pending['request']['kind']=='browser_help'
+        check((await c.get(preview,headers=h)).status_code==409,'hide manual frames')
+        check((await c.post(preview,headers=h)).status_code!=204,'no concurrent takeover')
+        await ch.ws.send(json.dumps({'type':'respond','request':pending['id'],'response':{'type':'dismiss'}}))
+        for _ in range(12):
+            if (await ch.recv(10))['type']=='request_updated':break
+    _, ev = await chat(token,script(call('browser_close',{'profile':'Studio'}),'@say {{last}}'),cid)
+    check('Closed' in answer(ev),'close one named tab')
+    _, ev = await chat(token,script(call('browser_snapshot'),'@say {{last}}'),cid)
+    check('Signed in as' in answer(ev),'default profile remains active')
+    _, ev = await chat(token,script(call('browser_open',{'url':f'{SITE}/checkout'}),'@say {{last}}'),cid)
+    check(any(r.get('arguments',{}).get('scope')=='task' for r in [e['request'] for e in ev if e['type']=='request']) and 'not approved' in answer(ev),'sensitive navigation fails closed')
+    def approve_browser(e):
+        assert e['request']['kind']=='approval' and e['request']['tool'].startswith('browser_')
+        return {'type':'approve'}
+    media_cid, events = await chat(token, script(call('browser_open',{'url':f'{SITE}/workspace'}),
+        call('browser_download',{'ref':1}),call('browser_screenshot',{'model':True}),
+        call('browser_click',{'ref':2}),call('browser_popup',{'destination':'popup'}),'@say {{last}}'), on_request=approve_browser)
+    files=[e['file'] for e in events if e['type']=='assistant_attachment']
+    check(len(files)==2 and files[0]['size']==7 and files[1]['mime']=='image/jpeg','public file download and approved model screenshot')
+    check('App signed' in answer(events),'untrusted popup opens in a named tab only after confirmation')
+    if files:
+        _, events = await chat(token,script(call('browser_open',{'tab':'upload','url':f'{SITE}/upload'}),
+            call('browser_upload',{'tab':'upload','ref':1,'id':files[0]['id']}),call('browser_snapshot',{'tab':'upload'}),'@say {{last}}'),media_cid,on_request=approve_browser)
+        check('7 download.bin' in answer(events),'published Files upload uses a file input without paths')
+    check((await c.delete(profiles+'/Studio',headers=h)).status_code==204,'remove browser profile')
     reset_url = f"{BASE}/api/browser/reset"
     check((await c.post(reset_url)).status_code == 401, "browser reset requires authentication")
     check((await c.post(reset_url, headers=h)).status_code == 204, "browser reset succeeds")
     after = (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json()
     check(sorted(s["kind"] for s in after) == kinds, "browser reset keeps Vault credentials")
     _, events = await chat(token, script(call('browser_request_help'), '@say continued'))
-    check(answer(events) == 'continued' and 'error:' in outputs(events), 'technical handoff failure does not cancel the turn')
+    check(answer(events) == 'continued' and any(e['type']=='tool_result' and not e['ok'] for e in events), 'technical handoff failure does not cancel the turn')
     help_script = script(call("browser_open", {"url": f"{SITE}/help"}),
                          call("browser_request_help", {}),
                          "@say {{last}}")

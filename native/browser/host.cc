@@ -1,4 +1,4 @@
-// Linux development host: one disposable, off-the-record page. No DevTools listener.
+// Linux development host: one disposable, off-the-record context. No DevTools listener.
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>

@@ -271,8 +271,72 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   loopback during normal browsing.
   Compose defaults to isolated Chromium at http://browser:9222; see
   [browser modes](deploy/browser/README.md) to disable or replace it. Never publish this unauthenticated port.
-  Each chat gets a disposable context, not a separate security sandbox.
-  Closing the session or losing the hub connection disposes its context.
+  `browser_tabs` lists configured profiles and live tabs. Pass `profile` and
+  `tab` on each call (defaults: `default` and `main`). `browser_open` creates
+  the named tab, `browser_close` closes it. A chat can have 12 live tabs.
+  Tabs in the same chat and profile share a disposable browser context:
+  cookies and same-origin local storage update live, while navigation,
+  session storage and element refs belong to each tab. This is not a security
+  sandbox. Use a different profile for a different account. Separate chats
+  restore saved site data, not a live cookie jar; concurrent saves to the
+  same site and profile can replace each other.
+
+  In Settings → Browser, the owner can create, rename or delete profiles.
+  Only `default` reads legacy site data; it cannot be renamed or deleted.
+  New profiles start empty. Close all tabs using a profile before renaming
+  it. Renaming preserves saved data and Vault connections. Connecting a
+  login requires confirmation. Disconnecting it requires a new approval to
+  reconnect, but does not sign out of the site or clear cookies. Deleting a
+  profile closes its tabs and removes its site data and connections. Neither
+  operation deletes the login in Vault.
+
+  Settings → Developer options → Browser control opens a separate tab for
+  the selected profile without a chat. Its authenticated socket owns the tab,
+  not a conversation. The address bar displays only the current origin. The
+  hub accepts HTTP(S) addresses without credentials and blocks sensitive
+  document destinations instead of prompting an agent for approval. Closing
+  the viewer, losing the connection, disabling diagnostics or leaving it idle
+  for ten minutes closes the tab. Site data is saved to the selected profile;
+  concurrent saves have the same limitations as separate chats.
+
+  Only compact chat cards poll previews. Open viewers subscribe to sealed,
+  read-only frames. Browser Hub uses screencast changes to trigger checked
+  captures, not buffered pixels from an unidentified document. Slow viewers
+  skip to the latest picture. Take control ends observation and opens a private handoff
+  request. Closing that viewer keeps the agent locked out of this tab; hand
+  back explicitly. Dismissing the request discards the tab. Protected documents
+  do not produce previews. `browser_screenshot` with `model:true` requires
+  approval and shares a capture through Files; private input and common
+  sensitive widgets block capture, but arbitrary rendered pixels may still
+  contain personal information. `browser_upload` accepts a published Files ID;
+  `browser_download` publishes a same-origin HTTP(S) link to agent-readable
+  Files using the current tab's browser-managed authentication. Both require
+  confirmation each time and use the Files limit (32 MiB). Transfers use an
+  isolated script world, bounded chunks and no host paths. Downloads reject
+  redirects and check the decoded size even without a Content-Length. Browser
+  Hub rejects literal echoes of known sign-in values and applicable cookies;
+  this can reject legitimate files and cannot detect transformed secrets or
+  arbitrary private content. Only approve files you trust and intend to share.
+  `browser_popup` opens queued links after confirmation, without opener state.
+  Sensitive URL detection is heuristic. Site grants are per task, profile and
+  origin, not permission to execute actions. Clicks (including links), typing,
+  keys and Back require separate one-use approvals, as do direct opens of
+  recognized action URLs. Browser Hub checks the
+  document, control, declared destination and keyboard focus as applicable;
+  intercepted document requests outside the operation's origins or to an
+  unapproved sensitive URL are blocked. Intercepted document POSTs require a
+  declared POST destination, are single-use, and cannot follow a redirect.
+  GET forms with changing action URLs, some scripted controls requiring trusted
+  mouse events, or service-worker-dependent sites may not work. A changed target can require starting
+  over. These checks are not a network or transaction boundary. A page can
+  initiate requests, popups, autosave or payment on load, scroll, input or
+  other events. Scripts, service workers, hidden application state and races
+  can change the outcome. Declining prevents dispatch of that pending action;
+  it cannot cancel other page activity or undo a dispatched action. Check the
+  site before retrying after any timeout or error. Only use trusted sites.
+
+  Closing one tab leaves its siblings open. The disposable context ends
+  when its last tab closes or the browser connection is lost.
   Cookies and local storage persist across sessions, sealed separately from
   the credentials shown in Vault. Settings → Browser → Reset browser data
   closes all Unum browser sessions and clears their saved data without

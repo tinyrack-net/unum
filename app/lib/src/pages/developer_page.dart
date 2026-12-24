@@ -11,6 +11,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
+import '../action_roles.dart';
+import '../chat/browser_viewer.dart';
 import '../core_client.dart';
 import '../device/mobile_preview.dart';
 import '../l10n/localization.dart';
@@ -29,12 +31,41 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
   @override
   AppSession get actionSession => widget.session;
   String? prompt;
+  List<String>? _profiles;
+  String _profile = 'default';
+
+  Future<void> _loadProfiles() async {
+    final session = widget.session;
+    try {
+      final profiles = await session.api.browserProfiles();
+      if (!mounted || !session.canPreviewPrompt) return;
+      setState(() {
+        _profiles = profiles.map((p) => p.name).toList();
+        if (!_profiles!.contains(_profile)) _profile = 'default';
+      });
+    } on ApiException {
+      if (mounted) setState(() => _profiles = []);
+    }
+  }
+
+  Future<void> _openTab() async {
+    if (!widget.session.canPreviewPrompt || widget.session.isDemo) return;
+    final api = widget.session.api;
+    final profile = _profile;
+    await showTRViewer<void>(
+      context: context,
+      builder: (_) => BrowserViewer.direct(api: api, profile: profile),
+    );
+    if (mounted && widget.session.canPreviewPrompt) await _loadProfiles();
+  }
+
   String? _disableError;
   bool _disabling = false;
   @override
   void initState() {
     super.initState();
     if (!widget.session.canPreviewPrompt) return;
+    _loadProfiles();
     prompt = widget.session.cachedPrompt;
     watchResources(
       widget.session,
@@ -119,6 +150,41 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
                   checked: enabled,
                   onChanged: (value) => widget.session.mobilePreview.value = value,
                 ),
+            ],
+          ),
+        ),
+        Section(
+          title: l.directBrowser,
+          description: l.directBrowserHint,
+          child: TRSettingsForm(
+            children: [
+              if (_profiles == null)
+                TRSelect<String>.loading(label: l.browserProfileLabel, loadingLabel: l.demoLoading)
+              else if (_profiles!.isEmpty)
+                SettingsErrorState(l.directBrowserUnavailable, retry: _loadProfiles)
+              else
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: l.browserProfileLabel,
+                  value: _profile,
+                  items: [for (final name in _profiles!) TRSelectItem(value: name, label: name)],
+                  onValueChange: (value) {
+                    if (value != null) setState(() => _profile = value);
+                  },
+                ),
+              TRActionGroup(
+                alignment: WrapAlignment.end,
+                children: [
+                  TRButton(
+                    intent: AppAction.commit,
+                    onPressed:
+                        !_disabling && !widget.session.isDemo && (_profiles?.contains(_profile) ?? false)
+                        ? _openTab
+                        : null,
+                    child: Text(l.directBrowserOpen),
+                  ),
+                ],
+              ),
             ],
           ),
         ),

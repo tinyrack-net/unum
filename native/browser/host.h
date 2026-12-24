@@ -1,6 +1,8 @@
 #pragma once
 // Platform entry points provide a Pipe before including the common CEF page host.
 #include <cstdlib>
+#include <map>
+#include <vector>
 #include <string>
 #include <string_view>
 #include "include/cef_app.h"
@@ -149,6 +151,61 @@ class Host final : public CefApp, public CefBrowserProcessHandler,
                const void*, int, int) override {}
 
   void OnContextInitialized() override {
+    context_ = CefRequestContext::CreateContext(CefRequestContextSettings(), new ContextHandler);
+    if (!context_ || context_->IsGlobal() || !context_->GetCachePath().empty() || !Create("")) {
+      context_ = nullptr;
+      CefQuitMessageLoop();
+    }
+  }
+  void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int) override {
+    if (!frame->IsMain()) return;
+    auto it = pages_.find(browser->GetIdentifier());
+    if (it == pages_.end() || it->second.observer) return;
+    auto& page = it->second;
+    page.observer = page.host->AddDevToolsMessageObserver(this);
+    if (!page.observer || !page.host->GetRequestContext()->IsSame(context_)) {
+      failed_ = true;
+      page.host->CloseBrowser(true);
+    } else if (page.prefix.empty()) {
+      if (!CefPostTask(TID_UI, this)) page.host->CloseBrowser(true);
+    } else {
+      Emit(page.prefix, "ready");
+    }
+  }
+  bool OnDevToolsMessage(CefRefPtr<CefBrowser> browser, const void* data, size_t size) override {
+    auto it = pages_.find(browser->GetIdentifier());
+    if (it != pages_.end()) Emit(it->second.prefix, {static_cast<const char*>(data), size});
+    return true;
+  }
+  void Execute() override {
+    if (stopping_) return;
+    if (!failed_ && Pump() && CefPostDelayedTask(TID_UI, this, 2)) return;
+    Stop();
+  }
+  void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+    auto it = pages_.find(browser->GetIdentifier());
+    if (it == pages_.end()) return;
+    auto prefix = it->second.prefix;
+    pages_.erase(it);
+    if (pages_.empty()) {
+      stopping_ = true;
+      context_ = nullptr;
+      CefQuitMessageLoop();
+    } else if (prefix.empty()) {
+      Stop();
+    } else if (!stopping_) {
+      Emit(prefix, "closed");
+    }
+  }
+  bool clean = false;
+
+ private:
+  struct Page {
+    std::string prefix;
+    CefRefPtr<CefBrowserHost> host;
+    CefRefPtr<CefRegistration> observer;
+  };
+  bool Create(const std::string& prefix) {
     CefWindowInfo window;
     window.SetAsWindowless(0);
     window.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
@@ -156,40 +213,54 @@ class Host final : public CefApp, public CefBrowserProcessHandler,
     settings.javascript_access_clipboard = STATE_DISABLED;
     settings.javascript_dom_paste = STATE_DISABLED;
     settings.javascript_close_windows = STATE_DISABLED;
-    auto context = CefRequestContext::CreateContext(CefRequestContextSettings(), new ContextHandler);
-    if (!context || context->IsGlobal() || !context->GetCachePath().empty() ||
-        !CefBrowserHost::CreateBrowser(window, this, OfflineCapture() ? kCaptureRoot : "about:blank", settings,
-                                       nullptr, context)) CefQuitMessageLoop();
-  }
-  void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int) override {
-    if (!frame->IsMain() || page_) return;
-    page_ = browser->GetHost();
-    observer_ = page_->AddDevToolsMessageObserver(this);
-    if (!observer_ || page_->GetRequestContext()->IsGlobal() || !CefPostTask(TID_UI, this))
-      page_->CloseBrowser(true);
-  }
-  bool OnDevToolsMessage(CefRefPtr<CefBrowser>, const void* data, size_t size) override {
-    if (size >= kLimit || output_.size() + size >= kLimit) {
-      failed_ = true;
-    } else {
-      output_.append(static_cast<const char*>(data), size);
-      output_.push_back('\0');
-    }
+    auto browser = CefBrowserHost::CreateBrowserSync(window, this,
+        OfflineCapture() ? kCaptureRoot : "about:blank", settings, nullptr, context_);
+    if (!browser) return false;
+    pages_.emplace(browser->GetIdentifier(), Page{prefix, browser->GetHost(), nullptr});
     return true;
   }
-  void Execute() override {
-    if (!page_) return;
-    if (!failed_ && Pump() && CefPostDelayedTask(TID_UI, this, 2)) return;
-    page_->CloseBrowser(true);
+  void Stop() {
+    if (stopping_) return;
+    stopping_ = true;
+    std::vector<CefRefPtr<CefBrowserHost>> hosts;
+    for (auto& entry : pages_) hosts.push_back(entry.second.host);
+    for (auto& host : hosts) host->CloseBrowser(true);
   }
-  void OnBeforeClose(CefRefPtr<CefBrowser>) override {
-    observer_ = nullptr;
-    page_ = nullptr;
-    CefQuitMessageLoop();
+  void Emit(const std::string& prefix, std::string_view message) {
+    if (message.size() >= kLimit || output_.size() + prefix.size() + message.size() >= kLimit) {
+      failed_ = true;
+      return;
+    }
+    output_.append(prefix);
+    output_.append(message);
+    output_.push_back('\0');
   }
-  bool clean = false;
-
- private:
+  // The root page keeps the legacy untagged channel. Only the trusted parent
+  // can allocate child channels, never a renderer or an offline capture.
+  bool Dispatch(std::string_view msg) {
+    std::string prefix;
+    if (msg.starts_with('@')) {
+      auto end = msg.find(':');
+      if (OfflineCapture() || end < 2 || end > 21 || msg.find_first_not_of("0123456789", 1) != end)
+        return false;
+      prefix = msg.substr(0, end + 1);
+      msg.remove_prefix(end + 1);
+    }
+    for (auto& entry : pages_) {
+      auto& page = entry.second;
+      if (prefix != page.prefix) continue;
+      if (!prefix.empty() && msg == "close") {
+        page.host->CloseBrowser(true);
+        return true;
+      }
+      return page.observer && msg.starts_with('{') && page.host->SendDevToolsMessage(msg.data(), msg.size());
+    }
+    if (!prefix.empty() && msg == "open") {
+      if (pages_.size() >= 16 || !Create(prefix)) Emit(prefix, "closed");
+      return true;
+    }
+    return !prefix.empty();  // Late command for an already closed tab.
+  }
   bool Pump() {
     if (!pipe_.Flush(output_, sent_)) return false;
     char chunk[16384];
@@ -204,7 +275,7 @@ class Host final : public CefApp, public CefBrowserProcessHandler,
         if (input_.size() >= kLimit) return false;
         input_.push_back(chunk[i]);
       } else {
-        if (input_.empty() || !page_->SendDevToolsMessage(input_.data(), input_.size()))
+        if (!Dispatch(input_))
           return false;
         input_.clear();
       }
@@ -212,8 +283,9 @@ class Host final : public CefApp, public CefBrowserProcessHandler,
     return !failed_;
   }
   Pipe pipe_;
-  CefRefPtr<CefBrowserHost> page_;
-  CefRefPtr<CefRegistration> observer_;
+  CefRefPtr<CefRequestContext> context_;
+  std::map<int, Page> pages_;
+  bool stopping_ = false;
   std::string input_, output_;
   size_t sent_ = 0;
   bool failed_ = false;

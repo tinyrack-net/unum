@@ -219,7 +219,7 @@ impl Vault {
             providers: Arc::default(),
             refreshing: Arc::default(),
         });
-        Ok((Self(app.clone()), BrowserVault(app)))
+        Ok((Self(app.clone()), BrowserVault(app, None)))
     }
     pub async fn list(&self) -> Result<Vec<SecretInfo>, ApiError> {
         Ok(self.0.store.list().await?)

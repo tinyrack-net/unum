@@ -87,6 +87,12 @@ class H(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/":
             return self.send(page("Test site", '<p>Welcome.</p><a href="/account">My account</a>'))
+        if path == '/workspace':
+            return self.send(page('Workspace', '<a href="/sample">Sample</a><a target="_blank" href="/app">Docs</a>'))
+        if path == '/upload':
+            return self.send(page('Upload', '<input type="file" onchange="document.body.innerText=this.files[0].size+String.fromCharCode(32)+this.files[0].name">'))
+        if path == '/sample':
+            return self.send(b'fixture')
         if path == "/stats":
             self.send_response(200)
             self.send_header("content-type", "application/json")

@@ -12,10 +12,11 @@ use unum_proto::browser::{Handoff, ViewerAction, ViewerCommand, ViewerFrame, Vie
 use uuid::Uuid;
 
 pub(super) struct Lease {
+    pub(super) direct: bool,
     pub(super) key: SecretKey,
     pub(super) owner: Option<(Uuid, [u8; 32], u64, Instant)>,
-    /// Bumped by each direct connection; an older one stops at its next input.
-    pub(super) stream: u64,
+    /// Replacing or dropping this sender also stops a silent frame consumer.
+    pub(super) stream: Option<tokio::sync::watch::Sender<()>>,
 }
 
 /// A handoff ends after this long without user input.
@@ -30,13 +31,29 @@ impl Session {
         Ok(lock)
     }
 
+    pub async fn control_key(&self) -> Option<[u8; 32]> {
+        self.viewer.lock().await.as_ref().map(|lease| *lease.key.public_key().as_bytes())
+    }
     pub async fn handoff(&self) -> Result<Handoff> {
         let _busy = self.agent_lock().await?;
-        let origin = self.origin().await?;
+        self.start_control(self.origin().await?, false).await
+    }
+
+    pub async fn direct_control(&self) -> Result<[u8; 32]> {
+        let _busy = self.agent_lock().await?;
+        ensure!(self.frame_value("url").await? == "about:blank", "expected fresh tab");
+        Ok(self.start_control(String::new(), true).await?.public_key)
+    }
+
+    async fn start_control(&self, origin: String, direct: bool) -> Result<Handoff> {
         self.verification.lock().unwrap().take();
         let key = SecretKey::generate(&mut OsRng);
         let public_key = *key.public_key().as_bytes();
-        *self.viewer.lock().await = Some(Lease { key, owner: None, stream: 0 });
+        self.stop_observing().await;
+        self.shared.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.shared.direct.store(direct, std::sync::atomic::Ordering::Release);
+        self.shared.manual.store(true, std::sync::atomic::Ordering::Release);
+        *self.viewer.lock().await = Some(Lease { direct, key, owner: None, stream: None });
         Ok(Handoff { origin, public_key })
     }
 
@@ -69,6 +86,9 @@ impl Session {
         } else {
             ensure!(matches!(command.action, ViewerAction::Frame), "open the viewer first");
         }
+        if lease.stream.take().is_some() {
+            let _ = self.shared.cdp.call("Page.stopScreencast", json!({})).await;
+        }
         lease.owner = Some((device, packet.public_key, seq, Instant::now()));
         self.touch();
         let cdp = &self.shared.cdp;
@@ -85,6 +105,7 @@ impl Session {
                 let safe=cdp.eval(r#"!Array.from(document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],[data-unum-filled]')).some(e=>e.value && e.getClientRects().length)"#).await?;
                 ensure!(safe == true, "finish signing in or clear private fields before returning control");
                 self.shared.save().await?;
+                self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
                 *state = None;
                 return Ok(ViewerReply { ciphertext: String::new(), returned: true });
             }
@@ -138,7 +159,7 @@ impl Session {
         Ok(ViewerReply { ciphertext: STANDARD.encode([nonce.as_slice(), &cipher].concat()), returned: false })
     }
 
-    async fn viewport(&self) -> Result<(u32, u32)> {
+    pub(super) async fn viewport(&self) -> Result<(u32, u32)> {
         let metrics = self.shared.cdp.call("Page.getLayoutMetrics", json!({})).await?;
         let v = &metrics["cssLayoutViewport"];
         Ok((

@@ -14,6 +14,8 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'capture_fonts.dart';
+
 class _Sink implements WebSocketSink {
   _Sink(this.onData);
   final void Function(Uint8List) onData;
@@ -88,6 +90,15 @@ final kTransparentImage = base64Decode(
 );
 
 class _Api implements CoreApi {
+  _Api([this.hub]);
+  final _Hub? hub;
+  @override
+  WebSocketChannel? directBrowserSocket(String profile) {
+    expect(profile, 'Studio');
+    hub!.incoming.add(hub!.key.publicKey.toList());
+    return hub;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }
@@ -97,6 +108,7 @@ Future<_Hub> _open(
   Size size = const Size(1000, 800),
   Locale locale = const Locale('en'),
   double scale = 1,
+  bool direct = false,
 }) async {
   t.view
     ..physicalSize = size
@@ -114,12 +126,14 @@ Future<_Hub> _open(
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
       home: Scaffold(
-        body: BrowserViewer(
-          request: BrowserHelpRequest('c', 'https://example.test', hub.key.publicKey.toList()),
-          id: 'r',
-          api: _Api(),
-          connect: () => hub,
-        ),
+        body: direct
+            ? BrowserViewer.direct(profile: 'Studio', api: _Api(hub))
+            : BrowserViewer(
+                request: BrowserHelpRequest('c', 'https://example.test', hub.key.publicKey.toList()),
+                id: 'r',
+                api: _Api(),
+                connect: () => hub,
+              ),
       ),
     ),
   );
@@ -134,8 +148,20 @@ Future<_Hub> _open(
 }
 
 void main() {
+  setUpAll(loadCaptureFonts);
   TestWidgetsFlutterBinding.ensureInitialized();
   final page = find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Live browser page');
+
+  testWidgets('developer tab seals navigation and has no return action', (t) async {
+    final hub = await _open(t, direct: true, size: const Size(390, 844));
+    expect(find.text('Hand back'), findsNothing);
+    await t.enterText(find.byType(EditableText), 'example.org/hello');
+    await t.testTextInput.receiveAction(TextInputAction.go);
+    await t.pump();
+    expect(hub.of('navigate').single['url'], 'https://example.org/hello');
+    await t.pumpWidget(const SizedBox.shrink());
+    expect(hub.of('return'), isEmpty);
+  });
 
   testWidgets('the panel sizes the page and the mouse acts on it directly', (t) async {
     final hub = await _open(t);
@@ -281,6 +307,11 @@ void main() {
     final shown = t.widget<Text>(find.textContaining('example.test')).data!;
     expect(shown, startsWith('…'));
     expect(shown, endsWith('example.test'));
+    const origin = 'http://host.docker.internal:43310';
+    hub.page(origin: origin);
+    await t.pump();
+    expect(find.byWidgetPredicate((w) => w is TRTooltip && w.message == origin), findsOneWidget);
+    expect(t.widget<Text>(find.textContaining('http://')).data, endsWith(':43310'));
     hub.page(origin: 'http://a.test');
     await t.pump();
     expect(find.text('http://a.test'), findsOneWidget);
@@ -339,6 +370,11 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('clear the password field'), findsOneWidget);
+    await t.tap(find.text('Dismiss'));
+    await t.pump();
+    expect(find.byType(TRAlert), findsNothing);
+    expect(hub.of('return'), hasLength(1));
+    expect(hub.of('pointer'), isEmpty);
     await t.tap(find.text('Hand back'));
     expect(hub.of('return'), hasLength(2));
     await t.pumpWidget(const SizedBox());

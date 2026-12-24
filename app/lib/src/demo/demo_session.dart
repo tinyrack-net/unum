@@ -252,7 +252,9 @@ class DemoBackend implements LocalBackend {
                 const AssistantAttachmentItem(
                   ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
                 ),
-              if (scenario == 'chat.history')
+              if (scenario == 'chat.browser')
+                const ToolItem('browse', 'browser_open', {'url': 'https://demo.example'})
+              else if (scenario == 'chat.history')
                 const AssistantItem('One test failed. I’ll check the log before the release.')
               else if (scenario == 'chat.approval')
                 const RequestItem(
@@ -308,6 +310,7 @@ class DemoBackend implements LocalBackend {
         'chat.queue',
         'chat.waiting',
         'chat.running',
+        'chat.browser',
         'chat.streaming',
         'chat.approval',
         'chat.agents',
@@ -1036,6 +1039,32 @@ class DemoBackend implements LocalBackend {
         'tasks': rows.take(30).toList(),
         if (rows.length > 30) 'next_cursor': '${start + 30}',
       });
+    }
+    if (path == '/api/browser/profiles') {
+      return reply({
+        'names': ['default', 'Studio'],
+      });
+    }
+    if (scenario == 'chat.browser' && method == 'GET') {
+      if (path == '/api/conversations/demo/browser/main') {
+        return reply({'jpeg_base64': base64Encode(previewBytes)});
+      }
+      if (path == '/api/conversations/demo/browser/docs') {
+        return reply({'error': 'protected page'}, 409);
+      }
+    }
+    if (scenario == 'chat.browser' && path == '/api/conversations/demo/browser') {
+      return reply([
+        for (final tab in ['main', 'docs'])
+          {
+            'id': tab,
+            'tab': tab,
+            'profile': 'Studio',
+            'origin': 'https://demo.example',
+            'manual': false,
+            'activity': ['open', 'read'],
+          },
+      ]);
     }
     if (method == 'GET' && resources.containsKey(path)) {
       if (path == '/api/capsules/-/library' && request.url.hasQuery) {

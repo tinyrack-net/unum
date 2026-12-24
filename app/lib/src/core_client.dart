@@ -839,6 +839,31 @@ class PodView {
   };
 }
 
+class ProfileLogin {
+  const ProfileLogin(this.id, this.name, this.origin);
+  final String id, name, origin;
+}
+
+class BrowserProfile {
+  const BrowserProfile(this.name, [this.logins = const []]);
+  final String name;
+  final List<ProfileLogin> logins;
+}
+
+class BrowserTab {
+  BrowserTab.fromJson(Map<String, dynamic> data)
+    : id = data['id'],
+      profile = data['profile'],
+      tab = data['tab'],
+      origin = data['origin'],
+      manual = data['manual'],
+      activity = (data['activity'] as List).cast<String>();
+  final String id, profile, tab, origin;
+  final bool manual;
+  final List<String> activity;
+  String get label => '$profile · $tab';
+}
+
 class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
@@ -950,6 +975,15 @@ class CoreApi {
     ) as Map<String, dynamic>;
     return body['token'] as String;
   }
+
+  /// Read-only: ephemeral hub key, sealed watch/ack commands and frame/protected events.
+  WebSocketChannel? watchBrowserSocket(String conversation, String tab) => config.backend != null
+      ? null
+      : WebSocketChannel.connect(config.ws('/ws/browser-watch/$conversation/$tab'));
+
+  /// One developer tab per socket. Addresses travel only inside sealed navigate packets.
+  WebSocketChannel? directBrowserSocket(String profile) =>
+      config.backend != null ? null : WebSocketChannel.connect(config.ws('/ws/direct-browser/$profile'));
 
   /// Sealed browser frames and input. Null for local demo sessions.
   WebSocketChannel? browserSocket(String conversation, String request) => config.backend != null
@@ -1527,6 +1561,46 @@ class CoreApi {
     ) as Map<String, dynamic>,
   );
 
+  Future<void> deleteBrowserProfile(String profile) => _json(
+    _http.delete(config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}'), headers: _headers),
+  );
+  Future<void> renameBrowserProfile(String profile, String name) => _json(
+    _http.put(
+      config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}'),
+      headers: _headers,
+      body: jsonEncode({'name': name}),
+    ),
+  );
+  Future<void> unlinkBrowserLogin(String profile, String id) => _json(
+    _http.delete(
+      config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}/logins/${Uri.encodeComponent(id)}'),
+      headers: _headers,
+    ),
+  );
+  Future<void> addBrowserProfile(String name) => _json(
+    _http.post(config.http('/api/browser/profiles'), headers: _headers, body: jsonEncode({'name': name})),
+  );
+  Future<List<BrowserProfile>> browserProfiles() async {
+    final data = await _json(_metadata(config.http('/api/browser/profiles'))) as Map;
+    final logins = data['logins'] as Map?;
+    return [
+      for (final name in (data['names'] as List).cast<String>())
+        BrowserProfile(name, [
+          for (final login in logins?[name] as List? ?? const [])
+            ProfileLogin(login['id'], login['name'], login['origin']),
+        ]),
+    ];
+  }
+
+  Future<List<BrowserTab>> browserTabs(String id) async =>
+      (await _json(_metadata(config.http('/api/conversations/$id/browser'))) as List)
+          .map((e) => BrowserTab.fromJson(e))
+          .toList();
+  Future<Uint8List> browserPreview(String id, String tab) async => base64Decode(
+    (await _json(_metadata(config.http('/api/conversations/$id/browser/$tab'))) as Map)['jpeg_base64'],
+  );
+  Future<void> takeBrowser(String id, String tab) =>
+      _json(_http.post(config.http('/api/conversations/$id/browser/$tab'), headers: _headers));
   Future<void> resetBrowser() => _json(_http.post(config.http('/api/browser/reset'), headers: _headers));
 
   Future<List<SecretInfo>> secrets() async {

@@ -53,6 +53,7 @@ class _VerificationCardState extends State<_VerificationCard> {
     final code = _code.text.replaceAll(RegExp(r'\s'), '');
     if (!RegExp(r'^[a-zA-Z0-9]{4,12}$').hasMatch(code)) {
       setState(() => _invalid = true);
+      _focus.requestFocus();
       return;
     }
     final box = nacl.SealedBox(nacl.PublicKey(Uint8List.fromList(widget.request.publicKey)));
@@ -149,13 +150,13 @@ class _CredentialCardState extends State<_CredentialCard> {
     ('token', 'API token') => context.l10n.vaultAPIToken,
     _ => field.label,
   };
-  final _first = FocusNode();
+  late final _focus = {for (final f in widget.request.fields) f.name: FocusNode()};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.state is RequestPending) _first.requestFocus();
+      if (mounted && widget.state is RequestPending) _focus.values.firstOrNull?.requestFocus();
     });
   }
 
@@ -167,7 +168,9 @@ class _CredentialCardState extends State<_CredentialCard> {
 
   @override
   void dispose() {
-    _first.dispose();
+    for (final node in _focus.values) {
+      node.dispose();
+    }
     for (final c in _fields.values) {
       c.clear();
       c.dispose();
@@ -187,6 +190,7 @@ class _CredentialCardState extends State<_CredentialCard> {
     }
     if (_missing.isNotEmpty) {
       setState(() {});
+      _focus[_missing.first]?.requestFocus();
       return;
     }
     final values = {
@@ -211,10 +215,8 @@ class _CredentialCardState extends State<_CredentialCard> {
     return AutofillGroup(
       child: TRChatRequestCard(
         icon: LucideIcons.keyRound,
-        header: AppText.support(
-          destination == null ? context.l10n.requestLinkInvalid : _host(destination.origin),
-        ),
-        title: title,
+        eyebrow: destination == null ? context.l10n.requestLinkInvalid : _host(destination.origin),
+        title: pending && r.signIn && r.name == _host(r.origin) ? context.l10n.authSignIn : title,
         description: context.l10n.requestVaultReassurance,
         resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
         resolvedIcon: widget.state is RequestStored ? LucideIcons.lockKeyhole : null,
@@ -231,7 +233,7 @@ class _CredentialCardState extends State<_CredentialCard> {
                 },
                 obscureText: f.secret || f.name == 'password' || f.name == 'token',
                 maxLines: 1,
-                focusNode: i == 0 ? _first : null,
+                focusNode: _focus[f.name],
                 autofillHints: switch (f.name) {
                   'username' || 'email' => const [AutofillHints.username],
                   'password' => const [AutofillHints.password],

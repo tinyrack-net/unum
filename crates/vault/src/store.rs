@@ -235,6 +235,17 @@ impl Store {
         kind: SecretKind,
         fields: &BTreeMap<String, String>,
     ) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        self.write_fields(&mut conn, id, kind, fields).await
+    }
+
+    async fn write_fields(
+        &self,
+        conn: &mut sqlx::AnyConnection,
+        id: Uuid,
+        kind: SecretKind,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<()> {
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
         let result = sqlx::query("UPDATE secrets SET fields = $2, sealed = $3, updated_at = $4 WHERE id = $1 AND owner_id = $5 AND kind = $6")
             .bind(id.to_string())
@@ -243,17 +254,45 @@ impl Store {
             .bind(now() as i64)
             .bind(self.owner.to_string())
             .bind(kind_str(kind))
-            .execute(&self.pool)
+            .execute(conn)
             .await?;
         anyhow::ensure!(result.rows_affected() == 1, "secret not found");
         Ok(())
     }
 
+    // The namespace is metadata, not part of the sealed row's AAD. Move it
+    // and the encrypted index together, never opening individual site data.
+    pub(super) async fn rename_profile(
+        &self,
+        index: Uuid,
+        fields: &BTreeMap<String, String>,
+        old: &str,
+        new: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let owner = self.owner.to_string();
+        let target = format!("profile:{new}:");
+        let collision = sqlx::query("SELECT id FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2 LIMIT 1")
+            .bind(&owner).bind(&target).fetch_optional(&mut *tx).await?;
+        anyhow::ensure!(collision.is_none(), "destination contains site data");
+        sqlx::query("UPDATE secrets SET origin = $3 || substr(origin, length($2) + 1) WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
+            .bind(owner).bind(format!("profile:{old}:")).bind(target).execute(&mut *tx).await?;
+        self.write_fields(&mut tx, index, SecretKind::BrowserState, fields).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn purge_profile(&self, prefix: &str) -> Result<()> {
+        anyhow::ensure!(prefix.starts_with("profile:") && prefix.ends_with(':'), "invalid profile namespace");
+        sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
+            .bind(self.owner.to_string()).bind(prefix).execute(&self.pool).await?;
+        Ok(())
+    }
     pub(super) async fn reset_browser(&self) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM secret_uses WHERE owner_id = $1 AND secret_id IN (SELECT id FROM secrets WHERE owner_id = $1 AND kind = 'browser_state')")
             .bind(self.owner.to_string()).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state'")
+        sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND origin <> 'browser:profiles'")
             .bind(self.owner.to_string())
             .execute(&mut *tx)
             .await?;

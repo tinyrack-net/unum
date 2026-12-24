@@ -51,6 +51,9 @@ class _Session extends AppSession {
           'role': 'user',
           'status': 'active',
         },
+        '/api/browser/profiles' => {
+          'names': ['default'],
+        },
         '/api/schedules/unread' => 0,
         '/api/conversations/example/summary' => {
           'id': 'example',

@@ -34,6 +34,8 @@ class BrowserPageState {
 /// fresh key. Input made while disconnected is dropped, never replayed late.
 class BrowserStream {
   BrowserStream({
+    this.direct = false,
+    this.onNavigationFailed,
     required this.serverKey,
     required this.connect,
     required this.onLink,
@@ -41,8 +43,30 @@ class BrowserStream {
     required this.onPage,
     required this.onRefused,
     required this.origin,
-  });
+  }) : onProtected = null;
 
+  BrowserStream.observer({
+    required this.connect,
+    required this.onLink,
+    required this.onFrame,
+    required void Function() protected,
+  }) : onProtected = protected,
+       direct = false,
+       onNavigationFailed = null,
+       serverKey = const [],
+       origin = '',
+       onPage = _ignorePage,
+       onRefused = _ignoreRefusal;
+  static void _ignorePage(BrowserPageState _) {}
+  static void _ignoreRefusal() {}
+  final void Function()? onProtected;
+  bool get _observer => onProtected != null;
+  void watch() {
+    if (_observer) unawaited(_open());
+  }
+
+  final bool direct;
+  final void Function()? onNavigationFailed;
   final List<int> serverKey;
   final WebSocketChannel? Function() connect;
   final void Function(BrowserLink) onLink;
@@ -61,6 +85,7 @@ class BrowserStream {
 
   /// The first size opens the connection.
   void resize(int width, int height, double scale, {required bool touch}) {
+    if (_observer) return;
     final first = _size == null;
     _size = {'width': width, 'height': height, 'scale': scale, 'touch': touch};
     if (first) {
@@ -71,6 +96,7 @@ class BrowserStream {
   }
 
   void send(String type, [Map<String, Object> fields = const {}]) {
+    if (_observer && (type != 'ack' || fields.isNotEmpty)) return;
     if (_live) _socket?.sink.add(_seal(type, fields));
   }
 
@@ -91,25 +117,52 @@ class BrowserStream {
   );
 
   Future<void> _open() async {
+    if (_closed) return;
     _retry?.cancel();
     final attempt = ++_attempt;
     _live = false;
     unawaited(_socket?.sink.close());
     onLink(BrowserLink.connecting);
     final key = nacl.PrivateKey.generate();
-    _box = nacl.Box(myPrivateKey: key, theirPublicKey: nacl.PublicKey(Uint8List.fromList(serverKey)));
+    _box = null;
     _seq = 0;
     WebSocketChannel? socket;
     try {
       socket = _socket = connect();
-      if (socket == null) return;
+      if (socket == null) {
+        onLink(BrowserLink.failed);
+        return;
+      }
       await socket.ready.timeout(const Duration(seconds: 10));
       if (_closed || attempt != _attempt) return;
-      socket.sink.add(Uint8List.fromList([...key.publicKey, ..._seal('resize', _size!)]));
-      _live = true;
-      await for (final data in socket.stream) {
-        if (_closed || attempt != _attempt) return;
-        _receive(data as List<int>);
+      final messages = StreamIterator(socket.stream);
+      try {
+        var peer = serverKey;
+        if (_observer || direct) {
+          if (!await messages.moveNext().timeout(Duration(seconds: direct ? 25 : 10))) {
+            throw StateError('closed');
+          }
+          if (_closed || attempt != _attempt) return;
+          peer = messages.current as List<int>;
+        }
+        _box = nacl.Box(myPrivateKey: key, theirPublicKey: nacl.PublicKey(Uint8List.fromList(peer)));
+        socket.sink.add(
+          Uint8List.fromList([
+            ...key.publicKey,
+            ...(_observer ? _seal('watch', const {}) : _seal('resize', _size!)),
+          ]),
+        );
+        _live = true;
+        var first = true;
+        while (await (direct && first
+            ? messages.moveNext().timeout(const Duration(seconds: 15))
+            : messages.moveNext())) {
+          first = false;
+          if (_closed || attempt != _attempt) return;
+          _receive(messages.current as List<int>);
+        }
+      } finally {
+        unawaited(messages.cancel());
       }
     } catch (_) {
       // Transport errors can contain the authenticated URL. Never surface it.
@@ -123,7 +176,7 @@ class BrowserStream {
       case 4002:
         onLink(BrowserLink.elsewhere);
       default:
-        if (++_failures > 6) {
+        if (direct || ++_failures > 6) {
           onLink(BrowserLink.failed);
         } else {
           onLink(BrowserLink.connecting);
@@ -144,6 +197,11 @@ class BrowserStream {
         onFrame(
           BrowserFrame(Uint8List.sublistView(plain, 4 + head), event['width'] as int, event['height'] as int),
         );
+      case 'protected':
+        if (!_observer) throw const FormatException();
+        _failures = 0;
+        onLink(BrowserLink.live);
+        onProtected!();
       case 'page':
         final field = event['field'] as List?;
         origin = event['origin'] as String;
@@ -157,6 +215,8 @@ class BrowserStream {
             field: field == null ? null : ((field[0] as num).toDouble(), (field[1] as num).toDouble()),
           ),
         );
+      case 'navigation_failed':
+        onNavigationFailed?.call();
       case 'return_refused':
         onRefused();
     }

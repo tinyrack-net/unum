@@ -20,13 +20,18 @@ import 'browser_stream.dart';
 /// straight to it. Leaving this view never hands back control.
 class BrowserViewer extends StatefulWidget {
   const BrowserViewer({
-    required this.request,
+    required BrowserHelpRequest this.request,
     required this.id,
     required this.api,
     @visibleForTesting this.connect,
     super.key,
-  });
-  final BrowserHelpRequest request;
+  }) : profile = null;
+  const BrowserViewer.direct({required String this.profile, required this.api, super.key})
+    : request = null,
+      id = '',
+      connect = null;
+  final String? profile;
+  final BrowserHelpRequest? request;
   final String id;
   final CoreApi api;
   final WebSocketChannel? Function()? connect;
@@ -35,6 +40,31 @@ class BrowserViewer extends StatefulWidget {
 }
 
 class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserver {
+  bool get _direct => widget.profile != null;
+  final _address = TextEditingController();
+  final _editing = FocusNode();
+  void _failedNavigation() {
+    if (mounted) {
+      TRToast.show(context, message: context.l10n.directBrowserBlocked, variant: TRStatusVariant.danger);
+    }
+  }
+
+  void _navigate() {
+    var url = _address.text.trim();
+    if (!url.contains('://')) url = 'https://$url';
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      _failedNavigation();
+      return;
+    }
+    _address.text = _page.origin;
+    _focus.requestFocus();
+    _send('navigate', {'url': url});
+  }
+
   final _surface = GlobalKey();
   final _focus = FocusNode(debugLabel: 'remote page');
   late final _text = BrowserTextInput(
@@ -44,9 +74,15 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     },
   );
   late final BrowserStream _stream = BrowserStream(
-    serverKey: widget.request.publicKey,
-    origin: widget.request.origin,
-    connect: widget.connect ?? () => widget.api.browserSocket(widget.request.conversation, widget.id),
+    direct: _direct,
+    onNavigationFailed: _failedNavigation,
+    serverKey: widget.request?.publicKey ?? const [],
+    origin: widget.request?.origin ?? '',
+    connect:
+        widget.connect ??
+        () => _direct
+            ? widget.api.directBrowserSocket(widget.profile!)
+            : widget.api.browserSocket(widget.request!.conversation, widget.id),
     onLink: _onLink,
     onFrame: _onFrame,
     onPage: _onPage,
@@ -60,10 +96,14 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   );
 
   BrowserLink _link = BrowserLink.connecting;
-  late BrowserPageState _page = BrowserPageState(origin: widget.request.origin);
+  late BrowserPageState _page = BrowserPageState(origin: widget.request?.origin ?? '');
   ui.Image? _image;
-  BrowserFrame? _waiting;
-  bool _decoding = false, _returning = false, _refused = false, _keyboard = false;
+  late final _frames = BrowserDecoder((image) {
+    final old = _image;
+    setState(() => _image = image);
+    WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
+  }, () => _send('ack'));
+  bool _returning = false, _refused = false, _keyboard = false;
   Size? _remote, _pending;
   Timer? _resize;
 
@@ -104,7 +144,10 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
       timer?.cancel();
     }
     _text.close();
+    _frames.reset();
     _stream.close();
+    _address.dispose();
+    _editing.dispose();
     _focus.dispose();
     _image?.dispose();
     super.dispose();
@@ -137,6 +180,11 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
 
   void _onLink(BrowserLink link) {
     if (!mounted || link == _link) return;
+    if (link != BrowserLink.live) _frames.reset();
+    if (_direct && link != BrowserLink.live) {
+      _image?.dispose();
+      _image = null;
+    }
     if (link == BrowserLink.ended) {
       Navigator.of(context).pop();
       return;
@@ -147,40 +195,11 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     });
   }
 
-  void _onFrame(BrowserFrame frame) {
-    // Skip to the newest picture when decoding falls behind.
-    if (_waiting != null) _send('ack');
-    _waiting = frame;
-    if (!_decoding) unawaited(_decode());
-  }
-
-  Future<void> _decode() async {
-    _decoding = true;
-    while (_waiting != null && mounted) {
-      final frame = _waiting!;
-      _waiting = null;
-      try {
-        final codec = await ui.instantiateImageCodec(frame.jpeg);
-        final image = (await codec.getNextFrame()).image;
-        codec.dispose();
-        if (!mounted) {
-          image.dispose();
-          return;
-        }
-        final old = _image;
-        setState(() => _image = image);
-        // The current scene may still hold the old picture until it repaints.
-        WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
-      } catch (_) {
-        // A damaged picture is replaced by the next one.
-      }
-      _send('ack');
-    }
-    _decoding = false;
-  }
+  void _onFrame(BrowserFrame frame) => _frames.add(frame);
 
   void _onPage(BrowserPageState page) {
     if (!mounted) return;
+    if (_direct && !_editing.hasFocus && _page.origin != page.origin) _address.text = page.origin;
     // A tap that lands in another field asks for the keyboard again.
     final tapped = DateTime.now().difference(_tappedAt) < const Duration(seconds: 2);
     final focusChanged =
@@ -540,7 +559,11 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
         null,
       ),
       BrowserLink.elsewhere => (l.browserOpenElsewhere, LucideIcons.monitorSmartphone, l.browserUseHere),
-      BrowserLink.failed => (l.browserCouldNotReadTheProtectedPage, LucideIcons.wifiOff, l.routerRetry),
+      BrowserLink.failed => (
+        _direct ? l.directBrowserUnavailable : l.browserCouldNotReadTheProtectedPage,
+        LucideIcons.wifiOff,
+        l.routerRetry,
+      ),
       _ when _refused => (l.browserFinishPrivate, LucideIcons.lock, null),
       _ => (null, null, null),
     };
@@ -555,7 +578,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
           );
     if (_image == null && _link != BrowserLink.live) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(TRLayoutGap.surface),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -574,15 +597,24 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     }
     return Align(
       alignment: Alignment.topCenter,
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(TRLayoutGap.group),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
           child: TRAlert(
             variant: _link == BrowserLink.connecting ? TRStatusVariant.neutral : TRStatusVariant.warning,
             icon: glyph,
-            title: Text(message),
-            actions: [?button],
+            title: Text(_link == BrowserLink.live ? l.browserPrivateTitle : message),
+            description: _link == BrowserLink.live ? Text(message) : null,
+            actions: [
+              ?button,
+              if (_link == BrowserLink.live && _refused)
+                TRButton(
+                  appearance: AppAction.alternative,
+                  onPressed: () => setState(() => _refused = false),
+                  child: Text(l.requestDismiss),
+                ),
+            ],
           ),
         ),
       ),
@@ -623,11 +655,23 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
             return TRViewerFrame(
               header: TRPaneHeader.standard(
                 leading: TRPaneLeading.icon(
-                  label: l.browserCloseViewerAndStayPaused,
+                  label: _direct ? l.directBrowserClose : l.browserCloseViewerAndStayPaused,
                   icon: LucideIcons.x,
                   onPressed: _returning ? null : () => Navigator.of(context).pop(),
                 ),
-                title: TRPaneTitle.custom(_Site(_page.origin)),
+                title: TRPaneTitle.custom(
+                  _direct
+                      ? TRTextField(
+                          controller: _address,
+                          focusNode: _editing,
+                          enabled: ready,
+                          placeholder: l.directBrowserAddress,
+                          keyboardType: TextInputType.url,
+                          textInputAction: TextInputAction.go,
+                          onSubmitted: (_) => _navigate(),
+                        )
+                      : BrowserSite(_page.origin),
+                ),
                 paneActions: [
                   if (!rail)
                     for (final (label, icon, action) in travel)
@@ -637,12 +681,20 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                         icon: icon,
                         onPressed: ready ? action : null,
                       ),
-                  TRPaneAction(
-                    label: l.browserReturnControl,
-                    intent: AppAction.commit,
-                    loading: _returning,
-                    onPressed: ready ? _return : null,
-                  ),
+                  if (_direct)
+                    TRPaneAction(
+                      iconOnly: true,
+                      label: l.directBrowserGo,
+                      icon: LucideIcons.arrowRight,
+                      onPressed: ready ? _navigate : null,
+                    )
+                  else
+                    TRPaneAction(
+                      label: l.browserReturnControl,
+                      intent: AppAction.commit,
+                      loading: _returning,
+                      onPressed: ready ? _return : null,
+                    ),
                 ],
               ),
               body: Stack(
@@ -690,8 +742,8 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
 
 /// The site on one line. A long host loses its first labels, never the domain
 /// that identifies it. The scheme stays visible when it is not secure.
-class _Site extends StatelessWidget {
-  const _Site(this.origin);
+class BrowserSite extends StatelessWidget {
+  const BrowserSite(this.origin, {super.key});
   final String origin;
   @override
   Widget build(BuildContext context) {
@@ -718,7 +770,23 @@ class _Site extends StatelessWidget {
           labels = labels.sublist(1);
           shown = '$scheme…${labels.join('.')}';
         }
-        return Text(shown, semanticsLabel: site, maxLines: 1, overflow: TextOverflow.ellipsis);
+        // A narrow title can still clip a two-label host or a port. Keep
+        // its suffix visible and expose the full origin on hover/long press.
+        if (!fits(shown)) {
+          final host = site.substring(scheme.length);
+          var low = 0, high = host.length;
+          while (low < high) {
+            final mid = (low + high) ~/ 2;
+            if (fits('$scheme…${host.substring(mid)}')) {
+              high = mid;
+            } else {
+              low = mid + 1;
+            }
+          }
+          shown = '$scheme…${host.substring(low)}';
+        }
+        final title = Text(shown, semanticsLabel: origin, maxLines: 1, overflow: TextOverflow.ellipsis);
+        return TRTooltip(message: origin, child: title);
       },
     );
   }
@@ -769,4 +837,50 @@ class _PagePainter extends CustomPainter {
   @override
   bool shouldRepaint(_PagePainter old) =>
       old.image != image || old.live != live || old.tap != tap || old.ink != ink || old.veil != veil;
+}
+
+/// One decode in progress, one replaceable frame. A previous connection's
+/// decode must neither paint nor grant credit to its replacement.
+class BrowserDecoder {
+  BrowserDecoder(this.paint, this.ack);
+  final void Function(ui.Image) paint;
+  final VoidCallback ack;
+  BrowserFrame? _waiting;
+  bool _decoding = false;
+  int _generation = 0;
+  void reset() {
+    _generation++;
+    _waiting = null;
+  }
+
+  void add(BrowserFrame frame) {
+    if (_waiting != null) ack();
+    _waiting = frame;
+    if (!_decoding) unawaited(_decode());
+  }
+
+  Future<void> _decode() async {
+    _decoding = true;
+    while (_waiting != null) {
+      final generation = _generation;
+      final frame = _waiting!;
+      _waiting = null;
+      ui.Codec? codec;
+      try {
+        codec = await ui.instantiateImageCodec(frame.jpeg);
+        final image = (await codec.getNextFrame()).image;
+        if (generation == _generation) {
+          paint(image);
+        } else {
+          image.dispose();
+        }
+      } catch (_) {
+        // A damaged picture is replaced by the next one.
+      } finally {
+        codec?.dispose();
+        if (generation == _generation) ack();
+      }
+    }
+    _decoding = false;
+  }
 }
