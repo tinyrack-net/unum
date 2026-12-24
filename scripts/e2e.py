@@ -1962,14 +1962,14 @@ async def subagent_checks(c, token, h):
     default = next(a for a in profiles['agents'] if a['id'] == profiles['default_id'])
     check(default['name'] == 'Unum' and default['allow_subagent'] and default['description'].strip(),
           'default Unum is a described delegation target')
-    controls = {'subagent_list', 'subagent_wait', 'subagent_cancel'}
-    delegation = controls | {'subagent_run', 'subagent_spawn'}
+    controls = {'subagent_list', 'subagent_wait', 'subagent_cancel', 'subagent_send', 'subagent_read'}
+    delegation = controls | {'subagent_run', 'subagent_spawn', 'subagent_resume'}
     async with temporary_agents(c, h, '', allow_default=False):
         _, hidden = await chat(token, '@say {{tools}} {{system}}')
         check(not any(name in answer(hidden) for name in delegation) and 'Background delegation' not in answer(hidden),
               'no eligible profiles: no delegation tools or delegation prompt')
     _, visible = await chat(token, '@say {{tools}}')
-    check(delegation <= set(answer(visible).split(',')), 'restoring an eligible profile exposes all five tools')
+    check(delegation <= set(answer(visible).split(',')), 'restoring an eligible profile exposes all foreground tools')
     _, ev = await chat(token, "@say {{system}}")
     prompt = answer(ev)
     check("Available catalog namespaces" not in prompt and "tool_search({})" in prompt and "Enabled skills" in prompt
@@ -1986,6 +1986,30 @@ async def subagent_checks(c, token, h):
         results = json.loads(outputs(ev))['results']
         check(answer(ev) == 'present' and [r['summary'] for r in results] == ['present'],
               'omitted target applies default profile instructions')
+    async with Chat(token) as ch:
+        await ch.open()
+        seed = await ch.turn(script(delegate('@say original-context'), '@say done'), approve)
+        run = json.loads(outputs(seed))['results'][0]
+        page = await ch.turn(script(call('subagent_read', {'id': run['id'], 'offset': 9, 'limit': 3}), '@say done'), approve)
+        part = json.loads(outputs(page))
+        check(part['text'] == 'con' and part['next_offset'] == 12, 'sync report can be reread by ID')
+        follow = await ch.turn(script(call('subagent_resume', {'id': run['id'], 'task': '@count 1 16 0.15'}), '@say done'), approve)
+        rid = json.loads(outputs(follow))['runs'][0]['id']
+        check(rid != run['id'], 'follow-up uses a separate run')
+        sent = await ch.turn(script(call('subagent_send', {'id': rid, 'message': 'check in'}), '@say done'), approve)
+        check(json.loads(outputs(sent))['queued'], 'message accepted by active worker')
+        wait = await ch.turn(script(call('subagent_wait', {'ids':[rid], 'mode':'all', 'timeout_ms':10000}), '@say done'), approve, 15)
+        check(json.loads(outputs(wait))['runs'][0]['status'] == 'completed', 'worker accepts follow-up before completion')
+    async with Chat(token) as ch:
+        await ch.open()
+        task = script(call('subagent_notify', {'message': 'progress-only'}), '@say final-only')
+        events = await ch.turn(script(call('subagent_spawn', {'tasks':[{'title':'notify','task':task}]}), '@say done'), approve)
+        async with asyncio.timeout(10):
+            while not any(e['type'] == 'subagent' and e['run']['status'] == 'completed' for e in events):
+                events.append(await ch.recv(10))
+        finished = next(e['run'] for e in events if e['type'] == 'subagent' and e['run']['status'] == 'completed')
+        check(finished['result'] == 'final-only' and any(a['tool'] == 'subagent_notify' and a['ok'] for a in finished['activity']),
+              'live worker sends progress and returns a separate terminal report')
     # Neither batch alone exceeds the old per-turn maximum of 16.
     reports = [f'report-{i}' for i in range(17)]
     groups = [reports[:9], reports[9:]]

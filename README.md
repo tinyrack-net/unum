@@ -1024,7 +1024,31 @@ automatic replies until the next successful turn. A server restart marks
 unfinished runs interrupted instead of replaying their actions. Saved pending
 reports can be picked up on the next user turn.
 
-The foreground agent has three controls in this conversation only:
+Task text and terminal reports have no delegation-specific length cap. The title
+is display metadata (160 characters). Model, transport and context limits still
+apply. Each run stores its original final report, separate from the inspector's
+bounded activity previews. Synchronous results include run IDs too. Large reports
+that would crowd out context are represented by their ID, `truncated: true`,
+`chars`, `bytes` and retrieval instructions. This applies to synchronous batches,
+automatic delivery and explicit waits. Reading does not consume a pending report.
+
+The foreground agent has these controls in this conversation only:
+
+* `subagent_read({id, offset?, limit?})` reads the saved final report, not tool
+  calls or private history. Offsets count Unicode scalar values from zero;
+  the default page contains up to 4096, maximum 32768. `next_offset` is null at EOF.
+* `subagent_send({id, message})` queues input for a live background worker's
+  next model step. A receipt confirms queuing, not execution. Pending input is
+  local to the live run and does not interrupt tools or survive cancellation or
+  restart. Background workers can use `subagent_notify({message})` to send an
+  intermediate report to the parent. These reports carry `worker_id`, not a
+  terminal `id`, and do not satisfy or get consumed by `subagent_wait`.
+* `subagent_resume({id, task})` starts a **new** background run with the original
+  profile under current permissions. No approvals or unfinished tool calls are
+  replayed. Recent private model history is cached in process (up to 256 entries
+  and 64 MiB total, scoped by account, conversation and run). On cache miss or
+  restart only the saved task and public result are available. The resumed worker
+  receives a notice about that fallback.
 
 * `subagent_list({})` returns `runs` with ID, batch, title, status and step
   count for live runs and the 20 most recently started finished runs. It does

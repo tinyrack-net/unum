@@ -81,7 +81,7 @@ impl ConversationRepository {
         for (index, item) in stored.items.iter_mut().enumerate() {
             match item {
                 TranscriptItem::Tool { name, ok: None, .. }
-                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn" | "subagent_resume") =>
                 {
                     interrupted = true
                 }

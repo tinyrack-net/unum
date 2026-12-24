@@ -1,4 +1,7 @@
 //! Synchronous batches belong to a tool call. Background workers belong to the conversation.
+mod read;
+pub(crate) use read::read;
+mod resume;
 use crate::chat::TurnDeps;
 use crate::{
     agent::{self, Outcome, Turn},
@@ -8,6 +11,7 @@ use crate::{
     policy::{self, Decision},
 };
 use anyhow::{Context, Result, ensure};
+pub(crate) use resume::resume;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -28,7 +32,7 @@ pub(crate) fn tools(profiles: &AgentProfiles, background: bool) -> Vec<ToolSpec>
         tools.extend([spec(), spawn_spec()]);
     }
     if eligible || background {
-        tools.extend(controls());
+        tools.extend(controls().into_iter().filter(|t| eligible || t.function.name != "subagent_resume"));
     }
     tools
 }
@@ -39,7 +43,7 @@ pub fn spec() -> ToolSpec {
         function: FunctionSpec {
             name: "subagent_run".into(),
             description: "Delegate independent tasks and wait for their reports.".into(),
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional eligible agent name or UUID. Omission selects the default profile if eligible, otherwise the sole eligible profile. With multiple alternatives specify an agent."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional eligible agent name or UUID. Omission selects the default profile if eligible, otherwise the sole eligible profile. With multiple alternatives specify an agent."},"title":{"type":"string","maxLength":160},"task":{"type":"string"}}}}}}),
         },
     }
 }
@@ -52,19 +56,43 @@ pub fn spawn_spec() -> ToolSpec {
 }
 
 pub(crate) fn is_control(name: &str) -> bool {
-    matches!(name, "subagent_list" | "subagent_wait" | "subagent_cancel")
+    matches!(
+        name,
+        "subagent_list"
+            | "subagent_wait"
+            | "subagent_cancel"
+            | "subagent_read"
+            | "subagent_send"
+            | "subagent_resume"
+    )
 }
 
 pub(crate) fn is_tool(name: &str) -> bool {
-    matches!(name, "subagent_run" | "subagent_spawn") || is_control(name)
+    matches!(name, "subagent_run" | "subagent_spawn" | "subagent_notify") || is_control(name)
 }
 
 pub(crate) const MAX_IDS: usize = 16;
 pub(crate) const MAX_TIMEOUT_MS: u64 = 120_000;
 
-pub(crate) fn controls() -> [ToolSpec; 3] {
+pub(crate) fn controls() -> [ToolSpec; 6] {
     let ids = json!({"type":"array","minItems":1,"maxItems":MAX_IDS,"uniqueItems":true,"items":{"type":"string","format":"uuid"}});
+    let id = json!({"type":"string","format":"uuid"});
     [
+        agent::spec(
+            "subagent_read",
+            "Read a saved final report in this conversation. Offset (zero-based) and page size count Unicode characters. Follow next_offset until null.",
+            json!({"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":id,"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":32768,"default":4096}}}),
+        ),
+        agent::spec(
+            "subagent_send",
+            "Queue a message for a live background worker in this conversation at its next model step. Does not interrupt tools or grant approval.",
+            json!({"type":"object","required":["id","message"],"additionalProperties":false,"properties":{"id":id,"message":{"type":"string"}}}),
+        ),
+        agent::spec(
+            "subagent_resume",
+            "Start a new background run of a finished worker with a follow-up task. Reuses available history or saved task and report. Does not restore approvals.",
+            json!({"type":"object","required":["id","task"],"additionalProperties":false,"properties":{"id":id,"task":{"type":"string"}}}),
+        ),
         agent::spec(
             "subagent_list",
             "List live and recent runs, or pass targets:true for available delegation profiles (metadata only).",
@@ -88,15 +116,16 @@ type Jobs = HashMap<(Uuid, Uuid), watch::Sender<bool>>;
 pub struct Coordinator {
     owner: Uuid,
     jobs: Arc<Mutex<Jobs>>,
+    histories: Arc<Mutex<resume::Histories>>,
 }
 impl Default for Coordinator {
     fn default() -> Self {
-        Self { owner: crate::PRIMARY, jobs: Default::default() }
+        Self { owner: crate::PRIMARY, jobs: Default::default(), histories: Default::default() }
     }
 }
 impl Coordinator {
     pub(crate) fn scoped(&self, owner: Uuid) -> Self {
-        Self { owner, jobs: self.jobs.clone() }
+        Self { owner, jobs: self.jobs.clone(), histories: self.histories.clone() }
     }
     pub(crate) fn register(&self, id: Uuid, cancel: watch::Sender<bool>) {
         self.jobs.lock().unwrap().insert((self.owner, id), cancel);
@@ -130,6 +159,7 @@ pub struct Worker<'a> {
     task: Task,
     dirty: &'a AtomicBool,
     pub(crate) background: bool,
+    resumed: bool,
 }
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
@@ -144,12 +174,19 @@ fn clipped(s: &str, n: usize) -> String {
     if s.len() <= n { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(n)]) }
 }
 impl Worker<'_> {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
     pub fn task(&self) -> String {
         self.task.task.clone()
     }
     pub async fn recheck(&self, turn: &Turn<'_>, name: &str, mcp: &McpTurn) -> Result<()> {
         // Delegated tasks never change the user's instructions; only the main agent may, with review.
-        ensure!(!is_tool(name) && name != "instructions_write", "Agent access revoked");
+        ensure!(
+            (!is_tool(name) || (self.background && name == "subagent_notify"))
+                && name != "instructions_write",
+            "Agent access revoked"
+        );
         let p = turn.current_policy().await?;
         // The parent authorized the handoff. A worker that itself forbids
         // delegation may still do its own work.
@@ -164,7 +201,13 @@ impl Worker<'_> {
                 != Decision::Deny
                 && policy::decide(
                     &owner,
-                    if self.background { "subagent_spawn" } else { "subagent_run" },
+                    if self.resumed {
+                        "subagent_resume"
+                    } else if self.background {
+                        "subagent_spawn"
+                    } else {
+                        "subagent_run"
+                    },
                     None,
                     false,
                     &Value::Null
@@ -281,6 +324,7 @@ fn select<'a>(profiles: &'a AgentProfiles, selector: Option<&str>) -> Result<&'a
 pub(crate) struct Target {
     pub(crate) profile: AgentProfile,
     pub(crate) llm: crate::llm::LlmClient,
+    previous: Option<resume::Previous>,
 }
 
 /// Resolve all selectors and models before registering or starting any job.
@@ -295,7 +339,7 @@ async fn plan(turn: &Turn<'_>, args: &Value) -> Result<Vec<(Task, Target)>> {
         let profile = select(&profiles, request.agent.as_deref())?.clone();
         let task = Task { agent: profile.name.clone(), title: request.title, task: request.task };
         let llm = crate::api::profile_llm(turn.server, &profile, turn.conv.id).await?;
-        jobs.push((task, Target { profile, llm }));
+        jobs.push((task, Target { profile, llm, previous: None }));
     }
     Ok(jobs)
 }
@@ -304,10 +348,7 @@ fn validate(tasks: &[TaskRequest]) -> Result<()> {
     ensure!(!tasks.is_empty(), "Expected at least one task");
     for t in tasks {
         ensure!(
-            !t.title.trim().is_empty()
-                && t.title.chars().count() <= 160
-                && !t.task.trim().is_empty()
-                && t.task.len() <= 16384,
+            !t.title.trim().is_empty() && t.title.chars().count() <= 160 && !t.task.trim().is_empty(),
             "Invalid task or title"
         );
     }
@@ -337,7 +378,7 @@ async fn execute(
     cancel: &mut watch::Receiver<bool>,
     job: impl Future<Output = Result<Outcome>>,
 ) -> Value {
-    let (status, result) = tokio::select! {
+    let (status, summary) = tokio::select! {
         biased;
         _ = agent::stopped(cancel) => (Status::Cancelled, String::new()),
         res = job => match res {
@@ -347,7 +388,6 @@ async fn execute(
             Err(e) => (Status::Failed, e.to_string()),
         }
     };
-    let summary = clipped(&result, 12000);
     let mut steps = 0;
     worker.update(|r| {
         steps = r.steps;
@@ -355,12 +395,16 @@ async fn execute(
         r.finished_at = Some(now());
         r.result = Some(summary.clone());
     });
-    json!({"agent":worker.task.agent,"title":worker.task.title,"status":status,"steps":steps,"summary":summary})
+    json!({"id":worker.id,"agent":worker.task.agent,"title":worker.task.title,"status":status,"steps":steps,"summary":summary})
 }
 
 pub(crate) async fn spawn(parent: &agent::Runner<'_>, batch: Uuid, args: &Value) -> Result<String> {
     let turn = parent.turn;
     let tasks = plan(turn, args).await?;
+    start_background(turn, batch, tasks).await
+}
+
+async fn start_background(turn: &Turn<'_>, batch: Uuid, tasks: Vec<(Task, Target)>) -> Result<String> {
     let app = turn.server.clone();
     let conv = app.conversations.current(turn.conv.id).context("Conversation unavailable")?;
     ensure!(std::ptr::eq(&*conv, turn.conv) && !turn.conv.unattended(), "Delegation unavailable");
@@ -368,6 +412,9 @@ pub(crate) async fn spawn(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
     deps.session = turn.session;
     deps.agent_id = turn.agent_id;
     deps.policy = turn.current_policy().await?;
+    if tasks.iter().any(|(_, target)| target.previous.is_some()) {
+        resume::check_policy(&deps.policy)?;
+    }
     deps.instructions = Default::default();
     let (runs, targets): (Vec<_>, Vec<_>) = tasks
         .into_iter()
@@ -405,6 +452,7 @@ fn launch(conv: Arc<Conversation>, deps: TurnDeps, jobs: Vec<Job>, targets: Vec<
                     task,
                     dirty: &dirty,
                     background: true,
+                    resumed: target.previous.is_some(),
                 };
                 let (conv, app, turn) = (&conv, &deps.server, &turn);
                 async move {
@@ -448,7 +496,15 @@ pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
             let run = new_run(id, batch, task.clone(), &target);
             runs.push(run);
             (
-                Worker { parent: turn.conv, coordinator, id, task, dirty: &dirty, background: false },
+                Worker {
+                    parent: turn.conv,
+                    coordinator,
+                    id,
+                    task,
+                    dirty: &dirty,
+                    background: false,
+                    resumed: false,
+                },
                 rx,
                 target,
             )
@@ -522,6 +578,7 @@ mod tests {
             task: run.task.clone(),
             dirty: &dirty,
             background: false,
+            resumed: false,
         };
         let (before, mut inspector) = parent.inspect_run(run.id).unwrap();
         assert!(before.response.is_empty());
@@ -544,10 +601,21 @@ mod tests {
         let compact = detail.compact();
         assert!(compact.response.is_empty() && compact.task.task.is_empty() && compact.activity.is_empty());
         assert_eq!(serde_json::from_value::<Run>(serde_json::to_value(compact)?)?.response, "");
-        parent.update_run(sibling.id, false, |r| {
-            r.status = Status::Completed;
-            r.result = Some("finished".into());
-        });
+        let report = "결과".repeat(8000);
+        let second = Worker {
+            parent: &parent,
+            coordinator: &coordinator,
+            id: sibling.id,
+            task: sibling.task.clone(),
+            dirty: &dirty,
+            background: false,
+            resumed: false,
+        };
+        let (_tx, mut cancel) = watch::channel(false);
+        let output = execute(&second, &mut cancel, async { Ok(Outcome::Completed(report.clone())) }).await;
+        assert_eq!(output["id"], json!(sibling.id));
+        assert_eq!(output["summary"], report);
+        drop(second);
         parent.persist_logged().await;
         for _ in 0..2 {
             let restored = Conversations::load(db.clone()).await?;
@@ -557,7 +625,7 @@ mod tests {
             assert_eq!(interrupted.response, detail.response);
             assert_eq!(interrupted.activity.len(), 1);
             let (completed, _) = conv.inspect_run(sibling.id).unwrap();
-            assert_eq!(completed.result.as_deref(), Some("finished"));
+            assert_eq!(completed.result.as_deref(), Some(report.as_str()));
             assert_eq!(completed.status, Status::Completed);
             assert!(completed.compact().result.is_none());
             let history = conv.active_history().2;
@@ -601,11 +669,11 @@ mod tests {
         assert!(select(&profiles, Some("general")).is_err());
         assert_eq!(select(&profiles, None).unwrap().id, id);
         assert!(select(&profiles, Some("")).is_err());
-        assert_eq!(tools(&profiles, false).len(), 5);
+        assert_eq!(tools(&profiles, false).len(), 8);
         profiles.agents[1].allow_subagent = false;
         assert!(tools(&profiles, false).is_empty());
         let management = tools(&profiles, true);
-        assert_eq!(management.len(), 3);
+        assert_eq!(management.len(), 5);
         assert!(management.iter().all(|s| is_control(&s.function.name)));
         assert!(select(&profiles, None).is_err());
         profiles.agents[1].allow_subagent = true;
@@ -636,6 +704,13 @@ mod tests {
         assert!(spec().function.parameters["properties"]["tasks"].get("maxItems").is_none());
         assert!(validate(&[]).is_err());
         assert!(validate(&tasks).is_ok());
+        tasks.last_mut().unwrap().task = "한".repeat(20000);
+        assert!(validate(&tasks).is_ok());
+        assert!(
+            spec().function.parameters["properties"]["tasks"]["items"]["properties"]["task"]
+                .get("maxLength")
+                .is_none()
+        );
         tasks.last_mut().unwrap().task.clear();
         assert!(validate(&tasks).is_err());
     }

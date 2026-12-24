@@ -221,6 +221,7 @@ impl Turn<'_> {
 
 fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: bool) -> bool {
     match name {
+        "subagent_notify" => delegated && !unattended,
         n if matches!(n, "goal_create" | "goal_update" | "goal_get" | "goal_control")
             || crate::subagents::is_tool(n) =>
         {
@@ -275,6 +276,9 @@ struct Registry {
 async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     let delegated = turn.policy.delegated_by.is_some();
     let mut specs = tools::specs();
+    if delegated && turn.conv.background_worker {
+        specs.push(spec("subagent_notify", "Send an intermediate report to your parent without ending this background task. This does not request user approval.",json!({"type":"object","required":["message"],"additionalProperties":false,"properties":{"message":{"type":"string"}}})));
+    }
     specs.extend(user_tools());
     specs.extend(turn.runtime.capsule_specs().await?);
     let skills = skill_tools::Permissions::new(&turn.policy, turn.skill_access).catalog(turn.skills).await?;
@@ -474,8 +478,8 @@ pub(crate) async fn run_child(
     worker: &crate::subagents::Worker<'_>,
     target: &crate::subagents::Target,
 ) -> Result<Outcome> {
-    let conv = parent.conv.child(worker.task());
     let mut policy = parent.current_policy().await?;
+    let conv = worker.conversation(target, &policy)?;
     policy.delegated_by = Some(parent.agent_id);
     let mut instructions = target.profile.instructions();
     // A worker cannot access or edit another profile's instructions via tools.
@@ -522,6 +526,7 @@ impl Runner<'_> {
         let Self { turn, worker, .. } = *self;
         let conv = turn.conv;
 
+        let dialog = worker.filter(|w| w.background);
         let mut stop = conv.stop_signal();
         // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
         let mut step = 0_u32;
@@ -612,7 +617,13 @@ impl Runner<'_> {
             let mut emitted = false;
             // Pick up input received during preparation as well. Consume at most
             // one steering batch per generation, including final-answer extensions.
+            let worker_input = if let Some(w) = dialog {
+                w.parent.apply_worker_messages(w.id(), conv, std::sync::Arc::downgrade(turn.server)).await?
+            } else {
+                false
+            };
             if steered
+                || worker_input
                 || worker.is_none()
                     && command.is_none()
                     && (conv.apply_steering().await? || conv.apply_reports().await?)
@@ -732,6 +743,11 @@ impl Runner<'_> {
             }
             conv.commit_reply(&reply).await?;
             if reply.tool_calls.is_empty() {
+                if let Some(w) = dialog
+                    && !w.parent.close_worker_if_empty(w.id())
+                {
+                    continue;
+                }
                 // A steer submitted during streaming extends this run, not the next one.
                 if worker.is_none() && (conv.apply_steering().await? || conv.apply_reports().await?) {
                     steered = true;
@@ -805,6 +821,22 @@ impl Runner<'_> {
                         if name == "goal_update" && goal_mode {
                             return goal.report(&args, reply.tool_calls.len());
                         }
+                        if name == "subagent_notify" {
+                            let w = worker.filter(|w| w.background).context("Only live background workers may report")?;
+                            anyhow::ensure!(args.as_object().is_some_and(|o| o.len()==1), "Expected only message");
+                            w.recheck(turn,name,mcp).await?;
+                            return w.parent.notify_parent(w.id(),args["message"].as_str().context("Expected message")?.into()).await;
+                        }
+                        if name == "subagent_resume" {
+                            return crate::subagents::resume(active,id,&args).await;
+                        }
+                        if name == "subagent_send" {
+                            anyhow::ensure!(args.as_object().is_some_and(|o| o.len()==2), "Expected id and message");
+                            return conv.send_worker(serde_json::from_value(args["id"].clone())?,args["message"].as_str().context("Expected message")?.into()).await;
+                        }
+                        if name == "subagent_read" {
+                            return crate::subagents::read(conv,&args).await;
+                        }
                         if crate::subagents::is_control(name) {
                             if name == "subagent_list" && args == json!({"targets":true}) {
                                 return Ok(crate::subagents::directory(&turn.store.agent_profiles().await?));
@@ -817,7 +849,7 @@ impl Runner<'_> {
                             return crate::subagents::spawn(active, id, &args).await;
                         }
                         if name=="subagent_run" {
-                            return Box::pin(crate::subagents::batch(active, id, &args)).await;
+                            return Box::pin(crate::subagents::batch(active, id, &args)).await.map(|out| conv.budget_results(out));
                         }
                         let mut host = CodeHost::new(active);
                         let result = host.dispatch(name,&args).await;
@@ -920,6 +952,7 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
             name,
             "subagent_list"
                 | "goal_get"
+                | "subagent_read"
                 | "subagent_wait"
                 | "device_list"
                 | "time_now"
