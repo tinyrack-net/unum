@@ -305,6 +305,8 @@ class _FullText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TRSurface.page(
     child: TRFloatingPane(
+      keepTitle: true,
+      titleSurface: false,
       header: TRPaneHeader.standard(
         leading: TRPaneLeading.icon(
           label: context.l10n.commonBack,
@@ -314,10 +316,10 @@ class _FullText extends StatelessWidget {
         title: TRPaneTitle.text(context.l10n.chatViewFullText),
         trailing: TRPaneTrailing.icons(CopyIconButton(text: text, inHeader: true)),
       ),
-      body: Builder(
-        builder: (context) => SelectionArea(
+      body: LayoutBuilder(
+        builder: (context, box) => SelectionArea(
           child: ListView.builder(
-            padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width))
+            padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(box.maxWidth))
                 .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
             itemCount: lines.length,
             itemBuilder: (context, index) => AppText.code(lines[index]),

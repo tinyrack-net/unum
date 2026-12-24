@@ -282,15 +282,31 @@ class SearchHeader extends StatelessWidget {
     required this.controller,
     required this.field,
     required this.onBack,
-    this.contentMaxWidth = pageMaxWidth,
-    this.filter,
+    required this.leading,
+    required this.trailing,
     super.key,
   });
+  factory SearchHeader.standalone(
+    BuildContext context, {
+    required TextEditingController controller,
+    required Widget field,
+    required VoidCallback onBack,
+  }) => SearchHeader(
+    controller: controller,
+    field: field,
+    onBack: onBack,
+    leading: TRPaneLeading.icon(
+      label: context.l10n.commonBack,
+      icon: LucideIcons.arrowLeft,
+      onPressed: onBack,
+    ),
+    trailing: null,
+  );
   final TextEditingController controller;
   final Widget field;
   final VoidCallback onBack;
-  final double contentMaxWidth;
-  final Widget? filter;
+  final TRPaneLeading? leading;
+  final TRPaneTrailing? trailing;
   @override
   Widget build(BuildContext context) => Focus(
     canRequestFocus: false,
@@ -303,24 +319,15 @@ class SearchHeader extends StatelessWidget {
       onBack();
       return KeyEventResult.handled;
     },
-    child: TRPaneHeader.standard(
-      divider: false,
-      contentMaxWidth: contentMaxWidth,
-      leading: TRPaneLeading.icon(
-        label: context.l10n.commonBack,
-        icon: LucideIcons.arrowLeft,
-        onPressed: onBack,
-      ),
-      title: TRPaneTitle.custom(field),
-      trailing: filter == null ? null : TRPaneTrailing.icons(filter!),
-    ),
+    child: TRPaneHeader.standard(leading: leading, title: TRPaneTitle.custom(field), trailing: trailing),
   );
 }
 
 /// Let the pane own the same header geometry in both modes. In search mode
 /// the inset belongs to the viewport rather than its scrollable content.
-Widget pagePane({required Widget header, required Widget body, required bool keepTitle}) => TRFloatingPane(
-  keepTitle: keepTitle,
+Widget pagePane({required Widget header, required Widget body}) => TRFloatingPane(
+  keepTitle: true,
+  titleSurface: false,
   header: header,
   body: header is SearchHeader
       ? Builder(
@@ -338,14 +345,12 @@ class PageBody extends StatelessWidget {
   const PageBody({
     required this.header,
     required this.children,
-    this.keepTitle = false,
     this.collection,
     this.next,
     this.contentMaxWidth = pageMaxWidth,
     super.key,
   });
   final double contentMaxWidth;
-  final bool keepTitle;
   final Widget? collection;
   final VoidCallback? next;
 
@@ -359,7 +364,6 @@ class PageBody extends StatelessWidget {
             TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
         TRAdaptiveWidthClass.compact;
     final pane = pagePane(
-      keepTitle: keepTitle,
       header: header,
       body: TRUiDensityScope(
         density: TRUiDensityScope.of(context),

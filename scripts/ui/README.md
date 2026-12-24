@@ -412,3 +412,19 @@ Multi-select tools, weekday selectors, separate security switches and editor
 footers retain independent actions. Use `TRTextRows(settings: true)` for
 repeatable cells. Check both direction and large text in the UI package and
 exercise new state paths from the app, not just a static screenshot.
+
+## Session headers
+
+`TRPaneHeader.standard` owns the navigation target, single-line title and neutral
+command group. Keep panel chrome independent of the centered body. Use typed
+`paneActions` (last is primary) or `TRPaneTrailing.icons` for stateful actions,
+not local padding, button groups or a second action line. Use `WindowPane` for
+native drag regions, or `TRFloatingPane(keepTitle: true, titleSurface: false)`
+with one measured top inset. Never add a second transcript fade. Keep platform
+window controls and viewer security indicators outside the scrollable body.
+
+`scripts/test surfaces` runs the provider and session gates on the same offline
+build. `scripts/ui/header_gate.py` records PNGs and verifies title ink after
+scroll, navigation and action centers, and search transitions. CI runs both
+before image publication and uploads failed captures. Also exercise actual
+navigation and IME dismissal: mock layout alone cannot verify either.

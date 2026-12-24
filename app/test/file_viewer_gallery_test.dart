@@ -142,6 +142,11 @@ void main() {
       await t.tap(find.text('open'));
       await t.pumpAndSettle();
       expect(api.lookups, 0);
+      if (find.byIcon(LucideIcons.info).evaluate().isEmpty) {
+        await t.tap(find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRMenu)));
+        await t.pumpAndSettle();
+        expect(api.lookups, 0);
+      }
       await t.tap(find.byIcon(LucideIcons.info));
       await t.pumpAndSettle();
       expect(api.lookups, 1);

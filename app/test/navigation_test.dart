@@ -276,7 +276,7 @@ void main() {
     expect(find.text('Chat 23').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('scrolled phone sidebar hides the brand throughout the swipe and route handoff', (t) async {
+  testWidgets('scrolled phone sidebar keeps the brand throughout the swipe and route handoff', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     addTearDown(t.view.resetPhysicalSize);
@@ -299,29 +299,38 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byType(TRAppShellTrigger));
     await t.pumpAndSettle();
-    double brandOpacity() =>
-        t.widget<Opacity>(find.ancestor(of: find.text('Unum'), matching: find.byType(Opacity)).first).opacity;
-    expect(brandOpacity(), 1);
+    void expectPinnedBrand() {
+      final brand = find.text('Unum');
+      expect(brand, findsOneWidget);
+      final pane = find.ancestor(of: brand, matching: find.byType(TRFloatingPane)).first;
+      expect(t.widget<TRFloatingPane>(pane).keepTitle, isTrue);
+      expect(t.widget<TRFloatingPane>(pane).titleSurface, isFalse);
+      final header = find.ancestor(of: brand, matching: find.byType(TRPaneHeader));
+      expect(t.getCenter(brand).dy, closeTo(t.getCenter(header).dy, .5));
+      expect(find.ancestor(of: brand, matching: find.byType(Opacity)), findsNothing);
+    }
+
+    expectPinnedBrand();
     final list = find.byKey(const PageStorageKey('sidebar'));
     final position = t
         .state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first)
         .position;
     position.jumpTo(position.maxScrollExtent);
     await t.pumpAndSettle();
-    expect(brandOpacity(), 0);
+    expectPinnedBrand();
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     final swipe = await t.startGesture(const Offset(60, 400));
     await swipe.moveBy(const Offset(300, 0));
     await t.pump();
-    expect(brandOpacity(), 0);
+    expectPinnedBrand();
     await swipe.up();
     // The swipe preview is replaced by a modal route after the spring settles.
     // Skipping directly to pumpAndSettle misses a one-frame flash at handoff.
     final preview = t.element(list);
     do {
       await t.pump(const Duration(milliseconds: 16));
-      expect(brandOpacity(), 0);
+      expectPinnedBrand();
     } while (t.binding.hasScheduledFrame);
     expect(t.element(list), isNot(same(preview)));
   });

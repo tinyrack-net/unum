@@ -538,14 +538,20 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
             // A new snapshot must not retain the previous file's bytes or player.
             key: ObjectKey(future),
             future: future,
-            builder: (context, snapshot) => panel(context, snapshot, gallery),
+            builder: (context, snapshot) =>
+                LayoutBuilder(builder: (context, box) => panel(context, snapshot, gallery, box.maxWidth)),
           ),
         ),
       ),
     );
   }
 
-  Widget panel(BuildContext context, AsyncSnapshot<Preview> snapshot, ViewerGallery? gallery) {
+  Widget panel(
+    BuildContext context,
+    AsyncSnapshot<Preview> snapshot,
+    ViewerGallery? gallery,
+    double paneWidth,
+  ) {
     final file = this.file;
     final preview = current = snapshot.data;
     final l = context.l10n;
@@ -561,40 +567,31 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     }
 
     final saveLabel = mobileShare ? l.viewerShare : l.chatDownload;
-    final size = file.size ?? preview?.original?.length;
     final error = snapshot.error;
     final colors = context.tinyrackTheme;
-    final (icon, tint) = switch (preview?.kind) {
-      FileKind.image || FileKind.svg => (LucideIcons.fileImage, colors.info),
-      FileKind.model => (LucideIcons.box, colors.info),
-      FileKind.table => (LucideIcons.fileSpreadsheet, colors.success),
-      FileKind.pdf => (LucideIcons.fileText, colors.danger),
-      FileKind.audio => (LucideIcons.audioLines, colors.info),
-      FileKind.video => (LucideIcons.fileVideoCamera, colors.info),
-      FileKind.archive => (LucideIcons.fileArchive, colors.warning),
-      FileKind.code || FileKind.json || FileKind.html => (LucideIcons.fileCode, colors.info),
-      _ => (LucideIcons.fileText, colors.textMuted),
+    final icon = switch (preview?.kind) {
+      FileKind.image || FileKind.svg => LucideIcons.fileImage,
+      FileKind.model => LucideIcons.box,
+      FileKind.table => LucideIcons.fileSpreadsheet,
+      FileKind.pdf => LucideIcons.fileText,
+      FileKind.audio => LucideIcons.audioLines,
+      FileKind.video => LucideIcons.fileVideoCamera,
+      FileKind.archive => LucideIcons.fileArchive,
+      FileKind.code || FileKind.json || FileKind.html => LucideIcons.fileCode,
+      _ => LucideIcons.fileText,
     };
-    final details = [
-      if (file.name.contains('.') && file.extension.length <= 10) file.extension.toUpperCase(),
-      if (size != null) byteLabel(size),
-      if (preview != null && (preview.truncated || preview.unavailable == PreviewUnavailable.tooLarge))
-        l.viewerLarge,
-    ].join('  ·  ');
     final image =
         preview?.kind == FileKind.image ||
         (gallery != null && preview == null && error == null && motion.raster(file));
-    final compact =
-        TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
-    // One header for every kind and state: the description line is always
-    // present, so the body does not move when the size or a limit arrives.
+    // A split viewer can be compact even on a wide desktop. Type and size
+    // remain available in File info without changing the header height.
+    final compact = TRAdaptiveWidthClass.fromWidth(paneWidth) == TRAdaptiveWidthClass.compact;
     final header = TRPaneHeader.standard(
       leadingAlignment: compact ? TRPaneHeaderLeadingAlignment.glyph : TRPaneHeaderLeadingAlignment.box,
       leading: compact
           ? TRPaneLeading.icon(label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close)
-          : TRPaneLeading.custom(Icon(icon, color: tint)),
+          : TRPaneLeading.custom(Icon(icon, color: colors.textMuted)),
       title: TRPaneTitle.text(file.name),
-      description: Text(details.isEmpty ? '\u00a0' : details, maxLines: 1, overflow: TextOverflow.ellipsis),
       paneActions: [
         if (galleryFailed)
           TRPaneAction(iconOnly: true, label: l.routerRetry, icon: LucideIcons.refreshCw, onPressed: retry),

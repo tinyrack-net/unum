@@ -202,8 +202,8 @@ class WindowPane extends StatelessWidget {
   const WindowPane({
     required this.header,
     required this.body,
-    this.keepTitle = false,
-    this.titleSurface = true,
+    this.keepTitle = true,
+    this.titleSurface = false,
     this.scrollController,
     super.key,
   });

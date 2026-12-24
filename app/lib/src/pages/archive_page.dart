@@ -368,6 +368,8 @@ class _ArchiveViewerState extends State<ArchiveViewer> with CommandLane, Setting
     child: SafeArea(
       child: FileWorkspace(
         child: TRFloatingPane(
+          keepTitle: true,
+          titleSurface: false,
           header: TRPaneHeader.standard(
             leading: const TRPaneLeading.custom(SettingsUp()),
             title: TRPaneTitle.text(widget.title),

@@ -439,6 +439,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     final add = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider');
+    expect(tester.widget<TRIconButton>(add).intent, TRIntent.neutral);
+    expect(tester.widget<TRIconButton>(add).appearance, TRAppearance.ghost);
     expect(tester.getCenter(add).dy, tester.getCenter(find.text('Language model')).dy);
     await tester.tap(add);
     await tester.pumpAndSettle();
