@@ -22,7 +22,8 @@ void main() {
       expect(find.textContaining('로컬 서버'), role == UpdateRole.host ? findsOneWidget : findsNothing);
       expect(find.textContaining('종료'), role == UpdateRole.mobile ? findsNothing : findsOneWidget);
       expect(find.text('나중에'), findsOneWidget);
-      expect(find.text('업데이트'), findsOneWidget);
+      expect(find.text(role == UpdateRole.mobile ? '업데이트' : '업데이트 후 다시 시작'), findsOneWidget);
+      expect(find.textContaining('자동으로 다시 시작'), role == UpdateRole.mobile ? findsNothing : findsOneWidget);
     }
   });
 

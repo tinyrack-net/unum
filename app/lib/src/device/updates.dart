@@ -62,6 +62,7 @@ class UpdateMonitor {
     final desktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
     final interval = Duration(hours: desktop ? 6 : 12);
     bool configured = false;
+    String? previousFailure;
     bool idle() => !busy() && !device.link.busy && _quiet.elapsed >= const Duration(seconds: 30);
     Future<void> run({bool remote = false}) async {
       final current = context();
@@ -80,19 +81,36 @@ class UpdateMonitor {
     }
 
     void check() {
-      if (_device == null || !configured || context() == null) return;
+      if (_device == null || !configured) return;
+      final current = context();
+      if (current == null || !current.mounted) return;
       if (!desktop && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       final now = DateTime.now();
       if (_checked != null && now.difference(_checked!) < interval) return;
       _checked = now;
       _timer?.cancel();
       _timer = Timer(interval, check);
+      final failure = previousFailure;
+      if (failure != null) {
+        previousFailure = null;
+        if (device.link.onRequestUpdate != null) device.link.reportUpdate('failed');
+        showUpdateFailure(current, device, failure);
+        return;
+      }
       unawaited(run());
     }
 
     _listener = AppLifecycleListener(onResume: check);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (_device == null) return;
+      if (Platform.isWindows) {
+        try {
+          previousFailure = await takeWindowsUpdateFailure();
+        } catch (e) {
+          debugPrint('Update failure report: $e');
+        }
+        if (_device == null) return;
+      }
       if (desktop && const String.fromEnvironment('UNUM_UPDATE_PUBLIC_KEY').isNotEmpty) {
         try {
           final target = await detectTarget();
@@ -128,6 +146,28 @@ class UpdateMonitor {
     _listener?.dispose();
     _timer?.cancel();
   }
+}
+
+@visibleForTesting
+void showUpdateFailure(BuildContext context, DeviceFeatures device, String stage) {
+  final l = context.l10n;
+  TRSnackbar.show(
+    context,
+    message: switch (stage) {
+      'check' => l.updateCheckFailed,
+      'download' => l.updateDownloadFailed,
+      'verify' => l.updateVerifyFailed,
+      'shutdown' => l.updateShutdownFailed,
+      'install' => l.updateInstallFailed,
+      'restart' => l.updateRestartFailed,
+      'rollback' => l.updateRollbackFailed,
+      _ => l.updateFailed,
+    },
+    actionLabel: l.routerRetry,
+    onAction: () {
+      if (context.mounted) checkUpdates(context, device, manual: true);
+    },
+  );
 }
 
 enum _Check { idle, automatic, manual, unattended }
@@ -218,6 +258,7 @@ Future<void> runUpdateCheck(
       : _Check.automatic;
   bool requested() => _check.value == _Check.manual;
   var installing = false;
+  var stage = 'check';
   try {
     final target = await detect();
     if (!context.mounted) return;
@@ -241,10 +282,14 @@ Future<void> runUpdateCheck(
     if (unattended) {
       bool valid() => context.mounted && allowed?.call() == true;
       if (!valid()) return;
+      stage = 'verify';
       await authenticate(release);
       if (!valid()) return;
       report('downloading');
-      final file = await fetch(release, target, (_) {});
+      stage = 'download';
+      final file = await fetch(release, target, (value) {
+        if (value == 100) stage = 'verify';
+      });
       try {
         while (valid() && idle?.call() != true) {
           report('waiting');
@@ -254,8 +299,16 @@ Future<void> runUpdateCheck(
           report('available');
           return;
         }
+        // A verified package may have waited on disk for hours. Check it again at handoff.
+        if (target == UpdateTarget.windowsSetup || target == UpdateTarget.windowsPortable) {
+          stage = 'verify';
+          await release.verify(file.openRead());
+          if (!valid()) return;
+        }
+        stage = 'install';
         report('installing');
         await apply(file, target, () async {
+          stage = 'shutdown';
           if (!valid() || idle?.call() != true) throw StateError('Update interrupted');
           await DeviceFeatures.quitApp(device);
         });
@@ -294,6 +347,7 @@ Future<void> runUpdateCheck(
       return;
     }
     installing = true;
+    stage = 'install';
     if (!await authorize(target)) {
       if (context.mounted) {
         TRToast.show(context, message: context.l10n.updateAllow, variant: TRStatusVariant.neutral);
@@ -309,7 +363,11 @@ Future<void> runUpdateCheck(
           ModalBarrier(dismissible: false, color: context.tinyrackTheme.scrim),
           ValueListenableBuilder<int?>(
             valueListenable: percent,
-            builder: (context, value, _) => UpdateProgress(version: release.version, percent: value),
+            builder: (context, value, _) => UpdateProgress(
+              version: release.version,
+              percent: value,
+              restart: target != UpdateTarget.android,
+            ),
           ),
         ],
       ),
@@ -317,26 +375,41 @@ Future<void> runUpdateCheck(
     overlay.insert(progress);
     try {
       report('downloading');
-      final File file = await download(release, target, (value) => percent.value = value);
-      percent.value = null;
-      report('installing');
-      await install(file, target, () => DeviceFeatures.quitApp(device));
+      stage = 'download';
+      final File file;
+      try {
+        file = await fetch(release, target, (value) {
+          if (value == 100) stage = 'verify';
+          percent.value = value;
+        });
+      } on FormatException {
+        // Size mismatches can fail verification before progress reaches 100%.
+        stage = 'verify';
+        rethrow;
+      }
+      try {
+        stage = 'install';
+        percent.value = null;
+        report('installing');
+        await apply(file, target, () async {
+          stage = 'shutdown';
+          await DeviceFeatures.quitApp(device);
+        });
+      } finally {
+        await discardUpdateDownload(file);
+      }
     } finally {
       progress.remove();
       progress.dispose();
       percent.dispose();
     }
-  } catch (_) {
+  } catch (error) {
     report('failed');
+    if (!kIsWeb && Platform.isWindows && updatesEnabled) {
+      await logWindowsUpdateFailure(stage, error);
+    }
     if ((requested() || installing) && context.mounted) {
-      TRSnackbar.show(
-        context,
-        message: context.l10n.updateFailed,
-        actionLabel: context.l10n.routerRetry,
-        onAction: () {
-          if (context.mounted) checkUpdates(context, device, manual: true);
-        },
-      );
+      showUpdateFailure(context, device, stage);
     }
   } finally {
     _check.value = _Check.idle;

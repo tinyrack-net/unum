@@ -43,6 +43,7 @@ void main() {
   test('portable preflight rejects incomplete bundles, empty assets and non-executables', () async {
     for (final name in [
       'unum.exe',
+      'unum-updater.exe',
       'unum-server.exe',
       'envd.exe',
       'data/app.so',
