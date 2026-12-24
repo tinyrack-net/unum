@@ -10,11 +10,14 @@ mod archive;
 pub(crate) use archive::ArchiveRequest;
 mod background;
 mod controls;
+mod dialog;
 mod entries;
 mod goal;
 pub(crate) use goal::validate_objective;
 mod queue;
+mod report_budget;
 mod repository;
+mod resume;
 mod runtime;
 pub(crate) mod search;
 mod sidebar;
@@ -258,6 +261,7 @@ struct SavedProjection {
 
 struct State {
     background: HashMap<Uuid, watch::Sender<bool>>,
+    dialogs: HashMap<Uuid, dialog::Inbox>,
     hold_reports: bool,
     capsule_edits: HashMap<String, (u64, i64, String)>,
     queue: queue::Queue,
@@ -329,6 +333,7 @@ pub struct Conversation {
     sidebar: Arc<Sidebar>,
     pub id: Uuid,
     ephemeral: bool,
+    pub(crate) background_worker: bool,
     db: Db,
     state: Mutex<State>,
     events: broadcast::Sender<CoreToClient>,
@@ -894,10 +899,12 @@ impl Conversation {
             sidebar,
             runtime: None,
             ephemeral: false,
+            background_worker: false,
             id: stored.summary.id,
             db,
             state: Mutex::new(State {
                 background: Default::default(),
+                dialogs: Default::default(),
                 hold_reports: true,
                 capsule_edits: Default::default(),
                 queue: Default::default(),
@@ -2250,7 +2257,7 @@ async fn prepare_locked(
                 !st.hold_reports && !*conv.stop.borrow() && !st.stored.reports.is_empty(),
                 "No report ready"
             );
-            Some(background::Delivery::new(st))
+            Some(background::Pending::new(st))
         } else {
             None
         };
@@ -2285,6 +2292,7 @@ async fn prepare_locked(
     let input = direct
         .map(|d| UserInput::Direct(Box::new(d), goal))
         .or_else(|| promotion.map(Box::new).map(UserInput::Queued));
+    let delivery = delivery.map(background::Pending::render);
     if let Err(e) = conv.save_staged(guard, None, &[], None, input, delivery).await {
         conv.with(|st| {
             st.activity = None;
