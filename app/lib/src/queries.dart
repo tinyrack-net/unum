@@ -63,6 +63,9 @@ class SessionQueries {
     return query;
   }
 
+  Query<List<ChatAttachment>> conversationFiles(String id) =>
+      key(('gallery', id), (api) => api.conversationFiles(id));
+
   Query<List<String>> models(String id) => key(('providers', id), (a) => a.providerModels(id));
 
   Query<ModelOptions> modelOptions(String id, String model) =>
@@ -168,11 +171,17 @@ class SessionQueries {
     final index = path.lastIndexOf('api');
     if (index < 0 || index + 1 >= path.length) return;
     final resource = path[index + 1] == 'settings' ? path.elementAtOrNull(index + 2) : path[index + 1];
+    if (resource == 'files') changed('gallery');
     if (resource != null) changed(resource);
   }
 
   void changed(String resource) {
     if (_closed) return;
+    if (resource.startsWith('gallery:')) {
+      final key = _keys[('gallery', resource.substring('gallery:'.length))];
+      if (key != null) invalidate([key]);
+      return;
+    }
     invalidate(_keys.entries.where((e) => e.key.$1 == resource).map((e) => e.value));
     switch (resource) {
       case 'providers':

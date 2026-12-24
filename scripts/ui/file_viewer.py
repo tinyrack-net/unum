@@ -175,7 +175,7 @@ async def main():
                     # the current chat page. No scrolling or transcript paging.
                     await page.route('**' + gallery_path, lambda route: route.fulfill(status=503, json={}), times=1)
                     await report.click(timeout=5000)
-                    await host.get_by_role('group', name='File tools 2 / 3').wait_for(timeout=6500)
+                    await tools.get_by_text('2 / 3', exact=True).wait_for(timeout=6500)
                     await tools.get_by_role('button', name='Previous file').click(timeout=3000)
                     await host.get_by_role('banner', name='earliest.txt').wait_for(timeout=4000)
                     await host.get_by_text('First page', exact=False).or_(host.get_by_label('First page', exact=False)).first.wait_for(timeout=5000)
@@ -194,7 +194,7 @@ async def main():
                     await visit('/c/' + cid)
                     await tools.wait_for(timeout=5000)
                     await report.wait_for(timeout=4000)
-                    await host.get_by_role('group', name='File tools 2 / 3').wait_for(timeout=5000)
+                    await tools.get_by_text('2 / 3', exact=True).wait_for(timeout=5000)
                     await page.screenshot(path=OUT / 'restored-gallery.png')
                     # Add a file to the original conversation from a second client.
                     async with httpx.AsyncClient(base_url=BASE, headers={'authorization': 'Bearer ' + token}) as other:
@@ -203,7 +203,7 @@ async def main():
                         await peer.send(json.dumps({'type':'open', 'id':cid}))
                         assert json.loads(await peer.recv())['type'] == 'opened'
                         await peer.send(json.dumps({'type':'user_message', 'text':'@say Added', 'attachments':[note['id']]}))
-                        await host.get_by_role('group', name='File tools 2 / 4').wait_for(timeout=6000)
+                        await tools.get_by_text('2 / 4', exact=True).wait_for(timeout=6000)
                     await report.wait_for(timeout=4000)
                     await page.screenshot(path=OUT / 'live-gallery.png')
                     await host.get_by_role('button', name='Close', exact=True).first.click()

@@ -63,7 +63,7 @@ void main() {
     await t.pumpWidget(
       surface(
         ViewerScaffold(
-          chrome: ViewerChrome(gallery: ViewerGallery(80, 120, (i) => selected = i, toggleFilmstrip: () {})),
+          chrome: ViewerChrome(gallery: ViewerGallery(80, 120, (i) => selected = i)),
           body: const SizedBox(),
           leading: [TRIconButton(icon: const Icon(LucideIcons.play), onPressed: () {}, label: 'Play')],
           middle: const Placeholder(),
@@ -75,9 +75,7 @@ void main() {
       t.getSize(find.byType(Placeholder)).width,
       greaterThanOrEqualTo(t.getSize(find.byIcon(LucideIcons.play)).width * 2),
     );
-    await t.tap(find.byIcon(LucideIcons.ellipsis));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Next file'));
+    await t.tap(find.byIcon(LucideIcons.chevronRight));
     await t.pumpAndSettle();
     expect(selected, 81);
   });
@@ -86,7 +84,7 @@ void main() {
     await t.pumpWidget(
       surface(
         ViewerScaffold(
-          chrome: ViewerChrome(gallery: ViewerGallery(0, 6, (_) {}, toggleFilmstrip: () {})),
+          chrome: ViewerChrome(gallery: ViewerGallery(0, 6, (_) {})),
           body: const SizedBox(),
           middle: const Text('120 × 3', maxLines: 1),
           trailing: const [TRViewerReadout('1 / 2', reserve: '2 / 2')],

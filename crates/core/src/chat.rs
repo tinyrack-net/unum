@@ -1264,8 +1264,8 @@ impl Conversation {
         anyhow::ensure!(saved.rows_affected() == 1, "Conversation unavailable");
         delta.write(&mut tx, self.db.owner, self.id).await?;
         tx.commit().await?;
-        if uploads || !files.is_empty() {
-            self.db.changed("files");
+        if uploads || !files.is_empty() || delta.changes_gallery() {
+            self.sidebar.files_changed(self.id);
         }
         let (previous, changed) = self.with(|st| {
             self.publish_goal(st, goal);
@@ -2419,7 +2419,7 @@ mod recovery_tests {
         assert_eq!(files.list(source.id).await?.len(), 2);
         source.persist().await?;
         assert_eq!(files.gallery(source.id).await?, vec![a.clone(), b.clone()]);
-        let req = serde_json::from_value(json!({"turn":1,"regenerate":true}))?;
+        let req = serde_json::from_value(json!({"turn":1,"regenerate":true,"keep_attachments":[b.id]}))?;
         let model = TurnModel {
             agent_id: None,
             provider: Uuid::nil(),
@@ -2435,6 +2435,7 @@ mod recovery_tests {
         assert!(!source.open().running);
         assert!(live.events.try_recv().is_err());
         assert_eq!(chats.transcript(source.id, 3, 50).await?.unwrap().items.len(), 3);
+        assert_eq!(files.gallery(source.id).await?, vec![a, b.clone()]);
         sqlx::query("DROP TRIGGER reject_retry").execute(&chats.db.pool).await?;
         sqlx::query("CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries WHEN NEW.position=0 BEGIN SELECT RAISE(FAIL,'prefix rewritten'); END").execute(&chats.db.pool).await?;
         chats.regeneration(&source, &req, &files).await?.start(model).await?;
@@ -2447,6 +2448,7 @@ mod recovery_tests {
         assert_eq!(chat.open().items.len(), 2);
         assert_eq!(chat.active_history().2.len(), 2);
         assert_eq!(reloaded.list().await?.len(), 1);
+        assert_eq!(files.gallery(source.id).await?, vec![b]);
         assert_eq!(files.list(source.id).await?.len(), 2);
         Ok(())
     }
@@ -2504,6 +2506,7 @@ mod recovery_tests {
         assert_eq!(timeline.transfers.iter().filter(|t| t.conversation == child.id.to_string()).count(), 2);
         files.remove(sent.id).await?;
         assert!(files.get(child.id, sent.id).await.is_err());
+        assert_eq!(files.gallery(child.id).await?, vec![first.clone(), later]);
         let mut items = child.open().items;
         files.mark_removed(child.id, &mut items).await?;
         assert!(
@@ -2530,7 +2533,13 @@ mod recovery_tests {
         assert!(conv.open().items.is_empty());
         assert!(live.events.try_recv().is_err());
         let files = [b, a];
+        sqlx::query("CREATE TRIGGER reject_order BEFORE INSERT ON conversation_attachment_order BEGIN SELECT RAISE(ABORT,'reject order'); END").execute(&db.pool).await?;
+        assert!(conv.show_attachments(&files).await.is_err());
+        assert!(store.list(conv.id).await?.is_empty());
+        assert!(conv.open().items.is_empty());
+        sqlx::query("DROP TRIGGER reject_order").execute(&db.pool).await?;
         conv.show_attachments(&files).await?;
+        assert_eq!(store.gallery(conv.id).await?, files);
         let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap().open();
         assert_eq!(restored.items.len(), files.len());
         for (item, expected) in restored.items.iter().zip(files) {

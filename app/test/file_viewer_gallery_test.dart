@@ -374,55 +374,73 @@ void main() {
     expect(reads, [2, 4]);
   });
 
-  final strip = find.byIcon(LucideIcons.galleryHorizontal);
-  Finder thumbnail(FileSource file) => find.ancestor(
-    of: find.byWidgetPredicate((w) => w is FileThumbnail && w.source == file),
-    matching: find.byType(TRPressTarget),
-  );
-  testWidgets('lazy strip starts at selection, scrolls independently, reveals after navigation', (t) async {
-    final reads = <int>[];
-    final files = List.generate(
-      120,
-      (i) => FileSource('doc$i.txt', () async {
-        reads.add(i);
-        return utf8.encode('abc');
-      }, size: 3),
-    );
-    await open(t, files[80], files, width: 320);
-    expect(reads, [80]);
-    expect(find.byType(FileThumbnail), findsNothing);
-    await t.tap(strip);
-    await t.pumpAndSettle();
-    expect(thumbnail(files[80]).hitTestable(), findsOneWidget);
-    expect(reads, everyElement(inInclusiveRange(78, 82)));
-    expect(reads.length, greaterThan(1));
-    expect(find.byType(FileThumbnail).evaluate().length, lessThan(20));
-    await t.tap(thumbnail(files[81]));
-    await t.pumpAndSettle();
-    expect(find.text('82 / 120'), findsOneWidget);
-    expect(reads.where((i) => i == 80), hasLength(2));
-    await t.drag(thumbnail(files[81]), const Offset(-600, 0));
-    await t.pumpAndSettle();
-    expect(find.text('82 / 120'), findsOneWidget);
-    expect(thumbnail(files[81]).hitTestable(), findsNothing);
-    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-    await t.pumpAndSettle();
-    expect(thumbnail(files[80]).hitTestable(), findsOneWidget);
-    expect(find.text('81 / 120'), findsOneWidget);
-    await t.tap(strip);
-    await t.pumpAndSettle();
-    expect(find.byType(FileThumbnail), findsNothing);
-  });
-
-  testWidgets('tapping hidden header, toolbar or filmstrip restores controls without activating them', (
+  Finder fileButton(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+  final previous = fileButton('Previous file');
+  final next = fileButton('Next file');
+  testWidgets('compact mixed gallery keeps direct navigation, including errors and unsupported files', (
     t,
   ) async {
+    final files = [
+      FileSource.memory('notes.txt', utf8.encode('hello')),
+      FileSource.memory('table.csv', utf8.encode('a,b\n1,2')),
+      FileSource.memory('unknown.bin', Uint8List.fromList([0, 1])),
+      FileSource('broken.txt', () async => throw StateError('broken')),
+      photo('last.png'),
+    ];
+    await open(t, files.first, files, width: 320);
+    expect(t.widget<TRIconButton>(previous).onPressed, isNull);
+    for (final (i, file) in files.indexed) {
+      expect(find.text(file.name), findsOneWidget);
+      expect(find.text('${i + 1} / ${files.length}'), findsOneWidget);
+      expect(find.byIcon(LucideIcons.galleryHorizontal), findsNothing);
+      expect(find.byType(FileThumbnail), findsNothing);
+      expect(previous.hitTestable(), findsOneWidget);
+      expect(next.hitTestable(), findsOneWidget);
+      if (i < files.length - 1) {
+        await t.tap(next);
+        await t.pumpAndSettle();
+      }
+    }
+    expect(t.widget<TRIconButton>(next).onPressed, isNull);
+    await t.tap(previous);
+    await t.pumpAndSettle();
+    expect(find.text('4 / 5'), findsOneWidget);
+  });
+
+  testWidgets('touch swipes page documents without stealing vertical or horizontal scrolling', (t) async {
+    final files = [
+      FileSource.memory('notes.txt', utf8.encode('line\n' * 150)),
+      FileSource.memory('wide.csv', utf8.encode('a,b,c,d,e,f,g,h,i,j,k,l\n1,2,3,4,5,6,7,8,9,10,11,12')),
+      photo('last.png'),
+    ];
+    await open(t, files.first, files);
+    const center = Offset(195, 400);
+    await t.dragFrom(center, const Offset(0, -175));
+    await t.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+    await t.dragFrom(center, const Offset(-180, 0));
+    await t.pumpAndSettle();
+    expect(find.text('2 / 3'), findsOneWidget);
+    final table = find.descendant(of: find.byType(TRTable), matching: find.byType(Scrollable)).first;
+    await t.drag(table, const Offset(-170, 0));
+    await t.pumpAndSettle();
+    expect(t.state<ScrollableState>(table).position.pixels, greaterThan(0));
+    expect(find.text('2 / 3'), findsOneWidget);
+    await t.dragFrom(t.getCenter(find.byType(TRPaneHeader)), const Offset(-175, 0));
+    await t.pumpAndSettle();
+    expect(find.text('3 / 3'), findsOneWidget);
+    await t.drag(canvas, const Offset(175, 0));
+    await t.pumpAndSettle();
+    await t.dragFrom(center, const Offset(175, 0));
+    await t.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+  });
+
+  testWidgets('tapping hidden header or toolbar restores controls without activating them', (t) async {
     final files = [photo('one.png'), photo('two.png')];
     await open(t, files.first, files);
-    await t.tap(strip);
-    await t.pumpAndSettle();
     final shown = t.getRect(canvas);
-    for (final target in [rail, find.byType(TRPaneHeader), thumbnail(files.last)]) {
+    for (final target in [rail, find.byType(TRPaneHeader)]) {
       final point = t.getCenter(target);
       await t.tap(canvas);
       await t.pumpAndSettle(const Duration(milliseconds: 400));
@@ -433,32 +451,6 @@ void main() {
       expect(find.text('one.png'), findsOneWidget);
       expect(t.getRect(canvas), shown);
     }
-  });
-
-  testWidgets('strip toggle preserves zoom; canvas tap hides and restores the strip', (t) async {
-    final files = [photo('one.png'), photo('two.png')];
-    await open(t, files.first, files, width: 320);
-    await command(t, 'Zoom in');
-    await t.tap(strip);
-    await t.pumpAndSettle();
-    expect(find.text('125%'), findsOneWidget);
-    expect(thumbnail(files.first).hitTestable(), findsOneWidget);
-    final shown = t.getRect(canvas);
-    await t.tap(canvas);
-    await t.pumpAndSettle(const Duration(milliseconds: 400));
-    expect(thumbnail(files.first).hitTestable(), findsNothing);
-    expect(t.getRect(canvas), shown);
-    await t.tap(canvas);
-    await t.pumpAndSettle(const Duration(milliseconds: 400));
-    await t.tap(thumbnail(files.last));
-    await t.pumpAndSettle();
-    expect(find.text('two.png'), findsOneWidget);
-    expect(transform(t).value.isIdentity(), isTrue);
-    await t.drag(canvas, const Offset(145, 0));
-    await t.pumpAndSettle();
-    expect(find.text('one.png'), findsOneWidget);
-    final labels = t.widgetList<TRIconButton>(find.byType(TRIconButton)).map((b) => b.label);
-    expect(labels, containsAll(['Next file', 'Previous file']));
   });
 
   testWidgets('compact info shows original image metadata and keeps primary actions visible', (t) async {
@@ -481,7 +473,8 @@ void main() {
       return bytes;
     }, mime: 'image/png');
     await open(t, file, [file], width: 320);
-    expect(strip, findsNothing);
+    expect(previous, findsNothing);
+    expect(next, findsNothing);
     expect(find.byIcon(mobileShare ? LucideIcons.share : LucideIcons.download), findsOneWidget);
     expect(find.byIcon(LucideIcons.externalLink), findsNothing);
     await t.tap(find.byIcon(LucideIcons.info));

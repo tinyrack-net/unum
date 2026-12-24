@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -23,8 +24,13 @@ const removed = ChatAttachment('d', 'removed.txt', 'text/plain', 1, null, null, 
 
 class _Api extends CoreApi {
   _Api() : super(const CoreConfig(baseUrl: 'http://localhost'));
+  final galleries = <Completer<List<ChatAttachment>>>[];
+  int requests = 0;
   @override
-  Future<List<ChatAttachment>> conversationFiles(String id) async => const [first, second];
+  Future<List<ChatAttachment>> conversationFiles(String id) async {
+    requests++;
+    return galleries.isEmpty ? const [first, second] : galleries.removeAt(0).future;
+  }
 
   final reads = <String>[];
   final discarded = <String>[];
@@ -49,7 +55,7 @@ class _Api extends CoreApi {
 class _Session extends AppSession {
   _Session() : super.demo();
   @override
-  final api = _Api();
+  final _Api api = _Api();
 }
 
 Widget _app(Widget child) => MaterialApp(
@@ -59,6 +65,62 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('local files survive failure; a late index preserves selection and is reused', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    final api = session.api;
+    final failed = Completer<List<ChatAttachment>>(), complete = Completer<List<ChatAttachment>>();
+    api.galleries.addAll([failed, complete]);
+    const earlier = ChatAttachment('e', 'earlier.txt', 'text/plain', 1, null, null);
+    await t.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(
+      _app(
+        FileWorkspace(
+          child: ConversationGallery(
+            session: session,
+            conversation: 'chat',
+            attachments: () => const [first, expired, second, first, removed],
+            child: AttachmentGrid(api, const [second]),
+          ),
+        ),
+      ),
+    );
+    Future<void> open() async {
+      await t.tapAt(t.getCenter(find.byType(FileThumbnail).first));
+      await t.pumpAndSettle();
+    }
+
+    await open();
+    expect(find.text('2 / 2'), findsOneWidget);
+    failed.completeError(const ApiException(503, 'offline'));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await t.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
+    final beforeRefresh = api.reads.toList();
+    expect(beforeRefresh.last, first.id);
+    complete.complete(const [earlier, first, second]);
+    await t.pumpAndSettle();
+    expect(find.text('2 / 3'), findsOneWidget);
+    expect(api.reads, beforeRefresh);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await open();
+    expect(find.text('3 / 3'), findsOneWidget);
+    expect(api.requests, 2);
+    session.activity.resources.changes.value = {'files', 'gallery:other'};
+    await t.pump(const Duration(milliseconds: 200));
+    expect(api.requests, 2);
+    session.activity.resources.changes.value = {'files', 'gallery:chat'};
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(api.requests, 3);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('user files and adjacent assistant files form separate grids across text', (t) async {
     final session = _Session();
     addTearDown(session.dispose);

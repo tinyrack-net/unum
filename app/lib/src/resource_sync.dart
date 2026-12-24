@@ -37,7 +37,7 @@ class ResourceSync {
     }
   }
 
-  void observe(ResourceVersions next) {
+  void observe(ResourceVersions next, {String? fileConversation}) {
     final reconnect = _target == null && _seen != null;
     final previous = _seen;
     final restarted = previous?.instanceId != next.instanceId;
@@ -49,6 +49,18 @@ class ResourceSync {
       for (final entry in latest.collections.entries)
         if (restarted || previous?.collections[entry.key] != entry.value) entry.key,
     };
+    // A single publication affects one gallery. A missed event, deletion,
+    // legacy server, or restart must invalidate all cached conversations.
+    if (dirty.contains('files')) {
+      final before = previous?.collections['files'];
+      final scoped =
+          !restarted &&
+          !reconnect &&
+          fileConversation != null &&
+          before != null &&
+          latest.collections['files'] == before + 1;
+      dirty.add(scoped ? 'gallery:$fileConversation' : 'gallery');
+    }
     _target = (instanceId: latest.instanceId, projects: latest.projects, conversations: latest.conversations);
     if (dirty.isNotEmpty) {
       if (previous != null) invalidate?.call(dirty);

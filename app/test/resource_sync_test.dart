@@ -22,6 +22,28 @@ void main() {
   });
   tearDown(() => feed.dispose());
 
+  testWidgets('only contiguous scoped file events can skip other galleries', (t) async {
+    void send(int revision, [String? conversation]) => feed.accept({
+      'type': revision == 0 ? 'snapshot' : 'resources_changed',
+      'activities': [],
+      'resources': {
+        'instance_id': 'a',
+        'projects': 0,
+        'conversations': 0,
+        'collections': {'files': revision},
+        'file_conversation': ?conversation,
+      },
+    });
+    send(0);
+    send(1, 'one');
+    expect(feed.resources.changes.value, {'files', 'gallery:one'});
+    send(3, 'two');
+    expect(feed.resources.changes.value, {'files', 'gallery'});
+    send(4);
+    expect(feed.resources.changes.value, {'files', 'gallery'});
+    await t.pump(tick);
+  });
+
   testWidgets('collection-only change repairs via heartbeat without sidebar reads', (tester) async {
     void update(String type, int n, {String id = 'a'}) => feed.accept({
       'type': type,

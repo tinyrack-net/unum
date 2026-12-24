@@ -482,44 +482,31 @@ impl Attachments {
     /// Transcript order, not upload time: multiple files in a turn share a
     /// timestamp and an inherited or re-sent file may predate its message.
     pub async fn gallery(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
-        use futures::TryStreamExt;
-        use unum_proto::client::TranscriptItem;
-        let mut available = self
-            .list(conversation)
-            .await?
-            .into_iter()
-            .map(|a| (a.id, a))
-            .collect::<std::collections::HashMap<_, _>>();
-        let mut gallery = Vec::with_capacity(available.len());
-        // Legacy entries may use different JSON spacing or field order.
-        // Filter in SQL rather than transferring tool results and inline images.
-        let query = if self.db.sqlite {
-            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items'
-             AND (turn_number IS NOT NULL OR json_extract(payload, '$.type')='assistant_attachment') ORDER BY position"
-        } else {
-            "SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND stream='items'
-             AND (turn_number IS NOT NULL OR payload::json->>'type'='assistant_attachment') ORDER BY position"
-        };
-        let mut rows = sqlx::query_scalar::<_, String>(query)
-            .bind(conversation.to_string())
-            .bind(self.db.owner.to_string())
-            .fetch(&self.db.pool);
-        while !available.is_empty() {
-            let Some(payload) = rows.try_next().await? else { break };
-            let mut take = |id| {
-                if let Some(file) = available.remove(&id) {
-                    gallery.push(file);
-                }
-            };
-            match serde_json::from_str(&payload)? {
-                TranscriptItem::User { attachments, .. } => attachments.into_iter().for_each(|a| take(a.id)),
-                TranscriptItem::AssistantAttachment { file } => take(file.id),
-                _ => {}
-            }
-        }
-        Ok(gallery)
+        // Rank occurrences before fetching metadata: a resend never moves a file.
+        // Like conversation_file_access, allow only original deliveries or explicit links.
+        sqlx::query(
+            "WITH ranked AS (
+                SELECT owner_id,conversation_id,file_id,position,slot,
+                    row_number() OVER (PARTITION BY file_id ORDER BY position,slot) AS occurrence
+                FROM conversation_attachment_order WHERE owner_id=$2 AND conversation_id=$1
+             )
+             SELECT a.id,a.name,a.mime,a.size,a.metadata FROM ranked r
+             JOIN attachments a ON a.owner_id=r.owner_id AND a.id=r.file_id
+             WHERE r.occurrence=1 AND a.removal='' AND (a.conversation_id=r.conversation_id OR EXISTS (
+                 SELECT 1 FROM conversation_files f WHERE f.owner_id=r.owner_id
+                 AND f.conversation_id=r.conversation_id AND f.file_id=r.file_id))
+             ORDER BY r.position,r.slot",
+        )
+        .bind(conversation.to_string())
+        .bind(self.db.owner.to_string())
+        .fetch_all(&self.db.pool)
+        .await?
+        .iter()
+        .map(row_to)
+        .collect()
     }
 
+    #[cfg(test)]
     pub async fn list(&self, conversation: Uuid) -> Result<Vec<Attachment>> {
         sqlx::query(
             "SELECT a.* FROM attachments a JOIN conversation_file_access f ON f.file_id=a.id AND f.owner_id=a.owner_id WHERE a.owner_id=$2 AND f.conversation_id=$1 AND a.removal='' ORDER BY a.created_at DESC",

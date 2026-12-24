@@ -3314,6 +3314,8 @@ typedef ResourceVersions = ({
 });
 
 extension ResourceVersionWire on ResourceVersions {
+  static String? fileConversation(Map<String, dynamic> json) => json['file_conversation'] as String?;
+
   static ResourceVersions decode(Map<String, dynamic> json) => (
     instanceId: json['instance_id'] as String,
     projects: json['projects'] as int,
