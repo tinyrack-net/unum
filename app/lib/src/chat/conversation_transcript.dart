@@ -156,7 +156,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   CoreApi get api => widget.session.api;
   Widget _actions(int turn, String text, {required bool latest}) =>
       widget.actions?.call(turn, text, latest: latest) ??
-      CopyIconButton(text: text, label: context.l10n.chatCopyMessage);
+      TRChatInset.actions(
+        child: CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+      );
   @override
   void initState() {
     super.initState();
@@ -307,6 +309,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (widget.leading case final leading?) ...[leading, const SizedBox(height: TRLayoutGap.group)],
     ];
     final sources = <int, _Item>{};
+    // Messages and standalone reply footers own separate body/action gutters.
+    final insetRows = <int>{};
     // Tools that only exist to ask the user are shown as their request card.
     final current = widget.items.reversed.takeWhile((i) => i is! _UserItem);
     final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
@@ -391,6 +395,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (identical(item, widget.snapshotStart)) split = children.length;
       if (anchored) anchorIndex = children.length;
       sources[children.length] = item;
+      if (item is _UserItem || item is _AssistantItem) insetRows.add(children.length);
       if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
       } else if (item is _AttachmentItem && i + 1 < items.length && items[i + 1] is _AttachmentItem) {
@@ -481,6 +486,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           (widget.responder != null || answer.isNotEmpty) &&
           (item is! _AssistantItem || (latest && progress != null)) &&
           (latest || items[i + 1] is _UserItem)) {
+        insetRows.add(children.length);
         children.add(
           TRChatResponse(
             footer: ReplyActions(
@@ -495,8 +501,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
     final rows = <Widget>[
-      for (final c in children)
-        _centered(_hPad(c is _Activity || c is _TurnProgress || c is SizedBox ? c : _selectable(c))),
+      for (final (index, c) in children.indexed)
+        _centered(
+          insetRows.contains(index)
+              ? _selectable(c)
+              : TRChatInset(
+                  child: c is _Activity || c is _TurnProgress || c is SizedBox ? c : _selectable(c),
+                ),
+        ),
     ];
     widget.scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
     final start = anchorIndex;
@@ -615,7 +627,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
   // Only used before first layout, never to constrain the actual row.
   double _estimate(_Item item, double width, double font) {
-    final available = (width - ChatLayout.messageInsets.horizontal).clamp(1.0, width);
+    final available = (width - 2 * TRChatInset.horizontal).clamp(1.0, width);
     if (item is _ImageItem && item.ratio != null && item.ratio! > 0) {
       return available.clamp(1.0, TRMeasurements.inlinePanelWidth) / item.ratio!;
     }
@@ -658,18 +670,21 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         if (files.isNotEmpty)
-          AttachmentGrid(
-            api,
-            files,
-            alignment: WrapAlignment.end,
-            onAttach: item == widget.rejected || item == widget.sending ? null : widget.onAttach,
+          TRChatInset(
+            child: AttachmentGrid(
+              api,
+              files,
+              alignment: WrapAlignment.end,
+              onAttach: item == widget.rejected || item == widget.sending ? null : widget.onAttach,
+            ),
           ),
         if (files.isNotEmpty && text.isNotEmpty) const SizedBox(height: TRLayoutGap.inline),
-        if (text.isNotEmpty) _userBubble(Text(text)),
-        if (userActions != null)
-          userActions
-        else if (text.isNotEmpty)
-          CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+        if (text.isNotEmpty) TRChatInset(child: _userBubble(Text(text))),
+        if (userActions != null || text.isNotEmpty)
+          TRChatInset.actions(
+            user: true,
+            child: userActions ?? CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+          ),
       ],
     ),
     _ThoughtItem(:final seconds) => TRChatStatusRow(

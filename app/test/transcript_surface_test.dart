@@ -126,7 +126,10 @@ void main() {
       final reply = find.byType(TRChatResponse).first;
       Rect rect(Finder f) => t.getRect(f);
       Finder text(String s) => find.text(s, findRichText: true);
-      expect(rect(copy).right, rect(tools.first).right);
+      Rect glyph(Finder button) => rect(find.descendant(of: button, matching: find.byType(Icon)).first);
+      expect(glyph(copy).right, rect(tools.first).right);
+      final footer = find.descendant(of: reply, matching: find.byType(CopyIconButton));
+      expect(glyph(footer).left, rect(text('Title')).left);
       expect(rect(copy).height, TRControlMetrics.heightOf(UnumSize.secondary(t.element(copy))));
       expect(rect(tools.first).top - rect(copy).bottom, ChatLayout.withinTurnGap);
       expect(rect(tools.last).top, rect(tools.first).bottom);

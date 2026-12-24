@@ -121,11 +121,16 @@ class _StreamingReplyState extends State<StreamingReply> {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final live = widget.latest && (widget.streaming || (_draining && !reduceMotion));
     final document = live || (widget.latest && _finishing && widget.text.length <= 512);
-    final body = document
-        ? _LiveDocument(widget.text, reduceMotion ? 0 : _added)
-        : ChatMarkdown(widget.text, transcript: true);
+    final body = TRChatInset(
+      child: document
+          ? _LiveDocument(widget.text, reduceMotion ? 0 : _added)
+          : ChatMarkdown(widget.text, transcript: true),
+    );
     final actions = widget.complete
-        ? widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage)
+        ? widget.actions ??
+              TRChatInset.actions(
+                child: CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
+              )
         : null;
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(

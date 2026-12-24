@@ -219,6 +219,10 @@ class DemoBackend implements LocalBackend {
               AssistantItem('Your counter is ready. Change **Step**, then choose **Add** or **Subtract**.'),
             ]
           : [
+              if (scenario == 'chat.streaming') ...[
+                const UserItem('Did the build pass?'),
+                const AssistantItem('The desktop and mobile builds passed.'),
+              ],
               if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
                 for (var i = 1; i <= 50; i++) ...[
                   UserItem('Review #$i'),

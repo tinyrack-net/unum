@@ -1847,7 +1847,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   Future<void> _branch(int turn, bool regenerate, {_UserItem? edit}) async {
     final id = _open;
-    if (!_synced || _branching || id == null || _running) return;
+    if (!_synced || _branching || id == null) return;
+    if (_running && (regenerate || turn >= _nextTurn - 1)) return;
     String? editedText;
     List<String>? keepAttachments;
     if (edit != null) {
@@ -1975,26 +1976,28 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Widget _actions(int turn, String text, {required bool latest}) {
-    final enabled = !_branching && !_running && _open != null && _synced;
-    final actions = _messageActions([
-      if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
-      if (_pendingBranch == (_open, turn)) ...[
-        const TRSpinner(),
-        Flexible(child: Semantics(liveRegion: true, child: TRText(context.l10n.chatBranching))),
-      ],
-      if (enabled) ...[
-        _messageAction(
-          label: context.l10n.chatBranch,
-          icon: const Icon(LucideIcons.gitBranch),
-          onPressed: () => _branch(turn, false),
-        ),
-        _messageAction(
-          label: context.l10n.chatRegenerate,
-          icon: const Icon(LucideIcons.refreshCw),
-          onPressed: () => _branch(turn, true),
-        ),
-      ],
-    ]);
+    final enabled = !_branching && _open != null && _synced && !(_running && latest);
+    final actions = TRChatInset.actions(
+      child: _messageActions([
+        if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+        if (_pendingBranch == (_open, turn)) ...[
+          const TRSpinner(),
+          Flexible(child: Semantics(liveRegion: true, child: TRText(context.l10n.chatBranching))),
+        ],
+        if (enabled)
+          _messageAction(
+            label: context.l10n.chatBranch,
+            icon: const Icon(LucideIcons.gitBranch),
+            onPressed: () => _branch(turn, false),
+          ),
+        if (enabled && !_running)
+          _messageAction(
+            label: context.l10n.chatRegenerate,
+            icon: const Icon(LucideIcons.refreshCw),
+            onPressed: () => _branch(turn, true),
+          ),
+      ]),
+    );
     final id = _open;
     if (!latest || _running || _loading || id == null) return actions;
     return ResultVisibility(
@@ -2270,8 +2273,8 @@ class TranscriptLoading extends StatelessWidget {
       children: [
         for (final width in const [.65, .42]) ...[
           _centered(
-            _hPad(
-              Column(
+            TRChatInset(
+              child: Column(
                 children: [
                   _userBubble(FractionallySizedBox(widthFactor: width, child: const LoadingLine(1))),
                   const ReplyActions(child: null),
@@ -2281,7 +2284,9 @@ class TranscriptLoading extends StatelessWidget {
           ),
           const SizedBox(height: ChatLayout.withinTurnGap),
           _centered(
-            _hPad(Column(children: [const LoadingLine(.94), const LoadingLine(.86), LoadingLine(width)])),
+            TRChatInset(
+              child: Column(children: [const LoadingLine(.94), const LoadingLine(.86), LoadingLine(width)]),
+            ),
           ),
           const SizedBox(height: ChatLayout.betweenTurnsGap),
         ],
@@ -2289,8 +2294,6 @@ class TranscriptLoading extends StatelessWidget {
     ),
   );
 }
-
-Widget _hPad(Widget child) => Padding(padding: ChatLayout.messageInsets, child: child);
 
 enum _LocationAction { general, add, more }
 

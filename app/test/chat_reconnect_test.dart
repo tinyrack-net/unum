@@ -655,7 +655,9 @@ void main() {
       final bubble = find.byType(TRChatUserBubble);
       final initialBubble = t.getRect(bubble);
       final initialCopy = t.getRect(copy);
-      expect(initialCopy.right, initialBubble.right);
+      Rect glyph(Finder button) => t.getRect(find.descendant(of: button, matching: find.byType(Icon)).first);
+      expect(glyph(copy).right, initialBubble.right);
+      expect(initialCopy.right, greaterThan(initialBubble.right));
       expect(edit, findsNothing);
       expect(t.widget<TRIconButton>(copy).onPressed, isNotNull);
       socket.frames.add(const CoreError('503'));
@@ -663,6 +665,7 @@ void main() {
       await t.pumpAndSettle();
       expect(t.getRect(bubble), initialBubble);
       expect(t.getRect(edit), initialCopy);
+      expect(glyph(edit).right, initialBubble.right);
       expect(t.getRect(copy).top, initialCopy.top);
       expect(t.getRect(copy).right, lessThanOrEqualTo(t.getRect(edit).left));
       expect(t.getRect(retry).right, lessThanOrEqualTo(t.getRect(copy).left));
@@ -675,7 +678,7 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
 
-    testWidgets('empty action rows retain their height while running at $width', (t) async {
+    testWidgets('action rows retain their height while running at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.resetPhysicalSize);
@@ -695,7 +698,7 @@ void main() {
       expect(height, greaterThan(0));
       expect(action('Copy message'), findsOneWidget);
       expect(action('Edit message'), findsNothing);
-      expect(action('Branch from here'), findsNothing);
+      expect(action('Branch from here'), findsOneWidget);
       expect(action('Regenerate answer'), findsNothing);
       socket.frames.add(const TurnDone());
       await t.pumpAndSettle();
