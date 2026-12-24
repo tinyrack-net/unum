@@ -21,6 +21,7 @@ class StaticHtmlSurface extends StatelessWidget {
     required String document,
     required this.fallback,
     bool thumbnail = false,
+    bool interactive = false,
     required bool dark,
     super.key,
   });

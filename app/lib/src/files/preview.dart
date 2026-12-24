@@ -101,10 +101,16 @@ FileKind textKind(String ext) => switch (ext) {
 
 const maxTextBytes = 5 * 1024 * 1024;
 const maxRichBytes = 512 * 1024;
+const maxHtmlThumbnailBytes = 2 * 1024 * 1024;
+const maxHtmlBytes = 32 * 1024 * 1024;
+const maxHtmlDepth = 256;
+const maxHtmlNodes = 131072;
+
+int _textLimit(FileSource file) => textKind(file.extension) == FileKind.html ? maxHtmlBytes : maxTextBytes;
 
 // Unknown extensions still need a signature probe: they may be binary.
 bool oversizedText(FileSource file) =>
-    (file.size ?? 0) > maxTextBytes &&
+    (file.size ?? 0) > _textLimit(file) &&
     (textKind(file.extension) != FileKind.text ||
         const {'txt', 'log', 'text'}.contains(file.extension) ||
         file.mime?.startsWith('text/') == true ||
@@ -121,7 +127,8 @@ Future<Preview> loadPreview(FileSource file) async {
   );
   if (oversizedText(file)) return tooLarge();
   // Probe only the signature of a large file with an ambiguous extension.
-  final sample = await file.sample((file.size ?? 0) > maxTextBytes ? 512 : maxTextBytes);
+  final textLimit = _textLimit(file);
+  final sample = await file.sample((file.size ?? 0) > textLimit ? 512 : textLimit);
   var data = sample.data;
   final kind = identify(data, file.extension);
   Preview unsupported() => Preview(
@@ -146,7 +153,8 @@ Future<Preview> loadPreview(FileSource file) async {
   if (sample.truncated) return tooLarge();
   try {
     final text = utf8.decode(data);
-    return Preview(file, data.length > maxRichBytes ? FileKind.text : kind, data, text: text);
+    final limit = kind == FileKind.html ? maxHtmlBytes : maxRichBytes;
+    return Preview(file, data.length > limit ? FileKind.text : kind, data, text: text);
   } on FormatException {
     return unsupported();
   }

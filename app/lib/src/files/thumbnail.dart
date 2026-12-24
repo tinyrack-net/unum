@@ -95,6 +95,7 @@ class _ContentState extends State<_Content> {
     try {
       final file = widget.thumbnail.source;
       if (oversizedText(file)) return;
+      if (widget.thumbnail.renderHtml && (file.size ?? 0) > maxHtmlThumbnailBytes) return;
       const probe = 4096;
       const binary = 4 * 1024 * 1024;
       final size = file.size;
@@ -127,7 +128,7 @@ class _ContentState extends State<_Content> {
       final kind = identify(data, file.extension);
       final limit = switch (kind) {
         FileKind.pdf || FileKind.image => binary,
-        FileKind.html when widget.thumbnail.renderHtml => 64 * 1024,
+        FileKind.html when widget.thumbnail.renderHtml => maxHtmlThumbnailBytes,
         FileKind.svg => 64 * 1024,
         FileKind.archive => 1024 * 1024,
         FileKind.unknown => 0,
@@ -165,7 +166,7 @@ class _ContentState extends State<_Content> {
           case FileKind.html:
             final text = utf8.decode(data);
             final document = staticHtml(text);
-            final fallback = _blocks(htmlBlocks(text)) ?? widget.thumbnail.fallback;
+            final fallback = Builder(builder: (_) => _blocks(htmlBlocks(text)) ?? widget.thumbnail.fallback);
             _document = Builder(
               builder: (context) {
                 final dark = Theme.of(context).brightness == Brightness.dark;

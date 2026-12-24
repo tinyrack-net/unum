@@ -294,7 +294,57 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
   String get source => p.text!;
   late final rows = tableRows(source, p.file.extension);
   late final blocks = htmlBlocks(source);
-  late final htmlDocument = staticHtml(source);
+  late final prepared = _prepare();
+  ({String document, bool executable})? _prepare() {
+    try {
+      return prepareHtml(source);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  int? run;
+  int nextRun = 0;
+
+  bool confirming = false;
+
+  Widget consent(BuildContext context) {
+    final l = context.l10n;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(TRLayoutGap.pageInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: TRLayoutGap.group,
+          children: [
+            Text(l.viewerJsConfirm),
+            Text(l.viewerJsWarning),
+            TRActionGroup(
+              alignment: WrapAlignment.end,
+              children: [
+                TRButton(
+                  appearance: AppAction.alternative,
+                  onPressed: () => setState(() => confirming = false),
+                  child: Text(l.commonCancel),
+                ),
+                TRButton(
+                  intent: AppAction.commit,
+                  leading: const Icon(LucideIcons.play),
+                  onPressed: () => setState(() {
+                    confirming = false;
+                    run = ++nextRun;
+                  }),
+                  child: Text(l.viewerJsRun),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   late final String? formatted = formatJson();
   String? formatJson() {
     if (p.kind != FileKind.json) return null;
@@ -400,36 +450,36 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
       case FileKind.json:
         return code(formatted ?? source);
       case FileKind.html:
-        return Column(
-          children: [
-            AppText.caption(l.viewerStatic),
-            Expanded(
-              child: StaticHtmlSurface(
-                key: ValueKey((htmlDocument, Theme.of(context).brightness)),
-                dark: Theme.of(context).brightness == Brightness.dark,
-                document: htmlDocument,
-                fallback: TRSurface(
-                  child: ListView.separated(
-                    padding: const EdgeInsets.all(TRLayoutGap.pageInset),
-                    separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
-                    itemCount: blocks.length,
-                    itemBuilder: (context, i) {
-                      final b = blocks[i];
-                      return TRText.selectable(
-                        (b.tag == 'li' ? '• ' : '') + b.text,
-                        variant: switch (b.tag) {
-                          'h1' => TRTextVariant.headingLg,
-                          'h2' || 'h3' => TRTextVariant.headingMd,
-                          'pre' => TRTextVariant.code,
-                          _ => TRTextVariant.body,
-                        },
-                      );
-                    },
+        if (confirming) return consent(context);
+        if (prepared == null) return code(source);
+        return StaticHtmlSurface(
+          key: ValueKey(run ?? Theme.of(context).brightness),
+          interactive: run != null,
+          dark: Theme.of(context).brightness == Brightness.dark,
+          document: run == null ? prepared!.document : source,
+          fallback: run != null
+              ? Center(child: Text(l.viewerJsFailed))
+              : Builder(
+                  builder: (context) => TRSurface(
+                    child: ListView.separated(
+                      padding: const EdgeInsets.all(TRLayoutGap.pageInset),
+                      separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
+                      itemCount: blocks.length,
+                      itemBuilder: (context, i) {
+                        final b = blocks[i];
+                        return TRText.selectable(
+                          (b.tag == 'li' ? '• ' : '') + b.text,
+                          variant: switch (b.tag) {
+                            'h1' => TRTextVariant.headingLg,
+                            'h2' || 'h3' => TRTextVariant.headingMd,
+                            'pre' => TRTextVariant.code,
+                            _ => TRTextVariant.body,
+                          },
+                        );
+                      },
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ],
         );
       default:
         return code(source);
@@ -451,7 +501,31 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
     // Preview and source switch through one toggle command, so the rail
     // has the same shape for every document. Dimensions shrink first; the
     // page readout keeps its width.
+    final scriptControls = p.kind == FileKind.html && prepared?.executable == true;
+    final canRun = !confirming && !raw && finding == null;
     final leading = <Widget>[
+      if (scriptControls) ...[
+        TRIconButton(
+          appearance: AppAction.auxiliary,
+          label: run == null ? l.viewerJsRun : l.viewerJsStop,
+          icon: Icon(run == null ? LucideIcons.play : LucideIcons.square),
+          onPressed: !canRun
+              ? null
+              : () => setState(() {
+                  if (run == null) {
+                    confirming = true;
+                  } else {
+                    run = null;
+                  }
+                }),
+        ),
+        TRIconButton(
+          appearance: AppAction.auxiliary,
+          label: l.viewerJsRestart,
+          icon: const Icon(LucideIcons.rotateCw),
+          onPressed: run == null ? null : () => setState(() => run = ++nextRun),
+        ),
+      ],
       if (!switches)
         AppText.hintLabel(
           p.kind == FileKind.text && p.data.length > maxRichBytes || alternate
@@ -490,7 +564,11 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
           label: l.viewerSource,
           icon: LucideIcons.codeXml,
           selected: raw,
-          onPressed: () => setState(() => raw = !raw),
+          onPressed: () => setState(() {
+            confirming = false;
+            run = null;
+            raw = !raw;
+          }),
         ),
       if (pager && compact) ...[
         TRViewerAction(
@@ -517,6 +595,8 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
         selected: finding != null,
         onPressed: () => setState(() {
           if (finding == null) {
+            confirming = false;
+            run = null;
             search = DocumentSearch(rawBlocks);
           } else {
             finding.dispose();

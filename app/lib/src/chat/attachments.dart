@@ -497,7 +497,7 @@ class _AttachmentTileState extends State<_AttachmentTile> {
       'expired' => l.filesExpired,
       _ => l.filesRemoved,
     };
-    final html = widget.single && const {'html', 'htm'}.contains(source?.extension);
+    final html = const {'html', 'htm'}.contains(source?.extension);
     final ratio = html
         ? 1.0
         : widget.single && file.isImage && (file.height ?? 0) > 0
