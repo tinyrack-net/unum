@@ -497,7 +497,7 @@ impl Session {
                 );
                 // Cap Vec growth too: doubling 192 KiB chunks would allocate 48 MiB.
                 if bytes.len() + chunk.len() > bytes.capacity() {
-                    let capacity = (bytes.capacity() * 2).max(CHUNK).min(MAX_FILE_BYTES);
+                    let capacity = (bytes.capacity() * 2).clamp(CHUNK, MAX_FILE_BYTES);
                     bytes.try_reserve_exact(capacity - bytes.len()).context("download allocation failed")?;
                 }
                 bytes.extend_from_slice(&chunk);

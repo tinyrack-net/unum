@@ -959,18 +959,19 @@ impl Profile {
     async fn load(&self, url: &str, document: bool) -> Result<()> {
         let Some(site) = host_of(url).and_then(|h| site_of(&h)) else { return Ok(()) };
         let mut p = self.state.lock().await;
-        if !p.saved.contains_key(&site) {
-            let mut state = self.services.state(&site).await?;
-            state.cookies.retain(|c| cookie_site(c).as_ref() == Some(&site));
+        if let std::collections::hash_map::Entry::Vacant(entry) = p.saved.entry(site) {
+            let site = entry.key();
+            let mut state = self.services.state(site).await?;
+            state.cookies.retain(|c| cookie_site(c).as_ref() == Some(site));
             state.local_storage.retain(|o, _| {
                 origin_of(o).as_ref() == Some(o)
-                    && host_of(o).and_then(|h| site_of(&h)).as_ref() == Some(&site)
+                    && host_of(o).and_then(|h| site_of(&h)).as_ref() == Some(site)
             });
             if !state.cookies.is_empty() {
                 let cookies: Vec<_> = state.cookies.iter().map(cookie_param).collect();
                 self.control.call("Network.setCookies", json!({"cookies":cookies})).await?;
             }
-            p.saved.insert(site, serde_json::to_string(&state)?);
+            entry.insert(serde_json::to_string(&state)?);
             p.storage.extend(state.local_storage);
         }
         if document
