@@ -141,6 +141,12 @@ Settings → About offers a manual check and, on [key-provisioned desktop builds
 automatic installation and restart. Automatic installation defaults **off**. Windows
 Setup can opt in on first install; a saved app preference takes precedence.
 
+On the final page of interactive Windows Setup, **Launch Unum** is checked by
+default. Clear it to finish without opening the app. Setup skips this launch for
+silent installs and in-app updates. For both Setup and portable installations,
+a native Windows updater replaces the PowerShell script and handles the restart.
+In-app updates preserve your automatic update preference.
+
 On those desktops, signed-in sessions on the same account can always request the
 latest stable update from Settings → Account → Signed-in devices. This is independent
 of automatic installation and does not require shell access. There is no remote
@@ -152,8 +158,9 @@ to check progress and the running version after reconnection.
 
 Unattended updates require the signed release index in addition to GitHub size and
 SHA-256 checks. Manual updates still trust GitHub and the release publisher.
-Unattended installs wait for quiet input and known conversation and device activity;
-this does not guarantee that all external work has stopped. Desktop updates stop the
+Automatic and remotely requested installs wait until Unum has seen no input for
+30 seconds and no known conversation or device work is in progress.
+This does not guarantee that all external work has stopped. Desktop updates stop the
 local server and envd; hosted clients temporarily disconnect. Keep personal files
 outside portable bundles. GitHub Android builds check every 12 hours when active.
 

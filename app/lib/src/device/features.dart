@@ -52,6 +52,7 @@ class DeviceFeatures {
   }
 
   MacMenuFeature? get menu => link.features.whereType<MacMenuFeature>().firstOrNull;
+  VoidCallback? flushDrafts;
   Future<void>? _stopping;
   Future<void> shutdown() => _stopping ??= _shutdown();
 
@@ -67,6 +68,7 @@ class DeviceFeatures {
 
   /// Stops what runs in the background, then exits.
   static Future<void> quitApp(DeviceFeatures f) async {
+    f.flushDrafts?.call();
     await f.shutdown();
     exit(0);
   }

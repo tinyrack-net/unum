@@ -32,7 +32,7 @@ class UpdatePrompt extends StatelessWidget {
         TRButton(
           intent: AppAction.commit,
           onPressed: () => Navigator.pop(context, true),
-          child: Text(l.updateInstall),
+          child: Text(role == UpdateRole.mobile ? l.updateInstall : l.updateInstallRestart),
         ),
       ],
     );
@@ -40,9 +40,11 @@ class UpdatePrompt extends StatelessWidget {
 }
 
 class UpdateProgress extends StatelessWidget {
-  const UpdateProgress({super.key, required this.version, required this.percent});
+  const UpdateProgress({super.key, required this.version, required this.percent, this.restart = false});
 
   final String version;
+
+  final bool restart;
 
   /// Null once verification has finished and the installer is starting.
   final int? percent;
@@ -54,7 +56,7 @@ class UpdateProgress extends StatelessWidget {
     return TRAlertDialog(
       title: Text(l.updateTitle(version)),
       description: Text(switch (value) {
-        null => l.updatePreparing,
+        null => restart ? l.updatePreparingRestart : l.updatePreparing,
         0 => l.updateDownloading,
         100 => l.updateVerifying,
         _ => l.updateProgress(value),

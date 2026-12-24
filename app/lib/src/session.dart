@@ -63,6 +63,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     : _callback = oidc.takeCallback(),
       _store = store ?? SettingsStore() {
     device = DeviceFeatures.create(localServer: localServer, quit: () => DeviceFeatures.quitApp(device));
+    device.flushDrafts = () => _drafts?.flush();
   }
 
   AppSession.demo() : _store = SettingsStore(), device = DeviceFeatures.inert(), _callback = null;

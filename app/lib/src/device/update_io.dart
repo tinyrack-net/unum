@@ -198,7 +198,7 @@ Future<void> checkBundle(String root, {required bool mac}) async {
   for (final name in [
     for (final program in ['unum', 'unum-server', 'envd'])
       mac ? '$bin${program == 'unum' ? 'Unum' : program}' : '$program.exe',
-    if (!mac) ...['flutter_windows.dll', 'data/app.so', 'data/icudtl.dat'],
+    if (!mac) ...['unum-updater.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat'],
     if (mac) ...[
       'Contents/Helpers/Unum Browser.app/Contents/MacOS/Unum Browser',
       'Contents/Helpers/Unum Browser.app/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework',
@@ -288,10 +288,9 @@ Future<void> _installDesktop(File file, UpdateTarget target, Future<void> Functi
     UpdateTarget.mac => _macApp,
     _ => _root,
   };
-  // Same filesystem for atomic renames. Setup installs in-place; also probe
-  // its actual directory for write access before stopping local services.
+  // Never run the updater from the bundle it is about to replace.
   final setup = target == UpdateTarget.windowsSetup;
-  final parent = Directory(setup ? destination : p.dirname(destination));
+  final parent = Directory(p.dirname(destination));
   final stage = await parent.createTemp('.unum-');
   try {
     switch (target) {
@@ -316,11 +315,13 @@ Future<void> _installDesktop(File file, UpdateTarget target, Future<void> Functi
         await _prepareMac(file, stage);
     }
     if (!setup) await discardUpdateDownload(file);
-    await _startUpdateHelper(stage, destination, setup ? file.path : null);
+    await _startUpdateHelper(stage, destination, file, setup);
     await quit();
   } catch (_) {
     // quitApp exits the process on success. Removing the readiness marker
     // cancels a waiting helper if shutdown throws instead.
+    final marker = File(p.join(stage.path, 'ready'));
+    if (await marker.exists()) await marker.delete();
     await _cleanup(stage);
     rethrow;
   }
@@ -328,49 +329,85 @@ Future<void> _installDesktop(File file, UpdateTarget target, Future<void> Functi
 
 String get _system => p.join(Platform.environment['SystemRoot']!, 'System32');
 
-Future<void> _startUpdateHelper(Directory stage, String destination, String? setup) async {
-  final windows = Platform.isWindows;
+Future<Directory> _updateState() async {
+  final dir = await getApplicationSupportDirectory();
+  return Directory(p.join(dir.path, 'updates')).create(recursive: true);
+}
+
+// Record only stage, error type and numeric codes. URLs can carry signed query parameters.
+Future<void> logWindowsUpdateFailure(String stage, Object error) async {
+  try {
+    final state = await _updateState();
+    final code = switch (error) {
+      FileSystemException e => e.osError?.errorCode,
+      SocketException e => e.osError?.errorCode,
+      ProcessException e => e.errorCode,
+      _ => null,
+    };
+    await File(p.join(state.path, 'update.log')).writeAsString(
+      '${DateTime.now().toUtc()} $stage ${error.runtimeType} ${code ?? '-'}\n',
+      mode: FileMode.append,
+    );
+  } catch (_) {
+    // A full or inaccessible disk must not suppress the user-facing error.
+  }
+}
+
+// Called after the first rendered frame, including hidden tray launches. No
+// arbitrary write paths from args/environment: the reply belongs to this PID.
+Future<String?> takeWindowsUpdateFailure() async {
+  if (!Platform.isWindows) return null;
+  final state = await _updateState();
+  final ticket = Platform.environment['UNUM_CONFIRM_UPDATE'];
+  if (ticket != null && RegExp(r'^\.unum-[a-zA-Z0-9_-]+$').hasMatch(ticket)) {
+    final version = (await PackageInfo.fromPlatform()).version.split('+').first;
+    final reply = File(p.join(state.path, 'started-$ticket-$pid'));
+    await File('${reply.path}.tmp').writeAsString(version);
+    await File('${reply.path}.tmp').rename(reply.path);
+  }
+  final failure = File(p.join(state.path, 'failure'));
+  if (!await failure.exists()) return null;
+  final result = await failure.readAsString();
+  await failure.delete();
+  return result;
+}
+
+Future<void> _startUpdateHelper(Directory stage, String destination, File file, bool setup) async {
   final hidden = WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden;
   final ready = File(p.join(stage.path, 'ready'));
-  await Process.start(
-    windows ? p.join(_system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh',
-    windows
-        ? [
-            '-NoProfile',
-            '-NonInteractive',
-            '-WindowStyle',
-            'Hidden',
-            '-EncodedCommand',
-            base64Encode([
-              for (final unit in _windows.codeUnits) ...[unit, 0],
-            ]),
-          ]
-        : [
-            '-c',
-            unixUpdateScript,
-            'unum',
-            '$pid',
-            destination,
-            stage.path,
-            Platform.operatingSystem,
-            if (hidden) '--hidden',
-          ],
-    environment: windows
-        ? {
-            'UNUM_PARENT': '$pid',
-            'UNUM_HIDDEN': hidden ? '1' : '0',
-            'UNUM_INSTALL': destination,
-            'UNUM_STAGE': stage.path,
-            'UNUM_SETUP': setup ?? '',
-          }
-        : null,
-    mode: ProcessStartMode.detached,
-    workingDirectory: stage.parent.path,
-  );
+  if (Platform.isWindows) {
+    final version = RegExp(r'^unum-(\d+\.\d+\.\d+)-windows-').firstMatch(p.basename(file.path))?.group(1);
+    if (version == null) throw const FormatException('Missing package version');
+    final state = await _updateState();
+    final helper = await File(p.join(destination, 'unum-updater.exe'))
+        .copy(p.join(state.path, 'unum-updater.exe'));
+    await Process.start(
+      helper.path,
+      ['$pid', destination, stage.path, version, hidden ? 'hidden' : 'visible', if (setup) file.path],
+      mode: ProcessStartMode.detached,
+      workingDirectory: stage.parent.path,
+    );
+  } else {
+    await Process.start(
+      '/bin/sh',
+      [
+        '-c',
+        unixUpdateScript,
+        'unum',
+        '$pid',
+        destination,
+        stage.path,
+        Platform.operatingSystem,
+        if (hidden) '--hidden',
+      ],
+      mode: ProcessStartMode.detached,
+      workingDirectory: stage.parent.path,
+    );
+  }
   final rejected = File(p.join(stage.path, 'rejected'));
   final watch = Stopwatch()..start();
   while (!await ready.exists()) {
-    if (await rejected.exists()) throw StateError('Unsafe portable directory');
+    if (await rejected.exists()) throw StateError('Update preflight failed');
     if (watch.elapsed > const Duration(seconds: 15)) throw StateError('Update helper did not start');
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
@@ -428,68 +465,4 @@ fi
 /bin/mv -f "$old" "$app"
 launch "$@"
 exit 1
-''';
-
-const _windows = r'''
-$ErrorActionPreference = 'Stop'
-$install = $env:UNUM_INSTALL
-$stage = $env:UNUM_STAGE
-$setup = $env:UNUM_SETUP
-$ready = Join-Path $stage 'ready'
-$backup = Join-Path $stage 'original'
-$next = Join-Path $stage 'next'
-$exe = Join-Path $install 'unum.exe'
-function Launch {
-  Remove-Item Env:UNUM_SETUP, Env:UNUM_STAGE, Env:UNUM_INSTALL, Env:UNUM_PARENT -ErrorAction SilentlyContinue
-  $options = @{}
-  if ($env:UNUM_HIDDEN -eq '1') { $options.ArgumentList = '--hidden' }
-  Remove-Item Env:UNUM_HIDDEN -ErrorAction SilentlyContinue
-  $child = Start-Process -FilePath $exe -WorkingDirectory $install -PassThru @options
-  if ($child.WaitForExit(2000) -and $child.ExitCode -ne 0) { throw 'Launch failed' }
-}
-function CheckPortable {
-  # Never swap a shared directory (Downloads, Desktop, a drive root, etc.).
-  # Preserve the entire original tree, including unknown nested files.
-  foreach ($item in Get-ChildItem -LiteralPath $install -Force) {
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        !(Test-Path -LiteralPath (Join-Path $next $item.Name))) { throw 'Not a dedicated bundle' }
-  }
-}
-$parent = Get-Process -Id $env:UNUM_PARENT
-if (!$setup) {
-  try { CheckPortable } catch {
-    [IO.File]::WriteAllText((Join-Path $stage 'rejected'), '')
-    throw
-  }
-}
-[IO.File]::WriteAllText($ready, '')
-if (!$parent.WaitForExit(120000) -or ![IO.File]::Exists($ready)) { exit 1 }
-if ($setup) {
-  try {
-    $options = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /UNUMUPDATE=1 /DIR="' + $install + '"'
-    $result = Start-Process -FilePath $setup -ArgumentList $options -PassThru -Wait
-    if ($result.ExitCode -ne 0) { throw 'Setup failed' }
-  } finally {
-    Launch
-    Remove-Item -LiteralPath $ready, $setup -Force
-    [IO.Directory]::Delete($stage)
-    $cache = [IO.Path]::GetDirectoryName($setup)
-    if ([IO.Path]::GetFileName($cache).StartsWith('unum-update-')) { [IO.Directory]::Delete($cache) }
-  }
-} else {
-  try {
-    CheckPortable
-    [IO.Directory]::Move($install, $backup)
-    [IO.Directory]::Move($next, $install)
-    Launch
-  } catch {
-    if ([IO.Directory]::Exists($backup)) {
-      if (![IO.Directory]::Exists($next)) { [IO.Directory]::Move($install, $next) }
-      [IO.Directory]::Move($backup, $install)
-    }
-    Launch
-    throw
-  }
-  Remove-Item -LiteralPath $ready
-}
 ''';
