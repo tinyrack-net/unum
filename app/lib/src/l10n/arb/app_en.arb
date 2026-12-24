@@ -1022,6 +1022,14 @@
   "chatContext": "Context",
   "chatFixed": "System and tools",
   "chatHistory": "Conversation",
+  "chatEstimatedUsage": "About {count}",
+  "@chatEstimatedUsage": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
   "chatCompactAt": "Auto-compact at",
   "chatConnecting": "Connecting",
   "chatHowCanIHelp": "How can I help?",

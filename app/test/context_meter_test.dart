@@ -309,7 +309,7 @@ void main() {
       tester.view.physicalSize = Size(width, 800);
       addTearDown(tester.view.reset);
       final before = ContextUsage.fromJson(_usage(200));
-      final after = ContextUsage.fromJson({..._usage(600), 'window_source': 'provider'});
+      final after = ContextUsage.fromJson({..._usage(600), 'measured': true, 'window_source': 'provider'});
       int calls = 0;
       Future<void> render(ContextUsage? usage, {bool enabled = true}) async {
         await tester.pumpWidget(
@@ -332,6 +332,7 @@ void main() {
       await tester.tap(find.byType(TRChatUsageMeter));
       await tester.pumpAndSettle();
       expect(find.text('Conversation: 200', findRichText: true), findsOneWidget);
+      expect(find.text('About 300 / 10,000', findRichText: true), findsOneWidget);
       expect(enabled(), isTrue);
       expect(find.text('Window source: Default limit', findRichText: true), findsOneWidget);
       for (final (source, label) in [('configured', 'Custom setting'), ('known', 'Built-in model limit')]) {
@@ -342,6 +343,7 @@ void main() {
       expect(enabled(), isFalse);
       await render(after, enabled: false);
       expect(find.text('Conversation: 600', findRichText: true), findsOneWidget);
+      expect(find.text('700 / 10,000', findRichText: true), findsOneWidget);
       expect(enabled(), isFalse);
       expect(find.text('Window source: Provider', findRichText: true), findsOneWidget);
       await render(null);
