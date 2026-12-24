@@ -17,6 +17,6 @@ $env:UNUM_TEST_ROOT = "$PWD\build\desktop-test-root"
 $log = "$PWD\build\desktop-test.log"
 $p = Start-Process -FilePath build\windows\x64\runner\Debug\unum.exe -PassThru -NoNewWindow -RedirectStandardOutput $log
 if (-not $p.WaitForExit(120000)) { $p.Kill(); 'FAIL desktop test: no result within 120 s'; exit 1 }
-Get-Content $log | Select-String -Pattern '^(ok|FAIL)|Expected|Actual|reason|Exception|integration_test.*dart|package:unum_app|finder|Native Pod|Bad state' | % { $_.Line }
+Get-Content $log | Select-String -Pattern '^(ok|FAIL)|Expected|Actual|reason|Exception|integration_test.*dart|package:unum_app|finder|Native Pod|Bad state|windows turns' | % { $_.Line }
 if (-not (Select-String -Path $log -Pattern '^ok   desktop test' -Quiet)) { 'FAIL desktop test: missing success marker'; exit 1 }
 exit $p.ExitCode

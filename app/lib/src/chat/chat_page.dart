@@ -388,8 +388,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   // An initial open can show a cached preview. Never leave that preview
   // visible on rejection, or discard a confirmed transcript on reconnect.
   void _discardUnconfirmedPreview() {
-    if (_loading) {
+    if (_loading || _restoring != null) {
       _pages = null;
+      _restoring = null;
       _items.clear();
       _origin = null;
       _snapshotStart = null;
@@ -707,6 +708,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       }
       _switchTo(id);
     } else if (old.searchIndex != widget.searchIndex) {
+      _restoring = null;
       if (_match != null) _following.value = true;
       _olderFailed = false;
       _seekMatch();
@@ -786,6 +788,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return;
     }
     _recent.rememberPage(id, _pages);
+    final mark = _readingPosition();
+    _recent.rememberPosition(id, mark);
+    if (_restoring != null || (mark != null && mark.offset < 0 && _snapshotStart != null)) return;
     // Keep only the socket page, not arbitrarily many prepended pages. The
     // centered viewport already measures offsets relative to this page.
     final split = _snapshotStart == null ? 0 : _items.indexOf(_snapshotStart!);
@@ -812,6 +817,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final sameSession = _cacheSession != null && identical(widget.session.config, _cacheSession);
     final target = sameSession && id != null && !widget.session.conversationRemoved(id) ? id : null;
     final preview = target == null ? null : _recent.take(target);
+    final position = target == null ? null : _recent.takePosition(target);
     final page = target == null ? null : _recent.takePage(target);
     if (sameSession) _rememberTranscript();
     // Leaving before recovery means the pending turn cannot be checked.
@@ -827,6 +833,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _resultSeq = 0;
     setState(() {
       _viewport = Object();
+      _restoring = preview == null && widget.searchIndex == null ? position : null;
       _pages = page;
       _rejected = null;
       _match = null;
@@ -910,7 +917,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     } on FormatException {
       if (current()) _olderFailed = true;
     } finally {
-      if (mounted && _olderRequest == request) setState(() => _olderRequest = null);
+      if (mounted && _olderRequest == request) {
+        setState(() {
+          _olderRequest = null;
+          if (_open == id && _monitor.online) _restoreReading();
+        });
+      }
     }
   }
 
@@ -919,6 +931,57 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _pendingOwner!.text += text;
     _pendingOwner = null;
   });
+
+  _ReadingPosition? _restoring;
+
+  _ReadingPosition? _readingPosition() {
+    if (_restoring != null) return _restoring;
+    if (_following.value || _match != null || _scroll.positions.length != 1) return null;
+    final offset = _scroll.offset;
+    if (!offset.isFinite || _items.isEmpty) return null;
+    final anchor = _layoutStart ?? _items.first;
+    if (anchor is! _UserItem) return null;
+    final index = _items.indexOf(anchor);
+    if (index < 0) return null;
+    return _ReadingPosition(
+      _itemStart + index,
+      _turnStart + _items.take(index).whereType<_UserItem>().length,
+      offset < 0 ? _itemStart : _itemStart + index,
+      offset,
+      _ReadingPosition.identify(anchor),
+    );
+  }
+
+  // Resolve the bookmark against authoritative rows, not a cached preview.
+  // Never lay out a negative offset against a truncated history: Flutter
+  // clamps it before the first older page can arrive.
+  void _restoreReading() {
+    final mark = _restoring;
+    if (mark == null) return;
+    if (!_olderFailed && mark.first < _itemStart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(mark, _restoring) && _synced) unawaited(_loadOlder());
+      });
+      return;
+    }
+    _restoring = null;
+    if (!_olderFailed && mark.matches(_items, _itemStart, _turnStart)) {
+      // A conversation started locally uses ListView (null center). Changing
+      // that to a centered sliver at row zero replaces its ScrollPosition.
+      _origin = mark.index == 0 ? null : mark.index - _itemStart;
+      _snapshotStart = null;
+      _following.value = false;
+      // An already mounted preview has the reader's current position. Do
+      // not leave a one-shot offset for an unrelated future scrollable.
+      _scroll.restoreOffset = _scroll.hasClients ? null : mark.offset;
+    } else {
+      final newest = _items.lastIndexWhere((item) => item is _UserItem);
+      _origin = newest > 0 ? newest : null;
+      _snapshotStart = null;
+      _following.value = true;
+      _scroll.restoreOffset = null;
+    }
+  }
 
   void _onEvent(CoreEvent e) {
     if (e is CoreError && e.message == ChatConnection.disconnected) {
@@ -1055,11 +1118,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           };
           _olderRequest = null;
           _olderFailed = false;
-          // A shifted page has a different origin; the old pixel offset is
-          // meaningless. Otherwise let the existing viewport stay put.
-          if (_loading && (_itemStart != e.itemStart || _turnStart != e.turnStart)) {
-            _following.value = true;
-            _scroll.restoreOffset = null;
+          if (widget.searchIndex == null && !_following.value) {
+            _restoring ??= _readingPosition();
           }
           _itemStart = e.itemStart;
           _turnStart = e.turnStart;
@@ -1093,6 +1153,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _running = running;
           _activity = e.activity;
           _loading = false;
+          _restoreReading();
           _watchResult();
           _seekMatch();
         case ContextChanged():
@@ -1238,7 +1299,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   void _send(String text, {bool steer = false, bool fromPanel = false}) {
-    if (_sending != null || _adding != null || !_synced) return;
+    if (_sending != null || _adding != null || !_synced || _restoring != null) return;
     // Goal controls must reach a running turn rather than become queued text.
     final parsed = parseCommand(text);
     final isGoal = parsed?.command == ChatCommand.goal;
@@ -1426,7 +1487,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final agent =
         profiles.where((a) => a.id == current?.agentId).firstOrNull ??
         profiles.where((a) => a.id == _profiles?.defaultId).firstOrNull;
-    final waiting = _loading && _items.isEmpty;
+    final waiting = (_loading && _items.isEmpty) || (_restoring != null && !_loading);
     final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
     final pendingRequests = _pendingRequests;
     final browserHelp = pendingRequests.any((item) => item.request is BrowserHelpRequest);
@@ -1471,7 +1532,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         : null;
     final floating = !empty && !_needsModel;
     final ready =
-        _sending == null && _adding == null && _synced && !missingProject && (!queueing || _open != null);
+        _sending == null &&
+        _adding == null &&
+        _synced &&
+        _restoring == null &&
+        !missingProject &&
+        (!queueing || _open != null);
     final canAttach = _canAttach;
     final canSend = ready && _draft.ready;
     final choices = !secureEntry && !queueing && canSend && !_input.value.composing.isValid

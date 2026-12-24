@@ -24,6 +24,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
+import 'page_turns.dart';
 import 'pod_native.dart';
 import 'desktop_capture.dart';
 
@@ -82,6 +83,7 @@ void main() {
     });
   }
 
+  testWidgets('Desktop chat page turns and session restoration', pageTurns);
   testWidgets('this device: this computer runs envd, the agent reads a file', (t) async {
     expect(base, isNotEmpty, reason: 'UNUM_TEST_BASE is required');
     final status = jsonDecode((await http.get(Uri.parse('$base/api/status'))).body) as Map<String, dynamic>;

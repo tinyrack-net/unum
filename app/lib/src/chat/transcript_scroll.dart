@@ -143,6 +143,7 @@ class _TurnActivity extends ScrollActivity {
   final bool sent;
   late final Ticker _ticker;
   double _progress = 0;
+  Duration _delay = Duration.zero;
 
   @override
   bool get isScrolling => true;
@@ -163,9 +164,15 @@ class _TurnActivity extends ScrollActivity {
     final target = (end - overflow).clamp(pos.minScrollExtent, end);
     final duration = sent ? TRMotion.normal * 2 : TRMotion.normal;
     final curve = sent ? Curves.easeInOutCubic : TRMotion.standard;
+    // Layout of a complex answer can stall the first frames. If the clock
+    // skipped the entire visible middle of a send, paint its midpoint once
+    // and run the remaining half on vsync. Never slow normal frames or jumps.
+    if (sent && _progress < .05 && elapsed - _delay > duration * .75 && !pos.owner.reduceMotion) {
+      _delay = elapsed - duration ~/ 2;
+    }
     final progress = pos.owner.reduceMotion
         ? 1.0
-        : curve.transform((elapsed.inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0));
+        : curve.transform(((elapsed - _delay).inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0));
     final fraction = (progress - _progress) / (1 - _progress);
     _progress = progress;
     pos.setPixels(progress == 1 ? target : pos.pixels + (target - pos.pixels) * fraction);

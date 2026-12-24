@@ -113,6 +113,7 @@ def select(files):
                     {
                         "android_test": ["android"],
                         "desktop_test": ["desktop-linux", "desktop-windows"],
+                        "page_turns": ["android", "desktop-linux", "desktop-windows"],
                         "pod_native": ["android", "desktop-linux", "desktop-windows"],
                     }.get(p.stem, ["desktop-linux"])
                 )
@@ -155,6 +156,8 @@ def select(files):
                 continue
             if "/chat/" in f:
                 tasks.add("flutter:chat")
+                if p.stem in {"chat_page", "conversation_transcript", "transcript_scroll", "recent_transcripts"}:
+                    tasks.update(["ui-turns", "android", "desktop-linux", "desktop-windows"])
                 if p.stem.startswith("request_") or p.stem in {"action_facts", "capsule_approval"}:
                     tasks.update(["flutter:request_forms", "flutter:approval_decision", "flutter:schedule_facts", "flutter:transcript_surface",
                                   "flutter:ui_contracts", "ui-requests", "capture:chat.approval"])

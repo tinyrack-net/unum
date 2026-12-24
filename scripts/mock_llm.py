@@ -83,6 +83,9 @@ def plan(body: dict) -> tuple[str, list, dict]:
     if last_user is None:
         return "say", ["mock: no user message"], {}
     if text_of(messages[last_user].get('content')) == 'Resume the interrupted task from the saved results and any partial answer.':
+        # Opt in to a persistent outage across retries, not just the initial request.
+        if any('@fail 503 unavailable-on-resume' in text_of(m.get('content')) for m in messages if m['role']=='user'):
+            return 'fail', ['503 unavailable-on-resume'], {}
         if any('@fail 400 recover-on-resume' in text_of(m.get('content')) for m in messages if m['role']=='user'):
             last = next((text_of(m.get('content')) for m in reversed(messages) if m['role']=='tool'), '')
             return 'say', ['resumed ' + last], {}

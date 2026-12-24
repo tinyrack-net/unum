@@ -19,6 +19,7 @@ declare -A SUITES=(
   [mcp-refresh]='uv run -q scripts/mcp_refresh_check.py'
   [ui-subagents]='uv run -q scripts/ui/subagents.py "$BASE" DEV-SETUP "$OUT"'
   [ui-instructions]='uv run -q scripts/ui/instructions.py "$BASE" DEV-SETUP "$OUT"'
+  [ui-turns]='uv run -q scripts/ui/turns.py "$BASE" DEV-SETUP "$OUT"'
   [ui-history]='uv run -q scripts/ui/history.py "$BASE" DEV-SETUP "$OUT"'
   [ui-drop]='uv run -q scripts/ui/chat_drop.py "$BASE" DEV-SETUP "$OUT"'
   [ui-files]='uv run -q scripts/ui/file_viewer.py "$BASE" "$OUT"'
@@ -40,7 +41,7 @@ declare -A SUITES=(
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
 # interop only); on other hosts they are skipped.
-ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-history ui-context ui-drop ui-files ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e queue ui-flows-phone ui-requests ui-mcp ui-browser ui-projects ui-motion browser vault mcp-refresh)
+ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-turns ui-history ui-context ui-drop ui-files ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e queue ui-flows-phone ui-requests ui-mcp ui-browser ui-projects ui-motion browser vault mcp-refresh)
 
 full=1
 if (($#)); then

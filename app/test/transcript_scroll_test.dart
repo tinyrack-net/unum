@@ -14,6 +14,20 @@ void main() {
     ),
   );
 
+  testWidgets('a stalled send frame cannot consume the entire glide', (t) async {
+    final scroll = TranscriptController(follow: () => true, live: () => false);
+    addTearDown(scroll.dispose);
+    await t.pumpWidget(list(scroll, 1200));
+    scroll.moveToTail(sent: true);
+    await t.pumpWidget(list(scroll, 1600));
+    await t.pump(const Duration(milliseconds: 16));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(scroll.offset, inInclusiveRange(700, 900));
+    await t.pumpAndSettle(const Duration(milliseconds: 16));
+    expect(scroll.offset, 1000);
+    expect(scroll.position.isScrollingNotifier.value, isFalse);
+  });
+
   testWidgets('turn retargets the prompt, then hands new overflow to live following', (t) async {
     final scroll = TranscriptController(follow: () => true, live: () => true);
     addTearDown(scroll.dispose);
