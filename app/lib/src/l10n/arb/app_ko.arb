@@ -860,6 +860,7 @@
   "chatContext": "컨텍스트",
   "chatFixed": "시스템 및 도구",
   "chatHistory": "대화",
+  "chatEstimatedUsage": "약 {count}",
   "chatCompactAt": "자동 압축 기준",
   "chatConnecting": "연결 중",
   "chatHowCanIHelp": "무엇을 도와드릴까요?",

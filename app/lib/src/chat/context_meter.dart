@@ -42,8 +42,10 @@ class _ContextMeterState extends State<ContextMeter> {
     super.dispose();
   }
 
-  String _totals(ContextUsage u, NumberFormat numbers) =>
-      '${u.measured ? '' : '~'}${numbers.format(u.used)} / ${numbers.format(u.window)}';
+  String _totals(AppLocalizations l, ContextUsage u, NumberFormat numbers) {
+    final used = numbers.format(u.used);
+    return '${u.measured ? used : l.chatEstimatedUsage(used)} / ${numbers.format(u.window)}';
+  }
 
   Widget _content() => ValueListenableBuilder(
     valueListenable: _details,
@@ -58,7 +60,7 @@ class _ContextMeterState extends State<ContextMeter> {
         spacing: TRLayoutGap.inline,
         children: [
           TRText(u.model),
-          TRText(_totals(u, numbers)),
+          TRText(_totals(l, u, numbers)),
           TRText(switch (u.windowSource) {
             WindowSource.configured => l.contextWindowSourceConfigured,
             WindowSource.provider => l.contextWindowSourceProvider,
@@ -109,7 +111,7 @@ class _ContextMeterState extends State<ContextMeter> {
     final percent = NumberFormat.decimalPercentPattern(locale: l.localeName, decimalDigits: 1);
     final label = u == null
         ? l.chatContext
-        : '${l.chatContext} ${percent.format(u.fraction)} · ${_totals(u, numbers)}';
+        : '${l.chatContext} ${percent.format(u.fraction)} · ${_totals(l, u, numbers)}';
     final small = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final open = small ? _showDrawer : controller.toggle;
     if (u != null) widget.onReady?.call(open);
