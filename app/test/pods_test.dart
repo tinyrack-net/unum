@@ -202,6 +202,42 @@ void main() {
     expect(find.text('Open capsule'), findsOneWidget);
   });
 
+  test('large demo library supports paging, description search and off-page detail', () async {
+    final session = Scenario.fromUri(Uri.parse('/?demo=settings.capsules&flags=many'))!.create();
+    addTearDown(session.dispose);
+    final api = session.api;
+    final first = await api.capsulePage();
+    expect(first.items, hasLength(48));
+    expect(first.nextCursor, isNotNull);
+    final next = await api.capsulePage(cursor: first.nextCursor);
+    expect(next.items.first.id, 'counter-48');
+    final search = await api.capsulePage(q: 'CUSTOM STEPS');
+    expect(search.items, hasLength(48));
+    expect((await api.capsulePage(id: 'counter-99')).items.single.title, 'Counter 100');
+    expect((await api.capsulePage(id: 'unknown')).items, isEmpty);
+  });
+
+  test('library sends bounded search and opaque cursor; server matches are authoritative', () async {
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((r) async {
+        expect(r.url.queryParameters, {'q': 'A% & _', 'cursor': 'page+/=', 'limit': '48'});
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {'id': 'one', 'title': 'Match', 'revision': 2},
+            ],
+            'next_cursor': 'next',
+          }),
+          200,
+        );
+      }),
+    );
+    final page = await api.capsulePage(q: 'A% & _', cursor: 'page+/=');
+    expect(page.items.single.id, 'one');
+    expect(page.nextCursor, 'next');
+  });
+
   test('library identifies capsules by id, independently of scheduling names', () async {
     final api = CoreApi(
       const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
@@ -225,7 +261,7 @@ void main() {
         );
       }),
     );
-    expect((await api.capsuleLibrary()).map((c) => c.id), ['view', 'job']);
+    expect((await api.capsulePage()).items.map((c) => c.id), ['view', 'job']);
     expect(await api.capsules(), ['job']);
   });
 
@@ -501,9 +537,9 @@ void main() {
     final data = toggle('Personal data access');
     await press(tester, data);
     await press(tester, find.text('I understand, allow access'));
-    expect((await session.api.capsuleLibrary()).first.personalData, isTrue);
+    expect((await session.api.capsulePage()).items.first.personalData, isTrue);
     await press(tester, data);
-    expect((await session.api.capsuleLibrary()).first.personalData, isFalse);
+    expect((await session.api.capsulePage()).items.first.personalData, isFalse);
     expect(find.text('Count: 3'), findsNothing);
   });
   testWidgets('demo counter renders fresh state after each explicit action', (tester) async {
@@ -532,6 +568,7 @@ void main() {
         expect(request.headers['authorization'], 'Bearer test');
         if (request.method == 'GET') {
           expect(request.url.path, '/api/capsules/-/library');
+          expect(request.url.queryParameters, {'id': 'my capsule'});
           return http.Response(
             jsonEncode([
               {'has_view': true, 'id': 'my capsule', 'title': 'Survey', 'revision': revision},

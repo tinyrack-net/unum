@@ -68,6 +68,9 @@ void main() {
     expect(env.createDir, isTrue);
     expect(await s.api.envDirs(env.name, '/'), ['home']);
     expect(await s.api.envDirs(env.name, '/home/alex'), ['docs', 'unum']);
+    final page = await s.api.envDirPage(env.name, '/home/alex', offset: 1, limit: 1, hidden: false);
+    expect(page.total, 2);
+    expect(page.names, ['unum']);
     final existing = await s.createProject(name: 'Docs', env: env.name, path: '/home/alex/docs');
     final project = await s.createProject(
       name: 'Draft',
@@ -94,18 +97,18 @@ void main() {
     final s = Scenario.find('settings.scheduled-tasks.detail')!.create();
     addTearDown(s.dispose);
     final tasks = (await s.api.schedules()).tasks;
-    final first = await s.api.scheduleHistory(tasks.first.id, 0);
+    final first = await s.api.scheduleHistory(tasks.first.id);
     expect(first, hasLength(30));
     expect(first.first.state, tasks.first.last);
     expect(first.first.conversation, 'demo');
     expect(first.any((run) => run.manual), isTrue);
-    final rest = await s.api.scheduleHistory(tasks.first.id, first.length);
+    final rest = await s.api.scheduleHistory(tasks.first.id, before: first.last.sequence);
     expect(rest, hasLength(2));
     expect(rest.first.at, lessThan(first.last.at));
-    expect(await s.api.scheduleHistory(tasks.first.id, first.length + rest.length), isEmpty);
-    expect((await s.api.scheduleHistory(tasks.first.id, 0)).first.at, first.first.at);
-    expect((await s.api.scheduleHistory(tasks[1].id, 0)).first.state, 'failed');
-    await expectLater(s.api.scheduleHistory('missing', 0), throwsA(isA<ApiException>()));
+    expect(await s.api.scheduleHistory(tasks.first.id, before: rest.last.sequence), isEmpty);
+    expect((await s.api.scheduleHistory(tasks.first.id)).first.at, first.first.at);
+    expect((await s.api.scheduleHistory(tasks[1].id)).first.state, 'failed');
+    await expectLater(s.api.scheduleHistory('missing'), throwsA(isA<ApiException>()));
   });
   for (final mode in ['detail', 'edit', 'duplicate']) {
     testWidgets('schedule $mode cold link opens the requested task', (tester) async {
@@ -118,6 +121,13 @@ void main() {
       await tester.pumpAndSettle();
       if (mode == 'detail') {
         expect(find.text('Review the daily report.'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.byType(TRDisclosureRow).first,
+          200,
+          scrollable: find
+              .ancestor(of: find.text('Review the daily report.'), matching: find.byType(Scrollable))
+              .first,
+        );
         expect(find.byType(TRDisclosureRow), findsWidgets);
       } else {
         final name = mode == 'edit' ? 'Daily review 1' : currentMessages.scheduleCopy('Daily review 1');
@@ -187,6 +197,18 @@ void main() {
     expect(await s.api.skills(), hasLength(4));
     final timeline = await s.api.fileTimeline();
     expect(timeline.transfers, hasLength(4));
+    final summary = await s.api.filePage(summary: true);
+    expect(summary.transfers, isEmpty);
+    expect(summary.count, timeline.count);
+    const search = FileQuery(q: 'review', filters: 'image,received');
+    final first = await s.api.filePage(search: search, limit: 1);
+    expect(first.matches, 2);
+    expect(first.nextCursor, isNotNull);
+    final next = await s.api.filePage(search: search, cursor: first.nextCursor, limit: 1);
+    expect(next.transfers.single.file.id, timeline.transfers[2].file.id);
+    expect(next.nextCursor, isNull);
+    final detail = await s.api.fileDetail(next.transfers.single.file.id);
+    expect(detail.file.id, next.transfers.single.file.id);
     await s.api.deleteFile(timeline.transfers.first.file.id);
     expect((await s.api.fileTimeline()).count, 3);
     expect((await s.api.attachmentBytes('chart')).take(4), [137, 80, 78, 71]);

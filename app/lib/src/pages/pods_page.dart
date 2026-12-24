@@ -41,30 +41,56 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
 
   @override
   void dispose() {
+    _debounce?.cancel();
     search.dispose();
     super.dispose();
   }
 
-  @override
-  void settled() {
-    if (widget.name != null && viewing && pods != null) {
-      final updated = pods!.where((v) => v.id == widget.name).firstOrNull;
-      if (updated?.revision != pod?.revision) {
-        viewing = false;
-        view = null;
-        pod = updated;
-        if (updated == null) error = context.l10n.capsuleUnavailable;
-      }
-    }
+  List<PodSummary>? pods;
+  String? _cursor;
+  String _term = '';
+  int _request = 0;
+  bool _reading = false;
+  Timer? _debounce;
+
+  bool get more => _cursor != null && error == null && !_reading && !busy;
+
+  void loadMore() {
+    if (mounted && more) unawaited(_readPage(append: true));
+  }
+
+  void searchChanged(String value) {
+    final term = value.trim();
+    if (term == _term) return;
+    _debounce?.cancel();
+    setState(() {
+      _request++;
+      _term = term;
+      _cursor = null;
+      _reading = false;
+      pods = null;
+      error = null;
+    });
+    _debounce = Timer(term.isEmpty ? Duration.zero : const Duration(milliseconds: 250), reload);
+  }
+
+  void clearFilters() {
+    search.clear();
+    searchChanged('');
   }
 
   @override
   void initState() {
     super.initState();
-    pods = widget.session.queries.peek(Queries.capsuleLibrary);
-    // Only restore the editor from cache. Never execute a cached view or grant.
+    final queries = widget.session.queries;
     if (widget.name case final name?) {
-      pod = pods?.where((item) => item.id == name && !item.hasView).firstOrNull;
+      // Only restore the editor from cache. Never execute a cached view or grant.
+      final cached = queries.peek(queries.capsule(name));
+      if (cached != null && !cached.hasView) pod = cached;
+    } else {
+      final cached = queries.peek(Queries.capsuleLibrary);
+      pods = cached?.items;
+      _cursor = cached?.nextCursor;
     }
     final launch = widget.launch;
     if (launch != null && !launch.consumed && launch.id == widget.name) {
@@ -86,37 +112,84 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     }
     if (widget.name == null) {
       watchResources(widget.session, {'capsules'}, () async {
-        if (busy) throw const RetryResource();
-        final previous = pods;
-        final library = await widget.session.queries.fresh(Queries.capsuleLibrary);
-        if (!mounted) return;
-        if (busy || previous != pods) throw const RetryResource();
-        setState(() {
-          pods = library;
-          error = null;
-        });
+        if (busy || _reading || (_debounce?.isActive ?? false)) throw const RetryResource();
+        await _readPage(live: true);
       });
     }
   }
 
+  @override
+  Future<void> refreshLibrary() async {
+    // The detail history caller reloads the selected revision after the dialog.
+    if (widget.name == null) await _readPage(management: true);
+  }
+
+  Future<void> _readPage({bool append = false, bool live = false, bool management = false}) async {
+    final request = ++_request;
+    final session = widget.session;
+    final term = _term;
+    final target = append ? 0 : pods?.length ?? 0;
+    var cursor = append ? _cursor : null;
+    final rows = <String, PodSummary>{
+      if (append)
+        for (final item in pods!) item.id: item,
+    };
+    setState(() {
+      _reading = true;
+      if (!management && !live) error = null;
+    });
+    try {
+      // Refresh only the loaded prefix so deep scroll positions survive a mutation.
+      do {
+        final page = term.isEmpty && cursor == null
+            ? await session.queries.fresh(Queries.capsuleLibrary)
+            : await session.queries.readCapsules(term, cursor);
+        if (!mounted || request != _request) return;
+        if (live && busy) throw const RetryResource();
+        for (final item in page.items) {
+          rows[item.id] = item;
+        }
+        if (page.nextCursor != null && (page.items.isEmpty || page.nextCursor == cursor)) {
+          throw const FormatException('Invalid capsule cursor');
+        }
+        cursor = page.nextCursor;
+      } while (cursor != null && rows.length < target);
+      pods = rows.values.toList();
+      _cursor = cursor;
+      if (!management) error = null;
+    } on Exception catch (e) {
+      if (!mounted || request != _request) return;
+      if (live || management) rethrow;
+      if (e is ApiException && e.unauthorized) {
+        await session.unauthorized();
+      } else {
+        error = e is ApiException ? e.message : e.toString();
+      }
+    } finally {
+      if (mounted && request == _request) setState(() => _reading = false);
+    }
+  }
+
   // A retry always resolves the current revision and starts a new read.
-  Future<void> reload() => run(() async {
+  Future<void> reload() {
+    if (widget.name == null) return _readPage();
+    return run(_readDetail);
+  }
+
+  Future<void> _readDetail() async {
     view = null;
     viewing = false;
-    final list = widget.name == null
-        ? await widget.session.queries.fetch(Queries.capsuleLibrary)
-        : await widget.session.queries.fresh(Queries.capsuleLibrary);
+    final queries = widget.session.queries;
+    final current = await queries.fresh(queries.capsule(widget.name!));
     if (!mounted) return;
-    pods = list;
-    if (widget.name == null) return;
-    pod = list.where((p) => p.id == widget.name).firstOrNull;
+    pod = current;
     if (pod == null) {
       error = context.l10n.capsuleUnavailable;
       return;
     }
     if (!pod!.hasView) return;
     browserAvailable = pod!.hasBrowser && await podBrowserAvailable();
-  });
+  }
 
   bool usesViewer(PodSummary item) => browserAvailable && item.hasBrowser;
 
@@ -144,7 +217,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
           internet: permission == _Permission.internet ? enabled : current.internet,
           personalData: permission == _Permission.personalData ? enabled : current.personalData,
         );
-        widget.session.queries.invalidate([Queries.capsuleLibrary, Queries.capsules]);
+        widget.session.queries.changed('capsules');
         pod = null;
       } on ApiException catch (e) {
         if (e.status != 409) rethrow;
@@ -178,15 +251,14 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
           internet: current.internet,
           personalData: current.personalData,
         );
-        final list = await widget.session.queries.fresh(Queries.capsuleLibrary);
+        final queries = widget.session.queries;
+        final updated = await queries.fresh(queries.capsule(current.id));
         if (!mounted) return;
-        final updated = list.where((p) => p.id == current.id).firstOrNull;
         if (updated == null || updated.revision != current.revision + 1 || !updated.canRunBrowser) {
           error = context.l10n.capsuleChanged;
           return;
         }
         pod = updated;
-        pods = list;
       });
       if (!mounted ||
           error != null ||
@@ -322,12 +394,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
             : null,
       );
     }
-    final term = search.text.trim().toLowerCase();
-    final matches = term.isEmpty
-        ? pods
-        : pods
-              ?.where((item) => [item.title, item.description].any((s) => s.toLowerCase().contains(term)))
-              .toList();
+    final term = search.text.trim();
+    final matches = pods;
     final create = CollectionCreate(
       l.capsuleCreate,
       busy ? null : () => createCapsule(context, widget.session),
@@ -343,13 +411,16 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     }
 
     Widget grid([List<PodSummary>? items]) =>
-        _CapsuleGrid(items: items, options: options, open: busy ? null : launch);
+        _CapsuleGrid(key: ValueKey(term), items: items, options: options, open: busy ? null : launch);
+    final showing = list && matches != null && matches.isNotEmpty;
     return SettingsPage(
+      collection: showing ? grid(matches) : null,
+      next: showing && more ? loadMore : null,
       tools: list
           ? BrowseTools(
               controller: search,
               placeholder: l.capsuleSearch,
-              changed: (_) => setState(() {}),
+              changed: searchChanged,
               searching: searching,
               toggle: () => setState(() => searching = !searching),
               filter: searching
@@ -397,7 +468,10 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               ),
             ],
           ),
-        if (list)
+        if (showing) ...[
+          if (_cursor != null && error == null)
+            TRButton(loading: _reading, onPressed: more ? loadMore : null, child: Text(l.commonLoadMore)),
+        ] else if (list)
           ...settingsCollection(
             items: matches,
             error: error,
@@ -407,9 +481,9 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                 : SettingsEmptyState.clearFilters(
                     l.capsuleNoResults,
                     description: l.filesClear,
-                    clear: () => setState(search.clear),
+                    clear: clearFilters,
                   ),
-            content: (items) => [grid(items)],
+            content: (_) => const [],
           )
         else if (error != null)
           TRButton(onPressed: reload, child: Text(l.capsuleReload))

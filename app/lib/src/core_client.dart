@@ -690,6 +690,26 @@ class PodSource extends PodVersion {
   });
 }
 
+class CapsulePage {
+  const CapsulePage(this.items, [this.nextCursor]);
+  final List<PodSummary> items;
+  final String? nextCursor;
+
+  factory CapsulePage.fromJson(Object? data) {
+    final rows = data is Map ? data['items'] : data;
+    final cursor = data is Map ? data['next_cursor'] : null;
+    if (rows is! List || (cursor != null && cursor is! String)) {
+      throw const FormatException('Invalid capsule page');
+    }
+    final byId = <String, PodSummary>{};
+    for (final value in rows) {
+      final item = PodSummary.fromJson(value);
+      byId[item.id] = item;
+    }
+    return CapsulePage(byId.values.toList(), cursor as String?);
+  }
+}
+
 class PodSummary {
   const PodSummary(
     this.id,
@@ -1144,13 +1164,26 @@ class CoreApi {
     ),
   );
 
-  Future<ArchiveList> archiveList() async => ArchiveList.fromJson(
-    await _json(_metadata(config.http('/api/conversations/archived'))) as Map<String, dynamic>,
-  );
+  Future<ArchiveList> archiveList({String query = '', String? cursor}) async {
+    final uri = config
+        .http('/api/conversations/archived')
+        .replace(queryParameters: {'limit': '50', if (query.isNotEmpty) 'q': query, 'cursor': ?cursor});
+    return ArchiveList.fromJson(await _json(_metadata(uri)) as Map<String, dynamic>);
+  }
 
-  Future<List<TranscriptItem>> archivedItems(String id) async {
-    final items = await _json(_http.get(config.http('/api/conversations/$id/archive'), headers: _headers));
-    return [for (final item in items as List) TranscriptItem.fromJson(item as Map<String, dynamic>)];
+  Future<int> archiveCount({String? project, int? days}) async {
+    final uri = config
+        .http('/api/conversations/archived/count')
+        .replace(queryParameters: {'project': ?project, if (days != null) 'days': '$days'});
+    return await _json(_metadata(uri)) as int;
+  }
+
+  Future<TranscriptPage> archivedItems(String id, {int? before}) async {
+    final uri = config
+        .http('/api/conversations/${Uri.encodeComponent(id)}/archive')
+        .replace(queryParameters: {'limit': '50', if (before != null) 'before': '$before'});
+    final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
+    return TranscriptPage.fromJson(body as Map<String, dynamic>);
   }
 
   Future<void> archiveConversation(String id) =>
@@ -1229,8 +1262,13 @@ class CoreApi {
       _json(_http.post(config.http('/api/subagents/$id/stop'), headers: _headers));
 
   Future<int> unreadSchedules() async => await _json(_metadata(config.http('/api/schedules/unread'))) as int;
-  Future<ScheduleIndex> schedules() async =>
-      ScheduleIndex.fromJson(await _json(_metadata(config.http('/api/schedules'))) as ScheduleJson);
+  Future<ScheduleIndex> schedules({String? id, String? q, String? state, String? cursor}) async {
+    final uri = config
+        .http('/api/schedules')
+        .replace(queryParameters: {'id': ?id, 'q': ?q, 'state': ?state, 'cursor': ?cursor});
+    return ScheduleIndex.fromJson(await _json(_metadata(uri)) as ScheduleJson);
+  }
+
   Future<void> scheduleSettings(bool enabled, String access) => _json(
     _http.put(
       config.http('/api/schedules'),
@@ -1251,8 +1289,12 @@ class CoreApi {
       body: jsonEncode({'operation': operation, 'revision': task.revision, 'definition': definition}),
     ),
   );
-  Future<List<ScheduleRun>> scheduleHistory(String id, int offset) async => (await _json(
-    _metadata(config.http('/api/schedules/$id').replace(queryParameters: {'offset': '$offset'})),
+  Future<List<ScheduleRun>> scheduleHistory(String id, {int? before, int limit = 30}) async => (await _json(
+    _metadata(
+      config
+          .http('/api/schedules/$id')
+          .replace(queryParameters: {'before': ?before?.toString(), 'limit': '$limit'}),
+    ),
   ) as List).cast<ScheduleJson>().map(ScheduleRun.fromJson).toList();
 
   // Built-in notes
@@ -1296,11 +1338,37 @@ class CoreApi {
 
   // Projects -------------------------------------------------------------------
 
+  Future<ProjectPage> projectPage({String? cursor}) async {
+    final uri = config.http('/api/projects').replace(queryParameters: {'limit': '100', 'cursor': ?cursor});
+    final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
+    return ProjectPage.fromJson(body);
+  }
+
+  Future<Project?> projectById(String id) async {
+    try {
+      final json = await _json(_metadata(config.http('/api/projects/${Uri.encodeComponent(id)}')));
+      return Project.fromJson(json as Map<String, dynamic>);
+    } on ApiException catch (e) {
+      if (e.status == 404) return null;
+      rethrow;
+    }
+  }
+
+  // Pickers and duplicate-folder checks need a complete directory on demand.
+  // Publish it atomically, never a partial prefix after a failed refresh.
   Future<List<Project>> projects() async {
-    final body = await _json(
-      _http.get(config.http('/api/projects'), headers: _headers).timeout(const Duration(seconds: 10)),
-    );
-    return (body as List).map((e) => Project.fromJson(e as Map<String, dynamic>)).toList();
+    final directory = <String, Project>{};
+    final seen = <String>{};
+    String? cursor;
+    do {
+      final page = await projectPage(cursor: cursor);
+      for (final project in page.items) {
+        directory[project.id] = project;
+      }
+      cursor = page.nextCursor;
+      if (cursor != null && !seen.add(cursor)) throw const ApiException(500, 'Repeated project cursor');
+    } while (cursor != null);
+    return directory.values.toList();
   }
 
   Future<Project> createProject({
@@ -1346,6 +1414,35 @@ class CoreApi {
       cursor: body['cursor'] as String?,
       truncated: body['truncated'] == true,
     );
+  }
+
+  Future<({List<String> names, int total})> envDirPage(
+    String env,
+    String path, {
+    required int offset,
+    required int limit,
+    required bool hidden,
+  }) async {
+    final body = await _json(
+      _http.get(
+        config
+            .http('/api/envs/$env/dir')
+            .replace(
+              queryParameters: {'path': path, 'offset': '$offset', 'limit': '$limit', 'hidden': '$hidden'},
+            ),
+        headers: _headers,
+      ),
+    );
+    if (body is List) {
+      // Older servers and the demo transport return the original complete listing.
+      final names = [
+        for (final e in body.cast<Map<String, dynamic>>())
+          if (hidden || (e['hidden'] != true && !(e['name'] as String).startsWith('.'))) e['name'] as String,
+      ];
+      return (names: names.skip(offset).take(limit).toList(), total: names.length);
+    }
+    final page = body as Map<String, dynamic>;
+    return (names: (page['names'] as List).cast<String>(), total: page['total'] as int);
   }
 
   /// Sub-folders of [path] in an environment (for choosing a project folder).
@@ -1515,15 +1612,32 @@ class CoreApi {
     return op == 'delete' ? null : PodSummary.fromJson(result);
   }
 
-  Future<List<PodSummary>> capsuleLibrary() async {
-    final data = await _json(_metadata(config.http('/api/capsules/-/library')));
-    if (data is! List) throw const FormatException('Invalid capsule list');
-    final byId = <String, PodSummary>{};
-    for (final value in data) {
-      final item = PodSummary.fromJson(value);
-      byId[item.id] = item;
+  Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async {
+    final uri = config
+        .http('/api/capsules/-/library')
+        .replace(
+          queryParameters: id == null
+              ? {'limit': '48', if (q.isNotEmpty) 'q': q, 'cursor': ?cursor}
+              : {'id': id},
+        );
+    final data = await _json(_metadata(uri));
+    final page = CapsulePage.fromJson(data);
+    // Older servers ignore query parameters and return an array.
+    if (id != null) return CapsulePage(page.items.where((p) => p.id == id).toList());
+    if (data is List && q.isNotEmpty) {
+      final term = q.toLowerCase();
+      return CapsulePage(
+        page.items
+            .where((p) => p.title.toLowerCase().contains(term) || p.description.toLowerCase().contains(term))
+            .toList(),
+      );
     }
-    return byId.values.toList();
+    return page;
+  }
+
+  Future<List<PodSummary>> toolCapsules() async {
+    final uri = config.http('/api/capsules/-/library').replace(queryParameters: {'tools': 'true'});
+    return CapsulePage.fromJson(await _json(_metadata(uri))).items;
   }
 
   Future<void> setPodPermissions(
@@ -1609,15 +1723,39 @@ class CoreApi {
   Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
-  Future<List<ChatAttachment>> conversationFiles(String id) async {
-    final uri = config.http('/api/conversations/${Uri.encodeComponent(id)}/files');
-    final data = await _json(_metadata(uri));
-    if (data is! List) throw const FormatException('Invalid conversation file list');
-    return [for (final item in data) ChatAttachment.fromJson(item as Map<String, dynamic>)];
+  Future<GalleryPage> conversationFiles(String id, {String? around, String? cursor, int? limit}) async {
+    final uri = config
+        .http('/api/conversations/${Uri.encodeComponent(id)}/files')
+        .replace(queryParameters: {'around': ?around, 'cursor': ?cursor, 'limit': ?limit?.toString()});
+    return GalleryPage.fromJson(await _json(_metadata(uri)) as Map<String, dynamic>);
   }
 
-  Future<FileTimeline> fileTimeline() async =>
-      FileTimeline.fromJson(await _json(_metadata(config.http('/api/files'))) as Map<String, dynamic>);
+  Future<FileTransfer> fileDetail(String id) async => FileTransfer.fromJson(
+    await _json(_metadata(config.http('/api/files/${Uri.encodeComponent(id)}'))) as Map<String, dynamic>,
+  );
+
+  Future<FileTimeline> fileTimeline() => filePage();
+  Future<FileTimeline> filePage({
+    FileQuery search = const FileQuery(),
+    String? cursor,
+    int? limit,
+    bool summary = false,
+  }) async {
+    final uri = config
+        .http('/api/files')
+        .replace(
+          queryParameters: {
+            if (search.q.isNotEmpty) 'q': search.q,
+            if (search.filters.isNotEmpty) 'filters': search.filters,
+            if (search.deletedLabel.isNotEmpty) 'deleted_label': search.deletedLabel,
+            if (summary) 'summary': 'true',
+            'cursor': ?cursor,
+            'limit': ?limit?.toString(),
+          },
+        );
+    return FileTimeline.fromJson(await _json(_metadata(uri)) as Map<String, dynamic>);
+  }
+
   Future<void> setRetention(int days) => _json(
     _http.put(config.http('/api/files/retention'), headers: _headers, body: jsonEncode({'days': days})),
   );
@@ -1971,8 +2109,11 @@ class CoreApi {
 // Chat (mirrors proto::client::{CoreToClient, TranscriptItem, ConversationSummary})
 
 class ArchiveList {
+  ArchiveList(this.days, this.conversations, this.nextCursor);
+
   ArchiveList.fromJson(Map<String, dynamic> j)
     : days = j['days'] as int,
+      nextCursor = j['next_cursor'] as String?,
       conversations = [
         for (final row in j['conversations'] as List)
           ArchivedConversation.fromJson(row as Map<String, dynamic>),
@@ -1980,15 +2121,18 @@ class ArchiveList {
 
   final int days;
   final List<ArchivedConversation> conversations;
+  final String? nextCursor;
 }
 
 class ArchivedConversation {
   ArchivedConversation.fromJson(Map<String, dynamic> j)
     : conversation = ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>),
+      projectName = j['project_name'] as String?,
       archivedAt = j['archived_at'] as int;
 
   final ConversationSummary conversation;
   final int archivedAt;
+  final String? projectName;
 }
 
 class SearchPage {
@@ -2094,8 +2238,11 @@ class SubagentRun {
 typedef ScheduleJson = Map<String, dynamic>;
 
 class ScheduleIndex {
+  ScheduleIndex(this.enabled, this.access, this.tasks, this.nextCursor);
+  final String? nextCursor;
   ScheduleIndex.fromJson(ScheduleJson j)
-    : enabled = j['settings']['enabled'] as bool,
+    : nextCursor = j['next_cursor'] as String?,
+      enabled = j['settings']['enabled'] as bool,
       access = j['settings']['access'] as String,
       tasks = (j['tasks'] as List).cast<ScheduleJson>().map(ScheduledTask.fromJson).toList();
   final bool enabled;
@@ -2122,8 +2269,10 @@ class ScheduledTask {
 }
 
 class ScheduleRun {
+  final int sequence;
   ScheduleRun.fromJson(ScheduleJson j)
-    : id = j['id'] as String,
+    : sequence = j['sequence'] as int,
+      id = j['id'] as String,
       state = j['state'] as String,
       result = j['result'] as String,
       at = j['scheduled_at'] as int,
@@ -2150,6 +2299,16 @@ class Note {
   final int? revision;
 }
 
+class ProjectPage {
+  // Servers predating pagination ignore the query and return the full array.
+  ProjectPage.fromJson(dynamic body)
+    : items = [for (final item in (body is List ? body : body['items'] as List)) Project.fromJson(item)],
+      nextCursor = body is List ? null : body['next_cursor'] as String?;
+
+  final List<Project> items;
+  final String? nextCursor;
+}
+
 /// A folder in an environment (mirrors `proto::client::Project`).
 class Project {
   Project.fromJson(Map<String, dynamic> j)
@@ -2166,6 +2325,8 @@ class Project {
 
 /// Offsets count raw transcript entries and user turns, not rendered rows.
 class TranscriptPage {
+  const TranscriptPage(this.items, {this.itemStart = 0, this.turnStart = 0});
+
   TranscriptPage.fromJson(Map<String, dynamic> j)
     : items = [for (final item in j['items'] as List) TranscriptItem.fromJson(item)],
       itemStart = j['item_start'] as int,
@@ -2274,21 +2435,55 @@ class ModelSelection {
   }
 }
 
+class GalleryPage {
+  const GalleryPage(this.items, this.start, this.total, {this.previousCursor, this.nextCursor});
+  final List<ChatAttachment> items;
+  final int start, total;
+  final String? previousCursor, nextCursor;
+  factory GalleryPage.fromJson(Map<String, dynamic> j) => GalleryPage(
+    [for (final item in j['items'] as List) ChatAttachment.fromJson(item as Map<String, dynamic>)],
+    j['start'] as int,
+    j['total'] as int,
+    previousCursor: j['previous_cursor'] as String?,
+    nextCursor: j['next_cursor'] as String?,
+  );
+}
+
+class FileQuery {
+  const FileQuery({this.q = '', this.filters = '', this.deletedLabel = ''});
+  final String q, filters, deletedLabel;
+  bool get empty => q.isEmpty && filters.isEmpty;
+}
+
 class FileTimeline {
-  const FileTimeline(this.days, this.count, this.bytes, this.transfers);
+  const FileTimeline(this.days, this.count, this.bytes, this.transfers, {this.matches, this.nextCursor});
+  final int? matches;
+  final String? nextCursor;
+  FileTimeline append(FileTimeline page) => FileTimeline(
+    days,
+    count,
+    bytes,
+    [...transfers, ...page.transfers],
+    matches: matches,
+    nextCursor: page.nextCursor,
+  );
   factory FileTimeline.fromJson(Map<String, dynamic> j) => FileTimeline(
     j['days'] as int,
     j['count'] as int,
     j['bytes'] as int,
     [for (final t in j['transfers'] as List) FileTransfer.fromJson(t as Map<String, dynamic>)],
+    matches: j['matches'] as int?,
+    nextCursor: j['next_cursor'] as String?,
   );
   final int days, count, bytes;
   final List<FileTransfer> transfers;
 }
 
 class FileTransfer {
+  final String? transferId;
   FileTransfer.fromJson(Map<String, dynamic> j)
-    : file = ChatAttachment.fromJson(j['file'] as Map<String, dynamic>),
+    : transferId = j['transfer_id'] as String?,
+      file = ChatAttachment.fromJson(j['file'] as Map<String, dynamic>),
       conversation = j['conversation'] as String,
       title = j['title'] as String?,
       received = j['received'] as bool,

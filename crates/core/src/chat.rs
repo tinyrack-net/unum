@@ -6,6 +6,8 @@
 //! turn. Conversations live in the database; the running ones are also kept
 //! in memory with their live event channel.
 
+mod archive;
+pub(crate) use archive::ArchiveRequest;
 mod background;
 mod controls;
 mod entries;
@@ -677,27 +679,18 @@ impl Conversations {
         Ok(true)
     }
 
-    pub async fn archived(&self) -> Result<ArchiveList> {
-        let days = self.archive_days().await?;
-        let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, project_id, archived_at FROM conversations \
-             WHERE owner_id=$1 AND archived_at IS NOT NULL ORDER BY archived_at DESC, id",
-        )
-        .bind(self.db.owner.to_string())
-        .fetch_all(&self.db.pool)
-        .await?;
-        let mut conversations = Vec::with_capacity(rows.len());
-        for row in rows {
-            conversations.push(ArchivedConversation {
-                conversation: summary_from(&row)?,
-                archived_at: row.try_get("archived_at")?,
-            });
-        }
-        Ok(ArchiveList { days, conversations })
+    pub(crate) async fn archived_item_page(
+        &self,
+        id: Uuid,
+        before: usize,
+        limit: usize,
+    ) -> Result<Option<(usize, Vec<TranscriptItem>)>> {
+        self.repository.items(id, true, before, limit).await
     }
 
+    #[cfg(test)]
     pub async fn archived_items(&self, id: Uuid) -> Result<Option<Vec<TranscriptItem>>> {
-        Ok(self.repository.items(id, true, usize::MAX, usize::MAX).await?.map(|(_, items)| items))
+        Ok(self.archived_item_page(id, usize::MAX, usize::MAX).await?.map(|(_, items)| items))
     }
 
     pub async fn delete_project_archives(&self, project: Uuid) -> Result<()> {
@@ -2831,6 +2824,25 @@ mod archive_tests {
             effort: None,
         };
         prepare_turn(c, "message".into(), None, route, false, vec![]).await
+    }
+
+    #[tokio::test]
+    async fn archive_windows_are_exclusive_and_never_read_restored_chats() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = chats.create("many turns", None).await?;
+        for _ in 0..3 {
+            send(&c).await?;
+            c.finish(Some(TurnOutcome::Completed)).await?;
+        }
+        assert!(chats.archive(c.id).await?);
+        let latest = chats.transcript_window(c.id, true, None, 2).await?.unwrap();
+        assert_eq!((latest.item_start, latest.turn_start, latest.items.len()), (1, 1, 2));
+        let first = chats.transcript_window(c.id, true, Some(latest.item_start), 2).await?.unwrap();
+        assert_eq!((first.item_start, first.turn_start, first.items.len()), (0, 0, 1));
+        assert!(chats.transcript_window(c.id, true, Some(4), 2).await?.is_none());
+        assert!(chats.restore(c.id).await?);
+        assert!(chats.transcript_window(c.id, true, None, 2).await?.is_none());
+        Ok(())
     }
 
     #[tokio::test]

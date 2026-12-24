@@ -27,9 +27,10 @@ class _Api extends CoreApi {
   final galleries = <Completer<List<ChatAttachment>>>[];
   int requests = 0;
   @override
-  Future<List<ChatAttachment>> conversationFiles(String id) async {
+  Future<GalleryPage> conversationFiles(String id, {String? around, String? cursor, int? limit}) async {
     requests++;
-    return galleries.isEmpty ? const [first, second] : galleries.removeAt(0).future;
+    final items = galleries.isEmpty ? const [first, second] : await galleries.removeAt(0).future;
+    return GalleryPage(items, 0, items.length);
   }
 
   final reads = <String>[];

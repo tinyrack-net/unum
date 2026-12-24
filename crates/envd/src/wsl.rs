@@ -161,7 +161,27 @@ cat > "$1""#,
                 let data = self.run(r#"stat -L -c '%f %s' "$1""#, &path, None, 128).await?;
                 entry(path, &data).map(OpValue::Stat)
             }
-            Op::ListDir { path } => {
+            Op::ListDir { path, page: Some(window) } => {
+                let data = self
+                    .run(
+                        r#"cd -- "$1"
+find . -mindepth 1 -maxdepth 1 -type d -print0"#,
+                        &path,
+                        None,
+                        16 << 20,
+                    )
+                    .await?;
+                tokio::task::spawn_blocking(move || {
+                    let names = data
+                        .split(|b| *b == 0)
+                        .filter_map(|s| s.strip_prefix(b"./"))
+                        .map(|s| String::from_utf8(s.to_vec()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(OpValue::Folders(window.select(names)))
+                })
+                .await?
+            }
+            Op::ListDir { path, page: None } => {
                 // NUL framing preserves whitespace and newlines. Batch stat calls.
                 let data=self.run(r#"cd -- "$1"
 find . -mindepth 1 -maxdepth 1 -exec sh -c 'for f do printf "%s\0" "$f"; done; stat -c "%f %s" "$@" | tr "\n" "\0"; printf "\0"' sh {} +"#,&path,None,16<<20).await?;
@@ -181,37 +201,6 @@ find . -mindepth 1 -maxdepth 1 -exec sh -c 'for f do printf "%s\0" "$f"; done; s
                 entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
                 Ok(OpValue::Dir { entries })
             }
-            Op::SearchDirs { root, query, hidden, cursor } => {
-                ensure!(
-                    cursor.is_none() && !query.trim().is_empty() && query.len() <= 4096,
-                    "Invalid folder search"
-                );
-                let script = if hidden {
-                    r#"cd -- "$1"; find . -mindepth 1 -type d -print0 2>/dev/null | head -c 8388608"#
-                } else {
-                    r#"cd -- "$1"; find . -mindepth 1 -name '.*' -prune -o -type d -print0 2>/dev/null | head -c 8388608"#
-                };
-                let data = self.run(script, &root, None, 8 << 20).await?;
-                let query = query.to_lowercase();
-                let mut paths = vec![];
-                for raw in data.split_inclusive(|b| *b == 0) {
-                    let Some(raw) = raw.strip_suffix(&[0]) else { break };
-                    let Ok(name) = std::str::from_utf8(raw) else { continue };
-                    let rel = name.trim_start_matches("./");
-                    let candidate = if query.contains('/') { rel } else { rel.rsplit('/').next().unwrap() };
-                    if candidate.to_lowercase().contains(&query) {
-                        paths.push(format!("{}/{}", root.trim_end_matches('/'), rel));
-                    }
-                    if paths.len() == 200 {
-                        break;
-                    }
-                }
-                Ok(OpValue::Search(DirectoryPage {
-                    truncated: paths.len() == 200 || data.len() == 8 << 20,
-                    paths,
-                    cursor: None,
-                }))
-            }
             _ => bail!("Not a WSL file operation"),
         }
     }
@@ -225,4 +214,73 @@ fn entry(name: String, meta: &[u8]) -> Result<DirEntry> {
         size: size.parse()?,
         hidden: false,
     })
+}
+
+// Don't leave a guest process running between requests. Re-read only the bounded
+// prefix needed to resume, at a complete NUL-delimited record boundary.
+#[derive(Default)]
+pub struct Searches(std::sync::Mutex<std::collections::VecDeque<(uuid::Uuid, Walk)>>);
+struct Walk {
+    terms: (String, String, bool),
+    offset: usize,
+    found: usize,
+}
+impl Searches {
+    pub async fn page(
+        &self,
+        guest: &Distribution,
+        root: String,
+        query: String,
+        hidden: bool,
+        cursor: Option<uuid::Uuid>,
+    ) -> Result<OpValue> {
+        const MAX: usize = 8 << 20;
+        ensure!(!query.trim().is_empty() && query.len() <= 4096, "Invalid folder search");
+        let terms = (root, query.to_lowercase(), hidden);
+        let mut walk = if let Some(id) = cursor {
+            let mut cache = self.0.lock().unwrap();
+            let idx = cache.iter().position(|(key, _)| *key == id).context("Folder search expired")?;
+            let (_, walk) = cache.remove(idx).unwrap();
+            ensure!(walk.terms == terms, "Folder search changed");
+            walk
+        } else {
+            Walk { terms, offset: 0, found: 0 }
+        };
+        let (root, query, _) = &walk.terms;
+        let prune = if hidden { "" } else { "-name '.*' -prune -o" };
+        let limit = (walk.offset + (256 << 10)).min(MAX);
+        let script = format!(
+            r#"cd -- "$1"; find . -mindepth 1 {prune} -type d -print0 2>/dev/null | head -c {limit}"#
+        );
+        let data = guest.run(&script, root, None, limit).await?;
+        let remaining = data.get(walk.offset..).context("Folder search changed")?;
+        let mut paths = vec![];
+        for raw in remaining.split_inclusive(|b| *b == 0) {
+            let Some(name) = raw.strip_suffix(&[0]) else { break };
+            walk.offset += raw.len();
+            let Some(name) = name.strip_prefix(b"./") else { bail!("Folder search changed") };
+            let Ok(rel) = std::str::from_utf8(name) else { continue };
+            let candidate = if query.contains('/') { rel } else { rel.rsplit('/').next().unwrap() };
+            if candidate.to_lowercase().contains(query) {
+                paths.push(format!("{}/{}", root.trim_end_matches('/'), rel));
+                walk.found += 1;
+                if paths.len() == 32 || walk.found == 200 {
+                    break;
+                }
+            }
+        }
+        let truncated = walk.found == 200 || (data.len() == MAX && paths.len() < 32);
+        let cursor = if !truncated && (walk.offset < data.len() || data.len() == limit) {
+            let id = uuid::Uuid::new_v4();
+            let mut cache = self.0.lock().unwrap();
+            if cache.len() >= 8 {
+                cache.pop_front();
+            }
+            cache.push_back((id, walk));
+            Some(id)
+        } else {
+            None
+        };
+        Ok(OpValue::Search(DirectoryPage { paths, cursor, truncated }))
+    }
 }

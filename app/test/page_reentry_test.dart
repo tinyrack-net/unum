@@ -63,9 +63,9 @@ class _Api implements CoreApi {
   Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async =>
       ([await readNote('note', project)], false);
   @override
-  Future<List<TranscriptItem>> archivedItems(String id) async {
+  Future<TranscriptPage> archivedItems(String id, {int? before}) async {
     await pending?.future;
-    return [UserItem(title)];
+    return TranscriptPage([UserItem(title)]);
   }
 
   @override
@@ -97,15 +97,15 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<List<PodSummary>> capsuleLibrary() async {
+  Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async {
     await pending?.future;
-    return [PodSummary('demo', title, version)];
+    return CapsulePage([PodSummary('demo', title, version)]);
   }
 
   @override
   Future<List<String>> capsules() async => [];
   @override
-  Future<ScheduleIndex> schedules() async {
+  Future<ScheduleIndex> schedules({String? id, String? q, String? state, String? cursor}) async {
     await pending?.future;
     return ScheduleIndex.fromJson({
       'settings': {'enabled': true, 'access': 'read'},
@@ -127,7 +127,7 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<List<ScheduleRun>> scheduleHistory(String id, int offset) async => [];
+  Future<List<ScheduleRun>> scheduleHistory(String id, {int? before, int limit = 30}) async => [];
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }

@@ -10,9 +10,11 @@ import 'preview.dart';
 
 /// Navigation is scoped to the calling collection, never the entire workspace.
 class ViewerGallery {
-  const ViewerGallery(this.index, this.count, this.select, {this.motion});
+  const ViewerGallery(this.index, this.count, this.select, {this.motion, this.start = 0, this.total});
   final GalleryMotion? motion;
-  final int index, count;
+  final int index, count, start;
+  final int? total;
+  int get displayCount => total ?? count;
   final ValueChanged<int> select;
 
   VoidCallback? get previous => index > 0 ? () => select(index - 1) : null;
@@ -89,8 +91,8 @@ class ViewerScaffold extends StatelessWidget {
           onPressed: gallery.previous,
         ),
         TRViewerReadout(
-          '${gallery.index + 1} / ${gallery.count}',
-          reserve: '${gallery.count} / ${gallery.count}',
+          '${gallery.start + gallery.index + 1} / ${gallery.displayCount}',
+          reserve: '${gallery.displayCount} / ${gallery.displayCount}',
           liveRegion: true,
         ),
         TRIconButton(

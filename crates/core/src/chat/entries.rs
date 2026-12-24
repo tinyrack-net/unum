@@ -421,20 +421,34 @@ impl Conversations {
         before: usize,
         limit: usize,
     ) -> Result<Option<unum_proto::client::TranscriptPage>> {
+        self.transcript_window(id, false, Some(before), limit).await
+    }
+
+    pub(crate) async fn transcript_window(
+        &self,
+        id: Uuid,
+        archived: bool,
+        before: Option<usize>,
+        limit: usize,
+    ) -> Result<Option<unum_proto::client::TranscriptPage>> {
         use unum_proto::client::TranscriptPage;
         let _slot = self.runtimes.lock(id).await;
         let mut tx = self.db.pool.begin().await?;
         let Some(len) = sqlx::query_scalar::<_, i64>(
-            "SELECT item_count FROM conversations WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL",
+            "SELECT item_count FROM conversations WHERE id=$1 AND owner_id=$2 \
+             AND (($3=0 AND archived_at IS NULL) OR ($3<>0 AND archived_at IS NOT NULL))",
         )
         .bind(id.to_string())
         .bind(self.db.owner.to_string())
+        .bind(i64::from(archived))
         .fetch_optional(&mut *tx)
         .await?
         else {
             return Ok(None);
         };
-        if before > usize::try_from(len)? {
+        let len = usize::try_from(len)?;
+        let before = before.unwrap_or(len);
+        if before > len {
             return Ok(None);
         }
         let (item_start, turn_start) =

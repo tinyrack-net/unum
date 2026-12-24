@@ -718,6 +718,7 @@ pub struct FileKeep {
 }
 #[derive(Serialize, Deserialize)]
 pub struct FileTransfer {
+    pub transfer_id: String,
     pub file: Attachment,
     pub conversation: String,
     pub title: Option<String>,
@@ -732,6 +733,41 @@ pub struct FileTimeline {
     pub count: i64,
     pub bytes: i64,
     pub transfers: Vec<FileTransfer>,
+    /// Transfer count (including resends), distinct from stored object count.
+    pub matches: i64,
+    pub next_cursor: Option<String>,
+}
+
+/// GET /files. Summary omits transfers. Filters combine by intersection,
+/// except formats which form a union. Cursors retain the expiry cutoff.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileTimelineQuery {
+    pub q: String,
+    pub filters: String,
+    pub deleted_label: String,
+    pub summary: bool,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+/// GET /conversations/{id}/files. Open around a selected attachment or
+/// follow a cursor in either direction, always returning transcript order.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GalleryQuery {
+    pub around: Option<Uuid>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GalleryPage {
+    pub items: Vec<Attachment>,
+    pub start: i64,
+    pub total: i64,
+    pub previous_cursor: Option<String>,
+    pub next_cursor: Option<String>,
 }
 
 // Attachments
@@ -819,16 +855,43 @@ pub struct ConversationSummary {
     pub project: Option<Uuid>,
 }
 
+/// Search archived titles and project names. Cursors are scoped to the search.
+#[derive(Debug, Default, Deserialize)]
+pub struct ArchiveQuery {
+    #[serde(default)]
+    pub q: String,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// `GET /api/conversations/archived/count`: count project archives or preview retention.
+#[derive(Debug, Deserialize)]
+pub struct ArchiveCountQuery {
+    pub project: Option<Uuid>,
+    pub days: Option<i64>,
+}
+
+/// `GET /api/conversations/{id}/archive`: omit before for the latest page.
+#[derive(Debug, Deserialize)]
+pub struct ArchiveTranscriptQuery {
+    pub before: Option<usize>,
+    pub limit: Option<usize>,
+}
+
 /// `GET /api/conversations/archived`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveList {
     pub days: i64,
     pub conversations: Vec<ArchivedConversation>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchivedConversation {
     pub conversation: ConversationSummary,
+    /// The project may not be loaded in the client sidebar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     /// Unix seconds.
     pub archived_at: i64,
 }
@@ -852,6 +915,19 @@ pub struct Project {
     pub path: String,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+/// `GET /api/projects?limit=100`. No parameters retains the legacy array.
+#[derive(Debug, Default, Deserialize)]
+pub struct ProjectPageQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectPage {
+    pub items: Vec<Project>,
+    pub next_cursor: Option<String>,
 }
 
 /// `POST /api/projects`, `PUT /api/projects/{id}` (name only on update).

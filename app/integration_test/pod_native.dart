@@ -42,7 +42,7 @@ Future<void> checkNativePod(WidgetTester tester, String base, String token) asyn
     }),
   );
   expect(fresh.canRunBrowser, isTrue);
-  final pod = (await api.capsuleLibrary()).firstWhere((p) => p.id == fresh.id);
+  final pod = (await api.capsulePage(id: fresh.id)).items.single;
   var failed = false;
   await tester.pumpWidget(
     MediaQuery.fromView(
@@ -64,7 +64,7 @@ Future<void> checkNativePod(WidgetTester tester, String base, String token) asyn
   var generation = 0;
   for (var i = 0; i < 125 && generation < 2 && !failed; i++) {
     await tester.pump(const Duration(milliseconds: 160));
-    if (i % 3 == 0) generation = (await api.capsuleLibrary()).firstWhere((p) => p.id == pod.id).generation;
+    if (i % 3 == 0) generation = (await api.capsulePage(id: pod.id)).items.single.generation;
   }
   expect(
     failed,

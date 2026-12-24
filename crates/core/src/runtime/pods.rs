@@ -4,6 +4,8 @@ use super::{Resources, Worker};
 pub(super) mod capture;
 mod grants;
 mod https;
+mod library;
+pub(crate) use library::LibraryRequest;
 mod personal;
 mod services;
 use anyhow::{Context, Result, bail, ensure};
@@ -626,16 +628,6 @@ async fn replace(
 }
 
 impl Resources {
-    pub(crate) async fn pods(&self) -> Result<Vec<PodSummary>> {
-        sqlx::query("SELECT id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
-    CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history h WHERE h.owner_id=$1 AND h.id=capsule_projects.id) THEN 1 ELSE 0 END AS has_history FROM capsule_projects WHERE owner_id=$1 ORDER BY title,id").bind(self.db.owner.to_string())
-            .fetch_all(&self.db.pool)
-            .await?
-            .into_iter()
-            .map(summary)
-            .collect()
-    }
-
     pub(crate) async fn pod_source(&self, id: &str) -> Result<PodSource> {
         check_existing_id(id)?;
         source_row(
@@ -1313,6 +1305,7 @@ mod tests {
         let saved = r.put_pod(src, false).await?;
         assert!(saved.has_view && saved.generation == 1);
         assert_eq!(saved.tools, ["sum"]);
+        assert_eq!(r.schedulable_capsules().await?, ["math"]);
         assert!(serde_json::to_value(&saved)?.get("agent_tools").is_none());
         assert!(r.capsule_info("math").await?.get("agent_tools").is_none());
         assert_eq!(r.capsule_specs().await?[0].function.name, "capsule__math__sum");

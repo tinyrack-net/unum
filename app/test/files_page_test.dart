@@ -51,10 +51,36 @@ class _Api implements CoreApi {
 
   @override
   CoreConfig get config => const CoreConfig(baseUrl: 'test');
+  int pageSize = 60;
+  final pages = <(String, String, String?)>[];
+  Completer<void>? pending;
   @override
-  Future<FileTimeline> fileTimeline() async {
+  Future<FileTimeline> fileTimeline() => filePage();
+  @override
+  Future<FileTimeline> filePage({
+    FileQuery search = const FileQuery(),
+    String? cursor,
+    int? limit,
+    bool summary = false,
+  }) async {
     loads++;
-    return FileTimeline(0, transfers.length, transfers.length, [...transfers]);
+    pages.add((search.q, search.filters, cursor));
+    await pending?.future;
+    final rows = transfers
+        .where(
+          (t) => t.file.name.toLowerCase().contains(search.q) && (search.filters != 'received' || t.received),
+        )
+        .toList();
+    final start = int.parse(cursor ?? '0');
+    final size = limit ?? pageSize;
+    return FileTimeline(
+      0,
+      transfers.length,
+      transfers.length,
+      rows.skip(start).take(size).toList(),
+      matches: rows.length,
+      nextCursor: start + size < rows.length ? '${start + size}' : null,
+    );
   }
 
   @override
@@ -254,6 +280,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Yesterday'), findsOneWidget);
     expect(find.text('60.txt'), findsOneWidget);
+    expect(api.pages, contains(('', '', '60')));
     expect(find.text('0.txt'), findsNothing);
   });
 
@@ -309,7 +336,7 @@ void main() {
     await t.tap(find.byIcon(LucideIcons.pin));
     await t.pumpAndSettle();
     expect(api.writes, ['keep 2 true', 'keep 3 true']);
-    expect(api.loads, 2);
+    expect(api.loads, 3);
   });
 
   testWidgets('density menu and pinch keep the focal file in the scrolled viewport', (t) async {
@@ -340,6 +367,32 @@ void main() {
     expect(t.getSize(thumbnails.first).width, size);
     expect(focus.hitTestable(), findsOneWidget);
     expect(thumbnails.evaluate().length, lessThan(50));
+  });
+
+  testWidgets('late search cannot replace a newer term and gallery follows the filtered cursor', (t) async {
+    final api = await _showFiles(t, [
+      transfer(0, name: 'stale.txt'),
+      transfer(1, name: 'final.txt'),
+      transfer(2, name: 'final-two.txt'),
+    ]);
+    api.pageSize = 1;
+    api.pending = Completer<void>();
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), 'stale');
+    await t.pump();
+    await t.enterText(find.byType(EditableText), 'final');
+    api.pending!.complete();
+    await t.pumpAndSettle();
+    expect(find.text('Results: 2'), findsOneWidget);
+    expect(find.text('stale.txt'), findsNothing);
+    await t.tap(find.text('final.txt'));
+    await t.pumpAndSettle();
+    expect(api.pages.last, ('final', '', '1'));
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(api.reads.last, '2');
   });
 
   testWidgets('both views share options and navigate only matching transfers across days', (t) async {

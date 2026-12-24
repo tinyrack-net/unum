@@ -1,4 +1,4 @@
-import '../command_lane.dart';
+import 'dart:async';
 
 import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_page.dart';
+import '../command_lane.dart';
 import '../core_client.dart';
 import '../files/viewer.dart';
 import '../l10n/localization.dart';
@@ -41,7 +42,38 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
   late bool searching = widget.autofocus;
   final search = TextEditingController();
   String query = '';
-  int limit = 50;
+  Timer? _debounce;
+  bool _queued = false;
+
+  void updateQuery(String value) {
+    final next = value.trim();
+    if (next == query) return;
+    _debounce?.cancel();
+    setState(() {
+      query = next;
+      archive = null;
+      error = null;
+      _queued = false;
+    });
+    _debounce = Timer(next.isEmpty ? Duration.zero : const Duration(milliseconds: 200), () {
+      if (busy) {
+        _queued = true;
+      } else {
+        refresh();
+      }
+    });
+  }
+
+  @override
+  void settled() {
+    if (_queued) {
+      _queued = false;
+      scheduleMicrotask(() {
+        if (mounted) refresh();
+      });
+    }
+  }
+
   bool pendingReload = false;
   bool get locked => busy || pendingReload;
 
@@ -59,6 +91,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
 
   @override
   void dispose() {
+    _debounce?.cancel();
     search.dispose();
     super.dispose();
   }
@@ -73,8 +106,42 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
 
   Future<void> _read() async {
     if (!mounted) return;
-    archive = await widget.session.queries.fetch(_archive);
+    final requested = query;
+    final target = archive?.conversations.length ?? 0;
+    var page = requested.isEmpty
+        ? await widget.session.queries.fetch(_archive)
+        : await widget.session.api.archiveList(query: requested);
+    if (!mounted || requested != query) return;
+    // Refresh the loaded range atomically: a live change or restore on page
+    // two must not clamp the viewport back to the end of the first page.
+    final rows = {for (final row in page.conversations) row.conversation.id: row};
+    final cursors = <String>{};
+    while (rows.length < target && page.nextCursor != null) {
+      if (!cursors.add(page.nextCursor!)) throw const FormatException('Repeated archive cursor');
+      page = await widget.session.api.archiveList(query: requested, cursor: page.nextCursor);
+      if (!mounted || requested != query) return;
+      for (final row in page.conversations) {
+        rows[row.conversation.id] = row;
+      }
+    }
+    archive = ArchiveList(page.days, rows.values.toList(), page.nextCursor);
     pendingReload = false;
+  }
+
+  Future<void> more() async {
+    final previous = archive;
+    final cursor = previous?.nextCursor;
+    if (previous == null || cursor == null || locked || error != null) return;
+    await runRead(() async {
+      if (!identical(previous, archive)) return;
+      final next = await widget.session.api.archiveList(query: query, cursor: cursor);
+      if (!mounted || !identical(previous, archive)) return;
+      final ids = previous.conversations.map((e) => e.conversation.id).toSet();
+      archive = ArchiveList(next.days, [
+        ...previous.conversations,
+        ...next.conversations.where((e) => ids.add(e.conversation.id)),
+      ], next.nextCursor);
+    });
   }
 
   Future<void> changeDays(int? days) async {
@@ -83,8 +150,12 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
     final l = context.l10n;
     var count = 0;
     if (days > 0) {
-      final cutoff = DateTime.now().millisecondsSinceEpoch ~/ 1000 - days * Duration.secondsPerDay;
-      count = data.conversations.where((entry) => entry.archivedAt <= cutoff).length;
+      int? preview;
+      await run(() async {
+        preview = await widget.session.api.archiveCount(days: days);
+      });
+      if (!mounted || preview == null) return;
+      count = preview!;
       if (!await confirmSettingsDanger(
         context,
         title: l.archiveRetention,
@@ -110,14 +181,12 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
     }
   }
 
-  String? project(ConversationSummary chat) => widget.session.project(chat.project)?.name;
-
   TRNavigationRow row(ArchivedConversation entry, int days, DateFormat date) {
     final l = context.l10n;
     final chat = entry.conversation;
     final archived = DateTime.fromMillisecondsSinceEpoch(entry.archivedAt * 1000);
     final details = [
-      ?project(chat),
+      ?(entry.projectName ?? widget.session.project(chat.project)?.name),
       l.archiveDate(date.format(archived)),
       if (days > 0) l.filesExpires(date.format(archived.add(Duration(days: days)))),
     ];
@@ -155,8 +224,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    // Project names may arrive after the archive response. Rebuild labels and
-    // search matches without fetching the archive on unrelated notifications.
+    // Project names may arrive after the archive response.
     listenable: widget.session,
     builder: (context, _) => buildArchive(context),
   );
@@ -189,15 +257,10 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
       );
     }
     final date = DateFormat.yMd(l.localeName);
-    final matches = data?.conversations
-        .where((entry) {
-          final chat = entry.conversation;
-          return query.isEmpty ||
-              chat.title.toLowerCase().contains(query) ||
-              (project(chat)?.toLowerCase().contains(query) ?? false);
-        })
-        .take(limit + 1)
-        .toList();
+    final rows = data?.conversations ?? const <ArchivedConversation>[];
+    final hasMore = data?.nextCursor != null;
+    // Keep group surfaces and dividers, but build only viewport-sized batches.
+    const size = 5;
     return SettingsPage(
       pattern: const Workspace([]),
       leading: widget.leading,
@@ -209,13 +272,24 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
         searching: searching,
         toggle: () => setState(() => searching = !searching),
         placeholder: l.archiveSearch,
-        changed: (value) => setState(() {
-          query = value.trim().toLowerCase();
-          limit = 50;
-        }),
+        changed: updateQuery,
       ),
+      next: hasMore && !locked ? more : null,
+      collection: rows.isEmpty
+          ? null
+          : SliverList.separated(
+              key: ValueKey(query),
+              itemCount: (rows.length + size - 1) ~/ size,
+              separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
+              itemBuilder: (_, i) => TRSettingsGroup(
+                children: [
+                  for (final entry in rows.getRange(i * size, ((i + 1) * size).clamp(0, rows.length)))
+                    row(entry, data!.days, date),
+                ],
+              ),
+            ),
       children: [
-        if (data == null && busy)
+        if (data == null && error == null)
           LoadingRegion(
             child: TRSettingsGroup(
               children: [
@@ -228,25 +302,20 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
               ],
             ),
           )
-        else if (data != null && matches != null) ...[
-          if (matches.isEmpty)
-            if (query.isEmpty)
-              SettingsEmptyState(l.archiveEmpty)
-            else
-              SettingsEmptyState.clearFilters(
-                l.archiveNoMatch,
-                description: l.filesClear,
-                clear: () => setState(() {
-                  search.clear();
-                  query = '';
-                  limit = 50;
-                }),
-              )
+        else if (data != null && rows.isEmpty)
+          if (query.isEmpty)
+            SettingsEmptyState(l.archiveEmpty)
           else
-            TRSettingsGroup(children: [for (final entry in matches.take(limit)) row(entry, data.days, date)]),
-          if (matches.length > limit)
-            TRButton(onPressed: () => setState(() => limit += 50), child: Text(l.commonLoadMore)),
-        ],
+            SettingsEmptyState.clearFilters(
+              l.archiveNoMatch,
+              description: l.filesClear,
+              clear: () {
+                search.clear();
+                updateQuery('');
+              },
+            ),
+        if (hasMore && error == null)
+          TRButton(onPressed: locked ? null : more, loading: busy, child: Text(l.commonLoadMore)),
       ],
     );
   }
@@ -264,8 +333,8 @@ class ArchiveViewer extends StatefulWidget {
 class _ArchiveViewerState extends State<ArchiveViewer> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
-  List<TranscriptItem>? items;
-  Query<List<TranscriptItem>> get _transcript {
+  TranscriptPage? items;
+  Query<TranscriptPage> get _transcript {
     final id = widget.id;
     return widget.session.queries.key(('conversations', ('archive', id)), (api) => api.archivedItems(id));
   }
@@ -317,11 +386,14 @@ class _ArchiveViewerState extends State<ArchiveViewer> with CommandLane, Setting
           body: Builder(
             builder: (context) {
               final snapshot = items;
-              if (snapshot != null && (snapshot.isNotEmpty || error != null)) {
+              if (snapshot != null && (snapshot.items.isNotEmpty || error != null)) {
                 return ReadOnlyTranscript(
                   key: ObjectKey(snapshot),
                   session: widget.session,
-                  items: snapshot,
+                  items: snapshot.items,
+                  itemStart: snapshot.itemStart,
+                  turnStart: snapshot.turnStart,
+                  older: (before) => widget.session.api.archivedItems(widget.id, before: before),
                   leading: error == null ? null : SettingsErrorState(error!, retry: retryRead),
                 );
               }

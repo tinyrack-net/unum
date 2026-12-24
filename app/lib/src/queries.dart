@@ -21,7 +21,8 @@ abstract final class Queries {
   static final mcpServers = Query((a) => a.mcpServers());
   static final mcpAccess = Query((a) => a.mcpAccess());
   static final fileTimeline = Query((a) => a.fileTimeline());
-  static final capsuleLibrary = Query((a) => a.capsuleLibrary());
+  static final capsuleLibrary = Query((a) => a.capsulePage());
+  static final capsuleTools = Query((a) => a.toolCapsules());
   static final capsules = Query((a) => a.capsules());
   static final secrets = Query((a) => a.secrets());
   static final policy = Query((a) => a.policy());
@@ -63,8 +64,25 @@ class SessionQueries {
     return query;
   }
 
-  Query<List<ChatAttachment>> conversationFiles(String id) =>
-      key(('gallery', id), (api) => api.conversationFiles(id));
+  Query<GalleryPage> conversationFiles(String id, String selected, {required bool initial}) {
+    // Reuse a fresh window only when it contains the selected attachment.
+    if (initial) {
+      for (final entry in _keys.entries.toList().reversed) {
+        if (entry.key.$1 != 'gallery' || entry.key.$2 is! (String, String)) continue;
+        final (chat, _) = entry.key.$2 as (String, String);
+        if (chat != id) continue;
+        final query = entry.value as Query<GalleryPage>;
+        final page = peek(query);
+        if (page != null &&
+            page.items.any((item) => item.id == selected) &&
+            !_entries[query]!.stale &&
+            _clock.elapsed - _entries[query]!.updated < const Duration(minutes: 1)) {
+          return query;
+        }
+      }
+    }
+    return key(('gallery', (id, selected)), (api) => api.conversationFiles(id, around: selected));
+  }
 
   Query<List<String>> models(String id) => key(('providers', id), (a) => a.providerModels(id));
 
@@ -93,10 +111,23 @@ class SessionQueries {
     return fresh(key);
   }
 
-  // A permission check must not reuse a library read started before revocation.
+  // Continuations bypass the cache. Only initial pages and stable detail
+  // reads are shared; keyed selections use the bounded session key pool.
+  Future<CapsulePage> readCapsules(String q, String? cursor) => api.capsulePage(q: q, cursor: cursor);
+  Query<ScheduleIndex> scheduleSelection(String? id, String q, String? state) =>
+      key(('schedules', (id, q, state)), (a) => a.schedules(id: id, q: q.isEmpty ? null : q, state: state));
+  Future<ScheduleIndex> readJobs(String q, String? state, String cursor) =>
+      api.schedules(q: q.isEmpty ? null : q, state: state, cursor: cursor);
+
+  Query<PodSummary?> capsule(String id) => key((
+    'capsules',
+    ('summary', id),
+  ), (a) async => (await a.capsulePage(id: id)).items.where((p) => p.id == id).firstOrNull);
+
+  // A permission check must never reuse a read started before revocation.
   Future<bool> checkPodBrowserAccess(PodSummary pod) async {
-    final pods = await fresh(Queries.capsuleLibrary).timeout(const Duration(seconds: 10));
-    return pods.any((p) => p.id == pod.id && p.revision == pod.revision && p.canRunBrowser);
+    final current = await fresh(capsule(pod.id)).timeout(const Duration(seconds: 10));
+    return current != null && current.revision == pod.revision && current.canRunBrowser;
   }
 
   Future<T> fresh<T>(Query<T> key) {
@@ -178,8 +209,12 @@ class SessionQueries {
   void changed(String resource) {
     if (_closed) return;
     if (resource.startsWith('gallery:')) {
-      final key = _keys[('gallery', resource.substring('gallery:'.length))];
-      if (key != null) invalidate([key]);
+      final chat = resource.substring('gallery:'.length);
+      invalidate(
+        _keys.entries
+            .where((e) => e.key.$1 == 'gallery' && (e.key.$2 as (String, String)).$1 == chat)
+            .map((e) => e.value),
+      );
       return;
     }
     invalidate(_keys.entries.where((e) => e.key.$1 == resource).map((e) => e.value));
@@ -202,7 +237,7 @@ class SessionQueries {
       case 'files':
         invalidate([Queries.fileTimeline]);
       case 'capsules':
-        invalidate([Queries.capsules, Queries.capsuleLibrary]);
+        invalidate([Queries.capsules, Queries.capsuleLibrary, Queries.capsuleTools]);
       case 'vault':
         invalidate([Queries.secrets]);
       case 'policy':

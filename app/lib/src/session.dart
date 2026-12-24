@@ -201,6 +201,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     conversationError = null;
     openSidebarChat = null;
     _loadingMore.clear();
+    _projectPageToken = null;
+    _projectCursor = null;
+    _projectDepth = 1;
+    _projectLinks.clear();
     _legacy = false;
     _checkingConversations = false;
     _running = null;
@@ -248,6 +252,99 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   List<ConversationSummary>? conversations;
   String? conversationError;
   List<Project>? projects;
+  String? _projectCursor;
+  int _projectDepth = 1;
+  Object? _projectPageToken;
+  final _projectLinks = <String>{};
+  bool get hasMoreProjects => _projectCursor != null;
+  bool get loadingProjects => _projectPageToken != null;
+
+  // Sidebar pagination is independent of the complete editor directory. A
+  // refresh replays only the visible prefix and resolves linked items by ID.
+  Future<({List<Project> items, String? cursor, int depth, Set<String> links})> _directory(
+    SessionQueries q,
+  ) async {
+    final depth = _projectDepth;
+    final items = <String, Project>{};
+    var pages = 0;
+    String? cursor;
+    final seen = <String>{};
+    do {
+      final page = await q.api.projectPage(cursor: cursor);
+      for (final p in page.items) {
+        items[p.id] = p;
+      }
+      cursor = page.nextCursor;
+      if (cursor != null && !seen.add(cursor)) throw const ApiException(500, 'Repeated project cursor');
+      pages++;
+    } while (cursor != null && pages < depth && identical(q, _queries));
+    final links = <String>{};
+    if (cursor != null && identical(q, _queries)) {
+      for (final id in {..._projectLinks, ..._windows.keys.nonNulls, ..._loadingMore.keys.nonNulls}) {
+        if (items.containsKey(id) || !identical(q, _queries)) continue;
+        final p = await q.api.projectById(id);
+        if (p != null) {
+          items[id] = p;
+          links.add(id);
+        }
+      }
+    }
+    return (items: items.values.toList(), cursor: cursor, depth: pages, links: links);
+  }
+
+  void _applyDirectory(({List<Project> items, String? cursor, int depth, Set<String> links}) page) {
+    projects = page.items;
+    _projectCursor = page.cursor;
+    _projectDepth = page.depth;
+    _projectLinks
+      ..clear()
+      ..addAll(page.links);
+    _pruneFolders(page.items);
+    if (page.items.isNotEmpty) unawaited(_refreshEnvironmentNames());
+  }
+
+  Future<void> loadMoreProjects() async {
+    final cursor = _projectCursor;
+    if (cursor == null || loadingProjects) return;
+    final before = projects;
+    final token = _projectPageToken = Object();
+    notifyListeners();
+    try {
+      final page = await api.projectPage(cursor: cursor);
+      if (_projectPageToken != token || before != projects) return;
+      if (page.nextCursor == cursor) throw const ApiException(500, 'Repeated project cursor');
+      final rows = {
+        for (final p in before ?? const <Project>[])
+          if (!_projectLinks.contains(p.id)) p.id: p,
+      };
+      for (final p in page.items) {
+        rows[p.id] = p;
+        _projectLinks.remove(p.id);
+      }
+      for (final p in before ?? const <Project>[]) {
+        if (_projectLinks.contains(p.id)) rows[p.id] = p;
+      }
+      projects = rows.values.toList();
+      _projectDepth++;
+      _projectCursor = page.nextCursor;
+    } finally {
+      if (_projectPageToken == token) {
+        _projectPageToken = null;
+        if (config != null) notifyListeners();
+      }
+    }
+  }
+
+  Future<void> ensureProject(String? id) async {
+    if (id == null || !hasMoreProjects || project(id) != null) return;
+    final current = config;
+    final p = await api.projectById(id);
+    if (current != config || p == null || project(id) != null || !hasMoreProjects) return;
+    _projectLinks.add(id);
+    projects = [...?projects, p];
+    notifyListeners();
+  }
+
   final _environmentNames = <String, String>{};
   String environmentName(String id) => _environmentNames[id] ?? id;
 
@@ -498,7 +595,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     try {
       final server = await probe.status();
       if (attempt != _attempt || !identical(c, config)) return true;
-      await probe.projects();
+      await probe.projectPage();
       if (attempt != _attempt || !identical(c, config)) return true;
       status = server;
       error = null;
@@ -815,14 +912,13 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         beforeProjects == projects &&
         open == openSidebarChat;
     try {
-      final folders = foldersChanged ? await q.fresh(Queries.projects) : null;
+      final directory = foldersChanged ? await _directory(q) : null;
+      final folders = directory?.items;
       if (!valid()) return false;
       final rows = chatsChanged ? await _readConversations(q, folders ?? projects ?? const []) : null;
       if (!valid()) return false;
-      if (folders != null) {
-        projects = folders;
-        _pruneFolders(folders);
-        if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
+      if (directory != null) {
+        _applyDirectory(directory);
       }
       if (rows != null) {
         _applyConversations(rows);
@@ -1156,7 +1252,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       final q = queries;
       final beforeProjects = projects;
       final changes = _localChanges;
-      final folders = await q.fresh(Queries.projects);
+      final directory = await _directory(q);
+      final folders = directory.items;
       if (!identical(current, config)) return;
       final before = conversations;
       final revision = _conversationRevision;
@@ -1173,9 +1270,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         _refreshAgain = true;
         return;
       }
-      projects = folders;
-      _pruneFolders(folders);
-      if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
+      _applyDirectory(directory);
       _checkingConversations = false;
       _retriedSidebar = false;
       _applyConversations(rows);
@@ -1230,6 +1325,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     final p = await api.createProject(name: name, env: env, path: path, createFolder: createFolder);
     if (!identical(current, config)) return p;
     _localChanges++;
+    if (hasMoreProjects) _projectLinks.add(p.id);
     projects = [...?projects?.where((x) => x.id != p.id), p]
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     notifyListeners();
@@ -1259,6 +1355,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         store.delete(c.id, null);
       }
     }
+    _projectLinks.remove(id);
     _folded.remove(id);
     _windows.remove(id);
     _loadingMore.remove(id);

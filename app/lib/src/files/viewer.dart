@@ -23,6 +23,7 @@ export 'actions.dart';
 
 // Resolve the current draft on demand: a viewer can outlive a composer state.
 typedef ViewerAttach = ValueChanged<ChatAttachment>? Function(String conversation);
+typedef TimelineGallery = ({FileQuery search, String? cursor, int total});
 typedef _GalleryOrigin = ({AppSession session, String conversation, ViewerAttach? attach});
 
 class ConversationGallery extends InheritedWidget {
@@ -46,7 +47,7 @@ class ConversationGallery extends InheritedWidget {
     if (scope == null) return viewFile(context, file, gallery: fallback);
     final id = scope.conversation;
     // The transcript may be paged. Keep its usable files for offline navigation
-    // while the complete index loads, even across separate message grids.
+    // while the selected window loads, even across separate message grids.
     final selected = file.attachmentInfo!.file.id;
     final sources = <String, FileSource>{};
     for (final item in scope.attachments()) {
@@ -63,18 +64,28 @@ class ConversationGallery extends InheritedWidget {
   }
 }
 
-void viewFile(BuildContext context, FileSource file, {List<FileSource>? gallery}) {
+void viewFile(BuildContext context, FileSource file, {List<FileSource>? gallery, TimelineGallery? timeline}) {
   final index = gallery?.indexWhere((item) => identical(item, file)) ?? -1;
   final files = index < 0 ? [file] : List<FileSource>.unmodifiable(gallery!);
   final selected = index < 0 ? 0 : index;
-  showWorkspacePanel(context, _filePanel(files, selected), bookmark: _bookmark(files, selected));
+  showWorkspacePanel(
+    context,
+    _filePanel(files, selected, null, timeline),
+    bookmark: timeline == null ? _bookmark(files, selected) : null,
+  );
 }
 
-WorkspacePanel _filePanel(List<FileSource> files, int index, [_GalleryOrigin? origin]) {
+WorkspacePanel _filePanel(
+  List<FileSource> files,
+  int index, [
+  _GalleryOrigin? origin,
+  TimelineGallery? timeline,
+]) {
   final key = UniqueKey();
   return (close, toggle, expanded) => _Viewer(
     key: key,
     origin: origin,
+    timeline: timeline,
     files: files,
     initialIndex: index,
     close: close,
@@ -265,6 +276,7 @@ class _Viewer extends StatefulWidget {
   const _Viewer({
     required this.files,
     required this.origin,
+    required this.timeline,
     required this.initialIndex,
     required this.close,
     this.toggle,
@@ -273,6 +285,7 @@ class _Viewer extends StatefulWidget {
   });
   final List<FileSource> files;
   final _GalleryOrigin? origin;
+  final TimelineGallery? timeline;
   final int initialIndex;
   final VoidCallback close;
   final VoidCallback? toggle;
@@ -321,29 +334,59 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
   late final VoidCallback retryGallery;
   bool galleryFailed = false;
   bool initialRead = true;
+  bool paging = false, refreshing = false;
+  String? before;
+  late String? after = widget.timeline?.cursor;
+  int start = 0;
+  late int total = widget.timeline?.total ?? files.length;
+  int revision = 0;
+  bool? failedDirection;
+
   Future<void> refresh() async {
     final origin = widget.origin!;
     final api = origin.session.api;
-    final List<ChatAttachment> items;
+    final selected = file;
+    revision++;
+    paging = false;
+    refreshing = true;
+    final GalleryPage page;
     try {
       final queries = origin.session.queries;
-      final key = queries.conversationFiles(origin.conversation);
+      final key = queries.conversationFiles(
+        origin.conversation,
+        selected.attachmentInfo!.file.id,
+        initial: initialRead,
+      );
       // Never let a cache hit hide a newly arrived file. Reconnects, manual
       // retries and live changes always revalidate, even within the TTL.
       final first = initialRead;
       final cached = first ? queries.peek(key) : null;
       initialRead = false;
-      final known = cached?.map((item) => item.id).toSet();
+      final known = cached?.items.map((item) => item.id).toSet();
       final missing = known != null && files.any((f) => !known.contains(f.attachmentInfo!.file.id));
-      items = first && !missing
+      page = first && !missing
           ? await queries.fetch(key, staleTime: const Duration(minutes: 1))
           : await queries.fresh(key);
     } on Exception {
+      failedDirection = null;
       if (mounted && !galleryFailed) setState(() => galleryFailed = true);
       rethrow;
+    } finally {
+      refreshing = false;
     }
     if (!mounted) return;
-    if (galleryFailed) setState(() => galleryFailed = false);
+    if (!identical(selected, file)) {
+      retryGallery();
+      return;
+    }
+    setState(() {
+      galleryFailed = false;
+      before = page.previousCursor;
+      after = page.nextCursor;
+      start = page.start;
+      total = page.total;
+    });
+    final items = page.items;
     final old = {for (final source in files) source.attachmentInfo!.file.id: source};
     final next = <FileSource>[];
     final seen = <String>{};
@@ -352,7 +395,10 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
         next.add(old[item.id] ?? FileSource.attachment(api, item));
       }
     }
-    if (listEquals(next, files)) return;
+    if (listEquals(next, files)) {
+      prepare();
+      return;
+    }
     if (next.isEmpty) {
       widget.close();
       return;
@@ -371,9 +417,74 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     prepare();
   }
 
+  // Only extend the edge approached by navigation. Keep the selected source
+  // and preview future alive; prepends shift local indices, not the readout.
+  Future<void> extend(bool backwards) async {
+    final cursor = backwards ? before : after;
+    if (cursor == null || paging || refreshing || galleryFailed) return;
+    final version = revision;
+    paging = true;
+    final api = file.attachmentInfo!.api;
+    try {
+      final List<FileSource> extra;
+      final String? continuation;
+      final int count;
+      if (widget.origin case final origin?) {
+        final page = await api.conversationFiles(origin.conversation, cursor: cursor);
+        continuation = backwards ? page.previousCursor : page.nextCursor;
+        count = page.total;
+        extra = [
+          for (final item in page.items)
+            if (item.removal == null) FileSource.attachment(api, item),
+        ];
+      } else {
+        final page = await api.filePage(search: widget.timeline!.search, cursor: cursor);
+        continuation = page.nextCursor;
+        count = page.matches ?? total;
+        extra = [for (final t in page.transfers) FileSource.attachment(api, t.file, transfer: t)];
+      }
+      if (!mounted || version != revision) return;
+      setState(() {
+        total = count;
+        if (backwards) {
+          before = continuation;
+          start = (start - extra.length).clamp(0, start);
+          index += extra.length;
+          motion.replace([...extra, ...files]);
+        } else {
+          after = continuation;
+          files.addAll(extra);
+        }
+      });
+      prepare();
+    } on Exception catch (e) {
+      if (!mounted || version != revision) return;
+      failedDirection = backwards;
+      setState(() => galleryFailed = true);
+      if (e is ApiException && e.unauthorized) await widget.origin?.session.unauthorized();
+    } finally {
+      if (version == revision) paging = false;
+    }
+  }
+
+  void retry() {
+    if (failedDirection case final direction?) {
+      setState(() => galleryFailed = false);
+      extend(direction);
+    } else {
+      retryGallery();
+    }
+  }
+
   void prepare() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) motion.prepare(index);
+      if (!mounted) return;
+      motion.prepare(index);
+      if (index < 4 && before != null) {
+        extend(true);
+      } else if (index + 4 >= files.length && after != null) {
+        extend(false);
+      }
     });
   }
 
@@ -393,7 +504,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
       index = target;
       future = _preview(file);
     });
-    updateWorkspacePanel(context, _bookmark(files, target, widget.origin));
+    if (widget.timeline == null) updateWorkspacePanel(context, _bookmark(files, target, widget.origin));
     prepare();
   }
 
@@ -406,6 +517,8 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
             files.length,
             (target) => motion.select(index, target, current),
             motion: motion,
+            start: start,
+            total: total,
           )
         : null;
     return CallbackShortcuts(
@@ -483,12 +596,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
       description: Text(details.isEmpty ? '\u00a0' : details, maxLines: 1, overflow: TextOverflow.ellipsis),
       paneActions: [
         if (galleryFailed)
-          TRPaneAction(
-            iconOnly: true,
-            label: l.routerRetry,
-            icon: LucideIcons.refreshCw,
-            onPressed: retryGallery,
-          ),
+          TRPaneAction(iconOnly: true, label: l.routerRetry, icon: LucideIcons.refreshCw, onPressed: retry),
         if (widget.toggle != null)
           TRPaneAction(
             iconOnly: true,

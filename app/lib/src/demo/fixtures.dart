@@ -110,13 +110,14 @@ class Fixtures {
     },
   );
   // One full page and a short final page, newest first.
-  List<ScheduleJson> scheduleHistory(ScheduledTask task, int offset) {
+  List<ScheduleJson> scheduleHistory(ScheduledTask task, int offset, int limit) {
     final runs = <ScheduleJson>[];
-    for (var i = offset; i < 32 && runs.length < 30; i++) {
+    for (var i = offset; i < 32 && runs.length < limit; i++) {
       final at = task.next - (i + 1) * Duration.secondsPerDay;
       final failed = i == 0 ? task.last == 'failed' : i % 5 == 1;
       runs.add({
         'id': '${task.id}-run-$i',
+        'sequence': 32 - i,
         'scheduled_at': at,
         'started_at': at + 1,
         'finished_at': at + 13,

@@ -12,6 +12,7 @@ import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/schedules_page.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/settings_framework.dart' show SettingsEmptyState, SettingsPage;
 import 'package:unum_app/src/widgets.dart' show AppDensity;
 
 class _Session extends AppSession {
@@ -104,32 +105,49 @@ class _Api implements CoreApi {
     },
   };
 
+  final capsuleReads = <(String, String?, String?)>[];
+  Completer<CapsulePage>? pendingCapsules;
+
   @override
-  Future<List<PodSummary>> capsuleLibrary() async {
+  Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async {
+    capsuleReads.add((q, cursor, id));
+    final pending = pendingCapsules;
+    pendingCapsules = null;
+    if (pending != null) return pending.future;
+    if (q == 'paged') {
+      if (cursor != null) return CapsulePage([PodSummary('tail', '$title tail', 1)]);
+      return CapsulePage([for (var i = 0; i < 48; i++) PodSummary('$i', '$title $i', 1)], 'second');
+    }
+    if (q == 'missing') return const CapsulePage([]);
+    if (q == 'server') return const CapsulePage([PodSummary('x', 'Ranked result', 1)]);
     if (failures > 0) {
       failures--;
       throw const ApiException(503, 'Unavailable');
     }
-    return [PodSummary(title, title, 1)];
+    return CapsulePage([PodSummary(title, title, 1)]);
   }
 
+  final scheduleFilters = <(String?, String?)>[];
+
   @override
-  Future<ScheduleIndex> schedules() async {
+  Future<ScheduleIndex> schedules({String? id, String? q, String? state, String? cursor}) async {
     scheduleReads++;
+    scheduleFilters.add((q, state));
     return ScheduleIndex.fromJson({
       'settings': {'enabled': true, 'access': 'read'},
       'tasks': [
-        {
-          'id': 'task',
-          'revision': 1,
-          'state': 'paused',
-          'next_at': 0,
-          'unread': 0,
-          'definition': {
-            'name': title,
-            'trigger': {'frequency': 'daily', 'time': '10:00', 'timezone': 'UTC'},
+        if ((state == null || state == 'paused') && title.toLowerCase().contains(q ?? ''))
+          {
+            'id': 'task',
+            'revision': 1,
+            'state': 'paused',
+            'next_at': 0,
+            'unread': 0,
+            'definition': {
+              'name': title,
+              'trigger': {'frequency': 'daily', 'time': '10:00', 'timezone': 'UTC'},
+            },
           },
-        },
       ],
     });
   }
@@ -242,7 +260,7 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('task search intersects status and closing keeps status', (t) async {
-    await _mount(t, (s) => SchedulesPage(session: s, viewer: true));
+    final session = await _mount(t, (s) => SchedulesPage(session: s, viewer: true));
     await t.binding.setSurfaceSize(const Size(390, 844));
     await t.pumpAndSettle();
     expect(t.getCenter(find.byIcon(LucideIcons.plus)).dy, t.getCenter(find.text('Scheduled tasks')).dy);
@@ -255,11 +273,14 @@ void main() {
     await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'missing');
+    await t.pump(const Duration(milliseconds: 250));
     await t.pumpAndSettle();
     expect(find.text('Original'), findsNothing);
+    expect(session.api.scheduleFilters.last, ('missing', 'paused'));
     await t.tap(find.byIcon(LucideIcons.arrowLeft));
     await t.pumpAndSettle();
     expect(find.text('Original'), findsOneWidget);
+    expect(session.api.scheduleFilters.last, (null, 'paused'));
     expect(find.text('Paused'), findsWidgets);
     await t.pumpWidget(const SizedBox.shrink());
   });
@@ -467,6 +488,58 @@ void main() {
     expect(t.getRect(rows.first), first);
     expect(t.getRect(rows.last), second);
     await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('capsule pagination coalesces repeat requests and revalidates the loaded search', (t) async {
+    final session = await _mount(t, (s) => CapsulesSettings(session: s));
+    final api = session.api;
+    SettingsPage page() => t.widget<SettingsPage>(find.byType(SettingsPage));
+    final tools = page().tools!;
+    tools.controller.text = 'paged';
+    tools.changed('paged');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    final next = page().next!;
+    next();
+    next();
+    await t.pumpAndSettle();
+    expect(page().next, isNull);
+    expect(api.capsuleReads, [('', null, null), ('paged', null, null), ('paged', 'second', null)]);
+    api.title = 'Updated';
+    session.emit(1);
+    await sync(t);
+    expect(find.text('Updated 0'), findsOneWidget);
+    expect(api.capsuleReads.skip(3), [('paged', null, null), ('paged', 'second', null)]);
+  });
+
+  testWidgets('capsule search debounces, ignores a late read and clears via a fresh page', (t) async {
+    final session = await _mount(t, (s) => CapsulesSettings(session: s));
+    final api = session.api;
+    SettingsPage page() => t.widget<SettingsPage>(find.byType(SettingsPage));
+    void search(String term) {
+      final tools = page().tools!;
+      tools.controller.text = term;
+      tools.changed(term);
+    }
+
+    final delayed = api.pendingCapsules = Completer<CapsulePage>();
+    search('skip');
+    search('old');
+    await t.pump(const Duration(milliseconds: 300));
+    search(' server ');
+    await t.pump(const Duration(milliseconds: 300));
+    delayed.complete(const CapsulePage([PodSummary('late', 'Stale result', 1)]));
+    await t.pumpAndSettle();
+    expect(find.text('Ranked result'), findsOneWidget);
+    expect(find.text('Stale result'), findsNothing);
+    search('missing');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    t.widget<SettingsEmptyState>(find.byType(SettingsEmptyState)).onPressed!();
+    await t.pumpAndSettle();
+    expect(page().tools!.controller.text, isEmpty);
+    expect(find.text('Original'), findsOneWidget);
+    expect(api.capsuleReads.map((read) => read.$1), ['', 'old', 'server', 'missing', '']);
   });
 
   testWidgets('capsules have error retry and recover a failed live read without another event', (t) async {

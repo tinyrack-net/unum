@@ -37,6 +37,8 @@ class _Session extends ChangeNotifier implements AppSession {
   final _Api api = _Api();
   @override
   List<Project> get projects => [];
+  @override
+  bool get hasMoreProjects => false;
   final creations = <Completer<Project>>[];
   @override
   Future<Project> createProject({
@@ -67,9 +69,9 @@ class _Api implements CoreApi {
   final archive = Completer<ArchiveList>();
   final tasks = Completer<ScheduleIndex>();
   @override
-  Future<ArchiveList> archiveList() => archive.future;
+  Future<ArchiveList> archiveList({String query = '', String? cursor}) => archive.future;
   @override
-  Future<ScheduleIndex> schedules() => tasks.future;
+  Future<ScheduleIndex> schedules({String? id, String? q, String? state, String? cursor}) => tasks.future;
 
   final files = <Completer<FileTimeline>>[];
   bool failSearch = false;
@@ -103,6 +105,9 @@ class _Api implements CoreApi {
 
   final environments = <Completer<List<EnvInfo>>>[];
   final folders = Completer<List<String>>();
+  final offsets = <int>[];
+  final cursors = <String?>[];
+  bool incremental = false;
   final searches = <String>[];
   @override
   Future<({List<String> paths, String? cursor, bool truncated})> searchDirs(
@@ -112,6 +117,10 @@ class _Api implements CoreApi {
     String? cursor,
   ) async {
     searches.add(query);
+    cursors.add(cursor);
+    if (incremental && cursor == null) {
+      return (paths: <String>[], cursor: 'continue', truncated: false);
+    }
     return (paths: ['/work/docs-old', '/work/docs'], cursor: null, truncated: false);
   }
 
@@ -122,7 +131,28 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<List<String>> envDirs(String env, String path, {Set<String>? hiddenNames}) => folders.future;
+  Future<({List<String> names, int total})> envDirPage(
+    String env,
+    String path, {
+    required int offset,
+    required int limit,
+    required bool hidden,
+  }) async {
+    offsets.add(offset);
+    final names = (await folders.future).where((n) => hidden || !n.startsWith('.')).toList();
+    return (names: names.skip(offset).take(limit).toList(), total: names.length);
+  }
+
+  @override
+  Future<FileTimeline> filePage({
+    FileQuery search = const FileQuery(),
+    String? cursor,
+    int? limit,
+    bool summary = false,
+  }) {
+    expect(summary, isTrue);
+    return fileTimeline();
+  }
 
   @override
   Future<FileTimeline> fileTimeline() {
@@ -397,6 +427,37 @@ void main() {
     expect(find.text('Retry'), findsOneWidget);
     expect(find.byType(TRSwitch), findsNothing);
     expect(find.text('Skill permissions'), findsOneWidget);
+  });
+
+  testWidgets('project picker jumps to a distant page and waits for demand on empty search slices', (
+    t,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = _Session();
+    final api = session.api..incremental = true;
+    await t.pumpWidget(_app(NewProjectDialog(session: session)));
+    api.environments.single.complete([
+      EnvInfo.fromJson({'name': 'pc', 'state': 'connected'}),
+    ]);
+    api.folders.complete(List.generate(6400, (i) => 'folder-$i'));
+    await t.pumpAndSettle();
+    expect(api.offsets, [0]);
+    final list = t.widget<CustomScrollView>(find.byType(CustomScrollView));
+    final position = list.controller!.position;
+    final end = position.maxScrollExtent;
+    position.jumpTo(end);
+    await t.pumpAndSettle();
+    expect(api.offsets, [0, 6336]);
+    expect(position.maxScrollExtent, closeTo(end, .01));
+    expect(find.text('folder-6399'), findsOneWidget);
+    await t.enterText(find.byType(EditableText), 'docs');
+    await t.pump(const Duration(milliseconds: 260));
+    await t.pumpAndSettle();
+    expect(api.cursors, [null]);
+    await t.tap(find.text('Load more'));
+    await t.pumpAndSettle();
+    expect(api.cursors, [null, 'continue']);
+    expect(find.text('docs-old', findRichText: true), findsOneWidget);
   });
 
   for (final width in [390.0, 800.0]) {

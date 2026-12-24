@@ -396,12 +396,14 @@ class _AttachmentGridState extends State<AttachmentGrid> {
       final file = source.attachmentInfo!.file;
       (available[_identity(file)] ??= []).add(source);
     }
-    sources = widget.files.map((file) {
-      if (file.removal != null) return null;
-      final matches = available[_identity(file)];
-      if (matches != null && matches.isNotEmpty) return matches.removeAt(0);
-      return FileSource.attachment(widget.api, file);
-    }).toList(growable: false);
+    sources = widget.files
+        .map((file) {
+          if (file.removal != null) return null;
+          final matches = available[_identity(file)];
+          if (matches != null && matches.isNotEmpty) return matches.removeAt(0);
+          return FileSource.attachment(widget.api, file);
+        })
+        .toList(growable: false);
   }
 
   // Balance rows (e.g. six files in two rows of three rather than five

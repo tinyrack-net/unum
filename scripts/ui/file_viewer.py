@@ -5,6 +5,7 @@
 """Run against a fresh test stack with the scripted mock provider."""
 import base64
 import json
+import re
 import websockets
 import asyncio
 import sys
@@ -69,7 +70,7 @@ async def main():
             assert tail['item_start'] > 0 and early['id'] not in json.dumps(tail['items'])
         gallery_path = f'/api/conversations/{cid}/files'
         assert httpx.get(BASE + gallery_path).status_code == 401
-        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()] == [early['id'], file['id'], sound['id']]
+        assert [f['id'] for f in client.get(gallery_path).raise_for_status().json()['items']] == [early['id'], file['id'], sound['id']]
         partial = client.get('/api/attachments/' + file['id'], headers={'Range': 'bytes=0-6'})
         assert partial.status_code == 206 and partial.content == b'Project'
     async with async_playwright() as pw:
@@ -124,6 +125,11 @@ async def main():
                 await page.screenshot(path=OUT / f'{device}-gallery.png')
                 await report.click(timeout=4000)
                 tools = host.get_by_role('group', name='File tools')
+                # Flutter may merge the live readout into the toolbar's accessible name.
+                def gallery_position(total):
+                    named = host.get_by_role('group', name=re.compile(rf'^File tools\s+2 \/ {total}(?:\s|$)'))
+                    return named.or_(tools.get_by_text(f'2 / {total}', exact=True)).first
+
                 await tools.wait_for(timeout=4000)
                 for scheme in ['dark', 'light']:
                     await page.emulate_media(color_scheme=scheme)
@@ -173,9 +179,9 @@ async def main():
                     await visit('/c/' + cid)
                     # A transient metadata failure must not strand the viewer on
                     # the current chat page. No scrolling or transcript paging.
-                    await page.route('**' + gallery_path, lambda route: route.fulfill(status=503, json={}), times=1)
+                    await page.route('**' + gallery_path + '*', lambda route: route.fulfill(status=503, json={}), times=1)
                     await report.click(timeout=5000)
-                    await tools.get_by_text('2 / 3', exact=True).wait_for(timeout=6500)
+                    await gallery_position(3).wait_for(timeout=6500)
                     await tools.get_by_role('button', name='Previous file').click(timeout=3000)
                     await host.get_by_role('banner', name='earliest.txt').wait_for(timeout=4000)
                     await host.get_by_text('First page', exact=False).or_(host.get_by_label('First page', exact=False)).first.wait_for(timeout=5000)
@@ -194,7 +200,7 @@ async def main():
                     await visit('/c/' + cid)
                     await tools.wait_for(timeout=5000)
                     await report.wait_for(timeout=4000)
-                    await tools.get_by_text('2 / 3', exact=True).wait_for(timeout=5000)
+                    await gallery_position(3).wait_for(timeout=5000)
                     await page.screenshot(path=OUT / 'restored-gallery.png')
                     # Add a file to the original conversation from a second client.
                     async with httpx.AsyncClient(base_url=BASE, headers={'authorization': 'Bearer ' + token}) as other:
@@ -203,7 +209,7 @@ async def main():
                         await peer.send(json.dumps({'type':'open', 'id':cid}))
                         assert json.loads(await peer.recv())['type'] == 'opened'
                         await peer.send(json.dumps({'type':'user_message', 'text':'@say Added', 'attachments':[note['id']]}))
-                        await tools.get_by_text('2 / 4', exact=True).wait_for(timeout=6000)
+                        await gallery_position(4).wait_for(timeout=6000)
                     await report.wait_for(timeout=4000)
                     await page.screenshot(path=OUT / 'live-gallery.png')
                     await host.get_by_role('button', name='Close', exact=True).first.click()

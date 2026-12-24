@@ -76,6 +76,7 @@ pub struct Task {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Run {
+    pub sequence: i64,
     pub id: Uuid,
     pub scheduled_at: i64,
     pub state: String,
@@ -91,8 +92,17 @@ pub struct Settings {
     pub enabled: bool,
     pub access: crate::features::Access,
 }
+#[derive(Default, Serialize, Deserialize)]
+pub struct IndexQuery {
+    pub id: Option<Uuid>,
+    pub q: Option<String>,
+    pub state: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
 #[derive(Serialize, Deserialize)]
 pub struct Index {
+    pub next_cursor: Option<String>,
     pub settings: Settings,
     pub tasks: Vec<Task>,
 }
@@ -104,5 +114,7 @@ pub struct Change {
 }
 #[derive(Serialize, Deserialize)]
 pub struct History {
+    pub before: Option<i64>,
+    pub limit: Option<u32>,
     pub offset: Option<i64>,
 }

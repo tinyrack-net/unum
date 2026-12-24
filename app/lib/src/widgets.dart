@@ -1,3 +1,5 @@
+import 'collection_viewport.dart';
+
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 
 import 'product_layout.dart';
@@ -337,11 +339,15 @@ class PageBody extends StatelessWidget {
     required this.header,
     required this.children,
     this.keepTitle = false,
+    this.collection,
+    this.next,
     this.contentMaxWidth = pageMaxWidth,
     super.key,
   });
   final double contentMaxWidth;
   final bool keepTitle;
+  final Widget? collection;
+  final VoidCallback? next;
 
   final Widget header;
   final List<Widget> children;
@@ -374,6 +380,16 @@ class PageBody extends StatelessWidget {
               left: TRLayoutGap.pageInset,
               right: TRLayoutGap.pageInset,
             );
+            if (collection case final sliver?) {
+              return CollectionViewport(
+                key: sliver.key,
+                sliver: sliver,
+                insets: insets.copyWith(bottom: TRLayoutGap.pageBlock),
+                maxWidth: contentMaxWidth,
+                next: next,
+                footer: children.isEmpty ? null : TRFlowColumn.sections(children: children),
+              );
+            }
             return ListView(
               padding: insets.copyWith(bottom: TRLayoutGap.pageBlock),
               children: [content(TRFlowColumn.sections(mainAxisSize: MainAxisSize.max, children: children))],

@@ -14,9 +14,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::Row;
 use unum_proto::{
-    client::{Project, PutProject},
+    client::{Project, ProjectPage, ProjectPageQuery, PutProject},
     envd::{Op, OpResult, OpValue},
 };
 use uuid::Uuid;
@@ -107,18 +108,77 @@ fn apply_target_defaults(project: &Project, args: &mut serde_json::Value, key: &
     }
 }
 
+pub(crate) struct ProjectRequest {
+    after: Option<(String, Uuid)>,
+    limit: u32,
+}
+
+impl TryFrom<ProjectPageQuery> for ProjectRequest {
+    type Error = &'static str;
+
+    fn try_from(query: ProjectPageQuery) -> Result<Self, Self::Error> {
+        let limit = query.limit.unwrap_or(100);
+        if !(1..=200).contains(&limit) {
+            return Err("invalid project limit");
+        }
+        let after = if let Some(token) = query.cursor {
+            let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| "invalid project cursor")?;
+            let key: (String, Uuid) = serde_json::from_slice(&bytes).map_err(|_| "invalid project cursor")?;
+            if key.0.contains('\0') || key.0.chars().count() > 80 {
+                return Err("invalid project cursor");
+            }
+            Some(key)
+        } else {
+            None
+        };
+        Ok(Self { after, limit })
+    }
+}
+
 impl Projects {
     pub fn new(db: Db, sidebar: Arc<Sidebar>) -> Self {
         Self { db, sidebar }
     }
 
     pub async fn list(&self) -> Result<Vec<Project>> {
-        let rows = sqlx::query(
-            "SELECT id, name, env, path, created_at, updated_at FROM projects WHERE owner_id=$1 ORDER BY name",
-        )
-        .bind(self.db.owner.to_string())
-                .fetch_all(&self.db.pool)
-                .await?;
+        self.read(None, None).await
+    }
+
+    pub(crate) async fn page(&self, request: ProjectRequest) -> Result<ProjectPage> {
+        let mut items = self.read(request.after, Some(request.limit + 1)).await?;
+        let next_cursor = if items.len() > request.limit as usize {
+            items.pop();
+            let last = items.last().context("empty project page")?;
+            Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&(&last.name, last.id))?))
+        } else {
+            None
+        };
+        Ok(ProjectPage { items, next_cursor })
+    }
+
+    async fn read(&self, after: Option<(String, Uuid)>, limit: Option<u32>) -> Result<Vec<Project>> {
+        let owner = self.db.owner.to_string();
+        let query = match (after, limit) {
+            (Some((name, id)), Some(n)) => sqlx::query(
+                "SELECT id,name,env,path,created_at,updated_at FROM projects \
+                 WHERE owner_id=$1 AND (name,id)>($2,$3) ORDER BY name,id LIMIT $4",
+            )
+            .bind(owner)
+            .bind(name)
+            .bind(id.to_string())
+            .bind(i64::from(n)),
+            (None, Some(n)) => sqlx::query(
+                "SELECT id,name,env,path,created_at,updated_at FROM projects \
+                 WHERE owner_id=$1 ORDER BY name,id LIMIT $2",
+            )
+            .bind(owner)
+            .bind(i64::from(n)),
+            (_, None) => sqlx::query(
+                "SELECT id,name,env,path,created_at,updated_at FROM projects WHERE owner_id=$1 ORDER BY name,id",
+            )
+            .bind(owner),
+        };
+        let rows = query.fetch_all(&self.db.pool).await?;
         rows.iter().map(from_row).collect()
     }
 
@@ -251,7 +311,7 @@ async fn read(hub: &Environments, env: &str, path: &str) -> Option<String> {
 }
 
 async fn dirs(hub: &Environments, env: &str, path: &str) -> Vec<String> {
-    match hub.op(env, &Op::ListDir { path: path.into() }).await {
+    match hub.op(env, &Op::ListDir { path: path.into(), page: None }).await {
         Ok(OpResult::Ok { value: OpValue::Dir { entries } }) => {
             let mut names: Vec<_> = entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
             names.sort();
@@ -370,6 +430,32 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn project_pages_resume_after_a_deleted_duplicate_name() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = crate::chat::Conversations::load(db.clone()).await?;
+        let projects = Projects::new(db.clone(), chats.sidebar.clone());
+        let mut ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        ids.sort();
+        for id in ids {
+            sqlx::query("INSERT INTO projects(id,name,env,path,created_at,updated_at,owner_id) VALUES($1,'same','env',$2,0,0,$3)")
+                .bind(id.to_string()).bind(format!("/{id}")).bind(db.owner.to_string()).execute(&db.pool).await?;
+        }
+        let request =
+            |limit, cursor| ProjectRequest::try_from(ProjectPageQuery { limit: Some(limit), cursor });
+        assert!(request(201, None).is_err());
+        assert!(request(1, Some("!".into())).is_err());
+        let first = projects.page(request(2, None).unwrap()).await?;
+        assert_eq!(first.items.iter().map(|p| p.id).collect::<Vec<_>>(), ids[..2]);
+        assert!(first.next_cursor.is_some());
+        projects.delete(ids[1]).await?;
+        let last = projects.page(request(2, first.next_cursor).unwrap()).await?;
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(last.items[0].id, ids[2]);
+        assert!(last.next_cursor.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn project_folders_and_conversation_parents_are_owner_bound() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let owner = Uuid::new_v4();
@@ -386,6 +472,9 @@ mod tests {
                 .bind(id.to_string()).bind(account.to_string()).execute(&db.pool).await?;
         }
         assert_eq!(a.list().await?.len(), 1);
+        let page = a.page(ProjectRequest::try_from(ProjectPageQuery::default()).unwrap()).await?;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, first);
         assert_eq!(b.list().await?[0].id, second);
         assert!(b.get(first).await?.is_none());
         assert!(b.rename(first, "not mine").await?.is_none());

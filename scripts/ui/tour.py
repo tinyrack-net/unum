@@ -158,10 +158,13 @@ def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills:
     """Check the painted toggle text and edge-to-edge rules of the seeded skill list."""
     frame = Image.open(path).convert('L')
     desktop = size == 'desktop'
-    # The split pane adds a 256px sidebar and a 1px divider. PageBody and
-    # TRSettingsGroup each inset their contents by 16px in these viewports.
-    left = (257 if desktop else 0) + 16
-    right = frame.width - 16
+    # Category pages share the centered 768px chat reading column. With a
+    # 257px sidebar the painted divider has two half-pixel outer edges;
+    # check every fully covered pixel and the neighboring edge pixels.
+    pane = 257 if desktop else 0
+    width = min(768, frame.width - pane - 2 * 16)
+    left = (frame.width + pane - width + 1) // 2
+    right = (frame.width + pane + width) // 2
     center = (left + right) // 2
     canvas = frame.getpixel((left - 3, 98))
     # The MCP introduction can wrap. Find the first rounded group's fill
@@ -288,14 +291,14 @@ async def capsule_project(page):
             id='math', title='math', revision=3, generation=0, tools=list(tools),
             has_view=False, has_browser=False, browser=False, internet=False, personal_data=False,
         )])
-    await page.route('**/api/capsules/-/library', library)
+    await page.route('**/api/capsules/-/library*', library)
     await page.route('**/api/capsules/math', project)
     await page.goto(BASE + '/capsules/math')
     await enable_semantics(page)
     await sem(page).get_by_text('double', exact=True).or_(sem(page).get_by_label('double',exact=True)).first.wait_for(timeout=5000)
     await shot(page, '12-settings-capsule-project')
     await page.unroute('**/api/capsules/math', project)
-    await page.unroute('**/api/capsules/-/library', library)
+    await page.unroute('**/api/capsules/-/library*', library)
 
 
 async def settings_part(page: Page):

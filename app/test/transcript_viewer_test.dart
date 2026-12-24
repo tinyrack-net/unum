@@ -18,7 +18,7 @@ class _Api implements CoreApi {
   @override
   final config = CoreConfig(baseUrl: 'https://demo.invalid', token: null);
   @override
-  Future<List<TranscriptItem>> archivedItems(String id) async => [
+  Future<TranscriptPage> archivedItems(String id, {int? before}) async => TranscriptPage([
     const UserItem(
       'Review',
       attachments: [
@@ -44,7 +44,7 @@ class _Api implements CoreApi {
       }),
     ),
     for (var i = 0; i < 12; i++) ...[UserItem('Question $i'), const AssistantItem('Answer')],
-  ];
+  ]);
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }

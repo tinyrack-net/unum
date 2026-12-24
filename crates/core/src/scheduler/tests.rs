@@ -128,3 +128,71 @@ async fn global_poll_respects_owner_settings_and_suspension() -> Result<()> {
     create(&other, &d, t).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn task_pages_filter_before_limiting_and_seek_past_deleted_ties() -> Result<()> {
+    let db = Db::connect("sqlite::memory:").await?;
+    let mut d: Definition = serde_json::from_value(json!({
+        "name":"Report %_", "action":{"type":"reminder","message":"Report %_"}, "notify":"always",
+        "trigger":{"frequency":"daily","date":"2026-01-01","time":"09:00","timezone":"UTC"}
+    }))?;
+    let mut ids = [create(&db, &d, 1).await?, create(&db, &d, 1).await?];
+    ids.sort_unstable();
+    let paused = create(&db, &d, 1).await?;
+    sqlx::query("UPDATE scheduled_tasks SET state='paused' WHERE id=$1")
+        .bind(paused.to_string())
+        .execute(&db.pool)
+        .await?;
+    d.name = "Report abc".into();
+    create(&db, &d, 1).await?;
+    sqlx::query("UPDATE scheduled_tasks SET created_at=1").execute(&db.pool).await?;
+    let query = |cursor| IndexQuery {
+        q: Some(" REPORT %_ ".into()),
+        state: Some("active".into()),
+        limit: Some(1),
+        cursor,
+        ..Default::default()
+    };
+    let (first, cursor) = task_page(&db, query(None).try_into()?).await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, ids[1]);
+    assert!(cursor.is_some());
+    assert!(TaskRequest::try_from(IndexQuery { state: None, ..query(cursor.clone()) }).is_err());
+    assert!(TaskRequest::try_from(IndexQuery { limit: Some(0), ..query(None) }).is_err());
+    sqlx::query("DELETE FROM scheduled_tasks WHERE id=$1").bind(ids[1].to_string()).execute(&db.pool).await?;
+    d.name = "Report %_".into();
+    create(&db, &d, 1).await?;
+    let (last, end) = task_page(&db, query(cursor).try_into()?).await?;
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].id, ids[0]);
+    assert!(end.is_none());
+    let lookup = || TaskRequest::try_from(IndexQuery { id: Some(paused), ..Default::default() });
+    assert_eq!(task_page(&db, lookup()?).await?.0[0].id, paused);
+    assert!(task_page(&db.scoped(Uuid::new_v4()), lookup()?).await?.0.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_sequence_survives_prepends_with_identical_timestamps() -> Result<()> {
+    let db = Db::connect("sqlite::memory:").await?;
+    let d: Definition = serde_json::from_value(json!({
+        "name":"test", "action":{"type":"reminder","message":"Hi"}, "notify":"always",
+        "trigger":{"frequency":"daily","date":"2026-01-01","time":"09:00","timezone":"UTC"}
+    }))?;
+    let id = create(&db, &d, 1).await?;
+    for _ in 0..3 {
+        let mut tx = db.pool.begin().await?;
+        enqueue(&mut tx, (&id.to_string(), 1), &d, 1, true, db.owner, Some("skip")).await?;
+        tx.commit().await?;
+    }
+    let first = run_page(&db, id, None, 0, 2).await?;
+    let mut tx = db.pool.begin().await?;
+    enqueue(&mut tx, (&id.to_string(), 1), &d, 1, true, db.owner, Some("skip")).await?;
+    tx.commit().await?;
+    let before = Some(first[1].sequence);
+    let tail = run_page(&db, id, before, 0, 2).await?;
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].id, history(&db, id, 0).await?[3].id);
+    assert!(run_page(&db.scoped(Uuid::new_v4()), id, before, 0, 2).await?.is_empty());
+    Ok(())
+}

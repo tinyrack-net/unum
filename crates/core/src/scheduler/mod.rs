@@ -46,27 +46,97 @@ pub async fn configure(db: &Db, s: &Settings) -> Result<()> {
     }
     Ok(())
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TaskCursor {
+    created_at: i64,
+    id: Uuid,
+    state: Option<String>,
+    q: String,
+}
+
+#[derive(Default)]
+pub(super) struct TaskRequest {
+    id: Option<Uuid>,
+    q: String,
+    state: Option<String>,
+    after: Option<TaskCursor>,
+    limit: u32,
+}
+
+impl TryFrom<IndexQuery> for TaskRequest {
+    type Error = anyhow::Error;
+    fn try_from(query: IndexQuery) -> Result<Self> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let limit = query.limit.unwrap_or(30);
+        let q = query.q.unwrap_or_default().trim().to_lowercase();
+        let state = query.state;
+        ensure!((1..=100).contains(&limit) && q.len() <= 512 && !q.contains('\0'), "Invalid schedule query");
+        ensure!(
+            matches!(state.as_deref(), None | Some("active" | "paused" | "completed" | "blocked")),
+            "Invalid schedule state"
+        );
+        let after = if let Some(token) = query.cursor {
+            let cursor: TaskCursor = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token)?)?;
+            ensure!(query.id.is_none() && cursor.state == state && cursor.q == q, "Invalid schedule cursor");
+            Some(cursor)
+        } else {
+            None
+        };
+        Ok(Self { id: query.id, q, state, after, limit })
+    }
+}
+
+// The agent's schedule_list contract still returns all tasks.
 pub async fn list(db: &Db) -> Result<Vec<Task>> {
-    let rows = sqlx::query(
-        "SELECT t.*,  \
-                 (SELECT state \
-                 FROM scheduled_runs \
-                 WHERE owner_id=t.owner_id AND task_id=t.id \
-                 ORDER BY CASE \
-                 WHEN state IN ('queued', 'running') \
-                 THEN 0 \
-                 ELSE 1 END,  sequence DESC \
-                 LIMIT 1) AS last_state,  \
-                 (SELECT count(*) \
-                 FROM scheduled_runs \
-                 WHERE owner_id=t.owner_id AND task_id=t.id AND unread=1) AS unread \
-                 FROM scheduled_tasks t WHERE t.owner_id=$1 \
-                 ORDER BY created_at DESC",
-    )
-    .bind(db.owner.to_string())
-    .fetch_all(&db.pool)
-    .await?;
-    rows.iter()
+    Ok(task_page(db, TaskRequest { limit: u32::MAX, ..Default::default() }).await?.0)
+}
+
+pub(super) async fn task_page(db: &Db, request: TaskRequest) -> Result<(Vec<Task>, Option<String>)> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let TaskRequest { id, q, state, after, limit } = request;
+    let name_match = if db.sqlite {
+        "instr(lower(json_extract(definition,'$.name')), $4)>0"
+    } else {
+        "strpos(lower(definition::jsonb->>'name'), $4)>0"
+    };
+    // Bound the candidate set before computing per-task run summaries.
+    let sql = format!(
+        "SELECT t.*, \
+        COALESCE((SELECT state FROM scheduled_runs WHERE owner_id=t.owner_id AND task_id=t.id \
+                  AND state IN ('queued','running') LIMIT 1), \
+                 (SELECT state FROM scheduled_runs WHERE owner_id=t.owner_id AND task_id=t.id \
+                  ORDER BY sequence DESC LIMIT 1)) AS last_state, \
+        (SELECT count(*) FROM scheduled_runs WHERE owner_id=t.owner_id AND task_id=t.id AND unread=1) AS unread \
+        FROM (SELECT * FROM scheduled_tasks WHERE owner_id=$1 \
+              AND (CAST($2 AS TEXT) IS NULL OR id=$2) AND (CAST($3 AS TEXT) IS NULL OR state=$3) \
+              AND ($4='' OR {name_match}) \
+              AND (created_at,id)<($5,$6) ORDER BY created_at DESC,id DESC LIMIT $7) t \
+        ORDER BY t.created_at DESC,t.id DESC"
+    );
+    let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(db.owner.to_string())
+        .bind(id.map(|v| v.to_string()))
+        .bind(state.as_deref())
+        .bind(&q)
+        .bind(after.as_ref().map_or(i64::MAX, |c| c.created_at))
+        .bind(after.as_ref().map_or_else(|| "~".to_owned(), |c| c.id.to_string()))
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&db.pool)
+        .await?;
+    let next = if rows.len() > limit as usize {
+        rows.pop();
+        let last = rows.last().context("Empty schedule page")?;
+        Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&TaskCursor {
+            created_at: last.try_get("created_at")?,
+            id: last.try_get::<String, _>("id")?.parse()?,
+            state,
+            q,
+        })?))
+    } else {
+        None
+    };
+    let tasks = rows
+        .iter()
         .map(|r| {
             Ok(Task {
                 id: r.try_get::<String, _>("id")?.parse()?,
@@ -79,20 +149,36 @@ pub async fn list(db: &Db) -> Result<Vec<Task>> {
                 unread: r.try_get("unread")?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok((tasks, next))
 }
 pub async fn history(db: &Db, id: Uuid, offset: i64) -> Result<Vec<Run>> {
+    run_page(db, id, None, offset, 30).await
+}
+
+pub(super) async fn run_page(
+    db: &Db,
+    id: Uuid,
+    before: Option<i64>,
+    offset: i64,
+    limit: u32,
+) -> Result<Vec<Run>> {
     let rows = sqlx::query(
-        "SELECT * FROM scheduled_runs WHERE task_id=$1 AND owner_id=$2 ORDER BY sequence DESC LIMIT 30 OFFSET $3",
+        "SELECT id,sequence,revision,slot,scheduled_at,state,started_at,finished_at,result,conversation \
+         FROM scheduled_runs WHERE task_id=$1 AND owner_id=$2 AND sequence<$3 \
+         ORDER BY sequence DESC LIMIT $4 OFFSET $5",
     )
     .bind(id.to_string())
     .bind(db.owner.to_string())
+    .bind(before.unwrap_or(i64::MAX))
+    .bind(i64::from(limit))
     .bind(offset.max(0))
     .fetch_all(&db.pool)
     .await?;
     rows.iter()
         .map(|r| {
             Ok(Run {
+                sequence: r.try_get("sequence")?,
                 id: r.try_get::<String, _>("id")?.parse()?,
                 revision: r.try_get("revision")?,
                 manual: r.try_get::<Option<i64>, _>("slot")?.is_none(),

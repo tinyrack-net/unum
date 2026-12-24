@@ -18,10 +18,12 @@ class _InfoApi implements CoreApi {
   int lookups = 0;
   List<FileTransfer>? transfers;
   @override
-  Future<FileTimeline> fileTimeline() async {
+  Future<FileTransfer> fileDetail(String id) async {
     lookups++;
     if (transfers == null) throw const ApiException(503, 'private');
-    return FileTimeline(30, 1, 1, transfers!);
+    final original = transfers!.reversed.where((t) => t.file.id == id).firstOrNull;
+    if (original == null) throw const ApiException(404, 'missing');
+    return original;
   }
 
   @override

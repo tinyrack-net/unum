@@ -66,7 +66,7 @@ $feed = Start-Job { param($adb,$serial) while ($true) { & $adb -s $serial emu ge
 $screens = Join-Path (Split-Path $PSScriptRoot -Parent) ("android-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $screens -ErrorAction Stop | Out-Null
 function Save-Screen($name) {
-  if ((& $adb shell dumpsys window | Select-String 'mCurrentFocus=.*net.tinyrack.unum')) {
+  if ((& $adb shell dumpsys window | Select-String 'mCurrentFocus=.*net\.tinyrack\.unum/')) {
     $capture = New-Object System.Diagnostics.Process
     $capture.StartInfo.FileName = $adb
     $capture.StartInfo.Arguments = "-s $env:ANDROID_SERIAL exec-out screencap -p"
@@ -82,8 +82,8 @@ function Save-Screen($name) {
     $capture.Dispose()
   }
 }
-$shots = @{'pod-android' = 'native pod round trip'}
-foreach ($state in 'foreground','queue','keyboard','stopped') {
+$shots = @{'pod-android' = 'native pod round trip'; 'files-page' = 'android collections: continued'; 'files-selected' = 'android collections: selected'}
+foreach ($state in 'foreground','queue','agents','keyboard','stopped') {
   $shots["pills-$state"] = "android pills: $state"
 }
 $captured = @{}
@@ -97,18 +97,18 @@ for ($i = 0; $i -lt 120; $i++) {
     $focused = & $adb shell dumpsys window | Select-String 'mCurrentFocus='
     if ($focused -match 'permissioncontroller|com.google.android.gms') { Accept-SystemPrompt }
   }
-  $log = & $adb logcat -d -s flutter:I
+  $log = & $adb -s $env:ANDROID_SERIAL logcat -d -s flutter:I
   foreach ($name in $shots.Keys) {
     if (!$captured[$name] -and ($log -match $shots[$name])) {
-      $captured[$name] = $true
       Save-Screen $name
+      $captured[$name] = $true
     }
   }
   if ($log -match 'All tests passed|Some tests failed') { break }
   Start-Sleep 1
 }
 Stop-Job $feed; Remove-Job $feed -Force
-$log | Select-String -Pattern 'All tests passed|Some tests failed|android pills|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
+$log | Select-String -Pattern 'All tests passed|Some tests failed|android collections|android pills|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
 } finally {
   if ($handwriting -eq 'null') {

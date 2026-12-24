@@ -10,13 +10,27 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:unum_app/main.dart';
+import 'package:unum_app/src/collection_viewport.dart';
+import 'package:unum_app/src/demo/demo_panel.dart' show Scenario;
+import 'package:unum_app/src/demo/options.dart' show DemoFlag;
+import 'package:unum_app/src/core_client.dart' show CoreApi, CoreConfig, ChatSetting, SendMode;
 import 'package:unum_app/src/device/feature.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
-import 'package:flutter/widgets.dart' show EditableText, Scrollable, ValueKey, debugPrint;
-import 'package:tinyrack_ui/tinyrack_ui.dart' show TRChatComposer, TRIconButton, TRNavigationPane, TRSwitch;
+import 'package:flutter/widgets.dart'
+    show EditableText, Navigator, Offset, Scrollable, SizedBox, ValueKey, debugPrint;
+import 'package:tinyrack_ui/tinyrack_ui.dart'
+    show
+        TRChatComposer,
+        TRDrawer,
+        TRIconButton,
+        TRNavigationPane,
+        TRSwitch,
+        TRScrollArea,
+        TRPressTarget,
+        TRMotion;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
@@ -36,6 +50,56 @@ Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) asyn
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   decisionLayoutTests();
+  testWidgets('Android Files: lazy grid continues without moving the anchor', (t) async {
+    final session = Scenario.find('settings.files.browse')!.withFlags({DemoFlag.many}).create();
+    addTearDown(session.dispose);
+    await t.pumpWidget(UnumApp(session: session));
+    final first = find.text('Report 1.png');
+    await _until(t, () => first.evaluate().isNotEmpty);
+    expect(first, findsOneWidget);
+    final viewport = find.byType(CollectionContinuation).last;
+    final scroll = t.widget<CollectionContinuation>(viewport).controller;
+    expect(scroll.positions, hasLength(1));
+    expect(find.descendant(of: viewport, matching: find.byType(TRScrollArea)), findsOneWidget);
+    final position = scroll.position;
+    final initial = position.maxScrollExtent;
+    await t.drag(viewport, const Offset(0, -320));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(position.pixels, greaterThan(0));
+    expect(find.text('Report 100.png'), findsNothing);
+    final target = position.maxScrollExtent - 60;
+    position.jumpTo(target);
+    await _until(t, () => position.maxScrollExtent > initial * 1.25);
+    expect(position.maxScrollExtent, greaterThan(initial * 1.25));
+    expect(position.pixels, closeTo(target, 1));
+    expect(first, findsNothing);
+    await t.pump(const Duration(milliseconds: 160));
+    debugPrint('android collections: continued');
+    await t.pump(const Duration(seconds: 2));
+    await t.scrollUntilVisible(
+      find.text('Report 100.png'),
+      350,
+      scrollable: find.descendant(of: viewport, matching: find.byType(Scrollable)).first,
+    );
+    await t.pumpAndSettle();
+    Finder tile(Finder title) => find.ancestor(of: title, matching: find.byType(TRPressTarget)).first;
+    final last = tile(find.text('Report 100.png'));
+    await t.ensureVisible(last);
+    await t.pumpAndSettle();
+    expect(last.hitTestable(), findsOneWidget);
+    await t.longPress(last);
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+    debugPrint('android collections: selected');
+    await t.pump(const Duration(seconds: 2));
+    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Cancel'));
+    await t.pumpAndSettle();
+    position.jumpTo(0);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(tile(first).hitTestable(), findsOneWidget);
+    debugPrint('android collections: 100 files and scroll restoration passed');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('location: on in This device, the assistant gets the fix', (t) async {
     expect(base, isNotEmpty);
@@ -59,6 +123,11 @@ void main() {
       }),
     );
     final token = (jsonDecode(setup.body) as Map<String, dynamic>)['token'] as String;
+    // This fixture exercises the follow-up queue, not the default steer action.
+    // Seed only the disposable test account before the first composer opens.
+    final api = CoreApi(CoreConfig(baseUrl: base, token: token));
+    final chat = await api.updateChatSetting(ChatSetting.defaultSendMode, SendMode.followUp.wire);
+    expect(chat.defaultSendMode, SendMode.followUp);
     await checkNativePod(t, base, token);
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
 
@@ -148,9 +217,20 @@ Future<void> _backgroundPills(WidgetTester t) async {
     await visible(field);
     t.widget<EditableText>(field).controller.text = text;
     await t.pump();
+    // Let the previous stop/send transition finish before tapping in this flow.
+    await t.pump(TRMotion.normal);
     await visible(action(label));
     await t.tap(action(label));
     await t.pump();
+    await t.pump(TRMotion.normal);
+  }
+
+  // Phone panels are modal: dismiss them before interacting with the dock.
+  Future<void> dismiss() async {
+    final drawer = find.byType(TRDrawer);
+    Navigator.of(t.element(drawer)).pop();
+    await _until(t, () => drawer.evaluate().isEmpty, seconds: 4);
+    expect(drawer, findsNothing);
   }
 
   Future<void> capture(String state) async {
@@ -181,30 +261,35 @@ Future<void> _backgroundPills(WidgetTester t) async {
   await visible(followUp);
   await visible(find.text('Compare revisions'));
   await capture('queue');
+  await dismiss();
+  await visible(agents);
   await t.tap(agents);
   await visible(stopAll);
+  await capture('agents');
   expect(followUp, findsNothing);
+  await dismiss();
   await visible(field);
   await t.tap(field);
   await _until(t, () => t.view.viewInsets.bottom > 0, seconds: 8);
+  await visible(agents);
   await capture('keyboard');
   expect(t.view.viewInsets.bottom, isPositive);
   expect(
     t.getRect(composer).bottom,
     lessThanOrEqualTo((t.view.physicalSize.height - t.view.viewInsets.bottom) / t.view.devicePixelRatio + 1),
   );
-  expect(stopAll.hitTestable(), findsOneWidget);
+  expect(agents.hitTestable(), findsOneWidget);
   await visible(stop);
   await t.tap(stop);
   await _until(t, () => stop.evaluate().isEmpty, seconds: 8);
   expect(stop, findsNothing);
   expect(workers, findsOneWidget);
   await t.tap(queue);
-  await visible(find.text('Send queued messages'));
+  await visible(find.text('Resume'));
   expect(stopAll, findsNothing);
   expect(followUp.hitTestable(), findsOneWidget);
   await capture('stopped');
-  await t.tap(queue);
+  await dismiss();
   t.widget<EditableText>(field).focusNode.unfocus();
   await _until(t, () => t.view.viewInsets.bottom == 0);
   debugPrint('android pills: passed');

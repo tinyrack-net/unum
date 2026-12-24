@@ -313,6 +313,79 @@ void main() {
     expect(find.byType(ModelSelect), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
+  for (final mobile in [false, true]) {
+    testWidgets('lazy scoped pages retain focus and reveal unbuilt selections (mobile: $mobile)', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 800);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(scene('chat.activity'));
+      await frames(t);
+      final backend = (t.widget<UnumApp>(find.byType(UnumApp)).session as DemoSession).backend;
+      for (var i = 0; i < 43; i++) {
+        backend.summaries.add(backend.summary('result-$i', 'Needle $i'));
+      }
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t);
+      final query = find.descendant(
+        of: find.byKey(const ValueKey('unified-search')),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(query, '#Needle');
+      await frames(t);
+      final results = find.byKey(const ValueKey('search-results'));
+      final rows = find.descendant(of: results, matching: find.byType(TRNavigationRow));
+      final scroll = t.widget<CustomScrollView>(results).controller!;
+      Finder hit(int i) => find.descendant(of: results, matching: find.text('Needle $i', findRichText: true));
+      expect(hit(0), findsOneWidget);
+      expect(scroll.position.maxScrollExtent, greaterThan(0));
+      backend.gate.arm(NextResult.hold);
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await frames(t);
+      expect(backend.gate.waiting, isTrue);
+      expect(hit(19), findsOneWidget);
+      final offset = scroll.offset;
+      backend.gate.resume();
+      await frames(t);
+      expect(scroll.offset, closeTo(offset, 1));
+      expect(hit(20), findsOneWidget);
+      expect(hit(39), findsNothing);
+      backend.gate.arm(NextResult.serverError);
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await frames(t);
+      final retry = find.textContaining('Could not load results', findRichText: true);
+      expect(hit(39), findsOneWidget);
+      expect(retry, findsOneWidget);
+      await t.ensureVisible(retry);
+      await t.pump();
+      await t.tap(retry);
+      await frames(t);
+      expect(retry, findsNothing);
+      expect(rows.evaluate().length, lessThan(43));
+      expect(hit(0), findsNothing);
+      scroll.jumpTo(0);
+      await frames(t);
+      expect(hit(42), findsNothing);
+      await t.tap(query);
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await frames(t);
+      expect(hit(42).hitTestable(), findsOneWidget);
+      expect(find.text('Load more'), findsNothing);
+      expect(t.widget<EditableText>(query).focusNode.hasFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await frames(t);
+      expect(hit(0).hitTestable(), findsOneWidget);
+      await t.enterText(query, '#Needle 42');
+      await frames(t);
+      expect(scroll.offset, 0);
+      expect(hit(42), findsOneWidget);
+      expect(rows, findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('palette navigates with arrows and Enter, Esc restores the draft', (t) async {
     await t.pumpWidget(scene('chat.new'));
     await t.pumpAndSettle();
