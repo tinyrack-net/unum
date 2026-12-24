@@ -11,6 +11,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/files/viewer.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/pod_browser.dart' show StaticHtmlSurface;
 
 class _InfoApi implements CoreApi {
   @override
@@ -100,6 +101,39 @@ Future<void> command(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets('model gallery swipes until tapped and restores paging without remounting', (t) async {
+    const desktop = MethodChannel('net.tinyrack.unum/capsule-desktop');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(desktop, (call) async => call.method == 'supported' ? true : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(desktop, null));
+    messenger.setMockMessageHandler('flutter/assets', (message) async {
+      if (utf8.decode(message!.buffer.asUint8List()) == 'assets/model/viewer.js') {
+        return ByteData(1);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
+    final model = FileSource.memory('triangle.obj', utf8.encode('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3'));
+    await open(t, model, [model, photo('next.png')]);
+    final surface = find.byType(StaticHtmlSurface);
+    final element = t.element(surface);
+    bool enabled() => t.widget<StaticHtmlSurface>(surface).pointerEnabled;
+    expect(enabled(), isFalse);
+    const center = Offset(195, 400);
+    await t.tapAt(center);
+    await t.pumpAndSettle();
+    expect(enabled(), isTrue);
+    await t.dragFrom(center, const Offset(-180, 0));
+    await t.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    await command(t, 'Done');
+    expect(enabled(), isFalse);
+    expect(t.element(surface), same(element));
+    await t.dragFrom(center, const Offset(-180, 0));
+    await t.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   for (final width in [390.0, 1800.0]) {
     testWidgets('chat info resolves by id on demand and opens the original conversation at $width', (
       t,

@@ -123,21 +123,41 @@ class _PodBrowserState extends State<PodBrowser> {
 
 Future<bool> podBrowserAvailable() async => true;
 
-class StaticHtmlSurface extends StatelessWidget {
+class StaticHtmlSurface extends StatefulWidget {
   const StaticHtmlSurface({
     required this.document,
     required this.fallback,
     this.thumbnail = false,
     this.interactive = false,
+    this.pointerEnabled = true,
+    bool model = false,
     required this.dark,
     super.key,
   });
   final String document;
   final Widget fallback;
-  final bool thumbnail, dark, interactive;
+  final bool thumbnail, dark, interactive, pointerEnabled;
+
+  @override
+  State<StaticHtmlSurface> createState() => _StaticHtmlSurfaceState();
+}
+
+class _StaticHtmlSurfaceState extends State<StaticHtmlSurface> {
+  web.HTMLIFrameElement? _frame;
+
+  void _syncPointerEvents() {
+    _frame?.style.pointerEvents = widget.thumbnail || !widget.pointerEnabled ? 'none' : 'auto';
+  }
+
+  @override
+  void didUpdateWidget(StaticHtmlSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncPointerEvents();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final StaticHtmlSurface(:document, :interactive, :dark, :thumbnail) = widget;
     final scheme = dark ? 'dark' : 'light';
     return HtmlElementView.fromTagName(
       key: ValueKey((document, interactive ? null : scheme, thumbnail, interactive)),
@@ -148,8 +168,9 @@ class StaticHtmlSurface extends StatelessWidget {
         frame.referrerPolicy = 'no-referrer';
         frame.style.border = '0';
         frame.style.setProperty('color-scheme', scheme);
+        _frame = frame;
+        _syncPointerEvents();
         if (thumbnail) {
-          frame.style.pointerEvents = 'none';
           frame.setAttribute('inert', '');
           frame.setAttribute('scrolling', 'no');
         }

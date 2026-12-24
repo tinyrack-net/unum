@@ -19,3 +19,11 @@ test('offline loaders reject external buffers and image paths', async () => {
     await assert.rejects(loadModel(bytes, 'gltf'), /External model resources are disabled/);
   }
 });
+
+test('expanded BLEND limit is inclusive and independent of the transfer limit', async () => {
+  const {withinModelLimit} = await import('./load.js');
+  assert.equal(withinModelLimit(256 << 20, 'blend'), true);
+  assert.equal(withinModelLimit((256 << 20) + 1, 'blend'), false);
+  assert.equal(withinModelLimit(32 << 20, 'glb'), true);
+  assert.equal(withinModelLimit((32 << 20) + 1, 'glb'), false);
+});

@@ -39,7 +39,17 @@ async function main() {
           const original = readFileSync(path, 'utf8');
           const code = 'Function("function " + jsName + "(){}; return " + jsName)()';
           if (original.split(code).length !== 2) throw Error('Review upstream constructor changes');
-          const contents = original.replace(code, 'Object.defineProperty(function(){}, "name", {value:jsName})');
+          // The opaque file sandbox permits data: images, never blob: or external URLs.
+          const blob = 'const url = URL.createObjectURL(new Blob([bytes], { type: mime }));';
+          if (original.split(blob).length !== 2 || original.split('el.src = url;').length !== 2) {
+            throw Error('Review upstream packed texture decoder');
+          }
+          const contents = original.replace(blob, 'const reader = new FileReader();')
+            .replaceAll('URL.revokeObjectURL(url);', '')
+            .replace('el.src = url;', `reader.onerror = () => resolve();
+              reader.onload = () => { el.src = reader.result; };
+              reader.readAsDataURL(new Blob([bytes], {type: mime}));`)
+            .replace(code, 'Object.defineProperty(function(){}, "name", {value:jsName})');
           if (dynamicCode.test(contents)) throw Error('Unexpected dynamic evaluation in importer');
           patched = true;
           return { contents, loader: 'js' };

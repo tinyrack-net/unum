@@ -53,6 +53,30 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  test('Android model payload stays outside the sandbox markup and travels in bounded chunks', () {
+    final data = base64Encode(Uint8List(1048577)..last = 17);
+    final transport = FilePayload(android: true);
+    final shell = interactiveFileShell(
+      '<script id="source" type="application/octet-stream">$data</script>',
+      dark: true,
+      native: true,
+      payload: transport,
+    );
+    expect(shell.length, lessThan(10000));
+    expect(shell, contains("postMessage('file-part')"));
+    expect(shell, contains('new Uint8Array(1048577)'));
+    expect(shell, isNot(contains('allow-same-origin')));
+    expect(transport.pending, isTrue);
+    final parts = <String>[];
+    while (transport.pending) {
+      final part = transport.next();
+      expect(part.length, lessThanOrEqualTo(FilePayload.chunk));
+      expect(part.length % 4, 0);
+      parts.add(part);
+    }
+    expect(parts.join(), data);
+  });
+
   test('large HTML shells use bounded WebView2 data messages', () {
     final source = '한글' * 360000;
     final payload = FilePayload();
