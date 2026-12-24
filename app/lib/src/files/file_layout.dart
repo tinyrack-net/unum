@@ -44,7 +44,6 @@ class FileTimelineLayout {
 class FileStripLayout {
   const FileStripLayout._(this.extent);
   static const tilePadding = EdgeInsets.all(TRSpacing.extraSmall);
-  static const filmstrip = FileStripLayout._(TRSpacing.fourExtraLarge + 2 * TRSpacing.extraSmall);
   static const pdfVertical = FileStripLayout._(TRMeasurements.measureSm + TRSpacing.twoExtraLarge);
   static const pdfHorizontal = FileStripLayout._(TRMeasurements.measureXs + TRSpacing.extraLarge);
   static const pagePadding = EdgeInsets.all(TRSpacing.small);

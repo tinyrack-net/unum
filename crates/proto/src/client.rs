@@ -1177,6 +1177,9 @@ pub struct ResourceVersions {
     pub conversations: u64,
     #[serde(default)]
     pub collections: BTreeMap<String, u64>,
+    /// Only on a single, scoped files event. Snapshots and gaps require full invalidation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_conversation: Option<Uuid>,
 }
 
 /// Existing clients expect all conversation IDs in the initial snapshot.

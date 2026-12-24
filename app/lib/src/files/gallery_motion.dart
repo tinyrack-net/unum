@@ -187,6 +187,9 @@ class GalleryMotion {
     select(index, target, current, speed / width);
   }
 
+  Widget swipeTarget(int index, Preview? current, Widget child) =>
+      _SwipeTarget(motion: this, index: index, current: current, child: child);
+
   Widget viewport(int index, Preview? current, Widget child, {bool Function()? fitted}) =>
       _Viewport(motion: this, index: index, current: current, fitted: fitted, child: child);
 }
@@ -211,7 +214,6 @@ class _Viewport extends StatefulWidget {
 class _ViewportState extends State<_Viewport> {
   GalleryMotion get motion => widget.motion;
   double get width => context.size!.width;
-  double distance = 0;
   Offset? origin;
   VelocityTracker? velocity;
   final fingers = <int>{};
@@ -327,20 +329,45 @@ class _ViewportState extends State<_Viewport> {
         child: pages,
       );
     }
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      dragStartBehavior: DragStartBehavior.down,
-      onHorizontalDragStart: (_) {
-        distance = 0;
-        motion.begin();
-      },
-      onHorizontalDragUpdate: (d) {
-        distance += d.delta.dx;
-        motion.drag(widget.index, distance / width);
-      },
-      onHorizontalDragEnd: (d) => finish(d.primaryVelocity ?? 0),
-      onHorizontalDragCancel: () => finish(0, true),
-      child: pages,
-    );
+    return motion.swipeTarget(widget.index, widget.current, pages);
   }
+}
+
+/// Let child recognizers win for selection, scrolling, sliders and buttons.
+/// Only touch swipes should page a document; mouse drags can select text.
+class _SwipeTarget extends StatefulWidget {
+  const _SwipeTarget({required this.motion, required this.index, required this.current, required this.child});
+  final GalleryMotion motion;
+  final int index;
+  final Preview? current;
+  final Widget child;
+  @override
+  State<_SwipeTarget> createState() => _SwipeTargetState();
+}
+
+class _SwipeTargetState extends State<_SwipeTarget> {
+  double distance = 0;
+  double get width => context.size!.width;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    supportedDevices: const {PointerDeviceKind.touch},
+    behavior: HitTestBehavior.opaque,
+    excludeFromSemantics: true,
+    dragStartBehavior: DragStartBehavior.down,
+    onHorizontalDragStart: (_) {
+      distance = 0;
+      widget.motion.begin();
+    },
+    onHorizontalDragUpdate: (d) {
+      distance += d.delta.dx;
+      widget.motion.drag(widget.index, distance / width);
+    },
+    onHorizontalDragEnd: (d) =>
+        widget.motion.end(widget.index, widget.current, d.primaryVelocity ?? 0, width),
+    onHorizontalDragCancel: () {
+      if (mounted) widget.motion.end(widget.index, widget.current, 0, width, cancel: true);
+    },
+    child: widget.child,
+  );
 }

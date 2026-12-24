@@ -17,7 +17,6 @@ import 'source.dart';
 import 'preview.dart';
 import 'renderers.dart';
 import 'viewer_controls.dart';
-import 'viewer_filmstrip.dart';
 import 'viewer_info.dart';
 export 'source.dart';
 export 'actions.dart';
@@ -46,14 +45,8 @@ class ConversationGallery extends InheritedWidget {
     final scope = context.getInheritedWidgetOfExactType<ConversationGallery>();
     if (scope == null) return viewFile(context, file, gallery: fallback);
     final id = scope.conversation;
-    if (id != null) {
-      // A transcript page is not a gallery. Preview the tapped file immediately
-      // and let the conversation index supply all navigation, even for one tile.
-      final origin = (session: scope.session, conversation: id, attach: scope.attach);
-      showWorkspacePanel(context, _filePanel([file], 0, origin), bookmark: _bookmark([file], 0, origin));
-      return;
-    }
-    // Read-only snapshots have no live conversation and contain all their rows.
+    // The transcript may be paged. Keep its usable files for offline navigation
+    // while the complete index loads, even across separate message grids.
     final selected = file.attachmentInfo!.file.id;
     final sources = <String, FileSource>{};
     for (final item in scope.attachments()) {
@@ -61,7 +54,12 @@ class ConversationGallery extends InheritedWidget {
         sources[item.id] = item.id == selected ? file : FileSource.attachment(scope.session.api, item);
       }
     }
-    viewFile(context, file, gallery: sources.values.toList());
+    sources[selected] = file;
+    if (id == null) return viewFile(context, file, gallery: sources.values.toList());
+    final origin = (session: scope.session, conversation: id, attach: scope.attach);
+    final files = sources.values.toList();
+    final index = files.indexOf(file);
+    showWorkspacePanel(context, _filePanel(files, index, origin), bookmark: _bookmark(files, index, origin));
   }
 }
 
@@ -287,9 +285,16 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
   late final files = widget.files.toList();
   late int index = widget.initialIndex;
   FileSource get file => files[index];
-  late Future<Preview> future = loadPreview(file);
+  // Navigation starts the read before FutureBuilder subscribes on the next
+  // frame. A fast failure must reach the error panel, not the uncaught zone.
+  Future<Preview> _preview(FileSource source) {
+    final result = loadPreview(source);
+    result.ignore();
+    return result;
+  }
+
+  late Future<Preview> future = _preview(file);
   bool busy = false, controlsVisible = true;
-  bool filmstrip = false;
   Preview? current;
   late final motion = GalleryMotion(this, files, select);
   final focus = FocusNode();
@@ -297,22 +302,42 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
   @override
   void initState() {
     super.initState();
-    // A split viewer can open while the chat composer still owns focus.
-    focus.requestFocus();
+    // On web the activating attachment can regain focus when semantics update.
+    // Request it after the viewer has actually joined the focus tree.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !focus.hasFocus) focus.requestFocus();
+    });
     prepare();
     if (widget.origin case final origin?) {
-      retryGallery = watchResources(origin.session, {'files'}, refresh, initialRead: true);
+      retryGallery = watchResources(
+        origin.session,
+        {'gallery', 'gallery:${origin.conversation}'},
+        refresh,
+        initialRead: true,
+      );
     }
   }
 
   late final VoidCallback retryGallery;
   bool galleryFailed = false;
+  bool initialRead = true;
   Future<void> refresh() async {
     final origin = widget.origin!;
     final api = origin.session.api;
     final List<ChatAttachment> items;
     try {
-      items = await api.conversationFiles(origin.conversation);
+      final queries = origin.session.queries;
+      final key = queries.conversationFiles(origin.conversation);
+      // Never let a cache hit hide a newly arrived file. Reconnects, manual
+      // retries and live changes always revalidate, even within the TTL.
+      final first = initialRead;
+      final cached = first ? queries.peek(key) : null;
+      initialRead = false;
+      final known = cached?.map((item) => item.id).toSet();
+      final missing = known != null && files.any((f) => !known.contains(f.attachmentInfo!.file.id));
+      items = first && !missing
+          ? await queries.fetch(key, staleTime: const Duration(minutes: 1))
+          : await queries.fresh(key);
     } on Exception {
       if (mounted && !galleryFailed) setState(() => galleryFailed = true);
       rethrow;
@@ -338,7 +363,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
       index = retained < 0 ? index.clamp(0, files.length - 1) : retained;
       if (retained < 0) {
         current = null;
-        future = loadPreview(file);
+        future = _preview(file);
         controlsVisible = true;
       }
     });
@@ -366,7 +391,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
       controlsVisible = true;
       current = null;
       index = target;
-      future = loadPreview(file);
+      future = _preview(file);
     });
     updateWorkspacePanel(context, _bookmark(files, target, widget.origin));
     prepare();
@@ -381,8 +406,6 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
             files.length,
             (target) => motion.select(index, target, current),
             motion: motion,
-            filmstripVisible: filmstrip,
-            toggleFilmstrip: () => setState(() => filmstrip = !filmstrip),
           )
         : null;
     return CallbackShortcuts(
@@ -398,25 +421,11 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: controlsVisible ? null : () => setState(() => controlsVisible = true),
-          child: Column(
-            children: [
-              Expanded(
-                child: FutureBuilder<Preview>(
-                  // A new snapshot must not retain the previous file's bytes or player.
-                  key: ObjectKey(future),
-                  future: future,
-                  builder: (context, snapshot) => panel(context, snapshot, gallery),
-                ),
-              ),
-              // Outside the per-file frame, so the strip keeps its scroll
-              // position and thumbnails while files change. Hidden chrome
-              // fades it without giving up its space.
-              if (gallery != null && filmstrip)
-                TRViewerChrome(
-                  visible: controlsVisible,
-                  child: ViewerFilmstrip(files: files, gallery: gallery),
-                ),
-            ],
+          child: FutureBuilder<Preview>(
+            // A new snapshot must not retain the previous file's bytes or player.
+            key: ObjectKey(future),
+            future: future,
+            builder: (context, snapshot) => panel(context, snapshot, gallery),
           ),
         ),
       ),
@@ -552,10 +561,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
                 ApiException(status: 401 || 403) => l.viewerDenied,
                 _ => l.coreDownloadFailed,
               }),
-              TRButton(
-                onPressed: () => setState(() => future = loadPreview(file)),
-                child: Text(l.routerRetry),
-              ),
+              TRButton(onPressed: () => setState(() => future = _preview(file)), child: Text(l.routerRetry)),
             ],
           ),
         ),

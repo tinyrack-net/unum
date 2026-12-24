@@ -19,6 +19,7 @@ impl Sidebar {
                 instance_id: Uuid::new_v4(),
                 projects: 0,
                 conversations: 0,
+                file_conversation: None,
                 collections: [
                     "notes",
                     "capsules",
@@ -75,6 +76,14 @@ impl Sidebar {
         let mut current = self.resources.lock().unwrap();
         *current.collections.get_mut(name).expect("unknown resource collection") += 1;
         let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.clone() });
+    }
+
+    pub(super) fn files_changed(&self, conversation: Uuid) {
+        let mut current = self.resources.lock().unwrap();
+        *current.collections.get_mut("files").unwrap() += 1;
+        let mut resources = current.clone();
+        resources.file_conversation = Some(conversation);
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources });
     }
 
     pub fn projects_changed(&self) {
@@ -232,6 +241,20 @@ mod tests {
         assert_eq!(notify, expected);
         assert_eq!(activity.state, state);
         activity
+    }
+
+    #[tokio::test]
+    async fn only_the_file_event_carries_its_conversation() -> Result<()> {
+        let sidebar = Sidebar::new(Db::connect("sqlite::memory:").await?);
+        let (_, mut rx) = sidebar.subscribe(false).await?;
+        let id = Uuid::new_v4();
+        sidebar.files_changed(id);
+        let ActivityEvent::ResourcesChanged { resources } = rx.try_recv()? else { panic!() };
+        assert_eq!(resources.file_conversation, Some(id));
+        let ActivityEvent::Heartbeat { resources } = sidebar.heartbeat() else { panic!() };
+        assert_eq!(resources.file_conversation, None);
+        assert_eq!(resources.collections["files"], 1);
+        Ok(())
     }
 
     #[tokio::test]

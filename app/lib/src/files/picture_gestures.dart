@@ -40,8 +40,8 @@ class PictureGestures {
     if (viewport.isEmpty) return;
     final image = applyBoxFit(BoxFit.contain, pixels ?? viewport, viewport).destination;
     if (viewport == _viewport && image == _image) return;
-    // Preserve the normalized image point at the center across a resize or
-    // filmstrip toggle. A first decoded frame may also change the bounds.
+    // Preserve the normalized image point at the center across a resize.
+    // A first decoded frame may also change the bounds.
     final sameViewport = _viewport == viewport;
     final displacement = _offset - _center * (1 - scale);
     final ratio = _image.isEmpty ? 1.0 : image.width / _image.width;

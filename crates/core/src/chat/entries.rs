@@ -22,7 +22,8 @@ pub(super) struct Progress {
 
 pub(super) struct Delta {
     inherited: Option<(Uuid, Vec<Uuid>)>,
-    replacing: bool,
+    replace_from: Option<usize>,
+    edits: Vec<usize>,
     pub history: usize,
     pub items: usize,
     generation: u64,
@@ -38,6 +39,7 @@ struct Entry {
     checkpoint: Option<i64>,
     run: Option<String>,
     search: Option<String>,
+    files: Vec<Uuid>,
 }
 
 impl Entry {
@@ -49,6 +51,7 @@ impl Entry {
             turn: None,
             checkpoint: None,
             run: None,
+            files: Vec::new(),
             search: Some(match item {
                 TranscriptItem::User { text, .. } => super::search::search_text("user", Some(text)),
                 TranscriptItem::Assistant { text } => super::search::search_text("assistant", Some(text)),
@@ -56,10 +59,12 @@ impl Entry {
             }),
         };
         match item {
-            TranscriptItem::User { .. } => {
+            TranscriptItem::User { attachments, .. } => {
+                row.files.extend(attachments.iter().map(|a| a.id));
                 row.turn = Some(*turns as i64);
                 *turns += 1;
             }
+            TranscriptItem::AssistantAttachment { file } => row.files.push(file.id),
             TranscriptItem::Compacted { checkpoint } => {
                 row.checkpoint = Some(checkpoint.covered_until as i64)
             }
@@ -100,11 +105,14 @@ impl Progress {
                 checkpoint: None,
                 run: None,
                 search: None,
+                files: Vec::new(),
             });
         }
+        let mut edits = Vec::new();
         for &i in self.dirty.keys().filter(|&&i| i + self.item_base < self.items) {
             // User entries are immutable; only tool, summary, request and subagent entries change.
             anyhow::ensure!(!matches!(stored.items[i], TranscriptItem::User { .. }), "user record changed");
+            edits.push(self.item_base + i);
             rows.push(Entry::item(self.item_base + i, &stored.items[i], &mut turns)?);
         }
         for (i, item) in stored.items[self.items - self.item_base..].iter().chain(extra).enumerate() {
@@ -126,7 +134,8 @@ impl Progress {
                 ids.dedup();
                 (source, ids)
             }),
-            replacing: self.replacing,
+            replace_from: self.replacing.then_some(self.items),
+            edits,
             turns,
             history: self.history_base + stored.history.len(),
             items: self.item_base + stored.items.len() + extra.len(),
@@ -183,9 +192,14 @@ impl Delta {
             checkpoint: None,
             run: None,
             search: None,
+            files: Vec::new(),
         });
         self.history += 1;
         Ok(())
+    }
+
+    pub(super) fn changes_gallery(&self) -> bool {
+        self.replace_from.is_some() || self.rows.iter().any(|row| !row.files.is_empty())
     }
 
     pub async fn write(&self, conn: &mut AnyConnection, owner: Uuid, id: Uuid) -> Result<()> {
@@ -196,7 +210,10 @@ impl Delta {
         // Bound parameters per statement even when branching a long chat.
         let id = id.to_string();
         // Remove stale tool, checkpoint and turn indexes in the same transaction.
-        if self.replacing {
+        if let Some(start) = self.replace_from {
+            // Include the replacement prompt itself, not just the truncated tail.
+            sqlx::query("DELETE FROM conversation_attachment_order WHERE owner_id=$1 AND conversation_id=$2 AND position >= $3")
+                .bind(owner.to_string()).bind(&id).bind(start as i64).execute(&mut *conn).await?;
             sqlx::query("DELETE FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$4 AND ((stream='history' AND position >= $2) OR (stream='items' AND position >= $3))")
                 .bind(&id).bind(self.history as i64).bind(self.items as i64).bind(owner.to_string()).execute(&mut *conn).await?;
         }
@@ -238,6 +255,40 @@ impl Delta {
                 query.execute(&mut *conn).await?.rows_affected() == batch.len() as u64,
                 "Conversation unavailable"
             );
+        }
+        // A live edit can displace a staged attachment while a save is in flight.
+        for batch in self.edits.chunks(500) {
+            let params = (3..batch.len() + 3).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "DELETE FROM conversation_attachment_order WHERE owner_id=$1 AND conversation_id=$2 AND position IN ({params})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner.to_string()).bind(&id);
+            for &position in batch {
+                query = query.bind(position as i64);
+            }
+            query.execute(&mut *conn).await?;
+        }
+        let files = self
+            .rows
+            .iter()
+            .flat_map(|row| row.files.iter().enumerate().map(move |(slot, file)| (row.position, slot, file)))
+            .collect::<Vec<_>>();
+        for batch in files.chunks(300) {
+            let mut sql = String::from(
+                "INSERT INTO conversation_attachment_order(owner_id,conversation_id,position,slot,file_id) VALUES ",
+            );
+            for i in 0..batch.len() {
+                if i != 0 {
+                    sql.push(',');
+                }
+                let n = 3 * i + 3;
+                sql.push_str(&format!("($1,$2,${n},${},${})", n + 1, n + 2));
+            }
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner.to_string()).bind(&id);
+            for &(position, slot, file) in batch {
+                query = query.bind(position as i64).bind(slot as i64).bind(file.to_string());
+            }
+            query.execute(&mut *conn).await?;
         }
         Ok(())
     }
@@ -563,6 +614,21 @@ mod tests {
             output: Some(special.into()),
             started_at: None,
         }];
+        let file = |name: &str| unum_proto::client::Attachment {
+            id: Uuid::new_v4(),
+            name: name.to_owned(),
+            mime: "text/plain".into(),
+            size: 1,
+            metadata: Default::default(),
+        };
+        let (a, b, sent) = (file("a"), file("b"), file("c"));
+        items.push(TranscriptItem::User {
+            text: "ordered files".into(),
+            route: None,
+            attachments: vec![b.clone(), a.clone()],
+        });
+        items.push(TranscriptItem::AssistantAttachment { file: sent.clone() });
+        items.push(TranscriptItem::AssistantAttachment { file: b.clone() });
         for i in 0..201 {
             items.push(TranscriptItem::User { text: format!("q{i}"), attachments: vec![], route: None });
             items.push(TranscriptItem::Thought { seconds: i });
@@ -580,6 +646,10 @@ mod tests {
         ] {
             sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items) VALUES ($1,'legacy',1,1,$2,$3)")
                 .bind(id.to_string()).bind(history).bind(items).execute(&db.pool).await?;
+        }
+        for file in [&a, &b, &sent] {
+            sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES($1,$2,$3,'text/plain',1,1)")
+                .bind(file.id.to_string()).bind(legacy.to_string()).bind(&file.name).execute(&db.pool).await?;
         }
         // Rows already in entry form keep their counts and entries.
         sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items,history_count,item_count) VALUES ($1,'current',1,1,'[]','[]',0,1)")
@@ -635,6 +705,19 @@ mod tests {
         sqlx::query("UPDATE conversation_entries SET payload='bad' WHERE stream='items' AND position=0")
             .execute(&db.pool)
             .await?;
+        // Neither a repeat migration nor a gallery read should parse even the
+        // attachment-bearing positions. Identical references are not grants.
+        sqlx::query(
+            "UPDATE conversation_entries SET payload='bad' WHERE stream='items' AND position IN (1,2,3)",
+        )
+        .execute(&db.pool)
+        .await?;
+        db.migrate().await?;
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        assert_eq!(files.gallery(legacy).await?, vec![b, a, sent]);
+        assert!(files.gallery(reference.id).await?.is_empty());
+        assert!(files.scoped(Uuid::new_v4()).gallery(legacy).await?.is_empty());
         let (start, page) = chats.item_page(legacy, usize::MAX, 2).await?.unwrap();
         assert_eq!(start, items.len() - 2);
         assert_eq!(serde_json::to_value(page)?, serde_json::to_value(&items[items.len() - 2..])?);
@@ -642,6 +725,7 @@ mod tests {
         assert!(chats.delete(legacy).await?);
         assert!(chats.item_page(legacy, 1, 1).await?.is_none());
         assert!(rows(&db, legacy).await?.is_empty());
+        assert!(files.gallery(legacy).await?.is_empty());
         Ok(())
     }
 

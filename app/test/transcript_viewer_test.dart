@@ -107,7 +107,7 @@ void main() {
       const AssistantAttachmentItem(ChatAttachment('earlier', 'first.txt', 'text/plain', 3, null, null)),
     );
     history.add(const AssistantAttachmentItem(ChatAttachment('new', 'new.txt', 'text/plain', 3, null, null)));
-    session.activity.resources.changes.value = {'files'};
+    session.activity.resources.changes.value = {'files', 'gallery'};
     await t.pump(const Duration(milliseconds: 200));
     await t.pumpAndSettle();
     expect(find.text('4 / 6'), findsOneWidget);

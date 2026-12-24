@@ -149,7 +149,10 @@ class ActivityStore extends ChangeNotifier {
     final wire = frame['resources'];
     if (wire is Map<String, dynamic> && (_snapshot || frame['type'] == 'snapshot')) {
       _versioned = true;
-      resources.observe(ResourceVersionWire.decode(wire));
+      resources.observe(
+        ResourceVersionWire.decode(wire),
+        fileConversation: ResourceVersionWire.fileConversation(wire),
+      );
     }
     switch (frame['type']) {
       case 'snapshot':

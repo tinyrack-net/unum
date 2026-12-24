@@ -10,17 +10,8 @@ import 'preview.dart';
 
 /// Navigation is scoped to the calling collection, never the entire workspace.
 class ViewerGallery {
-  const ViewerGallery(
-    this.index,
-    this.count,
-    this.select, {
-    this.motion,
-    this.toggleFilmstrip,
-    this.filmstripVisible = false,
-  });
+  const ViewerGallery(this.index, this.count, this.select, {this.motion});
   final GalleryMotion? motion;
-  final VoidCallback? toggleFilmstrip;
-  final bool filmstripVisible;
   final int index, count;
   final ValueChanged<int> select;
 
@@ -89,99 +80,58 @@ class ViewerScaffold extends StatelessWidget {
         child: content,
       );
     }
-    final galleryActions = <TRViewerAction>[
+    final navigation = <Widget>[
       if (gallery != null) ...[
-        TRViewerAction(
+        TRIconButton(
+          appearance: AppAction.auxiliary,
           label: l.viewerPreviousFile,
-          icon: LucideIcons.chevronLeft,
+          icon: const Icon(LucideIcons.chevronLeft),
           onPressed: gallery.previous,
         ),
-        TRViewerAction(label: l.viewerNextFile, icon: LucideIcons.chevronRight, onPressed: gallery.next),
-        if (gallery.toggleFilmstrip case final toggle?)
-          TRViewerAction(
-            label: l.viewerFilmstrip,
-            icon: LucideIcons.galleryHorizontal,
-            selected: gallery.filmstripVisible,
-            onPressed: toggle,
-          ),
+        TRViewerReadout(
+          '${gallery.index + 1} / ${gallery.count}',
+          reserve: '${gallery.count} / ${gallery.count}',
+          liveRegion: true,
+        ),
+        TRIconButton(
+          appearance: AppAction.auxiliary,
+          label: l.viewerNextFile,
+          icon: const Icon(LucideIcons.chevronRight),
+          onPressed: gallery.next,
+        ),
+        if (leading.isNotEmpty || middle != null) const TRToolbarSeparator(),
       ],
     ];
-    Widget button(TRViewerAction action) {
-      final selected = action.selected;
-      final icon = TRIconButton(
-        appearance: selected == null ? AppAction.auxiliary : AppAction.filter(selected),
-        label: action.label,
-        icon: Icon(action.icon),
-        onPressed: action.onPressed,
-      );
-      return selected == null ? icon : Semantics(toggled: selected, child: icon);
-    }
-
-    final galleryReserve = gallery == null ? null : '${gallery.count} / ${gallery.count}';
-    final counter = gallery == null || galleryReserve == null
-        ? null
-        : TRViewerReadout(
-            '${gallery.index + 1} / ${gallery.count}',
-            reserve: galleryReserve,
-            liveRegion: true,
-          );
-    final separator = gallery != null && (leading.isNotEmpty || middle != null)
-        ? const TRToolbarSeparator()
-        : null;
-    return LayoutBuilder(
-      builder: (context, box) {
-        // A flexible middle disables scrolling. Table dimensions may shrink
-        // to a glyph; a seek control needs a full target.
-        bool needsMenu(String reserve) {
-          final size = TRUiDensityScope.resolveSize(context, null);
-          final control = TRControlMetrics.heightOf(size);
-          final gap = TRViewerToolbar.gapOf(context);
-          final fixed = [...leading, ?separator, ...trailing];
-          final middleWidth = interactiveMiddle ? control : TRControlMetrics.iconSizeOf(size);
-          final commandsWidth = galleryActions.length * (control + gap);
-          final requiredWidth = fixed.fold<double>(
-            TRViewerReadout.widthOf(context, reserve) +
-                gap +
-                middleWidth +
-                (actions.isEmpty ? commandsWidth : commandsWidth + control + gap),
-            (width, item) =>
-                width +
-                gap +
-                switch (item) {
-                  TRViewerReadout(:final reserve) => TRViewerReadout.widthOf(context, reserve),
-                  TRToolbarSeparator() => TRControlMetrics.borderWidth,
-                  _ => control,
-                },
-          );
-          return box.maxWidth < requiredWidth;
-        }
-
-        final fold =
-            galleryReserve != null &&
-            middle != null &&
-            box.maxWidth < TRBreakpoints.compact &&
-            needsMenu(galleryReserve);
-        return TRViewerFrame(
-          header: chrome?.header,
-          chromeVisible: visible,
-          overlay: overlay,
-          body: content,
-          toolbar: TRViewerToolbar(
-            semanticLabel: l.viewerTools,
-            leading: [
-              if (!fold && galleryActions.isNotEmpty) button(galleryActions.first),
-              ?counter,
-              if (!fold) ...galleryActions.skip(1).map(button),
-              ?separator,
-              ...leading,
-            ],
-            middle: middle,
-            trailing: trailing,
-            actions: [if (fold) ...galleryActions, ...actions],
-          ),
-        );
-      },
+    // A horizontal table, zoomed document or embedded HTML view may own the
+    // entire canvas. The header is also a swipe target, outside that arena.
+    final header = chrome?.header;
+    Widget frame(bool separateSeek) => TRViewerFrame(
+      header: header != null && motion != null ? motion.swipeTarget(gallery!.index, preview, header) : header,
+      chromeVisible: visible,
+      overlay: separateSeek
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ?overlay,
+                SizedBox(
+                  height: TRControlMetrics.heightOf(TRUiDensityScope.resolveSize(context, null)),
+                  child: middle,
+                ),
+              ],
+            )
+          : overlay,
+      body: content,
+      toolbar: TRViewerToolbar(
+        semanticLabel: l.viewerTools,
+        leading: [...navigation, ...leading],
+        middle: separateSeek ? null : middle,
+        trailing: trailing,
+        actions: actions,
+      ),
     );
+    // Narrow media rails keep both arrows; give seeking the full overlay width.
+    if (!interactiveMiddle || gallery == null) return frame(false);
+    return LayoutBuilder(builder: (_, box) => frame(box.maxWidth < TRBreakpoints.compact));
   }
 }
 

@@ -68,10 +68,7 @@ void main() {
           localizationsDelegates: appDelegates,
           theme: width < 600 ? TinyrackTheme.light() : TinyrackTheme.dark(),
           home: Scaffold(
-            body: PdfBody(
-              file,
-              chrome: ViewerChrome(gallery: ViewerGallery(0, 3, (_) {}, toggleFilmstrip: () {})),
-            ),
+            body: PdfBody(file, chrome: ViewerChrome(gallery: ViewerGallery(0, 3, (_) {}))),
           ),
         ),
       );
