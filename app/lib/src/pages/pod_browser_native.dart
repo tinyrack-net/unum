@@ -74,12 +74,14 @@ class StaticHtmlSurface extends StatefulWidget {
     required this.fallback,
     this.thumbnail = false,
     this.interactive = false,
+    this.pointerEnabled = true,
+    this.model = false,
     required this.dark,
     super.key,
   });
   final String document;
   final Widget fallback;
-  final bool thumbnail, dark, interactive;
+  final bool thumbnail, dark, interactive, pointerEnabled, model;
 
   @override
   State<StaticHtmlSurface> createState() => _StaticHtmlSurfaceState();
@@ -246,7 +248,10 @@ abstract class _NativeSurfaceState<T extends StatefulWidget> extends State<T> wi
   bool get _overlay => Platform.isWindows || Platform.isLinux;
   MethodChannel? _channel;
   Timer? _startup;
-  final _payload = windowsFilePayload();
+  late final _payload =
+      Platform.isAndroid && widget is StaticHtmlSurface && (widget as StaticHtmlSurface).model
+      ? FilePayload(android: true)
+      : windowsFilePayload();
   bool _active = true;
   String? _html;
   Rect? _rect;
@@ -328,7 +333,13 @@ abstract class _NativeSurfaceState<T extends StatefulWidget> extends State<T> wi
       if (_startup != null) {
         if (_payload?.pending == true) {
           if (data != 'file-part') return _stop();
-          await _channel!.invokeMethod<void>('reply', {'id': _id, 'data': _payload!.next()});
+          // A large preview may take longer than the startup timeout to
+          // transfer. Only a valid request advancing the finite payload
+          // renews the idle deadline; the final part still requires ready.
+          _startup!.cancel();
+          _startup = Timer(const Duration(seconds: 25), _stop);
+          final part = _payload!.next();
+          await _channel!.invokeMethod<void>('reply', _overlay ? {'id': _id, 'data': part} : part);
           return;
         }
         if (data != 'ready') return _stop();

@@ -11,17 +11,33 @@ function unavailable() {
   document.querySelector('canvas')?.remove();
 }
 
-async function show() {
-  const source = document.querySelector('#source');
-  const encoded = source.textContent;
-  const ext = source.dataset.format;
-  source.remove();
+function readBytes(encoded) {
+  if (!encoded) {
+    // Android transfers the scene once from the trusted parent after load.
+    return new Promise(resolve => {
+      function receive(event) {
+        if (event.source !== parent || !(event.data instanceof ArrayBuffer)) return;
+        window.removeEventListener('message', receive);
+        resolve(new Uint8Array(event.data));
+      }
+      window.addEventListener('message', receive);
+    });
+  }
   const bytes = new Uint8Array(Math.floor(encoded.length / 4) * 3 -
     (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0));
   for (let i = 0, offset = 0; i < encoded.length; i += 65536) {
     const part = atob(encoded.slice(i, i + 65536));
     for (let j = 0; j < part.length; j++) bytes[offset++] = part.charCodeAt(j);
   }
+  return bytes;
+}
+
+async function show() {
+  const source = document.querySelector('#source');
+  const encoded = source.textContent;
+  const ext = source.dataset.format;
+  source.remove();
+  const bytes = await readBytes(encoded);
   const model = await loadModel(bytes, ext);
   const scene = new T.Scene();
   let meshes = 0, triangles = 0;

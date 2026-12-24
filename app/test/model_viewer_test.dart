@@ -31,6 +31,27 @@ void main() {
     expect((await loadPreview(huge)).unavailable, PreviewUnavailable.tooLarge);
   });
 
+  test('compressed Blender scene may expand beyond the previous 64 MiB limit', () async {
+    final block = Uint8List(1024 * 1024);
+    final chunk = ZstdEncoder().encodeBytes(block);
+    final compressed = BytesBuilder(copy: false)
+      ..add(ZstdEncoder().encodeBytes(utf8.encode('BLENDER17-01v0503')));
+    for (var i = 0; i < 64; i++) {
+      compressed.add(chunk);
+    }
+    final preview = await loadPreview(FileSource.memory('packed.blend', compressed.takeBytes()));
+    final document = await modelDocument(preview, null, 'error');
+    expect(document.length, greaterThan((64 << 20) * 4 ~/ 3));
+    expect(document, contains('data-format="blend"'));
+  });
+
+  test('a scene declaring more than 256 MiB cannot reach the importer', () async {
+    // Zstandard single-segment frame with a 4-byte size and an empty final block.
+    final bytes = Uint8List.fromList([0x28, 0xb5, 0x2f, 0xfd, 0xa0, 1, 0, 0, 0x10, 1, 0, 0]);
+    final preview = await loadPreview(FileSource.memory('oversized.blend', bytes));
+    await expectLater(modelDocument(preview, null, 'error'), throwsA(isA<ArchiveLimitException>()));
+  });
+
   test('model dispatch, signatures and binary STL range probes', () {
     for (final entry in {
       'glb': 'glTF\x02\x00\x00\x00',

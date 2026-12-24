@@ -168,8 +168,13 @@ function surface(geometry, cloud = false) {
   return new T.Mesh(geometry, new T.MeshStandardMaterial({vertexColors, color: vertexColors ? 0xffffff : 0x869eb8, side:T.DoubleSide}));
 }
 
+// Only Blender scenes have already been expanded by the host.
+export function withinModelLimit(length, ext) {
+  return length > 0 && length <= (ext === 'blend' ? 256 : 32) * MiB;
+}
+
 export async function loadModel(bytes, ext) {
-  check(bytes.length > 0 && bytes.length <= 32 * MiB);
+  check(withinModelLimit(bytes.length, ext));
   const buffer = bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   const view = new DataView(buffer);
   const manager = new T.LoadingManager().setURLModifier(offline);

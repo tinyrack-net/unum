@@ -17,7 +17,8 @@ import 'viewer_controls.dart';
 String _encode((String, Uint8List) input) {
   final (ext, bytes) = input;
   if (ext != 'blend') return base64Encode(bytes);
-  const limit = 32 << 20;
+  // The transfer cap applies to the original, not the expanded scene.
+  const limit = 256 << 20;
   final magic = ByteData.sublistView(bytes);
   var raw = bytes;
   if (magic.getUint16(0) == 0x1f8b) {
@@ -63,6 +64,7 @@ class _ModelViewerState extends State<ModelViewer> {
   Uint8List? poster;
   String? document;
   bool failed = false;
+  bool interacting = false;
   int generation = 0;
 
   @override
@@ -106,12 +108,33 @@ class _ModelViewerState extends State<ModelViewer> {
         ],
       ),
     );
-    return ViewerScaffold(
+    final gallery = widget.chrome.gallery;
+    final overlay =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.linux);
+    final canToggle = html != null && gallery != null && !overlay;
+    final browsing = canToggle && !interacting;
+    void toggle() => setState(() => interacting = !interacting);
+
+    final scaffold = ViewerScaffold(
       chrome: widget.chrome,
       preview: widget.preview,
-      swipe: html == null,
-      middle: html == null ? null : Text(l.viewerModelDrag, maxLines: 1, overflow: TextOverflow.ellipsis),
+      // Keep the viewport mounted across mode changes so the model retains its camera.
+      swipe: html == null || canToggle,
+      middle: html == null
+          ? null
+          : Text(
+              browsing ? l.viewerModelBrowse : l.viewerModelDrag,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
       actions: [
+        if (canToggle)
+          TRViewerAction(
+            label: browsing ? l.viewerModelInteract : l.viewerModelDone,
+            icon: browsing ? LucideIcons.hand : LucideIcons.check,
+            onPressed: toggle,
+          ),
         if (html != null)
           TRViewerAction(
             label: l.viewerModelReset,
@@ -121,13 +144,28 @@ class _ModelViewerState extends State<ModelViewer> {
       ],
       body: html == null
           ? fallback(failed)
-          : StaticHtmlSurface(
-              key: ValueKey(generation),
-              document: html,
-              dark: Theme.of(context).brightness == Brightness.dark,
-              interactive: true,
-              fallback: fallback(true),
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: browsing ? toggle : null,
+              onHorizontalDragUpdate: canToggle && interacting ? (_) {} : null,
+              child: IgnorePointer(
+                ignoring: browsing,
+                child: StaticHtmlSurface(
+                  key: ValueKey(generation),
+                  document: html,
+                  dark: Theme.of(context).brightness == Brightness.dark,
+                  interactive: true,
+                  pointerEnabled: !browsing,
+                  model: true,
+                  fallback: fallback(true),
+                ),
+              ),
             ),
     );
+    // Native desktop overlays own their rectangle; let touch drags on the rails page files.
+    if (overlay && html != null && gallery?.motion != null) {
+      return gallery!.motion!.swipeTarget(gallery.index, widget.preview, scaffold);
+    }
+    return scaffold;
   }
 }

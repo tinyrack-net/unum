@@ -45,6 +45,46 @@ Future<String> _shell(Map<String, dynamic> bundle) async {
 // shell in the navigation and send file data to that top-level view in
 // bounded replies. The sandboxed child has no channel to request more data.
 class FilePayload {
+  FilePayload({this.android = false});
+  final bool android;
+
+  // Only the trusted model template uses this transport. Keep the large
+  // base64 block out of srcdoc, Android platform creation and HTML parsing.
+  String androidModel(String document) {
+    const marker = 'type="application/octet-stream">';
+    final markerAt = document.indexOf(marker);
+    if (markerAt < 0) throw const FormatException();
+    final start = markerAt + marker.length;
+    final end = document.indexOf('</script>', start);
+    if (end <= start) throw const FormatException();
+    final source = document.substring(start, end);
+    _data = source;
+    final template = document.replaceRange(start, end, '');
+    final length =
+        source.length ~/ 4 * 3 -
+        (source.endsWith('==')
+            ? 2
+            : source.endsWith('=')
+            ? 1
+            : 0);
+    return """
+const model = new Uint8Array($length);
+let offset = 0;
+function receiveModel(frame, channel) {
+  window.unumCapsuleReply = encoded => {
+    const raw = atob(encoded);
+    for (let i = 0; i < raw.length; ++i) model[offset++] = raw.charCodeAt(i);
+    if (offset < model.length) return channel.postMessage('file-part');
+    delete window.unumCapsuleReply;
+    if (offset !== model.length || !frame.isConnected) return;
+    frame.contentWindow.postMessage(model.buffer, '*', [model.buffer]);
+    channel.postMessage('ready');
+  };
+  channel.postMessage('file-part');
+}
+mount('${base64Encode(utf8.encode(template))}');""";
+  }
+
   String? _data;
   int _offset = 0;
   bool get pending => _data != null;
@@ -121,7 +161,14 @@ String _fileShell(
 }) {
   // Only the trusted parent signals readiness. Never install pod_host, a
   // message listener, or a reply path. File bytes are data, not shell markup.
-  final data = base64Encode(utf8.encode(document));
+  final String launch;
+  final modelTransfer = payload?.android == true;
+  if (modelTransfer) {
+    launch = payload!.androidModel(document);
+  } else {
+    final data = base64Encode(utf8.encode(document));
+    launch = payload?.encode(data) ?? "mount('$data');";
+  }
   return '''<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
@@ -147,11 +194,15 @@ frame.onload = () => {
   loaded = true;
   if (!$native) return;
   const channel = window.UnumCapsule || window.chrome?.webview || window.webkit?.messageHandlers?.UnumCapsule;
-  ${snapshot ? "setTimeout(() => channel.postMessage('done:{}'), 150);" : "channel.postMessage('ready');"}
+  ${modelTransfer
+      ? 'receiveModel(frame, channel);'
+      : snapshot
+      ? "setTimeout(() => channel.postMessage('done:{}'), 150);"
+      : "channel.postMessage('ready');"}
 };
 document.body.append(frame);
 }
-${payload?.encode(data) ?? "mount('$data');"}
+$launch
 </script></body></html>''';
 }
 
