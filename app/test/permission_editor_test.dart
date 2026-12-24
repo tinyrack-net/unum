@@ -51,14 +51,25 @@ void main() {
       expect(rows[1].right, rows[0].right);
       expect(rows[2].width, rows[1].width);
       expect(rows[2].height, closeTo(rows[1].height, .01));
-      expect(t.getRect(find.text('Run commands')).left, t.getRect(find.text('env_exec')).left);
+      expect(find.text('env_exec'), findsNothing);
+      expect(rows[1].height, 48);
+      expect(t.getRect(find.text('Run commands')).left, t.getRect(find.text('List workspaces')).left);
       expect(permissionControl(t, 'env_exec').inlineValue, isTrue);
       await pressPermission(t, 'Run commands');
+      expect(find.text('env_exec'), findsOneWidget);
       await pressPermission(t, 'Deny');
       expect(permissionControl(t, 'env_exec').value, 'deny');
+      await pressPermission(t, 'All 2');
       await pressPermission(t, 'Denied 1');
       expect(find.byKey(const ValueKey('env_list')), findsNothing);
       expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
+      await t.enterText(find.byType(EditableText), 'missing');
+      await t.pumpAndSettle();
+      final l = t.element(find.byType(PermissionEditor)).l10n;
+      await pressPermission(t, l.viewerNoMatches);
+      expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, isEmpty);
+      expect(permissionControl(t, 'env_exec').value, 'deny');
+      expect(find.byKey(const ValueKey('env_list')), findsOneWidget);
     });
   }
 

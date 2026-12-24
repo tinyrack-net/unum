@@ -17,10 +17,12 @@ class PermissionLinks extends StatelessWidget {
     required this.session,
     required this.policy,
     required this.disabled,
+    this.agentName,
     this.onProfile,
     this.onSaved,
   });
   final AppSession session;
+  final String? agentName;
   final ToolPolicy? policy;
   final bool disabled;
   final ValueChanged<ToolPolicy>? onProfile, onSaved;
@@ -59,6 +61,7 @@ class PermissionLinks extends StatelessWidget {
                 session,
                 skills,
                 policy: policy,
+                agentName: agentName,
                 onProfile: onProfile,
                 onSaved: onSaved,
               ),
@@ -74,6 +77,7 @@ Future<void> openPermissions(
   AppSession session,
   bool skills, {
   ToolPolicy? policy,
+  String? agentName,
   ValueChanged<ToolPolicy>? onProfile,
   ValueChanged<ToolPolicy>? onSaved,
 }) => Navigator.of(context).push<void>(
@@ -83,6 +87,7 @@ Future<void> openPermissions(
         session: session,
         skills: skills,
         policy: policy,
+        agentName: agentName,
         onProfile: onProfile,
         onSaved: onSaved,
       ),
@@ -96,10 +101,12 @@ class PermissionPage extends StatefulWidget {
     required this.session,
     required this.skills,
     this.policy,
+    this.agentName,
     this.onProfile,
     this.onSaved,
   });
   final AppSession session;
+  final String? agentName;
   final bool skills;
   final ToolPolicy? policy;
   final ValueChanged<ToolPolicy>? onProfile, onSaved;
@@ -171,7 +178,7 @@ class _PermissionPageState extends State<PermissionPage> {
     if (!ready && error != null) {
       return SettingsPage(
         pattern: const Preferences(),
-        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools),
+        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools, readingColumn: true),
         leading: const SettingsUp(),
         error: error,
         retry: load,
@@ -215,6 +222,7 @@ class _PermissionPageState extends State<PermissionPage> {
     return PermissionEditor(
       skills: widget.skills,
       profile: widget.onProfile != null,
+      agentName: widget.agentName,
       policy: snapshot,
       loading: !ready,
       key: ValueKey(ready),

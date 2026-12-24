@@ -15,9 +15,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
-import '../loading.dart';
 import '../text_roles.dart';
-import '../widgets.dart';
 
 class PermissionModePicker extends StatelessWidget {
   const PermissionModePicker({
@@ -36,27 +34,28 @@ class PermissionModePicker extends StatelessWidget {
   ];
   @override
   Widget build(BuildContext context) {
-    final choices = TRRadioGroup(
-      value: value,
-      disabled: disabled,
-      onValueChange: onChanged,
+    final l = context.l10n;
+    return TRSettingsForm(
       children: [
-        for (final (id, name, help) in modes(context))
-          TRRadio(
-            value: id,
-            label: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRLayoutGap.caption,
-              children: [
-                TRText(name, weight: TRTextWeight.medium),
-                AppText.support(help),
-              ],
-            ),
+        if (value == null)
+          TRSelect<String>.loading(label: l.policyModeLabel, inlineValue: true, loadingLabel: l.demoLoading)
+        else
+          TRSelect<String>.controlled(
+            label: l.policyModeLabel,
+            inlineValue: true,
+            presentation: TRSelectPresentation.adaptive(context),
+            value: value,
+            enabled: !disabled,
+            items: [
+              for (final (id, name, help) in modes(context))
+                TRSelectItem(value: id, label: name, description: help),
+            ],
+            onValueChange: (next) {
+              if (next != null && next != value && !disabled) onChanged(next);
+            },
           ),
       ],
     );
-    final form = TRSettingsForm(children: [choices]);
-    return value == null ? LoadingRegion(child: form) : form;
   }
 }
 
@@ -209,16 +208,17 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
       children: [
         if (error != null) loadError,
         if (p != null || error == null) ...[
-          Section(
-            title: context.l10n.policyWhenShouldUnumAsk,
-            description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
-            child: PermissionModePicker(
-              value: p?.mode,
-              disabled: p == null || commandBusy,
-              onChanged: (v) {
-                if (p != null && v != p.mode) save(p.change(mode: v));
-              },
-            ),
+          TRFlowColumn.related(
+            children: [
+              PermissionModePicker(
+                value: p?.mode,
+                disabled: p == null || commandBusy,
+                onChanged: (v) {
+                  if (p != null && identical(p, policy) && v != p.mode) save(p.change(mode: v));
+                },
+              ),
+              if (p?.mode == 'auto') AppText.support(context.l10n.policyExceptionsDescription),
+            ],
           ),
           PermissionLinks(
             session: session,
@@ -234,16 +234,17 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
               }
             },
           ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TRButton(
-              appearance: AppAction.editorRemoval,
-              intent: AppAction.destructive,
-              multiline: true,
-              onPressed: p == null || commandBusy || (p.mode == 'auto' && p.rules.isEmpty) ? null : _reset,
-              child: Text(context.l10n.policyResetAction),
+          if (p != null && (p.mode != 'auto' || p.rules.isNotEmpty))
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TRButton(
+                appearance: AppAction.editorRemoval,
+                intent: AppAction.destructive,
+                multiline: true,
+                onPressed: commandBusy ? null : _reset,
+                child: Text(context.l10n.policyResetAction),
+              ),
             ),
-          ),
         ],
       ],
     );

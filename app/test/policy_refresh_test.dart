@@ -198,9 +198,7 @@ void main() {
     await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Allow all')));
     await tester.pumpAndSettle();
     expect(session.api.writes.single.toJson(), {'mode': 'auto', 'rules': <String, String>{}, 'revision': 7});
-    expect(
-      tester.widget<TRButton>(find.ancestor(of: reset, matching: find.byType(TRButton))).onPressed,
-      isNull,
-    );
+    expect(reset, findsNothing);
+    expect(find.text('Allow all'), findsOneWidget);
   });
 }

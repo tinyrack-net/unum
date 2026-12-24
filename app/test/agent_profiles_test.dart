@@ -103,6 +103,7 @@ void main() {
     await press('Use the system default model');
     await press('Use as the default agent');
     await press('Tool permissions');
+    expect(find.textContaining('Reviewer · Can only restrict'), findsOneWidget);
     await setPermission(t, '*', 'deny');
     await press('Subagents');
     await setPermission(t, 'subagent_run', 'inherit');
@@ -115,6 +116,7 @@ void main() {
     await setPermission(t, 'service:s:*', 'deny');
     await setPermission(t, 'service:s:72656164', 'ask');
     await reviewPermissions(t, 5);
+    expect(find.textContaining('Rules changed: 5'), findsOneWidget);
     await press('Apply');
     await press('Skill permissions');
     expect(find.byKey(const ValueKey('*')), findsNothing);

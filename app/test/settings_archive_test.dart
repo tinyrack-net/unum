@@ -96,6 +96,13 @@ void main() {
     await _open(t);
     await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), 'missing');
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(ArchiveSettings)).l10n;
+    await t.tap(find.widgetWithText(TRNavigationRow, l.archiveNoMatch));
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, isEmpty);
+    expect(find.text('Chat new'), findsOneWidget);
     await t.enterText(find.byType(EditableText), 'WORKspace');
     await t.pumpAndSettle();
     expect(find.text('Chat new'), findsNothing);

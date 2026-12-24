@@ -29,6 +29,7 @@ class PermissionEditor extends StatefulWidget {
     super.key,
     required this.skills,
     this.profile = false,
+    this.agentName,
     this.loading = false,
     required this.policy,
     required this.groups,
@@ -36,6 +37,7 @@ class PermissionEditor extends StatefulWidget {
     required this.save,
   });
   final bool skills, profile, loading;
+  final String? agentName;
   final ToolPolicy policy;
   final List<PermissionGroup> groups;
   final String fallback;
@@ -55,6 +57,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
   late ToolPolicy _base = widget.policy;
   late Map<String, String> _rules = {..._base.rules};
   bool _busy = false;
+  bool _saving = false;
   bool get _locked => _busy || widget.loading;
   String? _error;
 
@@ -116,6 +119,12 @@ class _PermissionEditorState extends State<PermissionEditor> {
     setState(() => _reset(widget.policy.revision > _base.revision ? widget.policy : _base));
   }
 
+  String _scope(AppLocalizations l) {
+    final name = widget.agentName?.trim();
+    if (!widget.profile) return l.permGlobalScope;
+    return name == null || name.isEmpty ? l.permAgentScope : l.permNamedScope(name);
+  }
+
   Future<void> _apply() async {
     if (_locked || _dirty == 0) return;
     final l = context.l10n;
@@ -130,9 +139,17 @@ class _PermissionEditorState extends State<PermissionEditor> {
         context,
         title: l.permConfirm,
         action: l.commonApply,
-        description: widget.profile ? l.permProfileReview : l.permReview(_dirty, affected),
+        description: [
+          widget.skills ? l.permSkills : l.permTools,
+          if (widget.profile) ...[
+            l.permChangeCounts(_dirty, affected),
+            _scope(l),
+          ] else
+            l.permReview(_dirty, affected),
+        ].join('\n'),
       );
       if (!mounted || confirmed != true || ModalRoute.isCurrentOf(context) == false) return;
+      setState(() => _saving = true);
       final saved = await widget.save(next);
       if (mounted) setState(() => _reset(saved));
     } on Exception catch (e) {
@@ -140,7 +157,12 @@ class _PermissionEditorState extends State<PermissionEditor> {
         setState(() => _error = l.policySaveFailed(e is ApiException ? e.message : l.errorResponse));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _saving = false;
+        });
+      }
     }
   }
 
@@ -155,7 +177,16 @@ class _PermissionEditorState extends State<PermissionEditor> {
   }) {
     final l = context.l10n;
     final value = enabled ? _limit(_rules[key] ?? 'inherit', readOnly) : 'deny';
-    final hint = description ?? (id == label ? null : id);
+    // Search by key still works. Expose the identifier in the open picker,
+    // not as a permanent third line on each enabled row.
+    final hint =
+        !enabled || readOnly || (id != null && _query.isNotEmpty && id.toLowerCase().contains(_query))
+        ? description ?? id
+        : null;
+    final detail = [
+      if (id != null && id != label && id != hint) id,
+      if (description != null && hint == null) description,
+    ].join(' · ');
     if (widget.loading) {
       return TRSelect<String>.loading(
         key: ValueKey(key),
@@ -176,6 +207,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
       items: [
         TRSelectItem(
           value: 'inherit',
+          description: detail.isEmpty ? null : detail,
           label: inherited == 'inherit'
               ? (key == _root ? _label('inherit') : l.policyUseDefault)
               : l.permInherited(_label(_limit(inherited, readOnly))),
@@ -263,6 +295,8 @@ class _PermissionEditorState extends State<PermissionEditor> {
   Widget _bulk(List<PermissionItem> matches) {
     final l = context.l10n;
     final filtered = _filtered;
+    final query = _query;
+    final filter = _filter;
     // A filtered operation is a snapshot of exact keys, never a wildcard.
     final keys = {
       if (!filtered)
@@ -274,7 +308,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
       for (final item in matches) item.key,
     };
     void change(String? value) {
-      if (_busy) return;
+      if (!mounted || _locked || query != _query || filter != _filter) return;
       setState(() {
         for (final key in keys) {
           _rules.remove(key);
@@ -292,8 +326,16 @@ class _PermissionEditorState extends State<PermissionEditor> {
 
     return TRMenu(
       enabled: !_locked && (!filtered || matches.isNotEmpty),
-      trigger: Text(filtered ? l.permResults(matches.length) : l.permBulk),
+      trigger: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: TRLayoutGap.caption,
+        children: [
+          Flexible(child: Text(filtered ? l.permResults(matches.length) : l.permBulk)),
+          const Icon(LucideIcons.chevronDown),
+        ],
+      ),
       menuChildren: [
+        if (!filtered && keys.any(_rules.containsKey)) TRMenuGroupLabel(child: Text(l.permBulkWarning)),
         TRMenuItem(onPressed: () => change('inherit'), child: Text(l.policyUseDefault)),
         for (final v in ['auto', 'ask', 'deny'])
           if (v != 'auto' || !filtered || matches.any((i) => !i.readOnly))
@@ -345,7 +387,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
       },
       child: SettingsPage(
         leading: const SettingsUp(),
-        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools),
+        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools, readingColumn: true),
         pattern: Workspace([
           if (dirty > 0) ...[
             TRPaneAction(label: l.commonCancel, icon: LucideIcons.x, onPressed: _busy ? null : _cancel),
@@ -353,66 +395,95 @@ class _PermissionEditorState extends State<PermissionEditor> {
               label: l.permApply(dirty),
               intent: AppAction.commit,
               onPressed: _busy ? null : _apply,
-              loading: _busy,
+              loading: _saving,
             ),
           ],
         ]),
         error: _error,
         children: [
-          TRSettingsForm(
+          TRFlowColumn.related(
             children: [
-              _row(
-                _root,
-                l.permDefault,
-                widget.fallback,
-                description: [
-                  if (widget.profile) l.profileLimits,
-                  widget.skills ? l.permNewSkills : l.permNewTools,
-                ].join(' '),
-              ),
+              Semantics(container: true, child: AppText.support(_scope(l))),
+              TRSettingsForm(children: [_row(_root, l.permDefault, widget.fallback)]),
+              AppText.support(widget.skills ? l.permNewSkills : l.permNewTools),
             ],
           ),
           TRFlowColumn.related(
             children: [
-              TRTextField(
-                controller: _search,
-                enabled: !_locked,
-                placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,
-                leadingIcon: LucideIcons.search,
-                textInputAction: TextInputAction.search,
-                onChanged: (_) => setState(_filteredExpansion.clear),
-                trailingAction: _search.text.isEmpty
-                    ? null
-                    : TRFieldAction(
-                        icon: LucideIcons.x,
-                        label: l.filesClear,
-                        onPressed: () => setState(() {
-                          _search.clear();
-                          _filteredExpansion.clear();
-                        }),
-                      ),
+              Semantics(
+                container: true,
+                child: TRTextField(
+                  appearance: TRFieldAppearance.ghost,
+                  controller: _search,
+                  enabled: !_locked,
+                  placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,
+                  leadingIcon: LucideIcons.search,
+                  textInputAction: TextInputAction.search,
+                  onChanged: (_) => setState(_filteredExpansion.clear),
+                  trailingAction: _search.text.isEmpty
+                      ? null
+                      : TRFieldAction(
+                          icon: LucideIcons.x,
+                          label: l.filesClear,
+                          onPressed: () => setState(() {
+                            _search.clear();
+                            _filteredExpansion.clear();
+                          }),
+                        ),
+                ),
               ),
               TRActionGroup(
+                alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  for (final f in _Filter.values)
-                    TRToggle(
-                      pressed: f == _filter,
-                      disabled: _locked,
-                      onPressedChange: (pressed) {
-                        if (!pressed || _locked) return;
-                        setState(() {
-                          _filter = f;
-                          _filteredExpansion.clear();
-                        });
-                      },
-                      child: Text(widget.loading ? labels[f]! : '${labels[f]} ${counts[f]}'),
+                  TRMenu(
+                    enabled: !_locked,
+                    trigger: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: TRLayoutGap.caption,
+                      children: [
+                        if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) !=
+                            TRAdaptiveWidthClass.compact)
+                          const Icon(LucideIcons.listFilter),
+                        Flexible(
+                          child: Text(
+                            widget.loading ? labels[_filter]! : '${labels[_filter]} ${counts[_filter]}',
+                          ),
+                        ),
+                        const Icon(LucideIcons.chevronDown),
+                      ],
                     ),
+                    menuChildren: [
+                      for (final f in _Filter.values)
+                        TRMenuRadioItem<_Filter>(
+                          groupValue: _filter,
+                          value: f,
+                          closeOnActivate: true,
+                          onChanged: (next) {
+                            if (next == null || _locked) return;
+                            setState(() {
+                              _filter = next;
+                              _filteredExpansion.clear();
+                            });
+                          },
+                          child: Text('${labels[f]} ${counts[f]}'),
+                        ),
+                    ],
+                  ),
                   _bulk(matches),
                 ],
               ),
-
-              if (results.isEmpty)
+              if (results.isEmpty && _filtered)
+                SettingsEmptyState.clearFilters(
+                  l.viewerNoMatches,
+                  description: l.searchClear,
+                  clear: () => setState(() {
+                    _filter = _Filter.all;
+                    _search.clear();
+                    _filteredExpansion.clear();
+                  }),
+                )
+              else if (results.isEmpty)
                 AppText.support(l.viewerNoMatches)
               else
                 TRSettingsForm(children: [for (final e in results.entries) _group(e.key, e.value)]),

@@ -230,7 +230,18 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
           )
         else if (data != null && matches != null) ...[
           if (matches.isEmpty)
-            SettingsEmptyState(query.isEmpty ? l.archiveEmpty : l.archiveNoMatch)
+            if (query.isEmpty)
+              SettingsEmptyState(l.archiveEmpty)
+            else
+              SettingsEmptyState.clearFilters(
+                l.archiveNoMatch,
+                description: l.filesClear,
+                clear: () => setState(() {
+                  search.clear();
+                  query = '';
+                  limit = 50;
+                }),
+              )
           else
             TRSettingsGroup(children: [for (final entry in matches.take(limit)) row(entry, data.days, date)]),
           if (matches.length > limit)

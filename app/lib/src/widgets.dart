@@ -247,6 +247,7 @@ class SearchInput extends StatelessWidget {
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: controller,
     builder: (context, value, _) => TRTextField(
+      appearance: TRFieldAppearance.ghost,
       controller: controller,
       placeholder: placeholder,
       autofocus: true,
@@ -279,12 +280,14 @@ class SearchHeader extends StatelessWidget {
     required this.controller,
     required this.field,
     required this.onBack,
+    this.contentMaxWidth = pageMaxWidth,
     this.filter,
     super.key,
   });
   final TextEditingController controller;
   final Widget field;
   final VoidCallback onBack;
+  final double contentMaxWidth;
   final Widget? filter;
   @override
   Widget build(BuildContext context) => Focus(
@@ -300,7 +303,7 @@ class SearchHeader extends StatelessWidget {
     },
     child: TRPaneHeader.standard(
       divider: false,
-      contentMaxWidth: pageMaxWidth,
+      contentMaxWidth: contentMaxWidth,
       leading: TRPaneLeading.icon(
         label: context.l10n.commonBack,
         icon: LucideIcons.arrowLeft,
@@ -330,7 +333,14 @@ Widget pagePane({required Widget header, required Widget body, required bool kee
 );
 
 class PageBody extends StatelessWidget {
-  const PageBody({required this.header, required this.children, this.keepTitle = false, super.key});
+  const PageBody({
+    required this.header,
+    required this.children,
+    this.keepTitle = false,
+    this.contentMaxWidth = pageMaxWidth,
+    super.key,
+  });
+  final double contentMaxWidth;
   final bool keepTitle;
 
   final Widget header;
@@ -353,7 +363,7 @@ class PageBody extends StatelessWidget {
           builder: (context) {
             Widget content(Widget child) => Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: pageMaxWidth),
+                constraints: BoxConstraints(maxWidth: contentMaxWidth),
                 child: child,
               ),
             );

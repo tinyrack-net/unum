@@ -193,7 +193,18 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Create user'));
       await t.pumpAndSettle();
+      final l = t.element(fields.first).l10n;
+      final create = find.widgetWithText(TRButton, l.accountCreate);
+      await t.tap(create);
+      await t.pumpAndSettle();
+      expect(t.widget<TRTextField>(find.byType(TRTextField).first).errorText, l.authInvalidEmail);
+      expect(find.text(l.authInvalidEmail), findsOneWidget);
       await t.enterText(fields.first, 'new@example.test');
+      await t.pumpAndSettle();
+      expect(find.text(l.authInvalidEmail), findsNothing);
+      await t.tap(create);
+      await t.pumpAndSettle();
+      expect(t.widget<TRTextField>(find.byType(TRTextField).at(1)).errorText, l.accountInvalidName);
       await t.enterText(fields.at(1), 'New user');
       await t.enterText(fields.last, 'demo-only');
       await t.tap(find.widgetWithText(TRButton, 'Create user'));

@@ -1717,11 +1717,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           description: Text(context.l10n.chatRepeatWarning),
           actions: [
             TRButton(
-              appearance: AppAction.cancel,
+              appearance: AppAction.alternative,
               onPressed: () => Navigator.pop(context, false),
               child: Text(context.l10n.commonCancel),
             ),
-            TRButton(onPressed: () => Navigator.pop(context, true), child: Text(context.l10n.chatRegenerate)),
+            TRButton(
+              intent: AppAction.commit,
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(context.l10n.chatRegenerate),
+            ),
           ],
         ),
       );

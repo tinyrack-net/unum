@@ -36,14 +36,30 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
     super.dispose();
   }
 
+  TextEditingController? _invalid;
+  void _edited(TextEditingController field) {
+    if (_invalid != null && _invalid != field) return;
+    _invalid = null;
+    clearSubmissionError();
+  }
+
+  String? _errorFor(TextEditingController field) => _invalid == field ? submissionError : null;
   @override
   String? validateSubmission() {
+    _invalid = null;
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_email.text.trim())) {
+      _invalid = _email;
       return context.l10n.authInvalidEmail;
     }
     final name = _name.text.trim();
-    if (name.isEmpty || name.runes.length > 80) return context.l10n.accountInvalidName;
-    if (_original == null && _password.text.runes.length < 8) return context.l10n.setupShort;
+    if (name.isEmpty || name.runes.length > 80) {
+      _invalid = _name;
+      return context.l10n.accountInvalidName;
+    }
+    if (_original == null && _password.text.runes.length < 8) {
+      _invalid = _password;
+      return context.l10n.setupShort;
+    }
     return null;
   }
 
@@ -89,15 +105,24 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
             children: [
               TRTextField(
                 label: l.authEmail,
+                errorText: _errorFor(_email),
+                onChanged: (_) => _edited(_email),
                 controller: _email,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.next,
                 autofocus: true,
               ),
-              TRTextField(label: l.environmentDisplayName, controller: _name),
+              TRTextField(
+                label: l.environmentDisplayName,
+                errorText: _errorFor(_name),
+                onChanged: (_) => _edited(_name),
+                controller: _name,
+              ),
               if (_original == null)
                 TRTextField(
                   label: l.authPassword,
+                  errorText: _errorFor(_password),
+                  onChanged: (_) => _edited(_password),
                   controller: _password,
                   obscureText: true,
                   helperText: l.setupLength,
@@ -134,7 +159,7 @@ class _AccountEditorState extends State<AccountEditor> with CommandLane, EditorS
                 ),
             ],
           ),
-          if (submissionError case final error?) ErrorAlert(error),
+          if (submissionError case final error? when _invalid == null) ErrorAlert(error),
         ],
       ),
     );

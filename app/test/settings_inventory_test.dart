@@ -168,7 +168,12 @@ void main() {
     final second = request();
     await t.pumpAndSettle();
     expect(find.byType(TRAlertDialog, skipOffstage: false), findsOneWidget);
-    final approve = t.widget<TRButton>(find.widgetWithText(TRButton, 'Remove')).onPressed!;
+    final cancel = find.widgetWithText(TRButton, 'Cancel');
+    final commit = find.widgetWithText(TRButton, 'Remove');
+    expect(t.widget<TRButton>(cancel).appearance, TRAppearance.outline);
+    expect(t.getRect(cancel).height, t.getRect(commit).height);
+    expect(t.getCenter(cancel).dy, t.getCenter(commit).dy);
+    final approve = t.widget<TRButton>(commit).onPressed!;
     approve();
     approve();
     await t.pumpAndSettle();

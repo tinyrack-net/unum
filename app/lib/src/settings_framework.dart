@@ -106,15 +106,23 @@ final class Editing extends SettingsPattern {
   ];
 }
 
-/// Category titles and introductions are an inseparable pair. Search,
-/// viewers and editors instead supply a title specific to their own task.
+/// Categories can carry scope guidance. Editors and viewers use task titles.
 class SettingsHeading {
   const SettingsHeading.category(SettingsCategory category)
-    : _text = null,
+    : readingColumn = true,
+      _text = null,
       _category = category,
       _title = null;
-  const SettingsHeading.secondary(String title) : _text = title, _category = null, _title = null;
-  const SettingsHeading._custom(TRPaneTitle title) : _text = null, _title = title, _category = null;
+  const SettingsHeading.secondary(String title, {this.readingColumn = false})
+    : _text = title,
+      _category = null,
+      _title = null;
+  final bool readingColumn;
+  const SettingsHeading._custom(TRPaneTitle title)
+    : readingColumn = false,
+      _text = null,
+      _title = title,
+      _category = null;
 
   final SettingsCategory? _category;
   final String? _text;
@@ -139,7 +147,13 @@ class BrowseTools {
   final VoidCallback toggle;
   final Widget? filter, view;
 
-  Widget header(BuildContext context, String title, Widget? leading, SettingsPattern pattern) {
+  Widget header(
+    BuildContext context,
+    String title,
+    Widget? leading,
+    SettingsPattern pattern,
+    double contentMaxWidth,
+  ) {
     void close() {
       if (controller.text.isNotEmpty) {
         controller.clear();
@@ -150,6 +164,7 @@ class BrowseTools {
 
     if (searching) {
       return SearchHeader(
+        contentMaxWidth: contentMaxWidth,
         controller: controller,
         onBack: close,
         filter: filter,
@@ -177,7 +192,7 @@ class BrowseTools {
                 onPressed: create.invoke,
               ),
       ),
-      contentMaxWidth: pageMaxWidth,
+      contentMaxWidth: contentMaxWidth,
       leading: leading == null ? null : TRPaneLeading.custom(leading),
     );
   }
@@ -260,12 +275,15 @@ class SettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final category = heading._category;
     final title = category?.label(context.l10n) ?? heading._text;
+    // Category pages use the same reading column as chat. Keep tools,
+    // editors, file grids and full-pane viewers on their own wider rails.
+    final limit = heading.readingColumn ? TRChatTypography.columnWidth : pageMaxWidth;
     final header =
-        tools?.header(context, title!, leading, pattern) ??
+        tools?.header(context, title!, leading, pattern, limit) ??
         TRPaneHeader.standard(
           title: heading._title ?? TRPaneTitle.text(title!),
           leading: leading == null ? null : TRPaneLeading.custom(leading!),
-          contentMaxWidth: document ? null : pageMaxWidth,
+          contentMaxWidth: document ? null : limit,
           paneActions: pattern.actions,
         );
     final compact =
@@ -312,10 +330,12 @@ class SettingsPage extends StatelessWidget {
             ],
           )
         : PageBody(
+            contentMaxWidth: limit,
             keepTitle: tools != null || pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,
             children: [
-              if (category != null) AppText.support(category.description(context.l10n)),
+              if (category != null && category.showIntroduction)
+                AppText.support(category.description(context.l10n)),
               if (error case final message?) SettingsErrorState(message, retry: retry),
               ...children,
             ],

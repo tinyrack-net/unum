@@ -25,11 +25,15 @@ class UpdatePrompt extends StatelessWidget {
       }),
       actions: [
         TRButton(
-          appearance: AppAction.auxiliary,
+          appearance: AppAction.alternative,
           onPressed: () => Navigator.pop(context, false),
           child: Text(l.updateLater),
         ),
-        TRButton(onPressed: () => Navigator.pop(context, true), child: Text(l.updateInstall)),
+        TRButton(
+          intent: AppAction.commit,
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(l.updateInstall),
+        ),
       ],
     );
   }

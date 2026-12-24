@@ -44,6 +44,33 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadCaptureFonts);
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  for (final width in [320.0, 390.0, 1280.0, 1600.0]) {
+    testWidgets('settings header, intro and rows share one bounded column at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.reset);
+      await mount(t, 'settings.policy');
+      final page = find.byType(SettingsPage).last;
+      Finder inside(Finder f) => find.descendant(of: page, matching: f);
+      final row = t.getRect(inside(find.byType(TRSelect<String>)).first);
+      final advanced = t.getRect(inside(find.byType(TRNavigationRow)).first);
+      final intro = t.getRect(inside(find.textContaining('This mode saves automatically')).first);
+      expect(row.height, 48);
+      expect(advanced.left, row.left);
+      expect(advanced.right, row.right);
+      expect(intro.left, row.left);
+      if (width >= 1280) {
+        expect(row.width, 768);
+        expect(t.getRect(inside(find.text('Permissions')).first).left, row.left);
+        expect(t.getRect(page).center.dx, row.center.dx);
+      }
+      await t.tap(inside(find.text("Approval mode").first));
+      await t.pumpAndSettle();
+      expect(find.textContaining('still require consent'), findsOneWidget);
+      expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
   test('settings inventory covers exactly the registered destinations', () {
     expect(patterns.keys, unorderedEquals(SettingsCategory.destinations));
     expect(captureScenario('settings.policy.loading'), isNull);

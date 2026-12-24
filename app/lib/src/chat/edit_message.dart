@@ -79,7 +79,7 @@ Future<({String text, List<String> keepAttachments})?> editMessage(
             alignment: WrapAlignment.end,
             children: [
               TRButton(
-                appearance: AppAction.cancel,
+                appearance: AppAction.alternative,
                 onPressed: () => Navigator.pop(context),
                 child: Text(l.commonCancel),
               ),

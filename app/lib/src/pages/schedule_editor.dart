@@ -311,7 +311,10 @@ class _EditorState extends State<_Editor>
         save: _missingDay ? null : () => submit(false),
       ),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
+      heading: SettingsHeading.secondary(
+        updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew,
+        readingColumn: true,
+      ),
       error: error,
       children: [
         if (updating) AppText.secondary(context.l10n.scheduleRestart),
@@ -319,11 +322,18 @@ class _EditorState extends State<_Editor>
           children: [
             _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
               field('Name'),
-              _select(context, context.l10n.scheduleAction, type, {
-                'agent': context.l10n.scheduleAgent,
-                'reminder': context.l10n.scheduleReminder,
-                'capsule': context.l10n.commonCapsule,
-              }, (v) => update(() => type = v)),
+              _select(
+                context,
+                context.l10n.scheduleAction,
+                type,
+                {
+                  'agent': context.l10n.scheduleAgent,
+                  'reminder': context.l10n.scheduleReminder,
+                  'capsule': context.l10n.commonCapsule,
+                },
+                (v) => update(() => type = v),
+                inlineValue: true,
+              ),
               if (type == 'capsule') ...[
                 if (capsules.isEmpty)
                   Text(context.l10n.scheduleInstallFirst)
@@ -384,6 +394,7 @@ class _EditorState extends State<_Editor>
                 frequency,
                 _frequencies,
                 (v) => update(() => frequency = v),
+                inlineValue: true,
               ),
               if (frequency == 'interval') field('Minutes', context.l10n.scheduleMinimum),
               if (frequency == 'weekly')
@@ -424,11 +435,18 @@ class _EditorState extends State<_Editor>
               description: context.l10n.scheduleNotificationHint,
               child: TRSettingsForm(
                 children: [
-                  _select(context, context.l10n.scheduleNotify, notify, {
-                    'always': context.l10n.scheduleAlways,
-                    'failure': context.l10n.scheduleFailureOnly,
-                    'never': context.l10n.scheduleNever,
-                  }, (v) => update(() => notify = v)),
+                  _select(
+                    context,
+                    context.l10n.scheduleNotify,
+                    notify,
+                    {
+                      'always': context.l10n.scheduleAlways,
+                      'failure': context.l10n.scheduleFailureOnly,
+                      'never': context.l10n.scheduleNever,
+                    },
+                    (v) => update(() => notify = v),
+                    inlineValue: true,
+                  ),
                   TRDisclosureRow(
                     label: Text(context.l10n.scheduleAdvanced),
                     content: TRFlowColumn.group(
