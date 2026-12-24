@@ -805,6 +805,7 @@
   "chatContext": "コンテキスト",
   "chatFixed": "システムとツール",
   "chatHistory": "会話",
+  "chatEstimatedUsage": "約{count}",
   "chatCompactAt": "自動圧縮のしきい値",
   "chatConnecting": "接続中",
   "chatHowCanIHelp": "何をお手伝いしましょうか？",
