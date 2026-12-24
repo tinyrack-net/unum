@@ -323,6 +323,15 @@ check(all(w in log for w in ['click', 'dblclick', 'contextmenu', 'touchstart', '
 check('LEAK' not in log, 'input for another site is dropped')
 check(hub.post(base + '/screenshot').status_code == 400, 'no agent screenshot after private typing')
 
+# /help has no viewport meta tag. Chromium fits a desktop layout into the
+# phone; the password field is centered in the visible picture, not at 195x350 CSS pixels.
+act(sid, action='navigate', url=SITE + '/help')
+lease = hub.post(base + '/handoff').raise_for_status().json()
+wide = Direct(lease, device).open(390, 700, 2, True)
+wide.send(*tap(.5, .5), wait=700)
+check(wide.page.get('private'), 'a touch hits the visible field on a scaled-down desktop page')
+wide.send(('return', {}), wait=600)
+
 act(sid, action='navigate', url=SITE + '/direct')
 lease = hub.post(base + '/handoff').raise_for_status().json()
 n = Direct(lease, device).open()

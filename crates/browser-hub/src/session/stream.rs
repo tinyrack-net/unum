@@ -348,16 +348,25 @@ impl Session {
                     PointerPhase::Up => "touchEnd",
                     PointerPhase::Cancel => "touchCancel",
                 };
-                let points: Vec<_> = points
-                    .iter()
-                    .take(5)
-                    .enumerate()
-                    .map(|(id, &(x, y))| {
-                        let (x, y) = at(x, y);
-                        json!({"x":x,"y":y,"id":id})
-                    })
-                    .collect();
-                self.soft("Input.dispatchTouchEvent", json!({"type":kind,"touchPoints":points})).await?;
+                // CDP takes CSS pixels relative to the visible viewport. A wide page
+                // can be shrunk to fit a phone, and a pinch changes this even
+                // without a resize. Chromium adds the pan offset itself.
+                let mut touches = Vec::new();
+                if !points.is_empty() {
+                    let metrics = match cdp.call("Page.getLayoutMetrics", json!({})).await {
+                        Ok(metrics) => metrics,
+                        Err(e) if cdp.disconnected() => return Err(e),
+                        Err(_) => return Ok(()),
+                    };
+                    let view = &metrics["cssVisualViewport"];
+                    let width = view["clientWidth"].as_f64().context("no visual viewport width")?;
+                    let height = view["clientHeight"].as_f64().context("no visual viewport height")?;
+                    for (id, &(x, y)) in points.iter().take(5).enumerate() {
+                        let (x, y) = (x.clamp(0., 1.) * width, y.clamp(0., 1.) * height);
+                        touches.push(json!({"x":x,"y":y,"id":id}));
+                    }
+                }
+                self.soft("Input.dispatchTouchEvent", json!({"type":kind,"touchPoints":touches})).await?;
             }
             StreamInput::Wheel { x, y, dx, dy, modifiers } => {
                 let (x, y) = at(x, y);
