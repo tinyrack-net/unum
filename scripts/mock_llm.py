@@ -333,6 +333,12 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def server_bind(self):
+        # HTTPServer resolves the bind address before reporting its port. A
+        # fixture needs only the numeric address, not a working DNS resolver.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 def main():
     ap = argparse.ArgumentParser()

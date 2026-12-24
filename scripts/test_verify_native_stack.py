@@ -11,6 +11,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
+import mock_llm
 import native_stack as native
 
 
@@ -108,6 +109,12 @@ class NativeStack(unittest.TestCase):
             self.assertEqual(child['TMPDIR'], str(runtime))
         self.assertFalse(runtime.exists())
 
+    def test_fixture_port_does_not_require_reverse_dns(self):
+        with patch.object(socket, 'getfqdn', side_effect=AssertionError('unexpected DNS lookup')), \
+                mock_llm.Server(('127.0.0.1', 0), mock_llm.Handler) as server:
+            self.assertEqual((server.server_name, server.server_port), server.socket.getsockname())
+            self.assertGreater(server.server_port, 0)
+
     def test_failure_after_real_fixture_reaps_it(self):
         start = native._start
         ports = []
@@ -130,13 +137,15 @@ class NativeStack(unittest.TestCase):
     def test_server_stdout_is_private_and_drained(self):
         script = '''
 import http.server
+import socketserver
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/api/status' else 404)
         self.end_headers()
-server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+# The readiness stub needs a TCP listener, not HTTPServer's reverse DNS.
+server = socketserver.TCPServer(('127.0.0.1', 0), Handler)
 print('private setup value')
-print('unum-server listening addr=127.0.0.1:' + str(server.server_port), flush=True)
+print('unum-server listening addr=127.0.0.1:' + str(server.server_address[1]), flush=True)
 print('private' * 30000, flush=True)
 server.serve_forever()
 '''
