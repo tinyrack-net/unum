@@ -383,6 +383,8 @@ for line in sys.stdin:
       await t.enterText(f, 'desktop-test-only');
     }
     for (final label in ['Continue', 'Finish setup']) {
+      await t.ensureVisible(find.text(label));
+      await t.pumpAndSettle();
       await t.tap(find.text(label));
       await t.pumpAndSettle();
     }
