@@ -366,9 +366,12 @@ class AttachmentGrid extends StatefulWidget {
 }
 
 class _AttachmentGridState extends State<AttachmentGrid> {
-  // Keep capabilities stable across transcript rebuilds and streaming appends.
-  // Never share them across sessions or look them up by filename.
-  Map<ChatAttachment, FileSource> sources = {};
+  // Snapshots deserialize new objects for the same immutable attachments.
+  // Keep each occurrence distinct, including repeated references in one row.
+  List<FileSource?> sources = [];
+
+  static Object _identity(ChatAttachment f) =>
+      (f.id, f.name, f.mime, f.size, f.width, f.height, f.isReference);
 
   @override
   void initState() {
@@ -380,7 +383,7 @@ class _AttachmentGridState extends State<AttachmentGrid> {
   void didUpdateWidget(AttachmentGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.api, widget.api)) {
-      sources.clear();
+      sources = [];
     } else if (listEquals(oldWidget.files, widget.files)) {
       return;
     }
@@ -388,17 +391,24 @@ class _AttachmentGridState extends State<AttachmentGrid> {
   }
 
   void _sync() {
-    sources = {
-      for (final file in widget.files)
-        if (file.removal == null) file: sources[file] ?? FileSource.attachment(widget.api, file),
-    };
+    final available = <Object, List<FileSource>>{};
+    for (final source in sources.whereType<FileSource>()) {
+      final file = source.attachmentInfo!.file;
+      (available[_identity(file)] ??= []).add(source);
+    }
+    sources = widget.files.map((file) {
+      if (file.removal != null) return null;
+      final matches = available[_identity(file)];
+      if (matches != null && matches.isNotEmpty) return matches.removeAt(0);
+      return FileSource.attachment(widget.api, file);
+    }).toList(growable: false);
   }
 
   // Balance rows (e.g. six files in two rows of three rather than five
   // plus one). Keep a trio together even in a phone-sized reading column.
   ({double width, int columns}) _layout(double width) {
     final count = widget.files.length;
-    if (count == 1 && const {'html', 'htm'}.contains(sources[widget.files.single]?.extension)) {
+    if (count == 1 && const {'html', 'htm'}.contains(sources.single?.extension)) {
       return (width: math.min(width, TRMeasurements.measureXl), columns: 1);
     }
     if (count == 1) return (width: math.min(width, TRMeasurements.measureMd), columns: 1);
@@ -415,7 +425,7 @@ class _AttachmentGridState extends State<AttachmentGrid> {
     builder: (context, constraints) {
       if (widget.files.isEmpty) return const SizedBox.shrink();
       final (:width, :columns) = _layout(constraints.maxWidth);
-      final gallery = sources.values.toList(growable: false);
+      final gallery = sources.whereType<FileSource>().toList(growable: false);
       final end = widget.alignment == WrapAlignment.end;
       return Align(
         alignment: widget.alignment == WrapAlignment.end
@@ -433,13 +443,13 @@ class _AttachmentGridState extends State<AttachmentGrid> {
                 mainAxisSize: MainAxisSize.min,
                 spacing: ChatLayout.attachmentGridGap,
                 children: [
-                  for (final file in widget.files.skip(i).take(columns))
+                  for (var j = i; j < i + columns && j < widget.files.length; j++)
                     SizedBox(
-                      key: ObjectKey(file),
+                      key: sources[j] == null ? ValueKey(j) : ObjectKey(sources[j]),
                       width: width,
                       child: _AttachmentTile(
-                        file,
-                        sources[file],
+                        widget.files[j],
+                        sources[j],
                         gallery,
                         single: widget.files.length == 1,
                         onAttach: widget.onAttach,

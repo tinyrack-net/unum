@@ -1,3 +1,4 @@
+import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/widgets.dart' show AppDensity;
 
 import 'dart:async';
@@ -228,6 +229,35 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
   }
+
+  testWidgets('visible image survives streaming and a fresh snapshot after resume', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 844);
+    addTearDown(tester.view.reset);
+    final backend = await _mount(tester);
+    List<TranscriptItem> snapshot() => [
+      const UserItem('Show the weekly totals.'),
+      AssistantAttachmentItem(ChatAttachment('chart', 'chart.png', 'image/png', 375, 160, 96)),
+      const AssistantItem('Here are the totals.'),
+    ];
+    final socket = backend.sockets.single;
+    socket.snapshot(snapshot(), running: true);
+    await settle(tester);
+    final tile = find.byType(FileThumbnail);
+    final element = tester.element(tile);
+    final source = tester.widget<FileThumbnail>(tile).source;
+    socket.frames.add(const AssistantDelta(' Friday was the busiest day.'));
+    await settle(tester);
+    expect(tester.element(tile), same(element));
+    _resume(tester);
+    await tester.pump();
+    await tester.pump();
+    backend.sockets.last.snapshot(snapshot(), running: true);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.element(tile), same(element));
+    expect(tester.widget<FileThumbnail>(tile).source, same(source));
+  });
 
   Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
 
