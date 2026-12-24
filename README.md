@@ -910,6 +910,17 @@ inert text. Source view and downloads retain the unmodified original; external
 apps do not apply these restrictions. Standalone SVG supports passive vector primitives only.
 No document is sent to an external conversion service.
 
+The detail viewer opens BLEND, FBX, GLB, self-contained glTF, OBJ, STL and
+PLY snapshots (up to 32 MiB) locally in the sandboxed file surface. It uses a
+packaged Three.js renderer, not Blender, a conversion API or a CDN. Only the
+bundled viewer code runs; external files, scripts and network resources are
+not loaded. Drag to orbit, pinch or scroll to zoom, use two fingers to pan,
+and double-click or use Reset view to fit the model. This is a static preview,
+not a Blender render: modifiers, textures and materials can differ. Without a
+compatible WebView and WebGL 2, a Blender poster is shown when available.
+Automatic thumbnails never start the 3D renderer. Export uses the unchanged
+original. See [viewer build notes](scripts/model-viewer/README.md).
+
 New image uploads retain their original bytes, including metadata, when saved
 or copied to a project. Model inputs and gallery thumbnails are separate
 oriented, scaled and re-encoded derivatives.

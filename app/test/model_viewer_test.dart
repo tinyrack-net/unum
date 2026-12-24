@@ -1,0 +1,89 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:http/http.dart' as http;
+import 'package:archive/archive.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/files/model_viewer.dart';
+import 'package:unum_app/src/files/preview.dart';
+import 'package:unum_app/src/files/renderers.dart';
+import 'package:unum_app/src/files/source.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('blend signature and original are retained, oversized snapshots are not read', () async {
+    final bytes = utf8.encode('BLENDER-v405');
+    final preview = await loadPreview(FileSource.memory('Scene.BLEND', bytes));
+    expect(preview.kind, FileKind.model);
+    expect(preview.original, bytes);
+    expect(identify(Uint8List(16), 'blend'), FileKind.unknown);
+    expect(identify(utf8.encode('BLENDER17-01v0500'), 'blend'), FileKind.model);
+    final huge = FileSource(
+      'huge.blend',
+      () async => fail('full read'),
+      size: 33 << 20,
+      prefix: (end) async => http.Response.bytes(Uint8List(end + 1)..setAll(0, bytes), 206),
+    );
+    expect((await loadPreview(huge)).unavailable, PreviewUnavailable.tooLarge);
+  });
+
+  test('model dispatch, signatures and binary STL range probes', () {
+    for (final entry in {
+      'glb': 'glTF\x02\x00\x00\x00',
+      'gltf': '  {"asset":',
+      'obj': 'v 0 0 0',
+      'ply': 'ply\nformat ascii',
+      'stl': 'solid mesh',
+      'fbx': 'Kaydara FBX Binary',
+    }.entries) {
+      expect(identify(utf8.encode(entry.value), entry.key), FileKind.model);
+    }
+    final stl = Uint8List(512);
+    ByteData.sublistView(stl).setUint32(80, 150000, Endian.little);
+    expect(identify(stl, 'stl', length: 7500084), FileKind.model);
+    expect(identify(stl, 'stl', length: 7500083), FileKind.unknown);
+    expect(identify(utf8.encode('%PDF-1.4'), 'obj'), FileKind.pdf);
+  });
+
+  test('the packaged viewer receives base64 data, never attachment markup or paths', () async {
+    const attack = '</script><script>NOT_FROM_THE_BUNDLE()</script>';
+    final bytes = utf8.encode('BLENDER-v405$attack');
+    for (final data in [bytes, GZipEncoder().encodeBytes(bytes), ZstdEncoder().encodeBytes(bytes)]) {
+      final preview = await loadPreview(FileSource.memory('$attack.blend', data));
+      final html = await modelDocument(preview, null, '<error>');
+      expect(html, contains(base64Encode(bytes)));
+      expect(html, isNot(contains('NOT_FROM_THE_BUNDLE')));
+      expect(html, contains('&lt;error&gt;'));
+      expect(html, isNot(contains('unsafe-eval')));
+      expect(preview.original, data);
+    }
+  });
+
+  testWidgets('a Blender poster remains visible without a WebView', (t) async {
+    const channel = MethodChannel('net.tinyrack.unum/capsule-desktop');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bytes = Uint8List(48)..setAll(0, 'BLENDER-v405TEST'.codeUnits);
+    ByteData.sublistView(bytes)
+      ..setUint32(16, 12, Endian.little)
+      ..setUint32(36, 1, Endian.little)
+      ..setUint32(40, 1, Endian.little)
+      ..setUint32(44, 0x80abcdef);
+    final preview = await loadPreview(FileSource.memory('cube.blend', bytes));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: PreviewBody(preview: preview)),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.textContaining('3D preview unavailable'), findsOneWidget);
+  });
+}
