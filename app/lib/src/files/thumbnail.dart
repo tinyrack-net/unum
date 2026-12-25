@@ -27,7 +27,14 @@ part 'thumbnail_document.dart';
 
 /// Inert content only. The caller owns the bounds, label and interaction.
 class FileThumbnail extends StatelessWidget {
-  const FileThumbnail({super.key, required this.source, required this.fallback, this.renderHtml = false});
+  const FileThumbnail({
+    super.key,
+    required this.source,
+    required this.fallback,
+    this.renderHtml = false,
+    this.fit = BoxFit.contain,
+  });
+  final BoxFit fit;
   final bool renderHtml;
   final FileSource source;
   final Widget fallback;
@@ -226,7 +233,7 @@ class _ContentState extends State<_Content> {
 
   @override
   Widget build(BuildContext context) {
-    if (_image != null) return RawImage(image: _image, fit: BoxFit.contain);
+    if (_image != null) return RawImage(image: _image, fit: widget.thumbnail.fit);
     return _document ?? CustomPaint(painter: _OnPaint(_start), child: widget.thumbnail.fallback);
   }
 }

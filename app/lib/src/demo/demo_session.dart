@@ -108,6 +108,7 @@ class DemoBackend implements LocalBackend {
   DemoBackend(this.scenario, this.flags);
   final String scenario;
   final Set<DemoFlag> flags;
+  final captureFiles = <String, List<int>>{};
   final gate = RequestGate();
   final _browserProfiles = <String, List<_Json>>{
     'default': [
@@ -1016,6 +1017,10 @@ class DemoBackend implements LocalBackend {
         request: request,
         headers: {'content-type': 'text/html; charset=utf-8'},
       );
+    }
+    if (method == 'GET' && path.startsWith('/api/attachments/')) {
+      final data = captureFiles[request.url.pathSegments.last];
+      if (data != null) return http.Response.bytes(data, 200, request: request);
     }
     if (method == 'GET' && path == '/api/attachments/summary') return http.Response('Summary', 200);
     if (method == 'GET' && path == '/api/attachments/report') {

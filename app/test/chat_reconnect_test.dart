@@ -17,6 +17,7 @@ import 'package:unum_app/src/chat/reply_fade.dart';
 import 'package:unum_app/src/chat/request_card.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
+import 'package:unum_app/src/chat/attachments.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -136,6 +137,35 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  for (final size in [30, 5]) {
+    testWidgets('opening a long chat keeps file sends of $size intact', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 4000);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final files = [
+        for (var i = 0; i < 30; i++) ChatAttachment('f$i', '$i.zip', 'application/zip', 1, null, null),
+      ];
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot([
+        const UserItem('Send the drafts'),
+        for (var i = 0; i < files.length; i += size) ...[
+          ToolItem('send-$i', 'file_send', const {}, ok: true, output: 'OK'),
+          for (final file in files.skip(i).take(size)) AssistantAttachmentItem(file),
+        ],
+        const AssistantItem('Sent'),
+      ]);
+      await t.pumpAndSettle();
+      // Rows above the layout seam mount in reverse; compare what is on screen.
+      double top(Element e) => t.getTopLeft(find.byWidget(e.widget)).dy;
+      final grids = find.byType(AttachmentGrid).evaluate().toList()..sort((a, b) => top(a).compareTo(top(b)));
+      expect(grids.map((e) => (e.widget as AttachmentGrid).files.map((f) => f.id).toList()), [
+        for (var i = 0; i < files.length; i += size) files.skip(i).take(size).map((f) => f.id).toList(),
+      ]);
+      expect(find.byType(TRChatToolDisclosure, skipOffstage: false), findsNWidgets(files.length ~/ size));
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   testWidgets('open failure blocks writes and recovers on a fresh socket', (t) async {
     final b = await _mount(t);
     final first = b.sockets.single;
@@ -1142,6 +1172,68 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('reply activity merges batches, keeps turn boundaries and restores expansion', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1000, 1000);
+    addTearDown(t.view.reset);
+    final socket = (await _mount(t)).sockets.single;
+    SubagentItem run(String id, String status) => SubagentItem(
+      SubagentRun.fromJson({
+        'id': id,
+        'batch': 'batch-$id',
+        'status': status,
+        'steps': 1,
+        'started_at': 1,
+        'finished_at': 2,
+        'model': 'demo',
+        'activity': [],
+        'task': {'agent': 'review', 'title': 'Task $id', 'task': 'Check'},
+      }),
+    );
+    List<TranscriptItem> history(String status) => [
+      const UserItem('Earlier'),
+      run('c', 'completed'),
+      const UserItem('Review'),
+      const ToolItem('before', 'read', {}, ok: true),
+      const ToolItem('batch-a', 'subagent_spawn', {}, ok: true),
+      run('a', 'completed'),
+      const ToolItem('after', 'read', {}, ok: true),
+      const AssistantItem('One more check'),
+      const ToolItem('batch-b', 'subagent_run', {}, ok: true),
+      run('b', status),
+      const AssistantItem('Done'),
+    ];
+    socket.snapshot(history('failed'));
+    await t.pumpAndSettle();
+    final rows = find.byType(TRChatToolDisclosure);
+    final group = find.byKey(const ValueKey('agent-history-batch-a'));
+    TRChatToolDisclosure header() => t.widget<TRChatToolDisclosure>(group);
+    expect(rows, findsNWidgets(4));
+    expect(find.byKey(const ValueKey('agent-history-batch-b')), findsNothing);
+    expect(
+      t.widget<TRChatToolDisclosure>(find.byKey(const ValueKey('agent-history-batch-c'))).label,
+      'Task c',
+    );
+    expect(header().status, TRChatToolStatus.failed);
+    expect(t.getRect(group).top, t.getRect(find.byKey(const ValueKey('before'))).bottom);
+    expect(t.getRect(group).bottom, t.getRect(find.byKey(const ValueKey('after'))).top);
+    await t.tap(group);
+    await t.pumpAndSettle();
+    final tasks = find.descendant(of: group, matching: find.byType(TRNavigationRow));
+    expect(t.widgetList<TRNavigationRow>(tasks).map((row) => row.key), [
+      const ValueKey('a'),
+      const ValueKey('b'),
+    ]);
+    socket.frames.add(Opened('demo', history('completed'), running: true, revision: 1));
+    socket.frames.add(const TurnDone());
+    await t.pump();
+    await t.pumpAndSettle();
+    expect(header().status, TRChatToolStatus.succeeded);
+    expect(header().open, isTrue);
+    expect(tasks, findsNWidgets(2));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('idle chat tracks active runs across batches independently of the queue', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 680);
@@ -1675,12 +1767,12 @@ void main() {
         }
         final anchor = prose ? find.byType(StreamingReply).last : find.byType(TRChatUserBubble).last;
         Finder inside(Finder target) => find.descendant(of: progress, matching: target);
-        final status = inside(find.text('Running'));
         final title = find.text('Preparing the next action…');
         expect(title, findsOneWidget);
         // Compare both horizontal edges, not only row heights. Include the
         // first frame, before a scroll correction could hide a bad layout.
         Object geometry() {
+          expect(inside(find.text('Running')), findsNothing);
           final row = t.widget(progress);
           final current = row is TRChatToolDisclosure ? row.label : (row as TRChatStatusRow).label;
           return (
@@ -1691,7 +1783,6 @@ void main() {
             composer: t.getRect(find.byType(TRChatComposer)),
             leading: t.getCenter(inside(find.byType(TRSpinner))),
             label: t.getTopLeft(inside(find.text(current))),
-            trailing: t.getRect(status),
           );
         }
 
@@ -1765,7 +1856,10 @@ void main() {
     await tester.tap(find.byType(TRChatToolDisclosure).first);
     await tester.pump();
     expect(find.textContaining('571m'), findsNothing);
-    expect(find.text('11m 5s'), findsOneWidget);
+    final call = tester.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure).last);
+    expect(call.statusLabel, 'Running');
+    expect(call.secondaryLabel, contains('11m 5s'));
+    expect(find.textContaining('11m 5s'), findsOneWidget);
 
     // A live call is timed from its event even when an older server omits the start.
     socket.frames.add(const ToolResultEvent('a', true, 'ok'));
@@ -1934,6 +2028,35 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('finished group summarizes every issue without replacing individual outcomes', (t) async {
+    final socket = (await _mount(t)).sockets.single;
+    socket.snapshot(const [
+      UserItem('inspect'),
+      ToolItem('a', 'read', {}, ok: false, output: 'Missing'),
+      ToolItem('b', 'read', {}, ok: false, output: 'The user denied access'),
+      ToolItem('c', 'read', {}, ok: false, output: 'Cancelled by the user.'),
+      ToolItem('d', 'read', {}, ok: true),
+      AssistantItem('Done'),
+    ]);
+    await t.pumpAndSettle();
+    final rows = find.byType(TRChatToolDisclosure);
+    final group = t.widget<TRChatToolDisclosure>(rows);
+    expect(group.label, '4 actions');
+    expect(group.status, TRChatToolStatus.failed);
+    expect(group.secondaryLabel, contains('1 failed'));
+    expect(group.secondaryLabel, contains('1 denied'));
+    expect(group.secondaryLabel, contains('1 cancelled'));
+    await t.tap(rows);
+    await t.pumpAndSettle();
+    expect(t.widgetList<TRChatToolDisclosure>(rows).skip(1).map((row) => row.status), [
+      TRChatToolStatus.failed,
+      TRChatToolStatus.denied,
+      TRChatToolStatus.denied,
+      TRChatToolStatus.succeeded,
+    ]);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('tool gaps keep the same group, transcript extent and stop ring', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;
@@ -1978,6 +2101,8 @@ void main() {
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
     expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
+    expect(tester.widget<TRChatToolDisclosure>(group).label, '3 actions');
+    expect(tester.widget<TRChatToolDisclosure>(group).compactSuccess, isTrue);
     expect(tester.element(ring), same(stop));
     expect(spinner, findsNothing);
     expect(progress, findsOneWidget);

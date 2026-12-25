@@ -55,33 +55,36 @@ class _AgentTasks extends StatelessWidget {
   final bool live;
   final ValueChanged<String>? onStopError;
 
+  void inspect(BuildContext host, SubagentRun run) {
+    if (conversation == null && live) return;
+    FocusScope.of(host).unfocus();
+    dismissList?.call();
+    final choices = <_RunChoice>[for (final r in runs) (id: r.id, title: r.title, snapshot: r)];
+    showWorkspacePanel(
+      host,
+      (close, toggle, expanded) => _Inspector(
+        key: ValueKey(run.id),
+        session: session,
+        conversation: conversation,
+        runs: choices,
+        initial: choices.firstWhere((r) => r.id == run.id),
+        approval: approval,
+        close: close,
+        toggle: toggle,
+        expanded: expanded,
+      ),
+      bookmark: _agentBookmark(conversation, choices, run.id),
+    );
+  }
+
   @override
   Widget build(BuildContext host) {
     return SubagentList(
       live: live,
       key: ValueKey(runs.first.batch),
       runs: runs,
-      onSelect: (run) {
-        if (conversation == null && live) return;
-        FocusScope.of(host).unfocus();
-        dismissList?.call();
-        final choices = <_RunChoice>[for (final r in runs) (id: r.id, title: r.title, snapshot: r)];
-        showWorkspacePanel(
-          host,
-          (close, toggle, expanded) => _Inspector(
-            key: ValueKey(run.id),
-            session: session,
-            conversation: conversation,
-            runs: choices,
-            initial: choices.firstWhere((r) => r.id == run.id),
-            approval: approval,
-            close: close,
-            toggle: toggle,
-            expanded: expanded,
-          ),
-          bookmark: _agentBookmark(conversation, choices, run.id),
-        );
-      },
+      inline: dismissList == null,
+      onSelect: (run) => inspect(host, run),
       onStopAll: !live
           ? null
           : () async {
