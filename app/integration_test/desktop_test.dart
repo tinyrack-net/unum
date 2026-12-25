@@ -12,7 +12,7 @@ import 'dart:io';
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 
 import 'package:unum_app/main.dart';
-import 'package:unum_app/src/core_client.dart' show PutLlmProvider;
+import 'package:unum_app/src/core_client.dart' show CoreApi, CoreConfig, PresetConnection, ServerConnection;
 import 'package:unum_app/src/settings.dart' show defaultDeviceName;
 import 'package:unum_app/src/device/this_computer.dart';
 import 'package:unum_app/src/device/wsl_discovery.dart';
@@ -37,15 +37,6 @@ final base = const String.fromEnvironment('UNUM_TEST_BASE').isNotEmpty
 final root = const String.fromEnvironment('UNUM_TEST_ROOT').isNotEmpty
     ? const String.fromEnvironment('UNUM_TEST_ROOT')
     : Platform.environment['UNUM_TEST_ROOT'] ?? '${Directory.systemTemp.path}/unum-desktop-test';
-
-Future<Map<String, dynamic>> _post(String path, Object body, {String? token}) async {
-  final r = await http.post(
-    Uri.parse('$base$path'),
-    headers: {'content-type': 'application/json', 'authorization': ?(token == null ? null : 'Bearer $token')},
-    body: jsonEncode(body),
-  );
-  return r.body.isEmpty ? {} : jsonDecode(r.body) as Map<String, dynamic>;
-}
 
 Future<Object?> _get(String path, String token) async {
   final r = await http.get(Uri.parse('$base$path'), headers: {'authorization': 'Bearer $token'});
@@ -99,23 +90,16 @@ void main() {
   testWidgets('Desktop chat page turns and session restoration', pageTurns);
   testWidgets('this device: this computer runs envd, the agent reads a file', (t) async {
     expect(base, isNotEmpty, reason: 'UNUM_TEST_BASE is required');
-    final status = jsonDecode((await http.get(Uri.parse('$base/api/status'))).body) as Map<String, dynamic>;
-    final defaults = status['llm_defaults'] as Map<String, dynamic>;
-    final token =
-        (await _post('/api/setup', {
-              'email': 'admin@example.test',
-              'setup_code': 'DEV-SETUP',
-              'password': '00000000',
-              'device_name': 'Test PC',
-              'use_server_key': true,
-              'provider': {
-                'name': 'Server',
-                'preset': 'bifrost',
-                'base_url': defaults['base_url'],
-                'model': defaults['model'],
-              },
-            }))['token']
-            as String;
+    final setup = CoreApi(CoreConfig(baseUrl: base));
+    final model = (await setup.status()).llmDefaults.model;
+    final draft = await setup.checkConnection(const ServerConnection(), setupCode: 'DEV-SETUP');
+    final token = await setup.setup(
+      email: 'admin@example.test',
+      setupCode: 'DEV-SETUP',
+      password: '00000000',
+      deviceName: 'Test PC',
+      connection: (draftId: draft.id, name: 'Server', defaultModel: model),
+    );
     await checkNativePod(t, base, token);
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
     Directory(root).createSync(recursive: true);
@@ -429,19 +413,10 @@ for line in sys.stdin:
     expect(find.text('Capsule screenshots'), findsNothing);
     final mockPort = int.tryParse(Platform.environment['MOCK_LLM_PORT'] ?? '');
     if (mockPort != null) {
-      final providers = await session.api.saveProvider(
-        PutLlmProvider(
-          name: 'Local mock',
-          preset: 'bifrost',
-          model: 'mock-model',
-          baseUrl: 'http://127.0.0.1:$mockPort/v1',
-          apiKey: 'mock',
-        ),
+      final draft = await session.api.checkConnection(
+        PresetConnection('bifrost', baseUrl: 'http://127.0.0.1:$mockPort/v1', apiKey: 'mock'),
       );
-      await session.api.setDefaultModel(
-        providers.providers.singleWhere((p) => p.name == 'Local mock').id,
-        'mock-model',
-      );
+      await session.api.saveConnection(draft.id, name: 'Local mock', defaultModel: 'mock-model');
       await checkDesktopCapture(t, server.url, session.config!.token!, hostName: defaultDeviceName());
       expect(session.device.computer!.enabled, isFalse);
       expect(server.shared, isFalse);
