@@ -3,6 +3,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
@@ -52,7 +53,9 @@ class _Api implements CoreApi {
 
   int resets = 0;
   @override
-  Future<void> resetBrowser() async {
+  Future<void> resetBrowserProfile(String name, {required bool unlink}) async {
+    expect(name, 'default');
+    expect(unlink, isTrue);
     if (++resets == 1) throw const ApiException(503, 'Reset unavailable');
   }
 
@@ -106,6 +109,8 @@ class _Api implements CoreApi {
 }
 
 class _Session extends ChangeNotifier implements AppSession {
+  @override
+  final settingsExits = SettingsExits();
   @override
   final activity = ActivityStore();
   @override
@@ -200,19 +205,48 @@ void main() {
   testWidgets('browser creates a named profile and deletes only after confirmation', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
-    await t.pumpWidget(_app(BrowserSettings(session: session)));
+    final router = GoRouter(
+      initialLocation: '/settings/browser',
+      routes: [
+        GoRoute(
+          path: '/settings/browser',
+          builder: (_, _) => BrowserSettings(session: session),
+        ),
+        GoRoute(
+          path: '/settings/browser/new',
+          onExit: (_, _) => session.settingsExits.check(SettingsDraft.browserProfile),
+          builder: (_, _) => BrowserSettings(session: session, creating: true),
+        ),
+        GoRoute(
+          path: '/settings/browser/profiles/:name',
+          builder: (_, state) => BrowserSettings(session: session, profile: state.pathParameters['name']),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        routerConfig: router,
+        builder: (_, child) => Scaffold(body: child),
+      ),
+    );
     await t.pumpAndSettle();
     final l = t.element(find.byType(BrowserSettings)).l10n;
     expect(find.text('default'), findsOneWidget);
-    expect(find.text(l.commonDelete), findsNothing);
+    expect(find.text(l.browserDeleteAction), findsNothing);
+    expect(find.byType(EditableText), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.plus));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'Studio');
     await t.pumpAndSettle();
     await t.ensureVisible(find.text(l.browserAddProfile));
     await t.tap(find.text(l.browserAddProfile));
     await t.pumpAndSettle();
     expect(find.text('Studio'), findsOneWidget);
-    await t.ensureVisible(find.text(l.commonDelete));
-    await t.tap(find.text(l.commonDelete));
+    await t.ensureVisible(find.text(l.browserDeleteAction));
+    await t.tap(find.text(l.browserDeleteAction));
     await t.pumpAndSettle();
     expect(find.text(l.browserDeleteWarning), findsOneWidget);
     expect(session.api.profiles, ['default', 'Studio']);
@@ -228,7 +262,7 @@ void main() {
       _app(
         TRFeedbackRegion(
           semanticLabel: 'Status',
-          child: BrowserSettings(session: session),
+          child: BrowserSettings(session: session, profile: 'default'),
         ),
       ),
     );
@@ -239,6 +273,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text(l.browserResetAction));
       await t.pumpAndSettle();
+      expect(find.text(l.browserResetTitle('default')), findsOneWidget);
       expect(find.text(l.browserResetWarning), findsOneWidget);
       await t.tap(find.text(cancel ? l.commonCancel : l.browserResetAction).last);
       await t.pumpAndSettle();

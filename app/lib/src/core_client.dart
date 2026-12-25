@@ -1563,6 +1563,13 @@ class CoreApi {
     ) as Map<String, dynamic>,
   );
 
+  Future<void> resetBrowserProfile(String name, {required bool unlink}) => _json(
+    _http.post(
+      config.http('/api/browser/profiles/${Uri.encodeComponent(name)}/reset'),
+      headers: _headers,
+      body: jsonEncode({'unlink': unlink}),
+    ),
+  );
   Future<void> deleteBrowserProfile(String profile) => _json(
     _http.delete(config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}'), headers: _headers),
   );
@@ -1603,7 +1610,6 @@ class CoreApi {
   );
   Future<void> takeBrowser(String id, String tab) =>
       _json(_http.post(config.http('/api/conversations/$id/browser/$tab'), headers: _headers));
-  Future<void> resetBrowser() => _json(_http.post(config.http('/api/browser/reset'), headers: _headers));
 
   Future<List<SecretInfo>> secrets() async {
     final body = await _json(_metadata(config.http('/api/vault/secrets')));

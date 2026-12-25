@@ -282,10 +282,20 @@ impl Store {
         Ok(())
     }
 
-    pub(super) async fn purge_profile(&self, prefix: &str) -> Result<()> {
-        anyhow::ensure!(prefix.starts_with("profile:") && prefix.ends_with(':'), "invalid profile namespace");
+    pub(super) async fn purge_profile(
+        &self,
+        name: &str,
+        index: Option<(Uuid, BTreeMap<String, String>)>,
+    ) -> Result<()> {
+        // Default still uses legacy site origins. Never match the profile index or another namespace.
+        let prefix = if name == "default" { "https://".to_owned() } else { format!("profile:{name}:") };
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
-            .bind(self.owner.to_string()).bind(prefix).execute(&self.pool).await?;
+            .bind(self.owner.to_string()).bind(prefix).execute(&mut *tx).await?;
+        if let Some((id, fields)) = index {
+            self.write_fields(&mut tx, id, SecretKind::BrowserState, &fields).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
     pub(super) async fn reset_browser(&self) -> Result<()> {
@@ -474,6 +484,37 @@ mod accounts {
         other.put_state(state(3)).await?;
         assert_eq!(other.get_state(site).await?.cookies, state(3).state.cookies);
         assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
+        // No index exists yet: default must clear only this owner's legacy site data.
+        other.reset_profile("default", true).await?;
+        assert!(other.get_state(site).await?.cookies.is_empty());
+        assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
+        other.put_state(state(3)).await?;
+        let mut map = browser.profiles().await?;
+        for name in ["default", "a_b", "aXb", "a_b2"] {
+            map.insert(name.into(), vec![id]);
+            browser.profile(name).put_state(state(1)).await?;
+        }
+        browser.save_profiles(&map).await?;
+        assert!(browser.reset_profile("missing", true).await.is_err());
+        browser.reset_profile("a_b", false).await?;
+        assert!(browser.profile("a_b").get_state(site).await?.cookies.is_empty());
+        assert_eq!(browser.profiles().await?, map);
+        assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
+        browser.profile("a_b").put_state(state(2)).await?;
+        browser.reset_profile("default", true).await?;
+        assert!(browser.get_state(site).await?.cookies.is_empty());
+        assert_eq!(other.get_state(site).await?.cookies, state(3).state.cookies);
+        assert_eq!(browser.profile("a_b").get_state(site).await?.cookies, state(2).state.cookies);
+        browser.reset_profile("a_b", true).await?;
+        assert!(browser.profile("a_b").get_state(site).await?.cookies.is_empty());
+        for name in ["aXb", "a_b2"] {
+            assert_eq!(browser.profile(name).get_state(site).await?.cookies, state(1).state.cookies);
+        }
+        map.get_mut("default").unwrap().clear();
+        map.get_mut("a_b").unwrap().clear();
+        assert_eq!(browser.profiles().await?, map);
+        assert_eq!(vault.info(id).await?.id, id);
+        browser.put_state(state(1)).await?;
         other.reset().await?;
         assert!(other.get_state(site).await?.cookies.is_empty());
         assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);

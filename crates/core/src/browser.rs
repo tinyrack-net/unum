@@ -887,6 +887,18 @@ mod tests {
         let other_tab = browsers.select(&json!({"tab":"second"})).await?;
         let (second, _) = other_tab.session(id).await?;
         assert_ne!(old.id, second.id);
+        browsers.profiles(Some("Work".into())).await?;
+        let work = browsers.select(&json!({"profile":"Work"})).await?;
+        let (work_tab, _) = work.session(id).await?;
+        let viewer = browsers.direct("Work".into()).await?;
+        resume.add_permits(2);
+        browsers.reset_profile("Work", false).await?;
+        tokio::time::timeout(Duration::from_secs(5), disposing.acquire_many(2)).await??.forget();
+        assert!(work_tab.disconnected() && viewer.disconnected());
+        assert!(work.existing(id).await.is_err());
+        assert_eq!(other_tab.existing(id).await?.id, second.id);
+        assert_eq!(browsers.existing(id).await?.id, old.id);
+        assert_eq!(sibling.existing(id).await?.id, independent.id);
         // With a single context, closing the first tab cannot enter disposal.
         tokio::time::timeout(Duration::from_secs(2), other_tab.close_tab(id)).await??;
         assert_eq!(browsers.existing(id).await?.id, old.id);

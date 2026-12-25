@@ -1,3 +1,4 @@
+import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -9,6 +10,7 @@ import '../demo/demo_session.dart';
 import '../editor.dart';
 import '../l10n/localization.dart';
 import '../loading.dart';
+import '../router.dart';
 import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
@@ -19,7 +21,10 @@ import 'settings_page.dart' show SettingsCategory;
 final _profileName = RegExp(r'^[\p{Alphabetic}\p{N}_-]{1,32}$', unicode: true);
 
 class BrowserSettings extends StatefulWidget {
-  const BrowserSettings({required this.session, this.leading, super.key});
+  const BrowserSettings({required this.session, this.leading, this.profile, this.creating = false, super.key})
+    : assert(!creating || profile == null);
+  final String? profile;
+  final bool creating;
   final AppSession session;
   final Widget? leading;
 
@@ -27,12 +32,38 @@ class BrowserSettings extends StatefulWidget {
   State<BrowserSettings> createState() => _BrowserSettingsState();
 }
 
-class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, SettingsAsyncAction {
+class _BrowserSettingsState extends State<BrowserSettings>
+    with CommandLane, SettingsAsyncAction, SettingsEditorController {
+  @override
+  bool get dirty => _name.text.trim().isNotEmpty;
+  @override
+  bool get saving => busy && _profiles != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.creating) protect(widget.session, SettingsDraft.browserProfile);
+  }
+
   @override
   AppSession get actionSession => widget.session;
 
   final _name = TextEditingController();
-  List<BrowserProfile> _profiles = [];
+  List<BrowserProfile>? _profiles;
+  bool _visible = false;
+
+  // The list stays mounted below both editors. Refresh its counts on return.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    if (current == _visible) return;
+    _visible = current;
+    if (current && (_profiles == null || (!widget.creating && widget.profile == null))) {
+      runRead(_load);
+    }
+  }
+
   @override
   void dispose() {
     _name.dispose();
@@ -43,67 +74,64 @@ class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, Set
     _profiles = await widget.session.api.browserProfiles();
   }
 
-  @override
-  void initState() {
-    super.initState();
-    runRead(_load);
-    widget.session.onScenario(context, 'browser.reset', _reset);
-  }
-
   String? _nameError(AppLocalizations l, String name) {
     if (name.isEmpty) return null;
     if (!_profileName.hasMatch(name)) return l.browserNameHelp;
-    return _profiles.any((p) => p.name == name) ? l.browserNameTaken : null;
+    return _profiles!.any((p) => p.name == name) ? l.browserNameTaken : null;
   }
 
-  bool get _atLimit => _profiles.length >= 32;
+  bool get _atLimit => (_profiles?.length ?? 0) >= 32;
+
+  bool get _canCreate => !busy && _profiles != null && !_atLimit;
 
   Future<void> _create() async {
     final name = _name.text.trim();
-    if (busy || _profiles.isEmpty || _atLimit || name.isEmpty || _nameError(context.l10n, name) != null) {
-      return;
-    }
-    await runThenRead(() async {
+    if (!_canCreate || name.isEmpty || _nameError(context.l10n, name) != null) return;
+    await run(() async {
       await widget.session.api.addBrowserProfile(name);
-      if (mounted) _name.clear();
-    }, _load);
+      releaseDraft();
+      _go(Routes.browserProfile(name));
+    });
   }
 
-  Widget _creation(BuildContext context) {
-    final l = context.l10n;
-    if (_atLimit) return AppText.support(l.browserProfileLimit);
-    return ValueListenableBuilder(
-      valueListenable: _name,
-      builder: (context, value, _) {
-        final name = value.text.trim();
-        final issue = _nameError(l, name);
-        final enabled = !busy && _profiles.isNotEmpty;
-        final valid = enabled && name.isNotEmpty && issue == null;
-        return TRFlowColumn.group(
-          children: [
+  void _go(String path) {
+    if (mounted && ModalRoute.isCurrentOf(context) == true) context.go(path);
+  }
+
+  Widget _creation(BuildContext context) => ValueListenableBuilder(
+    valueListenable: _name,
+    builder: (context, value, _) {
+      final l = context.l10n;
+      final name = value.text.trim();
+      final issue = _profiles == null ? null : _nameError(l, name);
+      final valid = _canCreate && name.isNotEmpty && issue == null;
+      return SettingsPage(
+        pattern: Editing(
+          label: l.browserAddProfile,
+          save: valid ? _create : null,
+          busy: busy && _profiles != null,
+        ),
+        heading: SettingsHeading.secondary(l.browserNewProfile, readingColumn: true),
+        leading: widget.leading,
+        error: error,
+        retry: retryRead,
+        children: [
+          if (_atLimit)
+            AppText.support(l.browserProfileLimit)
+          else
             TRTextField(
               controller: _name,
-              enabled: enabled,
-              label: l.browserNewProfile,
+              enabled: !busy || _profiles == null,
+              autofocus: true,
+              label: l.commonName,
               errorText: issue,
               helperText: issue == null ? l.browserNameHelp : null,
               onSubmitted: valid ? (_) => _create() : null,
             ),
-            TRActionGroup(
-              alignment: WrapAlignment.end,
-              children: [
-                TRButton(
-                  intent: AppAction.commit,
-                  onPressed: valid ? _create : null,
-                  child: Text(l.browserAddProfile),
-                ),
-              ],
-            ),
-          ],
-        );
-      },
-    );
-  }
+        ],
+      );
+    },
+  );
 
   Future<void> _rename(String profile) async {
     final l = context.l10n;
@@ -112,9 +140,10 @@ class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, Set
       builder: (_) => _ProfileEditor(profile, _nameError),
     );
     if (next == null || !mounted) return;
-    await runThenRead(() async {
+    await run(() async {
       try {
         await widget.session.api.renameBrowserProfile(profile, next);
+        _go(Routes.browserProfile(next));
       } on ApiException catch (e) {
         if (e.status == 409) {
           throw ApiException(
@@ -125,7 +154,7 @@ class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, Set
         if (e.status == 400) throw ApiException(400, l.browserNameHelp);
         rethrow;
       }
-    }, _load);
+    });
   }
 
   Widget _loginRow(BuildContext context, String profile, ProfileLogin login) {
@@ -133,22 +162,16 @@ class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, Set
     final label = context.l10n.browserUnlink;
     final disconnect = busy ? null : () => _unlink(profile, login);
     return TRNavigationRow.staticContent(
-      label: Text(named ? login.name : profile),
-      description: Text(named ? '$profile\n${login.origin}' : login.origin),
+      label: Text(login.name),
+      description: named ? Text(login.origin) : null,
       trailing: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
-          ? TRIconButton(
+          ? TRSettingsAction.icon(
               label: label,
               icon: const Icon(LucideIcons.unlink),
-              appearance: AppAction.inlineRemoval,
               intent: AppAction.destructive,
               onPressed: disconnect,
             )
-          : TRButton(
-              appearance: AppAction.inlineRemoval,
-              intent: AppAction.destructive,
-              onPressed: disconnect,
-              child: Text(label),
-            ),
+          : TRSettingsAction(label: label, intent: AppAction.destructive, onPressed: disconnect),
     );
   }
 
@@ -176,93 +199,129 @@ class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, Set
           description: l.browserDeleteWarning,
         ) &&
         mounted) {
-      await runThenRead(() => widget.session.api.deleteBrowserProfile(profile), _load);
+      await run(() async {
+        await widget.session.api.deleteBrowserProfile(profile);
+        _go(Routes.settingsCategory(SettingsCategory.browser));
+      });
     }
   }
 
-  Future<void> _reset() async {
+  Future<void> _reset(String profile, {required bool unlink}) async {
     final l = context.l10n;
     final approved = await confirmSettingsDanger(
       context,
-      title: l.browserResetTitle,
-      action: l.browserResetAction,
-      description: l.browserResetWarning,
+      title: unlink ? l.browserResetTitle(profile) : l.browserClearTitle(profile),
+      action: unlink ? l.browserResetAction : l.browserClearAction,
+      description: unlink ? l.browserResetWarning : l.browserClearWarning,
     );
     if (!approved || !mounted) return;
-    await run(() async {
-      await widget.session.api.resetBrowser();
-
+    await runThenRead(() async {
+      await widget.session.api.resetBrowserProfile(profile, unlink: unlink);
       if (mounted) {
-        TRToast.show(context, message: context.l10n.browserResetDone, variant: TRStatusVariant.success);
+        TRToast.show(
+          context,
+          message: unlink ? l.browserResetDone : l.browserClearDone,
+          variant: TRStatusVariant.success,
+        );
       }
-    });
+    }, _load);
   }
 
   @override
-  Widget build(BuildContext context) => SettingsPage(
-    pattern: const Preferences(),
-    heading: const SettingsHeading.category(SettingsCategory.browser),
-    leading: widget.leading,
-    error: error,
-    retry: retryRead,
-    children: [
-      if (_profiles.isNotEmpty || busy) ...[
-        Section.list(
-          title: context.l10n.browserProfiles,
-          description: context.l10n.browserPolicy,
-          children: [
-            if (_profiles.isEmpty)
-              const TRNavigationRow.staticContent(label: LoadingRegion(child: LoadingLine(.3))),
-            for (final profile in _profiles)
-              TRNavigationRow.staticContent(
-                label: Text(profile.name),
-                trailing: profile.name == 'default'
-                    ? null
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: TRLayoutGap.action,
-                        children: [
-                          TRIconButton(
-                            appearance: AppAction.auxiliary,
-                            icon: const Icon(LucideIcons.pencil),
-                            label: context.l10n.browserRename,
-                            onPressed: busy ? null : () => _rename(profile.name),
-                          ),
-                          TRButton(
-                            onPressed: busy ? null : () => _remove(profile.name),
-                            appearance: AppAction.inlineRemoval,
-                            intent: AppAction.destructive,
-                            child: Text(context.l10n.commonDelete),
-                          ),
-                        ],
-                      ),
-              ),
+  Widget build(BuildContext context) {
+    if (widget.creating) return _creation(context);
+    if (widget.profile case final name?) return _detail(context, name);
+    final l = context.l10n;
+    final create = CollectionCreate(
+      l.browserNewProfile,
+      _canCreate ? () => context.go(Routes.browserNew) : null,
+    );
+    return SettingsPage(
+      pattern: Collection(create: create),
+      heading: const SettingsHeading.category(SettingsCategory.browser),
+      leading: widget.leading,
+      error: error,
+      retry: retryRead,
+      children: [
+        ...settingsCollection<BrowserProfile>(
+          items: _profiles,
+          error: error,
+          skeleton: const LoadingRows(settings: true, description: true),
+          empty: create.empty(),
+          content: (profiles) => [
+            TRSettingsGroup(
+              children: [
+                for (final p in profiles)
+                  TRNavigationRow(
+                    label: Text(p.name),
+                    description: Text(l.browserLoginCount(p.logins.length)),
+                    trailing: p.name == 'default' ? TRBadge(child: Text(l.commonDefault)) : null,
+                    onPressed: () => context.go(Routes.browserProfile(p.name)),
+                  ),
+              ],
+            ),
           ],
         ),
-        _creation(context),
-        Section.list(
-          title: context.l10n.browserLogins,
-          children: [
-            if (_profiles.isEmpty)
-              const TRNavigationRow.staticContent(label: LoadingRegion(child: LoadingLine(.5)))
-            else if (_profiles.every((p) => p.logins.isEmpty))
-              TRNavigationRow.staticContent(label: AppText.secondary(context.l10n.browserNoLogins)),
-            for (final profile in _profiles)
-              for (final login in profile.logins) _loginRow(context, profile.name, login),
-          ],
-        ),
+        if (_atLimit) AppText.support(l.browserProfileLimit),
       ],
-      TRSettingsGroup(
-        children: [
-          TRNavigationRow(
-            label: AppText.destructive(context.l10n.browserResetAction),
-            disclosure: false,
-            onPressed: busy ? null : _reset,
+    );
+  }
+
+  Widget _detail(BuildContext context, String name) {
+    final l = context.l10n;
+    final profile = _profiles?.where((p) => p.name == name).firstOrNull;
+    final missing = _profiles != null && profile == null;
+    final disabled = busy || profile == null;
+    if (name == 'default' && !disabled) {
+      widget.session.onScenario(context, 'browser.reset', () => _reset(name, unlink: true));
+    }
+    TRNavigationRow danger(String label, String description, VoidCallback action) => TRNavigationRow(
+      label: AppText.destructive(label),
+      description: Text(description),
+      disclosure: false,
+      onPressed: disabled ? null : action,
+    );
+    return SettingsPage(
+      pattern: const Detail(),
+      heading: SettingsHeading.secondary(name, readingColumn: true),
+      leading: widget.leading,
+      error: error ?? (missing ? l.browserProfileMissing : null),
+      retry: retryRead,
+      children: [
+        if (profile != null || busy) ...[
+          if (name != 'default')
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: Text(l.browserRename),
+                  disclosure: false,
+                  onPressed: disabled ? null : () => _rename(name),
+                ),
+              ],
+            ),
+          Section.list(
+            title: l.browserLogins,
+            children: [
+              if (profile == null)
+                const TRNavigationRow.staticContent(label: LoadingRegion(child: LoadingLine(.5)))
+              else if (profile.logins.isEmpty)
+                TRNavigationRow.staticContent(label: AppText.secondary(l.browserNoLogins))
+              else
+                for (final login in profile.logins) _loginRow(context, name, login),
+            ],
+          ),
+          TRSettingsGroup(
+            children: [
+              danger(l.browserClearAction, l.browserClearDescription, () => _reset(name, unlink: false)),
+              danger(l.browserResetAction, l.browserResetDescription, () => _reset(name, unlink: true)),
+              if (name != 'default')
+                danger(l.browserDeleteAction, l.browserDeleteDescription, () => _remove(name)),
+            ],
           ),
         ],
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 class _ProfileEditor extends StatefulWidget {

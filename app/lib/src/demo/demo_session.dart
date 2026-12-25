@@ -109,6 +109,16 @@ class DemoBackend implements LocalBackend {
   final String scenario;
   final Set<DemoFlag> flags;
   final gate = RequestGate();
+  final _browserProfiles = <String, List<_Json>>{
+    'default': [
+      {'id': 'mail', 'name': '개인 메일', 'origin': 'https://mail.example.com'},
+    ],
+    '업무': [
+      {'id': 'team', 'name': '팀 워크스페이스', 'origin': 'https://team.example.com'},
+      {'id': 'docs', 'name': '사내 문서', 'origin': 'https://docs.example.com'},
+    ],
+    '연구': [],
+  };
   bool get _setup => scenario.startsWith('chat.setup');
   Map<String, String> get parameters => {
     'demo': scenario,
@@ -1045,10 +1055,25 @@ class DemoBackend implements LocalBackend {
         if (rows.length > 30) 'next_cursor': '${start + 30}',
       });
     }
-    if (path == '/api/browser/profiles') {
-      return reply({
-        'names': ['default', 'Studio'],
-      });
+    if (request.url.pathSegments case ['api', 'browser', 'profiles', ...final rest]) {
+      final profiles = _browserProfiles;
+      switch ((method, rest)) {
+        case ('GET', []):
+          return reply({'names': profiles.keys.toList(), 'logins': profiles});
+        case ('POST', []):
+          profiles[body()['name'] as String] = [];
+        case ('PUT', [final name]) when profiles.containsKey(name):
+          profiles[body()['name'] as String] = profiles.remove(name)!;
+        case ('DELETE', [final name]):
+          profiles.remove(name);
+        case ('DELETE', [final name, 'logins', final id]):
+          profiles[name]?.removeWhere((login) => login['id'] == id);
+        case ('POST', [final name, 'reset']):
+          if (body()['unlink'] == true) profiles[name]?.clear();
+        default:
+          return reply({'error': 'Unknown browser profile operation'}, 404);
+      }
+      return http.Response('', 204, request: request);
     }
     if (scenario == 'chat.browser' && method == 'GET') {
       if (path == '/api/conversations/demo/browser/main') {
@@ -1109,8 +1134,6 @@ class DemoBackend implements LocalBackend {
     }
     if (method == 'POST') {
       switch (path) {
-        case '/api/browser/reset':
-          return http.Response('', 204, request: request);
         case '/api/auth/login':
         case '/api/setup':
           return reply({'token': 'demo'});

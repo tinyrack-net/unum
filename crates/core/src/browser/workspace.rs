@@ -104,21 +104,29 @@ impl Browsers {
     pub(crate) async fn remove_profile(&self, name: String) -> Result<()> {
         let _guard = self.barrier.lock().await;
         anyhow::ensure!(name != "default" && valid(&name), "protected profile");
+        self.discard_profile(&name).await;
+        self.vault.remove_profile(&name).await?;
+        Ok(())
+    }
+    pub(crate) async fn reset_profile(&self, name: &str, unlink: bool) -> Result<(), ::vault::ApiError> {
+        let _guard = self.barrier.lock().await;
+        self.discard_profile(name).await;
+        self.vault.reset_profile(name, unlink).await
+    }
+    async fn discard_profile(&self, name: &str) {
         // Include detached writers; never let an old context repopulate a reused name.
         let live: Vec<_> = {
             let mut state = self.sessions.lock().unwrap();
             let sessions = state
                 .live
                 .iter()
-                .filter(|(owner, profile, _)| *owner == self.owner && profile == &name)
+                .filter(|(owner, profile, _)| *owner == self.owner && profile == name)
                 .filter_map(|(_, _, w)| w.upgrade())
                 .collect();
             state.active.retain(|k, _| k.0 != self.owner || k.2 != name);
             sessions
         };
         futures::future::join_all(live.iter().map(|s| s.discard())).await;
-        self.vault.remove_profile(&name).await?;
-        Ok(())
     }
     fn sessions_for(&self, conv: Uuid) -> Vec<(Slot, Arc<Session>)> {
         self.sessions

@@ -62,6 +62,7 @@ class SurfaceAudit {
               isA<TRSettingsForm>(),
               isA<TRListCard>(),
               isA<TRSectionHeader>(),
+              isA<TRSettingsSection>(),
             ),
           ),
           reason: '$scene: mixed controls inside ${host.runtimeType}',

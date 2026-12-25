@@ -92,7 +92,9 @@ class Scenario {
       '/settings/mcp/studio-1~github/edit',
       (l) => '${l.settingsMcp} · ${l.mcpEditSettings}',
     ),
-    Scenario('browser.reset', '/settings/browser', (l) => l.browserResetAction),
+    Scenario('browser.create', Routes.browserNew, (l) => l.browserNewProfile),
+    Scenario('browser.work', Routes.browserProfile('업무'), (l) => '${l.settingsBrowser} · 업무'),
+    Scenario('browser.reset', Routes.browserProfile('default'), (l) => l.browserResetAction),
     Scenario('vault.delete', '/settings/vault', (l) => '${l.settingsVault} · ${l.commonDelete}'),
     for (final entry in <String, String Function(AppLocalizations)>{
       'create': (l) => l.environmentsAdd,

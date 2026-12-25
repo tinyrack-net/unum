@@ -40,11 +40,17 @@ void main() {
       expect(groups, findsNWidgets(4));
       Rect? previous;
       for (final group in [groups.first, groups.at(1), groups.at(2), groups.last]) {
-        final header = t.getRect(find.descendant(of: group, matching: find.byType(TRSectionHeader)).first);
+        final header = t.getRect(
+          find.descendant(of: group, matching: find.text(t.widget<Section>(group).title)).first,
+        );
+        final description = t.widget<Section>(group).description;
+        final captionBottom = description == null
+            ? header.bottom
+            : t.getRect(find.descendant(of: group, matching: find.text(description)).first).bottom;
         final card = t.getRect(find.descendant(of: group, matching: find.byType(TRSettingsForm)).first);
         expect(card.left, header.left);
         expect(card.right, header.right);
-        expect(card.top - header.bottom, closeTo(TRLayoutGap.group, .01));
+        expect(card.top - captionBottom, closeTo(TRLayoutGap.heading, .01));
         if (previous != null) expect(header.top - previous.bottom, closeTo(TRLayoutGap.pageGroup, .01));
         previous = card;
       }

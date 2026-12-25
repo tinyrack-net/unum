@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'chat/chat_page.dart';
+import 'pages/browser_page.dart';
 import 'pages/connect_page.dart';
 import 'pages/capsules_page.dart';
 import 'pages/notes_page.dart';
@@ -227,6 +228,9 @@ abstract final class Routes {
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static String detail(SettingsCategory category, String id) =>
       '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
+  static String get browserNew => detail(SettingsCategory.browser, 'new');
+  static String browserProfile(String name) =>
+      '${settingsCategory(SettingsCategory.browser)}/profiles/${Uri.encodeComponent(name)}';
   static String skill(String id) => detail(SettingsCategory.skills, id);
   static String note(String id, String? project) =>
       Uri.parse('$notes/${Uri.encodeComponent(id)}')
@@ -395,6 +399,23 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     ),
     routes: switch (category) {
       SettingsCategory.agents => [_agentEditor(session, '')],
+      SettingsCategory.browser => [
+        _detail(
+          session,
+          'new',
+          (_) => BrowserSettings(session: session, creating: true, leading: const SettingsUp()),
+          draft: SettingsDraft.browserProfile,
+        ),
+        _detail(
+          session,
+          'profiles/:name',
+          (s) => BrowserSettings(
+            session: session,
+            profile: s.pathParameters['name']!,
+            leading: const SettingsUp(),
+          ),
+        ),
+      ],
       SettingsCategory.skills => [
         _detail(
           session,

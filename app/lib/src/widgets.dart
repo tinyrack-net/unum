@@ -425,13 +425,23 @@ class Section extends StatelessWidget {
   final Widget? child, trailing;
   final List<Widget>? footer;
   @override
-  Widget build(BuildContext context) => TRFlowColumn.group(
-    mainAxisSize: MainAxisSize.max,
-    children: [
-      TRSectionHeader(title: title, description: description, trailing: trailing),
-      if (rows case final items?) TRSettingsForm(children: items),
-      ?child,
-      if (footer case final actions?) TRActionGroup(alignment: WrapAlignment.end, children: actions),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final body = rows == null ? child : TRSettingsForm(children: rows!);
+    if (body == null && footer == null) {
+      return TRSettingsSection.heading(title: title, description: description, trailing: trailing);
+    }
+    return TRSettingsSection(
+      title: title,
+      description: description,
+      trailing: trailing,
+      child: footer == null
+          ? body!
+          : TRFlowColumn.group(
+              children: [
+                ?body,
+                TRActionGroup(alignment: WrapAlignment.end, children: footer!),
+              ],
+            ),
+    );
+  }
 }
