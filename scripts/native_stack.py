@@ -56,6 +56,9 @@ def _environment(env, work):
     child.setdefault('PUB_CACHE', str(browsers / 'Pub/Cache' if os.name == 'nt' else home / '.pub-cache'))
     child.setdefault('UV_CACHE_DIR', str(cache / ('cache' if os.name == 'nt' else 'uv')))
     child.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(browsers / 'ms-playwright'))
+    # The Windows python.exe alias installs a runtime under LOCALAPPDATA and
+    # registers it for the user. Never let uv discover it with a synthetic home.
+    child.setdefault('UV_PYTHON', sys.executable)
     return service, child
 
 

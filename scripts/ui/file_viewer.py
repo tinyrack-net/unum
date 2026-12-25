@@ -173,6 +173,16 @@ async def main():
                     await page.screenshot(path=OUT / f'{device}-attached.png')
                 if device == 'mobile':
                     await visit('/c/' + cid)
+                    # The chat opens at its tail. A newer file can fill a phone
+                    # screen, so scroll back to this one like a reader would.
+                    await report.wait_for(timeout=5000)
+                    await page.mouse.move(width / 2, height / 2)
+                    for _ in range(20):
+                        box = await report.bounding_box()
+                        if box and box['y'] >= 80:
+                            break
+                        await page.mouse.wheel(0, -120)
+                        await page.wait_for_timeout(150)
                     await report.click(timeout=5000)
                     await attach_preview()
                     await tools.wait_for(state='hidden', timeout=4000)
