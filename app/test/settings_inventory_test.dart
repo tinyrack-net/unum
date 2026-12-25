@@ -59,11 +59,32 @@ class _Api implements CoreApi {
   final revoked = <String>[];
   Completer<void>? holdReads;
   final envEnabled = <String, bool>{};
+  final envDetails = <String, (String, String)>{};
+  final disconnected = <String>[];
+
+  EnvInfo environment(String name) => EnvInfo.fromJson({
+    'name': name,
+    'state': 'connected',
+    'enabled': envEnabled[name] ?? true,
+    'hostname': 'workstation.local',
+    'display_name': envDetails[name]?.$1 ?? name,
+    'description': envDetails[name]?.$2 ?? _description,
+  });
+
   @override
   Future<EnvInfo> setEnvEnabled(String name, bool enabled) async {
     envEnabled[name] = enabled;
-    return _env(name, enabled: enabled);
+    return environment(name);
   }
+
+  @override
+  Future<EnvInfo> setEnvDetails(String name, String displayName, String description) async {
+    envDetails[name] = (displayName, description);
+    return environment(name);
+  }
+
+  @override
+  Future<void> deleteEnv(String name) async => disconnected.add(name);
 
   final requests = <String>[];
   final online = <OnlineDevice>[];
@@ -123,8 +144,8 @@ class _Session extends ChangeNotifier implements AppSession {
   @override
   Future<List<EnvInfo>> fetchEnvironments() async {
     final snapshot = [
-      for (final name in ['studio', 'long-environment-name-for-project-builds'])
-        _env(name, enabled: api.envEnabled[name] ?? true),
+      for (final name in ['studio', _longName])
+        if (!api.disconnected.contains(name)) api.environment(name),
     ];
     await api.holdReads?.future;
     return snapshot;
@@ -138,13 +159,21 @@ class _Session extends ChangeNotifier implements AppSession {
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }
 
-EnvInfo _env(String name, {required bool enabled}) => EnvInfo.fromJson({
-  'name': name,
-  'state': 'connected',
-  'enabled': enabled,
-  'hostname': 'workstation.local',
-  'description': 'Build · 개발 환경 · テスト',
-});
+const _longName = 'long-environment-name-for-project-builds';
+const _description = 'Build · 개발 환경 · テスト';
+
+Future<void> _tap(WidgetTester t, Finder target) async {
+  await t.ensureVisible(target);
+  await t.pumpAndSettle();
+  await t.tap(target);
+  await t.pumpAndSettle();
+}
+
+Future<void> _openEnvironment(WidgetTester t, String name) async {
+  await _tap(t, find.widgetWithText(TRNavigationRow, name));
+  expect(find.byType(TRSwitch), findsOneWidget);
+  expect(find.byType(EditableText), findsNWidgets(2));
+}
 
 /// A background refresh is in flight until [_Api.holdReads] completes.
 Future<void> _changeRemotely(WidgetTester t, _Session session, String collection) async {
@@ -297,22 +326,74 @@ void main() {
     await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
     await t.pumpAndSettle();
     await _changeRemotely(t, session, 'envs');
-    final studio = find.byType(TRSwitch).first;
-    expect(t.widget<TRSwitch>(studio).disabled, isFalse);
-    await t.tap(studio);
+    await _openEnvironment(t, 'studio');
+    final toggle = find.byWidgetPredicate((w) => w is TRNavigationRow && w.checked != null);
+    expect(t.widget<TRNavigationRow>(toggle).checked, isTrue);
+    await t.tap(toggle);
     await t.pump();
     expect(session.api.envEnabled, {'studio': false});
+    expect(session.api.envDetails, isEmpty);
     session.api.holdReads!.complete();
     await t.pumpAndSettle();
-    expect(t.widget<TRSwitch>(studio).checked, isFalse);
+    expect(t.widget<TRNavigationRow>(toggle).checked, isFalse);
     await t.pump(const Duration(seconds: 1));
     await t.pumpAndSettle();
-    expect(t.widget<TRSwitch>(studio).checked, isFalse);
-    expect(t.widget<TRSwitch>(find.byType(TRSwitch).last).checked, isTrue);
+    expect(t.widget<TRNavigationRow>(toggle).checked, isFalse);
+  });
+
+  testWidgets('environment details save both fields for the tapped row only on Save', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(EnvironmentsPage)).l10n;
+    await _openEnvironment(t, _longName);
+    for (final label in [l.environmentId, l.environmentHostname]) {
+      final row = t.widget<TRNavigationRow>(find.widgetWithText(TRNavigationRow, label));
+      expect(row.description, isNull);
+      expect(row.onPressed, isNull);
+      expect(row.trailing, isNull);
+      expect(row.label, isA<Row>());
+    }
+    final fields = find.byType(EditableText);
+    expect(t.widget<EditableText>(fields.first).controller.text, _longName);
+    expect(t.widget<EditableText>(fields.last).controller.text, _description);
+    await t.enterText(fields.first, 'Build machine');
+    await t.enterText(fields.last, 'Desktop builds');
+    await t.pumpAndSettle();
+    expect(session.api.envDetails, isEmpty);
+    await _tap(t, find.text(l.commonSave));
+    expect(session.api.envDetails, {_longName: ('Build machine', 'Desktop builds')});
+    expect(session.api.envEnabled, isEmpty);
+    expect(find.widgetWithText(TRNavigationRow, 'studio'), findsOneWidget);
+    await _openEnvironment(t, 'Build machine');
+    expect(t.widget<EditableText>(fields.last).controller.text, 'Desktop builds');
+  });
+
+  testWidgets('disconnect requires confirmation and removes only the selected environment', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(EnvironmentsPage)).l10n;
+    await _openEnvironment(t, 'studio');
+    for (final approve in [false, true]) {
+      await _tap(t, find.text(l.environmentDisconnect));
+      final dialog = find.byType(TRAlertDialog);
+      final title = find.text(l.environmentDisconnectTitle('studio'));
+      expect(find.descendant(of: dialog, matching: title), findsOneWidget);
+      expect(session.api.disconnected, isEmpty);
+      final action = approve ? l.environmentDisconnect : l.commonCancel;
+      await _tap(t, find.descendant(of: dialog, matching: find.text(action)));
+      if (!approve) expect(session.api.disconnected, isEmpty);
+    }
+    expect(session.api.disconnected, ['studio']);
+    expect(find.widgetWithText(TRNavigationRow, 'studio'), findsNothing);
+    expect(find.widgetWithText(TRNavigationRow, _longName), findsOneWidget);
   });
 
   for (final locale in ['ko', 'ja', 'en']) {
-    testWidgets('environment names wrap without displacing actions ($locale)', (tester) async {
+    testWidgets('environment rows stay single-line with no inline controls ($locale)', (tester) async {
       final session = _Session();
       addTearDown(session.dispose);
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -343,22 +424,17 @@ void main() {
           expect(find.byType(TRSettingsGroup), findsOneWidget);
           final rows = find.byType(TRNavigationRow);
           expect(rows, findsNWidgets(2));
-          final labels = tester
-              .widgetList<TRNavigationRow>(rows)
-              .map((row) => tester.getRect(find.byWidget(row.label)))
-              .toList();
-          final controls = find.byType(TRSwitch);
-          expect(controls, findsNWidgets(2));
-          expect(labels.first.left, closeTo(labels.last.left, 1));
-          expect(tester.getCenter(controls.first).dx, closeTo(tester.getCenter(controls.last).dx, 1));
-          for (final (i, label) in labels.indexed) {
-            expect(label.right, lessThanOrEqualTo(tester.getRect(controls.at(i)).left));
-            final menu = find.descendant(of: rows.at(i), matching: find.byType(TRMenu));
-            expect(
-              tester.getRect(menu).left - tester.getRect(controls.at(i)).right,
-              greaterThanOrEqualTo(TRSpacing.small),
-            );
-            expect(tester.getSize(rows.at(i)).height, greaterThanOrEqualTo(64));
+          expect(find.descendant(of: rows, matching: find.byType(TRSwitch)), findsNothing);
+          expect(find.descendant(of: rows, matching: find.byType(TRMenu)), findsNothing);
+          expect(find.textContaining(_description), findsNothing);
+          expect(find.textContaining('workstation.local'), findsNothing);
+          final short = find.text('studio');
+          final long = find.text(_longName);
+          expect(tester.getRect(short).left, closeTo(tester.getRect(long).left, 1));
+          expect(tester.getSize(long).height, closeTo(tester.getSize(short).height, 1));
+          expect(tester.getSize(rows.last).height, closeTo(tester.getSize(rows.first).height, 1));
+          for (final row in tester.widgetList<TRNavigationRow>(rows)) {
+            expect(row.description, isNull);
           }
         }
       }
@@ -442,15 +518,12 @@ void main() {
     );
     await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
     await t.pumpAndSettle();
-    await t.tap(find.byType(TRMenu).last);
-    await t.pumpAndSettle();
+    await _openEnvironment(t, _longName);
     expect(find.text('Update'), findsNothing);
-    await t.tapAt(const Offset(1, 1));
+    await t.binding.handlePopRoute();
     await t.pumpAndSettle();
-    await t.tap(find.byType(TRMenu).first);
-    await t.pumpAndSettle();
-    await t.tap(find.text('Update'));
-    await t.pumpAndSettle();
+    await _openEnvironment(t, 'studio');
+    await _tap(t, find.text('Update'));
     expect(find.text('Update Unum on Work PC?'), findsOneWidget);
     await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Update')));
     await t.pumpAndSettle();
