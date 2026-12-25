@@ -458,6 +458,109 @@ void main() {
     });
   }
 
+  for (final start in [0, 25]) {
+    testWidgets('an earlier activity group opens downward from its header (start $start)', (t) async {
+      final b = await _mount(t);
+      t.widget<ChatPage>(find.byType(ChatPage)).session.groupTools.value = true;
+      b.socket.frames.add(
+        Opened(
+          'demo',
+          [
+            for (var i = 0; i < 12; i++) ...[
+              UserItem('Question $i'),
+              if (i == 8)
+                for (var n = 0; n < 6; n++) ToolItem('tool$n', 'example', const {}, ok: true, output: 'ok'),
+              AssistantItem('Answer $i'),
+            ],
+          ],
+          running: false,
+          itemStart: start * 2,
+          turnStart: start,
+          requestId: b.socket.request,
+          revision: 1,
+        ),
+      );
+      await t.pumpAndSettle();
+      final pos = t
+          .widget<ScrollView>(
+            find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController),
+          )
+          .controller!
+          .position;
+      final group = find.byType(TRChatToolDisclosure);
+      for (var i = 0; i < 40 && group.hitTestable().evaluate().isEmpty; i++) {
+        pos.pointerScroll(-60);
+        await t.pump();
+      }
+      pos.pointerScroll(-120);
+      await t.pumpAndSettle();
+      expect(pos.pixels, lessThan(0));
+      final header = group.first;
+      final top = t.getTopLeft(header).dy;
+      final height = t.getSize(header).height;
+      final before = t.getTopLeft(find.text('Question 8')).dy;
+      for (final opening in [true, false]) {
+        await t.tapAt(t.getTopLeft(header) + Offset(40, height / 2));
+        for (var i = 0; i < 40; i++) {
+          await t.pump(const Duration(milliseconds: 16));
+          expect(t.getTopLeft(header).dy, closeTo(top, 1), reason: 'opening $opening, frame $i');
+        }
+        expect(t.getTopLeft(find.text('Question 8')).dy, closeTo(before, 1));
+        expect(t.getSize(header).height, opening ? greaterThan(height + 50) : closeTo(height, 1));
+      }
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+  testWidgets('an older page arriving during the animation keeps the header in place', (t) async {
+    final b = await _mount(t);
+    t.widget<ChatPage>(find.byType(ChatPage)).session.groupTools.value = true;
+    b.socket.frames.add(
+      Opened(
+        'demo',
+        [
+          for (var i = 0; i < 12; i++) ...[
+            UserItem('Question $i'),
+            if (i == 1)
+              for (var n = 0; n < 6; n++) ToolItem('tool$n', 'example', const {}, ok: true, output: 'ok'),
+            AssistantItem('Answer $i'),
+          ],
+        ],
+        running: true,
+        itemStart: 50,
+        turnStart: 25,
+        requestId: b.socket.request,
+        revision: 1,
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    final pos = t
+        .widget<ScrollView>(
+          find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController),
+        )
+        .controller!
+        .position;
+    final group = find.byType(TRChatToolDisclosure);
+    for (var i = 0; i < 80 && (group.evaluate().isEmpty || t.getTopLeft(group.first).dy < 200); i++) {
+      pos.pointerScroll(-40);
+      await t.pump();
+    }
+    await t.pump(const Duration(milliseconds: 100));
+    expect(b.requests, isNotEmpty);
+    expect(b.responses.last.isCompleted, isFalse);
+    final header = group.first;
+    final top = t.getTopLeft(header).dy;
+    await t.tapAt(t.getTopLeft(header) + const Offset(40, 14));
+    for (var i = 0; i < 40; i++) {
+      if (i == 4) b.responses.last.complete(http.Response(jsonEncode(_page(0, 25)), 200));
+      b.socket.frames.add(AssistantDelta('\n\nStream $i'));
+      await t.pump(const Duration(milliseconds: 16));
+      expect(t.getTopLeft(header).dy, closeTo(top, 1), reason: 'frame $i');
+    }
+    expect(pos.minScrollExtent, lessThan(-1500));
+    await t.pumpWidget(const SizedBox());
+  });
+
   test('legacy opens cover the full transcript', () {
     final opened =
         CoreEvent.fromJson({'type': 'opened', 'id': 'demo', 'running': false, 'items': []}) as Opened;
