@@ -339,7 +339,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('examples/guide.md'), findsOneWidget);
     expect(tester.widget<TRDisclosureRow>(find.byType(TRDisclosureRow)).open, isTrue);
-    expect(tester.getTopLeft(find.text('Reference files (1)')).dx, closeTo(rail, .01));
+    expect(tester.getTopLeft(find.text('Reference files')).dx, closeTo(rail, .01));
     expect(tester.getTopLeft(add).dx, closeTo(rail, .01));
     expect(find.text(body), findsOneWidget);
   });
