@@ -244,6 +244,7 @@ void main() {
       find.text(mobileShare ? currentMessages.viewerShare : currentMessages.chatDownload),
       findsOneWidget,
     );
+    if (androidDownload) expect(find.text(currentMessages.viewerShare), findsOneWidget);
   });
 
   testWidgets('same names retain distinct identities across reorder but not a session change', (t) async {

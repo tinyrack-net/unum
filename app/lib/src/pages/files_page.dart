@@ -733,10 +733,18 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
       enabled: !busy,
       menuChildren: [
         TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.download),
+          leadingIcon: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
           onPressed: widget.session.isDemo ? null : () => exportFile(context, source(t)),
-          child: Text(l.chatDownload),
+          child: Text(mobileShare ? l.viewerShare : l.chatDownload),
         ),
+        if (androidDownload)
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.share),
+            onPressed: widget.session.isDemo
+                ? null
+                : () => exportFile(context, source(t), action: FileExport.share),
+            child: Text(l.viewerShare),
+          ),
         if (t.title != null)
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.messageSquare),
