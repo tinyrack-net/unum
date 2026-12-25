@@ -404,7 +404,7 @@ async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
         effort: None,
     };
     let objective = "Preserve the exact acceptance marker: green-428";
-    let command = ChatCommand::Goal { objective: objective.into() };
+    let command = ChatCommand::Goal { objective: objective.into(), replace_goal: None };
     crate::chat::prepare_turn(&conv, objective.into(), Some(&command), route, false, vec![]).await?;
     let base = Manager::new(&llm, "system", &[])?;
     let manager = Manager::for_chat(Some(&conv), &llm, "system", &[])?;

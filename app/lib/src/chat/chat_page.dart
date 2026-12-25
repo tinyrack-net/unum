@@ -1302,7 +1302,48 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
-  void _send(String text, {bool steer = false, bool fromPanel = false}) {
+  bool _confirmingGoal = false;
+
+  Future<void> _confirmGoalReplacement(String text, String objective, Goal goal) async {
+    final draft = _current;
+    // The composer clears before onSend. Keep the command until confirmed.
+    _input.text = text;
+    _confirmingGoal = true;
+    final confirmed = await showTRAlertDialog<bool>(
+      context: context,
+      builder: (context) => TRAlertDialog(
+        title: Text(context.l10n.goalReplaceTitle),
+        description: Text(context.l10n.goalReplaceWarning),
+        content: Text(context.l10n.goalReplaceDetails(goal.objective, objective)),
+        actions: [
+          TRButton(
+            appearance: AppAction.alternative,
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.l10n.commonCancel),
+          ),
+          TRButton(
+            intent: AppAction.commit,
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.l10n.goalReplace),
+          ),
+        ],
+      ),
+    );
+    _confirmingGoal = false;
+    if (!mounted || draft != _current || text != _input.text) return;
+    if (confirmed != true) {
+      _pickSuggestion(text);
+      return;
+    }
+    if (!_synced || !identical(goal, _goal)) {
+      TRToast.show(context, message: context.l10n.goalChanged);
+      return;
+    }
+    _send(text, replaceGoal: goal);
+  }
+
+  void _send(String text, {bool steer = false, bool fromPanel = false, Goal? replaceGoal}) {
+    if (_confirmingGoal) return;
     if (_sending != null || _adding != null || !_synced || _restoring != null) return;
     // Goal controls must reach a running turn rather than become queued text.
     final parsed = parseCommand(text);
@@ -1336,6 +1377,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         TRToast.show(context, message: context.l10n.goalBusy);
         return;
       }
+      final goal = _goal;
+      if (action == null && goal != null && goal.status != GoalStatus.completed && replaceGoal == null) {
+        _confirmGoalReplacement(text, goalArgs, goal);
+        return;
+      }
+      if (replaceGoal != null) _input.clear();
       // Start and resume are persisted user turns, including in a new chat.
       // Their wire command carries no attachments; keep those in the draft.
     } else if (parsed != null || text == '/') {
@@ -1378,7 +1425,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _meter.invalidatePreview();
     _watchStream();
     if (goalArgs != null) {
-      _write((conn) => conn.execute(ChatCommand.goal, goalArgs, _pendingModel));
+      _write((conn) => conn.execute(ChatCommand.goal, goalArgs, _pendingModel, replaceGoal: replaceGoal));
     } else {
       _write((conn) => conn.send(text, selection: _pendingModel, attachments: files));
     }

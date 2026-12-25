@@ -30,6 +30,7 @@ API = {
     '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
         id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
         allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),
+    '/api/conversations/release/summary': CHAT,
     '/api/conversations/page': dict(items=[CHAT]), '/api/schedules/unread': 0,
     '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
     '/api/settings/features': {}, '/api/settings/providers': dict(default_id='demo', presets=[], providers=[
@@ -73,13 +74,15 @@ async def check(browser, url, args, device, theme, *, agent=False):
                 errors.append('Goal sent as ordinary text: ' + message)
         ws.on_message(receive)
 
-    async def respond(name):
+    async def respond(name, *, objective=OBJECTIVE, replace=None):
         nonlocal goal
         ws, command = await asyncio.wait_for(commands.get(), 4)
         expected = dict(name=name)
         if name == 'goal':
-            expected['objective'] = OBJECTIVE
-            goal = dict(objective=OBJECTIVE, created_at=1760000000, status='active', continuations=0, reason=None)
+            expected['objective'] = objective
+            if replace is not None:
+                expected['replace_goal'] = replace
+            goal = dict(objective=objective, created_at=1760000000, status='active', continuations=0, reason=None)
         elif name == 'goal_clear':
             goal = None
         else:
@@ -104,12 +107,12 @@ async def check(browser, url, args, device, theme, *, agent=False):
     await page.route('**/*', route_request)
     await page.route_web_socket('**/*', lambda ws: socket(ws) if '/ws' in ws.url else None)
     host = page.locator('flt-semantics-host')
-    queue = host.get_by_role('button', name='Queued · 3' if agent else 'Queue paused · 3')
-    trigger = host.get_by_role('button', name=re.compile(r'^Goal\b', re.I)).first
+    queue = host.get_by_role('button', name='Queued · 3' if agent else 'Queue paused · 3').last
+    trigger = host.get_by_role('button', name=re.compile(r'^Goal\b', re.I)).last
     field = host.get_by_role('textbox').last
 
     def action(label):
-        return host.get_by_role('button', name=re.compile(f'^{label}( goal)?$', re.I))
+        return host.get_by_role('button', name=re.compile(f'^{label}( goal)?$', re.I)).last
 
     async def shot(state):
         await page.mouse.move(1, 1)
@@ -124,6 +127,14 @@ async def check(browser, url, args, device, theme, *, agent=False):
 
     async def slash(text):
         await submit('/goal' + text)
+
+    async def close_panel(button):
+        if device == 'mobile':
+            # The modal drawer removes the dock from the accessibility tree.
+            await page.mouse.click(width // 2, 32)
+            await expect(button).to_be_visible()
+        else:
+            await button.click()
 
     async def inspect_active(state):
         q, f = await queue.bounding_box(), await field.bounding_box()
@@ -170,6 +181,7 @@ async def check(browser, url, args, device, theme, *, agent=False):
         await expect(stop).to_be_visible()
         await shot('agent-pill')
         await inspect_active('agent-active')
+        await close_panel(trigger)
         await expect(stop).to_be_visible()
         assert opens == [ws] and commands.empty() and messages.empty(), 'Unexpected reopen or command'
 
@@ -184,13 +196,13 @@ async def check(browser, url, args, device, theme, *, agent=False):
         await shot('collapsed')
         if not args.before:
             await inspect_active('active')
-            await trigger.click()
+            await close_panel(trigger)
             await expect(action('Pause')).to_be_hidden()
         await queue.click()
-        row = host.get_by_role('button', name=re.compile('^Compare revisions'))
+        row = host.get_by_role('group', name=re.compile('^Compare revisions'))
         await expect(row).to_be_in_viewport()
         await shot('queue')
-        await queue.click()
+        await close_panel(queue)
         await expect(row).to_be_hidden()
         if not args.before:
             await trigger.click()
@@ -213,7 +225,7 @@ async def check(browser, url, args, device, theme, *, agent=False):
             await expect(trigger).to_have_accessible_name('Goal · Active')
             await slash('')
             await expect(action('Pause')).to_be_visible()
-            await trigger.click()
+            await close_panel(trigger)
             await expect(action('Pause')).to_be_hidden()
             for command in ('pause', 'resume', 'clear'):
                 await slash(' ' + command)
@@ -227,10 +239,13 @@ async def check(browser, url, args, device, theme, *, agent=False):
             await shot('empty')
             for status, reason in [('blocked', 'Waiting for access to the test device.'),
                                    ('completed', 'Verified both layouts. All checks passed.')]:
-                update = dict(objective=OBJECTIVE, created_at=1760000000, status=status,
+                update = dict(id='af25a77c-0e52-4dbb-94a3-a83b9cf54465', objective=OBJECTIVE,
+                              created_at=1760000000, status=status,
                               continuations=3, reason=reason)
                 ws.send(json.dumps(dict(type='goal_changed', goal=update)))
-                await expect(trigger).to_have_accessible_name('Goal · ' + status.title())
+                label = 'Goal achieved' if status == 'completed' else 'Goal · Blocked'
+                if device == 'desktop':
+                    await expect(trigger).to_have_accessible_name(label)
                 await expect(host).to_contain_text(reason)
                 await expect(action('Clear')).to_be_in_viewport(ratio=1)
                 if status == 'blocked':
@@ -238,6 +253,22 @@ async def check(browser, url, args, device, theme, *, agent=False):
                 else:
                     await expect(action('Resume')).to_be_hidden()
                 await shot(status)
+                await close_panel(trigger)
+                await expect(trigger).to_have_accessible_name(label)
+                await shot(status + '-pill')
+                await expect(action('Clear')).to_be_hidden()
+                next_goal = 'Verify the keyboard shortcuts on both layouts.'
+                await slash(' ' + next_goal)
+                if status == 'blocked':
+                    replace = host.get_by_role('button', name='Replace', exact=True).last
+                    await expect(replace).to_be_visible()
+                    assert commands.empty()
+                    await shot('confirm-replacement')
+                    await replace.click()
+                await respond('goal', objective=next_goal, replace=update if status == 'blocked' else None)
+                await expect(trigger).to_have_accessible_name('Goal · Active')
+                await trigger.click()
+                await expect(host).to_contain_text(next_goal)
                 await action('Clear').click()
                 await respond('goal_clear')
                 await expect(trigger).to_be_hidden()

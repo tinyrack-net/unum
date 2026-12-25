@@ -11,10 +11,19 @@ pub(crate) fn validate_objective(objective: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn new_goal(st: &State, objective: &str) -> Result<Goal> {
+fn new_goal(st: &State, objective: &str, confirmed: Option<&Goal>) -> Result<Goal> {
     validate_objective(objective).map_err(anyhow::Error::msg)?;
-    ensure!(st.stored.goal.is_none(), "Clear the existing goal first");
+    let current = st.stored.goal.as_ref();
+    if let Some(expected) = confirmed {
+        ensure!(current == Some(expected), "Goal changed during confirmation");
+    } else {
+        ensure!(
+            current.is_none_or(|g| g.status == GoalStatus::Completed),
+            "Replacing an unfinished goal requires user confirmation"
+        );
+    }
     Ok(Goal {
+        id: Some(Uuid::new_v4()),
         objective: objective.trim().to_owned(),
         status: GoalStatus::Active,
         continuations: 0,
@@ -39,8 +48,8 @@ pub(super) fn admit(
     scheduled: bool,
 ) -> Result<Option<Goal>> {
     let (goal, text) = match command {
-        Some(ChatCommand::Goal { objective }) => {
-            let goal = new_goal(st, objective)?;
+        Some(ChatCommand::Goal { objective, replace_goal }) => {
+            let goal = new_goal(st, objective, replace_goal.as_ref())?;
             let text = goal.objective.clone();
             (goal, text)
         }
@@ -79,8 +88,8 @@ impl Conversation {
         self.write_goal(&guard, Some(resumed(expected.clone())?)).await
     }
 
-    pub(crate) fn has_goal(&self) -> bool {
-        self.with(|st| st.stored.goal.is_some())
+    pub(crate) fn goal_status(&self) -> Option<GoalStatus> {
+        self.with(|st| st.stored.goal.as_ref().map(|g| g.status))
     }
 
     // Convert the current turn, without adding a second user message or starting a task.
@@ -91,7 +100,7 @@ impl Conversation {
                 st.activity.is_some() && !st.unattended && !*self.stop.borrow(),
                 "No active foreground turn"
             );
-            new_goal(st, objective)
+            new_goal(st, objective, None)
         })?;
         self.write_goal(&guard, Some(goal)).await
     }
@@ -207,7 +216,72 @@ mod tests {
     }
 
     fn start() -> ChatCommand {
-        ChatCommand::Goal { objective: "verify this".into() }
+        ChatCommand::Goal { objective: "verify this".into(), replace_goal: None }
+    }
+
+    #[tokio::test]
+    async fn completed_goals_can_be_replaced_by_user_or_agent() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        command(&c, start()).await?;
+        for by_agent in [false, true] {
+            c.advance_goal().await?;
+            c.resolve_goal(GoalStatus::Completed, "verified".into()).await?;
+            c.finish(Some(TurnOutcome::Completed)).await?;
+            let previous = c.current_goal().unwrap();
+            if by_agent {
+                prepare_turn(&c, "new request".into(), None, route(), false, vec![]).await?;
+                c.create_goal("next").await?;
+            } else {
+                command(&c, start()).await?;
+            }
+            let next = c.active_goal().unwrap();
+            assert!(next.id.is_some() && next.id != previous.id);
+            assert_eq!((next.continuations, next.reason), (0, None));
+        }
+        assert_eq!(c.active_history().2.len(), 3);
+        c.resolve_goal(GoalStatus::Completed, "verified".into()).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert_eq!(Conversations::load(db).await?.get(c.id).await?.unwrap().current_goal(), c.current_goal());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unfinished_replacement_requires_the_exact_confirmed_snapshot() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db).await?.create("test", None).await?;
+        let replace = |expected| ChatCommand::Goal { objective: "next".into(), replace_goal: Some(expected) };
+        command(&c, start()).await?;
+        for status in [GoalStatus::Paused, GoalStatus::Blocked] {
+            if status == GoalStatus::Paused {
+                c.pause_goal("paused").await?;
+            } else {
+                c.resolve_goal(status, "blocked".into()).await?;
+            }
+            assert!(c.create_goal("agent").await.is_err());
+            c.finish(Some(TurnOutcome::Completed)).await?;
+            let saved = c.current_goal().unwrap();
+            assert_eq!(saved.status, status);
+            let before = c.active_history().2.len();
+            assert!(command(&c, start()).await.is_err());
+            let mut stale = saved.clone();
+            stale.id = Some(Uuid::new_v4());
+            assert!(command(&c, replace(stale)).await.is_err());
+            let mut changed = saved.clone();
+            changed.continuations += 1;
+            assert!(command(&c, replace(changed)).await.is_err());
+            assert_eq!(c.current_goal().as_ref(), Some(&saved));
+            assert_eq!(c.active_history().2.len(), before);
+            command(&c, replace(saved)).await?;
+            assert_eq!(c.active_goal().unwrap().objective, "next");
+        }
+        let stale = c.current_goal().unwrap();
+        c.resolve_goal(GoalStatus::Completed, "verified".into()).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(command(&c, replace(stale.clone())).await.is_err());
+        c.control_goal(true).await?;
+        assert!(command(&c, replace(stale)).await.is_err());
+        Ok(())
     }
 
     #[tokio::test]
@@ -220,7 +294,7 @@ mod tests {
         assert!(c.create_goal("  ").await.is_err());
         sqlx::query("CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
         assert!(c.create_goal("failed").await.is_err());
-        assert!(!c.has_goal() && events.try_recv().is_err());
+        assert!(c.goal_status().is_none() && events.try_recv().is_err());
         sqlx::query("DROP TRIGGER fail_goal").execute(&db.pool).await?;
         let (a, b) = tokio::join!(c.create_goal("A"), c.create_goal("B"));
         assert_ne!(a.is_ok(), b.is_ok());
@@ -231,7 +305,7 @@ mod tests {
         assert_eq!(c.active_history().2.len(), 1);
         c.control_goal(true).await?;
         assert!(c.create_goal("late").await.is_err());
-        assert!(!c.has_goal());
+        assert!(c.goal_status().is_none());
         Ok(())
     }
 
@@ -271,7 +345,7 @@ mod tests {
         let db = Db::connect("sqlite::memory:").await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         assert!(command(&c, ChatCommand::GoalResume).await.is_err());
-        assert!(command(&c, ChatCommand::Goal { objective: "  ".into() }).await.is_err());
+        assert!(command(&c, ChatCommand::Goal { objective: "  ".into(), replace_goal: None }).await.is_err());
         sqlx::query(
             "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
         )

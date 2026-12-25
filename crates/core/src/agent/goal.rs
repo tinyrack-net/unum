@@ -59,7 +59,7 @@ pub(super) fn validate_control(
 pub(super) fn create_tool() -> ToolSpec {
     spec(
         "goal_create",
-        "Start a persistent goal only when the user explicitly asks to keep working until an outcome is reached. Ordinary tasks do not need a goal. Preserve the user's scope and stopping condition.",
+        "Start a persistent goal only when the user explicitly asks to keep working until an outcome is reached. Replaces a completed goal automatically. Cannot replace an active, paused or blocked goal. Ordinary tasks do not need a goal. Preserve the user's scope and stopping condition.",
         json!({"type":"object","additionalProperties":false,"required":["objective"],"properties":{
             "objective":{"type":"string","minLength":1,"maxLength":16384}
         }}),
@@ -143,6 +143,10 @@ fn goal_refresh_keeps_unrelated_specs_and_tracks_allowed_transitions() {
     let mut specs = std::borrow::Cow::Borrowed(initial.as_slice());
     for (live, expected) in [
         (vec![control_tool(), get_tool(), tool()], vec!["goal_control", "goal_get", "goal_update", "other"]),
+        (
+            vec![control_tool(), create_tool(), get_tool()],
+            vec!["goal_control", "goal_create", "goal_get", "other"],
+        ),
         (vec![control_tool(), get_tool()], vec!["goal_control", "goal_get", "other"]),
         (vec![get_tool(), tool()], vec!["goal_get", "goal_update", "other"]),
         (vec![create_tool(), get_tool()], vec!["goal_create", "goal_get", "other"]),

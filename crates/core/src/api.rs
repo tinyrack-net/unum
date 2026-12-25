@@ -1495,8 +1495,14 @@ async fn chat_session(
                             }
                             continue;
                         }
+                        if current.is_none()
+                            && matches!(command, ChatCommand::Goal { replace_goal: Some(_), .. })
+                        {
+                            send_error("Goal changed during confirmation".into()).await;
+                            continue;
+                        }
                         let notice = match &command {
-                            ChatCommand::Goal { objective } => chat::validate_objective(objective).err(),
+                            ChatCommand::Goal { objective, .. } => chat::validate_objective(objective).err(),
                             ChatCommand::GoalResume if current.is_none() => Some("No goal to resume."),
                             ChatCommand::Help => Some(
                                 "/goal <objective> — start a goal\n/goal pause | resume | clear — manage the goal\n/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
@@ -1510,7 +1516,7 @@ async fn chat_session(
                             continue;
                         }
                         let title = match &command {
-                            ChatCommand::Goal { objective } => objective.trim().to_owned(),
+                            ChatCommand::Goal { objective, .. } => objective.trim().to_owned(),
                             _ => String::new(),
                         };
                         (title, Some(command), selection, vec![], vec![])

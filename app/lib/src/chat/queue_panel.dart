@@ -333,9 +333,13 @@ class _QueuePanelState extends State<QueuePanel> {
             if (widget.goal != null || widget.goalRequest > 0)
               pill(
                 _Panel.goal,
-                status == null ? l.chatGoal : '${l.chatGoal} · ${status.label(context)}',
                 switch (status) {
-                  GoalStatus.completed => LucideIcons.circleCheck,
+                  null => l.chatGoal,
+                  GoalStatus.completed => l.goalAchieved,
+                  _ => '${l.chatGoal} · ${status.label(context)}',
+                },
+                switch (status) {
+                  GoalStatus.completed => LucideIcons.check,
                   GoalStatus.paused => LucideIcons.circlePause,
                   GoalStatus.blocked => LucideIcons.circleAlert,
                   _ => LucideIcons.target,
