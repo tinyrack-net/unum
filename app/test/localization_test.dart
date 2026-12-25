@@ -76,6 +76,8 @@ void main() {
       expect(messages.keys.where((k) => !k.startsWith('@')), unorderedEquals(keys), reason: tag);
       for (final key in keys) {
         expect((messages[key] as String).trim(), isNotEmpty, reason: '$tag.$key');
+        // A lossy console encoding replaces every non-ASCII letter with '?'.
+        expect(messages[key], isNot(matches(RegExp(r'\?\?|(^|\s)\?|\uFFFD'))), reason: '$tag.$key');
         for (final variable in (en['@$key']?['placeholders'] as Map? ?? {}).keys) {
           expect(messages[key], contains('{$variable'), reason: '$tag.$key');
         }

@@ -74,6 +74,11 @@ void main() {
         expect(card.description, contains(l.approvalRunFile));
         expect(card.description!.contains(l.approvalRunFileChat), remember);
         expect(find.text(l.requestAllowInThisChat), remember ? findsOneWidget : findsNothing);
+        expect(find.text('demo'), findsNothing);
+        await t.tap(find.text(l.requestRequestDetails));
+        await t.pumpAndSettle();
+        expect(find.text('demo'), findsOneWidget);
+        await t.pumpWidget(const SizedBox.shrink());
         expect(t.takeException(), isNull);
       }
     });

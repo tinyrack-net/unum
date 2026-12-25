@@ -496,6 +496,13 @@ class _ApprovalCard extends StatelessWidget {
           ? null
           : browser
           ? _browserFacts(l, tool, args)
+          : tool == 'file_preview'
+          // Identifiers, sizes and selectors are for review, not the decision.
+          ? TRDisclosureButton(
+              key: ValueKey('$id-details'),
+              label: Text(l.requestRequestDetails),
+              content: facts,
+            )
           : decision.route == null
           ? facts
           : TRFlowColumn.group(
