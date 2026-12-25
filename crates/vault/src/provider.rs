@@ -376,8 +376,13 @@ mod tests {
             };
             let refresh = p["grant_type"] == "refresh_token";
             let reject = p.get("code").is_some_and(|c| c == "reject");
+            let outage = p.get("refresh_token").is_some_and(|t| t == "outage");
+            let revoked = p.get("refresh_token").is_some_and(|t| t == "revoked");
             tx.send(p).unwrap();
-            if reject {
+            if outage {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"private fixture"})));
+            }
+            if reject || revoked {
                 return (StatusCode::BAD_REQUEST, Json(json!({"error":"private fixture"})));
             }
             let payload = URL_SAFE_NO_PAD
@@ -476,6 +481,14 @@ mod tests {
             assert!(oauth::needs_refresh(&secret.fields));
             v.refresh(&vault.0, &mut secret.fields).await?;
             assert_eq!(rx.try_recv()?["refresh_token"], "initial");
+            // Only a refused grant needs a new sign-in.
+            for (token, unavailable) in [("outage", true), ("revoked", false)] {
+                let mut fields = secret.fields.clone();
+                fields.insert("refresh_token".into(), token.into());
+                let error = v.refresh(&vault.0, &mut fields).await.unwrap_err();
+                assert_eq!(error.is::<Unavailable>(), unavailable, "{token}");
+                assert_eq!(rx.try_recv()?["refresh_token"], token);
+            }
             assert_eq!(secret.fields["refresh_token"], "rotated");
             assert!(!oauth::needs_refresh(&secret.fields));
             let request = validate(&secret, &req)?.unwrap().request(&vault.0.http, &req, &secret.fields)?;

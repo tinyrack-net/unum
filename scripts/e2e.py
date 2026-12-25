@@ -225,63 +225,94 @@ async def agent_checks(c, token, h, provider):
               f'ineligible default and {len(eligible)} alternatives fail without starting a child')
 
 
+def custom(url, protocol='chat', auth='bearer', auth_header='', **extra):
+    return dict(dict(kind='custom', base_url=url, protocol=protocol, auth=auth, auth_header=auth_header,
+                     header_templates={}, extra_body={}, headers={}), **extra)
+
+
 async def provider_checks(c, token, h, llm):
     root = f"{BASE}/api/settings/providers"
+    check_url = f"{BASE}/api/llm/connections/check"
+
+    async def draft(connection, **extra):
+        r = await c.post(check_url, headers=h, json=dict(connection=connection, **extra))
+        return r.raise_for_status().json()
+
+    async def refused(connection, status, code, **extra):
+        r = await c.post(check_url, headers=h, json=dict(connection=connection, **extra))
+        return r.status_code == status and r.json().get('code') == code and 'fixture' not in r.text
+
+    async def default(provider, model):
+        return await c.put(f"{root}/default", headers=h, json={"provider": provider, "model": model})
+
     check((await c.get(root)).status_code == 401, "provider list requires authentication")
     config = (await c.get(root, headers=h)).json()
     for vendor in ("codex", "claude"):
-        start = f"{root}/accounts/{vendor}/start"
-        check((await c.post(start)).status_code == 401, "account flow requires authentication")
-        result = await c.post(start, headers=h)
+        start = f"{BASE}/api/llm/connections/account/{vendor}/start"
+        check((await c.post(start, json={})).status_code == 401, "account flow requires authentication")
+        result = await c.post(start, headers=h, json={})
         check(result.status_code == 200 and set(result.json()) == {"url"} and
               "code_challenge_method=S256" in result.json()["url"], "account flow keeps PKCE verifier private")
-        invalid = await c.post(f"{root}/accounts/{vendor}/save", headers=h,
-                               json={"name": vendor, "model": "mock", "callback": "fixture#invalid"})
-        check(invalid.status_code == 400 and "fixture" not in invalid.text, "invalid callbacks fail privately")
-    initial = config["default_id"]
+        check(await refused(dict(kind='account', vendor=vendor, callback='fixture#invalid'), 400, 'sign_in_failed'),
+              "invalid callbacks fail privately")
+    initial = config["default_model"]["provider"]
     check(config["providers"][0]["id"] == initial and len(config["providers"]) == 1,
           "setup creates one regular provider")
     base = llm["base_url"].removesuffix("/v1")
-    data = {"name": "Test Go", "preset": "opencode-go", "model": "mock-other",
-            "base_url": base + "/go", "api_key": "mock-go-key", "headers": {"X-Test-Client": "mock-go-header"}}
+    go = custom(base + '/go', api_key='mock-go-key', headers={'X-Test-Client': 'mock-go-header'},
+                header_templates={'x-opencode-session': '$SESSION_ID'})
     for headers in ({"X-A": "one", "x-a": "two"}, {"Host": "other"}, {"Authorization": "other"}):
-        check((await c.post(root, headers=h, json={**data, "headers": headers})).status_code == 400,
-              "invalid provider headers rejected")
-    custom = {**data, "preset": "custom", "protocol": "chat", "auth": "bearer",
-              "header_templates": {"x-opencode-session": "$SESSION_ID"}}
-    preview = await c.post(f"{BASE}/api/llm/models", headers=h, json={"provider": custom})
-    check(preview.json() == ["mock-model", "mock-other"], "custom templates replace vendor-specific logic")
-    r = await c.post(root, headers=h, json=data)
+        check(await refused(dict(go, headers=headers), 400, 'invalid'), "invalid provider headers rejected")
+    check(await refused(dict(go, api_key='fixture'), 400, 'key_rejected'), "a wrong key is reported as such")
+    check(await refused(custom('http://127.0.0.1:1/v1'), 502, 'unreachable'), "an unreachable server can be retried")
+    unlisted = await draft(custom(base + '/unlisted'))
+    check(unlisted['listing'] == 'unsupported' and unlisted['models'] == [], "an endpoint without a list still connects")
+    checked = await draft(go)
+    check(checked["models"] == ["mock-model", "mock-other"] and checked["listing"] == "ok",
+          "custom templates and secret headers reach the model list")
+    r = await c.post(root, headers=h, json={"draft_id": checked["draft_id"], "name": "Test Go"})
     check(r.status_code == 200 and "mock-go-key" not in r.text and "mock-go-header" not in r.text,
           "provider creation never echoes credentials")
+    check(r.json()["default_model"]["provider"] == initial, "adding a provider keeps the default model")
+    again = await c.post(root, headers=h, json={"draft_id": checked["draft_id"]})
+    check(again.status_code == 410 and again.json()["code"] == "draft_expired", "a checked connection is saved once")
     pid = r.json()["providers"][-1]["id"]
     check((await c.get(f"{root}/{pid}/models", headers=h)).json() == ["mock-model", "mock-other"],
           "Go model lookup uses Vault key, custom header and session")
-    update = {"name": "Renamed", "preset": "opencode-go", "model": "mock-other",
-              "base_url": base + "/go", "keep_credentials": True}
-    check((await c.put(f"{root}/{pid}", headers=h, json={**update, "base_url": base + "/local"})).status_code == 400,
+    kept = {k: v for k, v in go.items() if k not in ('api_key', 'headers')}
+    check(await refused(dict(kept, base_url=base + '/local'), 400, 'invalid', replace=pid, keep_credentials=True),
           "retaining credentials requires the original endpoint")
-    check((await c.put(f"{root}/{pid}", headers=h, json=update)).status_code == 200,
-          "editing provider metadata preserves sealed credentials")
-    check((await c.post(f"{root}/{pid}/default", headers=h, json={"model": " "})).status_code == 400,
-          "default model requires a model ID")
-    await c.post(f"{root}/{pid}/default", headers=h, json={"model": "mock-other"})
+    renamed = await c.patch(f"{root}/{pid}", headers=h, json={"name": "Renamed"})
+    check(renamed.status_code == 200 and renamed.json()["providers"][-1]["name"] == "Renamed",
+          "editing provider metadata needs no check")
+    edited = await draft(dict(kept, extra_body={'temperature': 0.5}), replace=pid, keep_credentials=True)
+    r = await c.patch(f"{root}/{pid}", headers=h, json={"draft_id": edited["draft_id"]})
+    check(r.status_code == 200 and r.json()["providers"][-1]["extra_body"] == {'temperature': 0.5},
+          "editing the endpoint preserves sealed credentials")
+    check((await default(pid, " ")).status_code == 400, "default model requires a model ID")
+    await default(pid, "mock-other")
     try:
         check((await c.delete(f"{root}/{pid}", headers=h)).status_code == 409, "cannot delete default")
-        check((await c.get(f"{BASE}/api/settings/llm", headers=h)).status_code == 404, "old settings API is absent")
+        for method, path in [('GET', 'settings/llm'), ('POST', 'llm/models'), ('POST', f'settings/providers/{pid}/default')]:
+            check((await c.request(method, f"{BASE}/api/{path}", headers=h, json={})).status_code == 404,
+                  f"replaced route {path} is absent")
         saved = await c.get(root, headers=h)
-        check(saved.json()["default_id"] == pid and "mock-go-key" not in saved.text and "mock-go-header" not in saved.text,
+        check(saved.json()["default_model"] == {"provider": pid, "model": "mock-other"} and
+              "mock-go-key" not in saved.text and "mock-go-header" not in saved.text,
               "preserves selected connection and secrets stay hidden")
         _, ev = await chat(token, "@say 한글 streamed")
         check("한글 streamed" in answer(ev), "Go streams through Vault with required headers and selected model")
     finally:
-        await c.post(f"{root}/{initial}/default", headers=h, json={"model": llm["model"]})
-    for vendor in ("openai-responses", "anthropic", "gemini"):
-        draft = {"name": vendor, "preset": vendor, "base_url": f"{base}/{vendor}",
-                 "api_key": "fixture", "model": "native"}
-        listed = await c.post(f"{BASE}/api/llm/models", headers=h, json={"provider": draft})
-        check(listed.json() == ["native"], f"{vendor} preview uses native authentication")
-        added = await c.post(root, headers=h, json=draft)
+        await default(initial, llm["model"])
+    for vendor, protocol, header, templates in [
+        ("openai-responses", "responses", "", {}),
+        ("anthropic", "messages", "x-api-key", {"anthropic-version": "2023-06-01"}),
+        ("gemini", "gemini", "x-goog-api-key", {}),
+    ]:
+        listed = await draft(custom(f"{base}/{vendor}", protocol, 'header' if header else 'bearer', header,
+                                    header_templates=templates, api_key='fixture'))
+        check(listed["models"] == ["native"], f"{vendor} check uses native authentication")
+        added = await c.post(root, headers=h, json={"draft_id": listed["draft_id"]})
         native_id = added.json()["providers"][-1]["id"]
         listed = await c.get(f"{root}/{native_id}/models", headers=h)
         check(listed.json() == ["native"], f"{vendor} model discovery through Vault")
@@ -322,8 +353,9 @@ async def provider_checks(c, token, h, llm):
         fresh = await ch.turn("@say fresh")
         check((await ch.open(created(fresh)))["items"][0]["route"]["model"] == llm["model"],
               "a new chat starts with the default model")
-    local = {"name": "Local", "preset": "custom", "model": "mock-model", "base_url": base + "/local"}
-    check((await c.put(f"{root}/{pid}", headers=h, json=local)).status_code == 200, "replace connection")
+    local = await draft(dict(kind='preset', preset='ollama', base_url=base + '/local'), replace=pid)
+    r = await c.patch(f"{root}/{pid}", headers=h, json={"draft_id": local["draft_id"]})
+    check(r.status_code == 200 and r.json()["providers"][-1]["key_source"] == "none", "replace connection")
     check((await c.get(f"{root}/{pid}/models", headers=h)).status_code == 200, "local connection receives no previous credentials")
     check(len((await c.delete(f"{root}/{pid}", headers=h)).json()["providers"]) == 1, "remove connection")
     async with Chat(token) as ch:
@@ -468,7 +500,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, inspect = await chat(token, script(call('file_read', {'id':photo['id']}), '@say count={{images}}'), other)
     check(answer(inspect)=='count=1' and not any(e['type']=='assistant_attachment' for e in inspect),
           'explicit image read adds model input without resending the file')
-    provider = (await c.get(f'{BASE}/api/settings/providers', headers=h)).json()['default_id']
+    provider = (await c.get(f'{BASE}/api/settings/providers', headers=h)).json()['default_model']['provider']
     pin = {'mode':'pinned', 'provider':provider, 'model':'mock-image-limit'}
     async with Chat(token) as ch:
         await ch.open()
@@ -2428,45 +2460,64 @@ async def note_checks(c, token, h):
         (await c.put(policy_url, headers=h, json={**policy, 'revision':saved['revision']})).raise_for_status()
 
 
+async def setup_checks(c):
+    """Connects the server default and completes first-run setup."""
+    st = (await c.get(f"{BASE}/api/status")).json()
+    check(not st["configured"], "server is not set up yet")
+    check(st["llm_defaults"]["has_key"], "server env provides an LLM key")
+    kinds = {p["id"]: p["kind"] for p in st["llm_defaults"]["presets"]}
+    check((kinds["codex"], kinds["openai"], kinds["ollama"], kinds["custom"]) ==
+          ("account", "api_key", "local", "custom"), "setup exposes provider presets by kind")
+    url = f"{BASE}/api/llm/connections/"
+    proof = {"setup_code": CODE}
+    server = {"kind": "server"}
+    base = st["llm_defaults"]["base_url"].removesuffix("/v1")
+    go = custom(base + "/go", api_key="mock-go-key", headers={"X-Test-Client": "mock-go-header"},
+                header_templates={"x-opencode-session": "$SESSION_ID"})
+    account = dict(email="admin@localhost.invalid", setup_code=CODE, password=PASSWORD, device_name="e2e web",
+                   permission_mode="smart")
+    check((await c.post(url + "check", json={"connection": server})).status_code == 401,
+          "connecting before setup requires the setup code")
+    r = await c.post(url + "check", json={"setup": {"setup_code": "WRONG-CODE"}, "connection": server})
+    check(r.status_code == 403, "wrong setup code is rejected")
+    r = await c.post(url + "account/codex/start", json={"setup": proof})
+    check(r.status_code == 200 and r.json()["url"].startswith("https://"), "setup can start an account sign-in")
+    r = await c.post(url + "check", json={"setup": proof, "connection": go})
+    check(r.status_code == 200 and "mock-other" in r.json()["models"], "check a connection with credentials during setup")
+    empty = {"draft_id": r.json()["draft_id"], "default_model": ""}
+    r = await c.post(f"{BASE}/api/setup", json=dict(account, connection=empty))
+    check(r.status_code == 400, "setup rejects empty model without claiming server")
+    r = await c.post(url + "check", json={"setup": proof, "connection": dict(server, base_url=base)})
+    check(r.status_code == 422, "server key cannot be used at another endpoint")
+    r = await c.post(url + "check", json={"setup": proof, "connection": server})
+    check(r.status_code == 200 and r.json()["models"] == ["mock-model", "mock-other"], f"models listed ({r.text[:80]})")
+    chosen = {"draft_id": r.json()["draft_id"], "default_model": st["llm_defaults"]["model"]}
+    r = await c.post(f"{BASE}/api/setup", json=dict(account, connection=chosen))
+    if not check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})"):
+        sys.exit(1)
+    token = r.json()["token"]
+    h = {"authorization": f"Bearer {token}"}
+    check((await c.get(f"{BASE}/api/status")).json()["configured"], "server reports configured")
+    r = await c.post(f"{BASE}/api/setup", json=account)
+    check(r.status_code == 409, "setup cannot run twice")
+    r = await c.post(url + "check", json={"setup": proof, "connection": server})
+    check(r.status_code == 401, "the setup code connects nothing after setup")
+    saved = (await c.get(f"{BASE}/api/settings/providers", headers=h)).json()
+    llm = dict(saved["providers"][0], model=saved["default_model"]["model"])
+    check(llm["key_source"] == "vault" and "api_key" not in llm, "LLM settings never return the key")
+    return token, h, llm
+
+
 async def main():
     started = time.time()
     async with httpx.AsyncClient(timeout=60) as c:
-        st = (await c.get(f"{BASE}/api/status")).json()
-        check(not st["configured"], "server is not set up yet")
-        check(st["llm_defaults"]["has_key"], "server env provides an LLM key")
-        check("opencode-go" in [p["id"] for p in st["llm_defaults"]["presets"]], "setup exposes provider presets")
-        draft = {"name":"Go", "preset":"opencode-go", "base_url":st["llm_defaults"]["base_url"].removesuffix("/v1")+"/go",
-                 "api_key":"mock-go-key", "headers":{"X-Test-Client":"mock-go-header"}, "model":""}
-        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code":CODE,"provider":draft})
-        check(r.status_code == 200 and "mock-other" in r.json(), "discover models before saving a preset with credentials")
-        r = await c.post(f"{BASE}/api/setup", json={"email":"admin@localhost.invalid", "setup_code":CODE,"password":PASSWORD,"device_name":"invalid","provider":draft})
-        check(r.status_code == 400, "setup rejects empty model without claiming server")
-        preset = {"name":"Server", "preset":"bifrost", "base_url":st["llm_defaults"]["base_url"], "model":st["llm_defaults"]["model"]}
-        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "provider":preset})
-        check(r.status_code == 403, "wrong setup code is rejected")
-        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "use_server_key":True, "provider":{**preset, "base_url":preset["base_url"]+"/other"}})
-        check(r.status_code == 400, "server key cannot be used at another endpoint")
-        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "provider":preset, "use_server_key":True})
-        check(r.status_code == 200 and r.json() == ["mock-model", "mock-other"], f"models listed ({r.text[:80]})")
-        r = await c.post(f"{BASE}/api/setup", json={
-            "provider":preset, "use_server_key":True,
-            "email":"admin@localhost.invalid", "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web", "permission_mode": "smart",
-        })
-        if not check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})"):
-            sys.exit(1)
-        token = r.json()["token"]
-        h = {"authorization": f"Bearer {token}"}
-        check((await c.get(f"{BASE}/api/status")).json()["configured"], "server reports configured")
-        r = await c.post(f"{BASE}/api/setup", json={"email":"admin@localhost.invalid", "setup_code": CODE, "password": "x" * 10, "device_name": "x", "provider":preset})
-        check(r.status_code == 409, "setup cannot run twice")
+        token, h, llm = await setup_checks(c)
         check((await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": "nope", "device_name": "phone"})).status_code == 401,
               "wrong password rejected")
         r = await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": PASSWORD, "device_name": "e2e phone"})
         check(r.status_code == 200, "second device signs in")
         phone = r.json()["token"]
         check(len((await c.get(f"{BASE}/api/sessions", headers=h)).json()) == 2, "two device sessions listed")
-        llm = (await c.get(f"{BASE}/api/settings/providers", headers=h)).json()["providers"][0]
-        check(llm["key_source"] == "vault" and "api_key" not in llm, "LLM settings never return the key")
         await provider_checks(c, token, h, llm)
         check((await c.get(f"{BASE}/api/envs")).status_code == 401, "API requires a session")
 

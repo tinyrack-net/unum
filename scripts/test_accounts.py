@@ -119,6 +119,8 @@ def upgrade(data):
     from argon2 import PasswordHasher
     password, token = secrets.token_urlsafe(), secrets.token_hex(32)
     chat, session = str(uuid4()), str(uuid4())
+    provider = dict(id=str(uuid4()), name='Legacy', preset='openai-responses', base_url='https://api.openai.com/v1',
+                    model='legacy-model', credential=None, bearer=False, header_names=[])
     with contextlib.closing(sqlite3.connect(Path(data) / 'core.db')) as db:
         db.execute("""CREATE TABLE _sqlx_migrations (
             version BIGINT PRIMARY KEY, description TEXT NOT NULL,
@@ -133,7 +135,7 @@ def upgrade(data):
             db.execute('INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) '
                        'VALUES (?,?,1,?,0)', (int(version), name.replace('_', ' '), hashlib.sha384(sql).digest()))
         db.executemany('INSERT INTO settings VALUES (?,?)', [
-            ('setup_completed', 'true'), ('llm', '{"providers":[],"default_id":null}'),
+            ('setup_completed', 'true'), ('llm', json.dumps(dict(providers=[provider], default_id=provider['id']))),
             ('admin_password_hash', json.dumps(PasswordHasher().hash(password)))])
         now = int(time.time())
         db.execute("INSERT INTO sessions VALUES (?, 'legacy', ?, ?, ?, NULL)",
@@ -149,6 +151,10 @@ def upgrade(data):
             assert me['role'] == 'admin' and me['email'] == email
             assert api('admin/users', token) == [me]
             assert [c['id'] for c in api('conversations', token)] == [chat]
+            llm = api('settings/providers', token)
+            assert llm['default_model'] == dict(provider=provider['id'], model='legacy-model')
+            assert [(p['id'], p['name'], p['kind'], p['preset']) for p in llm['providers']] == [
+                (provider['id'], 'Legacy', 'api_key', 'openai')]
             fresh = api('auth/login', body=dict(email=email, password=password, device_name='new'))
             assert api('me', fresh['token']) == me
     print('Legacy SQLite upgrade, password, session and conversation survived restart.')
@@ -205,8 +211,11 @@ def check(data, mock):
                      origin='https://example.test', fields={'token': secrets.token_hex()}))
         assert api('vault/secrets', a) == []
         api('vault/secrets/' + secret['id'], a, method='DELETE', status=404)
-        api('settings/providers', b, dict(name='mock', preset='custom', model='mock-model',
-                                         base_url=f'http://127.0.0.1:{mock}/v1'))
+        checked = api('llm/connections/check', b, dict(connection=dict(
+            kind='custom', base_url=f'http://127.0.0.1:{mock}/v1', protocol='chat', auth='none')))
+        saved = dict(draft_id=checked['draft_id'], name='mock', default_model='mock-model')
+        api('settings/providers', a, saved, status=410)
+        api('settings/providers', b, saved)
         assert not api('settings/providers', a)['providers']
         provider = api('settings/providers', b)['providers'][0]
         api('settings/providers/' + provider['id'], a, method='DELETE', status=404)

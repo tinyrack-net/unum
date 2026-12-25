@@ -445,6 +445,23 @@ fn generates_text(item: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn opencode_lists_only_models_its_chat_endpoint_serves() {
+        for (item, expected) in [
+            (serde_json::json!({"id":"a","type":"chat"}), true),
+            (serde_json::json!({"id":"a"}), true),
+            (serde_json::json!({"id":"a","type":"embedding"}), false),
+            (serde_json::json!({"id":"a","type":"decision"}), false),
+        ] {
+            assert_eq!(generates_text(&item), expected, "{item}");
+        }
+        let go = crate::store::preset("opencode-go").unwrap();
+        for (url, expected) in [(go.base_url.as_str(), true), ("https://gateway.test/v1", false)] {
+            let client = LlmClient::new(url.into(), None, "test".into());
+            assert_eq!(client.transport.opencode(), expected);
+        }
+    }
+
     const TEXT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
     const CALL: &str = r#"data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"env_list","arguments":"{}"}}]}}]}
 

@@ -118,12 +118,15 @@ class ExternalTests(unittest.TestCase):
         body = kwargs.get('json', {})
         response = Mock(status_code=200)
         member = headers.get('Authorization') == 'Bearer ' + self.member
-        if path in ('setup', 'auth/login'):
+        if path in ('llm/connections/check', 'setup', 'auth/login'):
             self.assertFalse(headers)
         else:
             self.assertEqual(headers, {'Authorization': 'Bearer ' + (self.member if member else self.admin)})
-        if path == 'setup':
-            self.assertEqual(body['provider']['base_url'], 'http://host.docker.internal:5002/v1')
+        if path == 'llm/connections/check':
+            self.assertEqual(body['connection']['base_url'], 'http://host.docker.internal:5002/v1')
+            data = dict(draft_id='draft', models=[], listing='ok')
+        elif path == 'setup':
+            self.assertEqual(body['connection'], dict(draft_id='draft', default_model='test'))
             data = dict(token=self.admin)
         elif path == 'admin/users':
             self.assertFalse(member)

@@ -244,13 +244,14 @@ async def evaluate(base, code, db, repeat):
             "password": secrets.token_hex(),
             "device_name": "catalog-eval",
             "permission_mode": "smart",
-            "use_server_key": True,
-            "provider": {
-                "name": "Bifrost",
-                "preset": "bifrost",
-                "base_url": defaults["base_url"],
-                "model": MODEL,
-            },
+        }
+        checked = await c.post(
+            "llm/connections/check",
+            json={"setup": {"setup_code": code}, "connection": {"kind": "server"}},
+        )
+        data["connection"] = {
+            "draft_id": checked.raise_for_status().json()["draft_id"],
+            "default_model": MODEL,
         }
         token = (await c.post("setup", json=data)).raise_for_status().json()["token"]
         c.headers["Authorization"] = "Bearer " + token

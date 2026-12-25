@@ -172,9 +172,11 @@ def contract(base):
         status = client.get('/api/status').raise_for_status().json()
         if status['configured'] or status['llm_defaults']['base_url'] != endpoint:
             raise ValueError('Expected fresh core with the local mock LLM')
-        provider = dict(name='Server', preset='bifrost', base_url=endpoint, model='mock-model')
+        checked = client.post('/api/llm/connections/check', json=dict(
+            setup=dict(setup_code='DEV-SETUP'), connection=dict(kind='server'))).raise_for_status().json()
+        connection = dict(draft_id=checked['draft_id'], default_model='mock-model')
         setup = dict(email='admin@localhost.invalid', setup_code='DEV-SETUP', password='00000000',
-                     device_name='mock-envd', use_server_key=True, provider=provider, permission_mode='auto')
+                     device_name='mock-envd', connection=connection, permission_mode='auto')
         token = client.post('/api/setup', json=setup).raise_for_status().json()['token']
         client.headers['Authorization'] = 'Bearer ' + token
         from ui import env_fixture

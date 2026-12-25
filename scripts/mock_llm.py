@@ -192,7 +192,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if not self.provider_headers_ok():
             return self.send_json(403, {"error": "unexpected provider headers"})
-        if self.path.rstrip("/").endswith("/models"):
+        if self.path.rstrip("/").endswith("/models") and not self.path.startswith("/unlisted/"):
             return self.send_json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]})
         if self.path == "/healthz":
             return self.send_json(200, {"ok": True})

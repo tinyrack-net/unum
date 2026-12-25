@@ -42,7 +42,9 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
 
     def do_GET(self):
-        if self.path == '/jwks':
+        if self.path == '/models':
+            self.send(dict(data=[dict(id='mock')]))
+        elif self.path == '/jwks':
             n = key.public_key().public_numbers().n
             self.send(dict(keys=[dict(kid='mock', kty='RSA', alg='RS256', use='sig', e='AQAB', n=b64(n.to_bytes(256, 'big')))]))
         elif self.path == '/.well-known/openid-configuration':
@@ -86,6 +88,14 @@ def call(path, data=None, expected=200, token=None, method=None):
         res = e
     assert res.status == expected, (path, res.status, expected)
     return json.loads(res.read() or 'null')
+
+
+def connected(request):
+    """Adds a model connection checked by the same setup attempt."""
+    proof = {k: request[k] for k in ('setup_code', 'setup_ticket') if k in request}
+    draft = call('llm/connections/check', dict(setup=proof, connection=dict(
+        kind='custom', base_url=issuer, protocol='chat', auth='none')))['draft_id']
+    return dict(request, connection=dict(draft_id=draft, default_model='mock'))
 
 
 def login(native=False, bound=False, decline=False):
@@ -162,7 +172,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         secret = tmp+'/secret'
         Path(secret).write_text('mock', encoding='utf-8')
-        setup = dict(email='admin@localhost.invalid', setup_code='MOCK-CODE', password='', device_name='mock', provider=dict(name='Mock', preset='custom',base_url=issuer, model='mock'))
+        setup = dict(email='admin@localhost.invalid', setup_code='MOCK-CODE', password='', device_name='mock')
         if '--preview' in sys.argv:
             with socket.socket() as check:
                 check.bind(('127.0.0.1', int(sys.argv[2])))
@@ -179,7 +189,7 @@ if __name__ == '__main__':
             with tempfile.TemporaryDirectory() as tmp:
                 proc = run('password')
                 try:
-                    local = call('setup', dict(setup, password='mock-password'))['token']
+                    local = call('setup', connected(dict(setup, password='mock-password')))['token']
                     proc.terminate(); proc.wait()
                     proc = run('mixed')
                     call('sessions', token=local)
@@ -195,7 +205,7 @@ if __name__ == '__main__':
                     call('setup', dict(setup, password='mock-password'), 403)
                     overrides = owner_claims
                     ticket = login(bound=True)['setup_ticket']
-                    admin = call('setup', dict(setup, password='mock-password', setup_ticket=ticket))['token']
+                    admin = call('setup', connected(dict(setup, password='mock-password', setup_ticket=ticket)))['token']
                     assert call('me', token=admin)['role'] == 'admin'
                     call('auth/login', dict(email='owner@example.test', password='mock-password', device_name='test'), 401)
                     proc.terminate(); proc.wait()
@@ -208,7 +218,7 @@ if __name__ == '__main__':
             with tempfile.TemporaryDirectory() as tmp:
                 proc = run('password')
                 try:
-                    old = call('setup', dict(setup, password='mock-password'))['token']
+                    old = call('setup', connected(dict(setup, password='mock-password')))['token']
                     original_id = call('me', token=old)['id']
                 finally:
                     proc.terminate(); proc.wait()
@@ -247,7 +257,10 @@ if __name__ == '__main__':
             overrides = owner_claims
             ticket = login(bound=True)['setup_ticket']
             call('setup/check', dict(setup_code='MOCK-CODE', setup_ticket=ticket))
-            session = call('setup', dict(setup, setup_ticket=ticket))
+            call('llm/connections/check', dict(setup=dict(setup_code='MOCK-CODE'), connection=dict(kind='server')), 403)
+            ready = connected(dict(setup, setup_ticket=ticket))
+            call('setup', dict(ready, setup_ticket=earlier), 410)  # Another attempt's connection.
+            session = call('setup', ready)
             assert session['session']['auth_method'] == 'oidc'
             call('setup', dict(setup, setup_ticket=earlier), 409)
             profile = call('me', token=session['token'])
