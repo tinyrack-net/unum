@@ -223,6 +223,15 @@ def check(page, origin, folder, scene):
         kept = ImageChops.darker(original, ink(frame)).histogram()[255]
         total = original.histogram()[255]
         expect(total > 30 and kept >= .85 * total, f'title disappeared on scroll ({kept}/{total})')
+    if mobile and scene == 'chat.long':
+        nav.click()
+        button('탐색 메뉴 닫기').wait_for()
+        drawer = settled(page, folder / 'drawer.png')
+        # The empty outer gutter must show the drawer, not the chat canvas.
+        background = drawer.getpixel((2, 112))
+        expect(background != image.getpixel((2, 112)), 'drawer surface did not open')
+        expect(all(drawer.getpixel((2, y)) == background for y in range(80)),
+               'session header painted a strip across the drawer')
     if failures:
         raise AssertionError('; '.join(failures))
 

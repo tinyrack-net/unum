@@ -98,10 +98,33 @@ class SurfaceAudit {
             );
             if (labels.evaluate().isNotEmpty) {
               final text = labels.evaluate().first.widget as Text;
+              // Long inline editor labels can become stacked captions. Use
+              // the actual editor baseline region, not the requested mode.
+              final caption = labels.evaluate().first;
+              final inline =
+                  w is TRSelect && w.inlineValue ||
+                  w is TRTextField &&
+                      w.inlineValue &&
+                      find
+                          .descendant(
+                            of: find.byElementPredicate((e) => identical(e, node)),
+                            matching: find.byType(EditableText),
+                          )
+                          .evaluate()
+                          .any(
+                            (edit) => (testerRect(caption).center.dy - testerRect(edit).center.dy).abs() <= 1,
+                          );
+              if (inline) {
+                final size = TRUiDensityScope.resolveSize(
+                  node,
+                  w is TRSelect ? w.uiSize : (w as TRTextField).uiSize,
+                );
+                expect(text.style?.fontSize, TRControlMetrics.fontSizeOf(size), reason: '$scene: $label');
+              }
               expect(
                 text.style?.color,
-                node.tinyrackTheme.textMuted,
-                reason: '$scene: expected secondary ink for $label',
+                inline ? node.tinyrackTheme.text : node.tinyrackTheme.textMuted,
+                reason: '$scene: incorrect label contrast for $label (inline row: $inline)',
               );
             }
           }
