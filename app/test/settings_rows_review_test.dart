@@ -112,7 +112,6 @@ void main() {
           l.instructionsAgentEdit,
           l.profileSystem,
           l.profileDefault,
-          l.permProfileReview,
           l.permTools,
           l.permSkills,
         ])
@@ -129,7 +128,6 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byType(LoadingRegion), findsNothing);
       expect(slots(), loading);
-      expect(find.text(l.instructionsAgentEditHint), findsOneWidget);
       final delegate = find.text(l.profileDelegate);
       expect(
         t.getSemantics(delegate),

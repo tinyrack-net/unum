@@ -16,9 +16,6 @@ void main() {
       final l = lookupAppLocalizations(Locale(tag));
       expect(l.policyAllowAll, name);
       expect(l.policyResetToAllowAll, contains(name));
-      expect(l.policyExceptionsDescription, contains(name));
-      expect(l.policyExceptionsDescription, contains(l.policyAskFirst));
-      expect(l.policyServiceRulesDescription, contains(name));
     }
   });
   test('localize built-in replies without rewriting custom text or identifiers', () {

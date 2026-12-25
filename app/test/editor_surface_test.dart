@@ -72,7 +72,7 @@ void main() {
     expect(tools.right, skills.right);
     expect(find.text('Tool or service key'), findsNothing);
   });
-  testWidgets('advanced heading and hint share a rail; long model stays above token actions', (t) async {
+  testWidgets('advanced windows list keeps long model above token actions', (t) async {
     await t.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final session = DemoSession('model.edit', '/', AppStage.ready);
@@ -112,12 +112,9 @@ void main() {
     await press(t, 'Model context windows');
     Rect text(String s) => t.getRect(find.text(s, findRichText: true).last);
     final title = text('Model context windows');
-    final hint = text('Models not listed here use automatic limits.');
-    expect(title.left, hint.left);
     final add = text('Add model limit');
     expect(text(id).top, greaterThan(title.bottom));
     expect(add.top, greaterThan(text('128,000 tokens').bottom));
-    expect(hint.top, greaterThan(add.bottom));
     await press(t, '128,000 tokens');
     final field = find.byKey(const ValueKey('provider-window-tokens'));
     expect(text(id).bottom, lessThan(t.getRect(field).top));

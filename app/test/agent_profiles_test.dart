@@ -100,18 +100,14 @@ void main() {
     final duplicate = find.widgetWithText(TRNavigationRow, 'Duplicate');
     expect(t.widget<TRNavigationRow>(duplicate).disclosure, isFalse);
     final l = t.element(duplicate).l10n;
-    for (final hint in [l.instructionsHint, l.instructionsAgentEditHint, l.permProfileReview]) {
-      final help = find.text(hint, findRichText: true);
-      expect(help, findsOneWidget);
-      expect(find.ancestor(of: help, matching: find.byType(TRSettingsForm)), findsNothing);
-    }
+    expect(find.text(l.instructionsAgentEdit), findsOneWidget);
     await press('Duplicate');
     await t.enterText(find.byType(EditableText).first, 'Reviewer');
     await t.pumpAndSettle();
     await press('Use the system default model');
     await press('Use as the default agent');
     await press('Tool permissions');
-    expect(find.textContaining('Reviewer · Can only restrict'), findsOneWidget);
+    expect(find.text(l.permNamedScope('Reviewer')), findsOneWidget);
     await setPermission(t, '*', 'deny');
     await press('Subagents');
     await setPermission(t, 'subagent_run', 'inherit');

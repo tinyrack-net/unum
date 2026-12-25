@@ -217,7 +217,6 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
           ),
           Section(
             title: l.capsulesRequestedAccess,
-            description: l.capsulesPermissionsHint,
             child: const LoadingRegion(child: TRSettingsForm(children: [LoadingLine(.4)])),
           ),
           const LoadingRegion(
@@ -256,7 +255,6 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
           if (script != null || tools is Map)
             Section(
               title: l.capsulesRequestedAccess,
-              description: l.capsulesPermissionsHint,
               child: TRSettingsForm(
                 children: [
                   if (grants.isEmpty)

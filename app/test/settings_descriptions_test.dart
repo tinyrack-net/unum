@@ -1,8 +1,6 @@
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/demo/options.dart';
@@ -33,41 +31,10 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     final intro = find.text(text);
-    const direct = {
-      SettingsCategory.model,
-      SettingsCategory.agents,
-      SettingsCategory.account,
-      SettingsCategory.about,
-      SettingsCategory.developer,
-    };
-    if (direct.contains(category)) {
-      expect(intro, findsNothing, reason: reason);
-      final body = t.widget<PageBody>(find.byType(PageBody).last);
-      expect(body.children, isNotEmpty);
-      final first = find.byWidget(body.children.first);
-      final origin = t.getTopLeft(first);
-      await t.pumpWidget(const SizedBox.shrink());
-      if (scene.flags.contains(DemoFlag.loading)) await t.pump(const Duration(seconds: 15));
-      return origin;
-    }
-    expect(intro, findsOneWidget, reason: reason);
-    final page = t.widget<PageBody>(find.ancestor(of: intro, matching: find.byType(PageBody)));
-    final first = page.children.first as TRText;
-    expect(first.data, text, reason: reason);
-    expect(first.variant, TRTextVariant.bodySm);
-    expect(first.color, TRTextColor.muted);
-    // A second loose paragraph below a list would split the page guidance again.
-    // Put control-specific help in the field or section that owns it.
-    expect(
-      page.children.skip(1).whereType<TRText>().where((w) => w.color == TRTextColor.muted),
-      isEmpty,
-      reason: reason,
-    );
-    final paragraph = t.renderObject<RenderParagraph>(intro);
-    expect(paragraph.maxLines, isNull, reason: reason);
-    final boxes = paragraph.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: text.length));
-    expect(boxes.map((b) => b.top).toSet().length, inInclusiveRange(1, 2), reason: reason);
-    final origin = t.getTopLeft(intro);
+    expect(intro, findsNothing, reason: reason);
+    final body = t.widget<PageBody>(find.byType(PageBody).last);
+    expect(body.children, isNotEmpty);
+    final origin = t.getTopLeft(find.byWidget(body.children.first));
     await t.pumpWidget(const SizedBox.shrink());
     // A demo loading response never completes. Drain the transport timeout in fake time.
     if (scene.flags.contains(DemoFlag.loading)) await t.pump(const Duration(seconds: 15));
@@ -75,7 +42,7 @@ void main() {
   }
 
   for (final locale in AppLocalizations.supportedLocales) {
-    testWidgets('categories start on the same rail with only purposeful introductions ($locale)', (t) async {
+    testWidgets('categories start on the same rail without introductions ($locale)', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(360, 800);
       Offset? origin;
@@ -88,7 +55,7 @@ void main() {
     });
   }
 
-  testWidgets('collection states never replace or move the introduction', (t) async {
+  testWidgets('collection states keep the same content origin', (t) async {
     final scene = Scenario.find('settings.skills')!;
     Offset? origin;
     for (final state in [
