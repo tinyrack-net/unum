@@ -73,8 +73,28 @@ class Scenario {
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
     Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
     Scenario('model.account', '/settings/model', (l) => l.accountProviderTitle),
+    Scenario('model.account.retry', '/settings/model', (l) => '${l.accountProviderTitle} · ${l.modelFailed}'),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
+    for (final (id, label) in <(String, String Function(AppLocalizations))>[
+      ('key', (l) => l.modelKey),
+      ('local', (l) => l.providerKindLocal),
+      ('custom', (l) => l.providerCustom),
+      ('rejected', (l) => l.providerKeyRejected),
+      ('unreachable', (l) => l.providerUnreachable),
+      ('default', (l) => l.providerDefault),
+      ('manual', (l) => l.providerNoList),
+    ])
+      Scenario('model.create.$id', '/settings/model', (l) => '${l.providerAdd} · ${label(l)}'),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
+    for (final (id, label) in <(String, String Function(AppLocalizations))>[
+      ('preset', (l) => l.modelKey),
+      ('local', (l) => l.providerKindLocal),
+      ('account', (l) => l.providerKindAccount),
+      ('switch', (l) => l.providerSwitchCustom),
+    ])
+      Scenario('model.edit.$id', '/settings/model', (l) => '${l.providerEdit} · ${label(l)}'),
+    Scenario('settings.model.no-default', '/settings/model', (l) => l.chatDefaultHint),
+    Scenario('chat.no-default', '/', (l) => l.chatDefaultHint),
     Scenario('mcp.create', '/settings/mcp/new', (l) => l.mcpAddServer),
     Scenario('mcp.create.command', '/settings/mcp/new', (l) => '${l.mcpAddServer} · ${l.mcpCommand}'),
     Scenario('mcp.create.json', '/settings/mcp/new', (l) => '${l.mcpAddServer} · JSON'),

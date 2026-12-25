@@ -233,7 +233,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(reading()!.history, 99);
     final catalog = backend.resources['/api/settings/providers'] as Map;
-    catalog['default_id'] = 'other';
+    catalog['default_model'] = {'provider': 'other', 'model': 'other'};
     (catalog['providers'] as List).first['id'] = 'other';
     backend.resources['/api/settings/providers/other/models'] = ['other'];
     session.queries.mutation(Uri.parse('/api/settings/providers/demo'));

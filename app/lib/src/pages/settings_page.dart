@@ -30,7 +30,8 @@ import 'about_page.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
-import 'provider_account.dart';
+import 'provider_flow.dart';
+import 'provider_form.dart';
 import 'capsules_page.dart';
 import 'archive_page.dart';
 import 'account_editor.dart';
@@ -523,40 +524,75 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
     final connections = await widget.session.queries.fetch(Queries.providers);
     if (!mounted) return;
     _connections = connections;
-    widget.session.onScenario(context, 'model.create', () => _edit());
-    widget.session.onScenario(context, 'model.account', () => _account('codex'));
-    if (connections.providers.isNotEmpty) {
-      widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
-    }
+    _demo(connections);
   });
   Future<void> _change(Future<LlmProviders> Function() update) => run(() async {
     _connections = await update();
   });
 
-  Future<void> _account(String vendor, [LlmProviderView? provider]) async {
-    final result = await showTREditor<LlmProviders>(
-      context: context,
-      builder: (_) => ProviderAccountEditor(
-        session: widget.session,
-        vendor: vendor,
-        saved: provider,
-        canRemove: provider != null && provider.id != _connections!.defaultId,
-      ),
-    );
-    if (result != null && mounted) setState(() => _connections = result);
+  /// Opens the state a demo scenario asks for.
+  void _demo(LlmProviders data) {
+    final session = widget.session;
+    session.onScenario(context, 'model.create', _add);
+    for (final (scene, preset) in const [
+      ('model.create.key', 'opencode-go'),
+      ('model.create.local', 'ollama'),
+      ('model.create.custom', 'custom'),
+      ('model.account', 'codex'),
+      ('model.account.retry', 'codex'),
+      ('model.create.rejected', 'opencode-go'),
+      ('model.create.unreachable', 'ollama'),
+      ('model.create.default', 'opencode-go'),
+      ('model.create.manual', 'opencode-go'),
+    ]) {
+      session.onScenario(
+        context,
+        scene,
+        () => _add((flow) {
+          flow.choose(data.presets.firstWhere((p) => p.id == preset));
+          if (const {'key', 'local', 'custom', 'account'}.contains(scene.split('.').last)) return;
+          flow.form!.key.text = flow.form!.callback.text = 'demo';
+          flow.connect();
+        }),
+      );
+    }
+    for (final (scene, id, custom) in const [
+      ('model.edit', 'demo', false),
+      ('model.edit.preset', 'go', false),
+      ('model.edit.local', 'ollama', false),
+      ('model.edit.account', 'codex', false),
+      ('model.edit.switch', 'go', true),
+    ]) {
+      final provider = data.providers.where((p) => p.id == id).firstOrNull;
+      if (provider != null) session.onScenario(context, scene, () => _edit(provider, custom: custom));
+    }
   }
 
-  Future<void> _edit([LlmProviderView? provider]) async {
-    if (provider != null && const {'codex', 'claude'}.contains(provider.preset)) {
-      return _account(provider.preset, provider);
+  Future<void> _add([void Function(ConnectionFlow)? onOpen]) async {
+    final previous = _connections!;
+    final result = await addConnection(context, session: widget.session, catalog: previous, onOpen: onOpen);
+    if (result == null || !mounted) return;
+    setState(() => _connections = result);
+    final known = {for (final p in previous.providers) p.id};
+    final added = result.providers.where((p) => !known.contains(p.id)).lastOrNull;
+    if (added != null) {
+      TRToast.show(
+        context,
+        message: context.l10n.providerAdded(added.name),
+        variant: TRStatusVariant.success,
+      );
     }
+  }
+
+  Future<void> _edit(LlmProviderView provider, {bool custom = false}) async {
+    final data = _connections!;
     final result = await showTREditor<LlmProviders>(
       context: context,
       builder: (_) => ProviderDialog(
         session: widget.session,
-        presets: _connections!.presets,
         provider: provider,
-        canRemove: provider != null && provider.id != _connections!.defaultId,
+        custom: custom,
+        canRemove: provider.id != data.defaultModel?.provider || data.providers.length == 1,
       ),
     );
     if (result != null && mounted) setState(() => _connections = result);
@@ -564,17 +600,14 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
 
   /// One select for the default model. New chats start with it, and a chat
   /// moves to it only when its provider is removed.
-  Widget _defaultModel(LlmProviders c) {
-    final p = c.providers.where((p) => p.id == c.defaultId).firstOrNull;
-    return ModelSelect(
-      key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
-      session: widget.session,
-      label: context.l10n.providerDefault,
-      enabled: !busy,
-      value: p == null ? null : (provider: p.id, model: p.model),
-      onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
-    );
-  }
+  Widget _defaultModel(LlmProviders c) => ModelSelect(
+    key: ValueKey('${c.defaultModel}|${c.providers.map((p) => '${p.id}:${p.name}').join('|')}'),
+    session: widget.session,
+    label: context.l10n.providerDefault,
+    enabled: !busy,
+    value: c.defaultModel,
+    onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
+  );
 
   Widget _providers(LlmProviders? c) {
     final l = context.l10n;
@@ -587,7 +620,6 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
                   TRNavigationRow.staticContent(
                     leading: Icon(LucideIcons.server),
                     label: LoadingLine(.5),
-                    description: LoadingLine(.7),
                     trailing: Icon(LucideIcons.chevronRight),
                   ),
                 ],
@@ -599,11 +631,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
                   TRNavigationRow(
                     leading: const Icon(LucideIcons.server),
                     label: Text(p.name),
-                    description: Text(
-                      [if (p.id == c.defaultId) l.commonDefault, p.baseUrl].join(' · '),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    trailing: Text(connectionKindLabel(l, p.kind)),
                     onPressed: busy ? null : () => _edit(p),
                   ),
               ],
@@ -614,10 +642,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
   @override
   Widget build(BuildContext context) {
     final connections = _connections;
-    final create = CollectionCreate(
-      context.l10n.providerAdd,
-      connections == null || busy ? null : () => _edit(),
-    );
+    final create = CollectionCreate(context.l10n.providerAdd, connections == null || busy ? null : _add);
     return SettingsPage(
       pattern: Collection(create: create),
       leading: widget.leading,
@@ -631,21 +656,6 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
           _defaultModel(connections),
           _providers(connections),
         ],
-        if (connections != null)
-          TRSettingsSection(
-            title: context.l10n.accountProviderTitle,
-            child: TRSettingsGroup(
-              children: [
-                for (final vendor in ['codex', 'claude'])
-                  TRNavigationRow(
-                    leading: const Icon(LucideIcons.user),
-                    label: Text(vendor == 'codex' ? 'OpenAI Codex' : 'Claude'),
-                    onPressed: busy ? null : () => _account(vendor),
-                  ),
-              ],
-            ),
-          ),
-
         if (connections == null && error == null) ...[
           LoadingRegion(
             child: TRSettingsGroup(

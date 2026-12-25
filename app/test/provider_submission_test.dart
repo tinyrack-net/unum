@@ -1,231 +1,204 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
-import 'package:unum_app/src/pages/provider_dialog.dart';
-import 'package:unum_app/src/pages/llm_fields.dart';
-import 'package:unum_app/src/session.dart';
 
-class _Session extends Fake implements AppSession {
-  @override
-  final _Api api = _Api();
-}
+import 'support/connections.dart';
+import 'support/providers.dart';
 
-class _Api extends Fake implements CoreApi {
-  PutLlmProvider? input;
-  final calls = <String>[];
-  var response = Completer<LlmProviders>();
-
-  @override
-  Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) {
-    input = provider;
-    calls.add('save:$id');
-    return response.future;
-  }
-
-  @override
-  Future<LlmProviders> deleteProvider(String id) {
-    calls.add('delete:$id');
-    return response.future;
-  }
-}
+const _check = 'POST /api/llm/connections/check';
+const _patch = 'PATCH /api/settings/providers/p';
 
 void main() {
-  const preset = {
-    'id': 'custom',
-    'name': 'Example',
-    'base_url': 'https://example.test',
-    'protocol': 'messages',
-    'auth': 'header',
-    'auth_header': 'x-api-key',
-    'header_templates': {'x-session': r'$SESSION_ID'},
-  };
-  test('setup carries preset options and distinguishes clear from omit', () {
-    final c = LlmFieldsController(baseUrl: '', model: '', serverHasKey: false);
-    addTearDown(c.dispose);
-    c.select(
-      LlmPreset.fromJson(preset),
-      LlmDefaults.fromJson({'base_url': '', 'model': '', 'has_key': false, 'presets': []}),
-    );
-    final json = c.provider.toJson();
-    for (final key in ['protocol', 'auth', 'auth_header', 'header_templates']) {
-      expect(json[key], preset[key]);
-    }
-    c.options.templates.removeLast().dispose();
-    c.options.auth = 'none';
-    c.options.protocol = 'gemini';
-    expect(c.provider.toJson()['header_templates'], isEmpty);
-    expect(c.provider.authHeader, '');
-    expect(c.provider.protocol, 'gemini');
-    for (final text in ['[1]', 'null', '{"a":']) {
-      c.options.body.text = text;
-      expect(() => c.provider, throwsA(isA<ApiException>()));
-    }
-    c.options.body.clear();
-    expect(c.provider.extraBody, isEmpty);
+  final l = lookupAppLocalizations(const Locale('en'));
+  Finder field(String label) => find.byWidgetPredicate((w) => w is TRTextField && w.label == label);
+
+  testWidgets('a name is saved without checking the connection', (t) async {
+    final server = await openProvider(t, presetProvider());
+    expect(find.text('https://example.test'), findsOneWidget);
+    expect(addressField, findsNothing);
+    expect(keyField, findsNothing);
+    await type(t, field(l.providerName), 'Renamed');
+    await press(t, 'Save changes');
+    expect(server.sent(_check), isEmpty);
+    expect(server.sent(_patch), [
+      {'name': 'Renamed'},
+    ]);
   });
 
-  testWidgets('saved credentials are bound to authentication but not public request options', (t) async {
-    final session = _Session();
-    final provider = LlmProviderView.fromJson({
-      ...preset,
-      'preset': 'custom',
-      'model': 'demo',
-      'key_source': 'vault',
-      'header_names': ['x-private'],
-      'extra_body': {
-        'nested': {'flag': true},
+  testWidgets('a replaced key is checked first and a failure leaves the connection', (t) async {
+    final server = await openProvider(t, presetProvider());
+    server.checks.addAll([ConnectionServer.failure(400, 'key_rejected'), ConnectionServer.checked('d')]);
+    await t.tap(find.byKey(const ValueKey('provider-replace-key')));
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(input(keyField)).focusNode.hasFocus, isTrue);
+    await type(t, keyField, 'new');
+    await press(t, 'Save changes');
+    expect(errorOf(t, keyField), l.providerKeyRejected);
+    expect(server.sent(_patch), isEmpty);
+    server.saves.addAll([
+      (503, {'error': 'later'}),
+      (200, server.data),
+    ]);
+    await press(t, 'Save changes');
+    expect(server.sent(_check).last, {
+      'replace': 'p',
+      'connection': {'kind': 'preset', 'preset': 'groq', 'api_key': 'new'},
+    });
+    // The verified draft survives a failed save: no second check.
+    expect(find.text('later'), findsOneWidget);
+    await press(t, 'Retry');
+    expect(server.sent(_check), hasLength(2));
+    expect(server.sent(_patch), List.filled(2, {'draft_id': 'd'}));
+    expect(find.byType(TRDialog), findsNothing);
+  });
+
+  testWidgets('Switch to Custom keeps the saved key only for the same endpoint', (t) async {
+    final server = await openProvider(t, presetProvider());
+    await press(t, l.providerSwitchCustom);
+    expect(find.text(l.providerSwitchCustom), findsNothing);
+    expect(textOf(t, addressField), 'https://example.test');
+    await type(t, addressField, 'https://other.test');
+    await press(t, 'Save changes');
+    expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    expect(server.sent(_check), isEmpty);
+    await type(t, addressField, 'https://example.test');
+    await press(t, 'Save changes');
+    expect(server.sent(_check).single, {
+      'replace': 'p',
+      'keep_credentials': true,
+      'connection': {
+        'kind': 'custom',
+        'base_url': 'https://example.test',
+        'protocol': 'chat',
+        'auth': 'bearer',
+        'auth_header': '',
+        'header_templates': <String, dynamic>{},
+        'extra_body': <String, dynamic>{},
+        'headers': <String, dynamic>{},
       },
     });
-    await t.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: const Scaffold(body: Text('home')),
-      ),
-    );
-    final context = t.element(find.text('home'));
-    final l = context.l10n;
-    showTREditor<LlmProviders>(
-      context: context,
-      builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
-    );
-    await t.pumpAndSettle();
-    Future<void> save() async {
-      await t.tap(find.text(l.settingsSaveChanges));
-      await t.pump();
-    }
-
-    final header = find.byKey(const ValueKey('provider-auth-header'));
-    await t.enterText(header, 'x-new');
-    await save();
-    expect(session.api.calls, isEmpty);
-    expect(find.text(l.providerCredentialsRequired), findsOneWidget);
-    await t.enterText(header, 'x-api-key');
-    await t.pumpAndSettle();
-    final warning = find.textContaining('x-private', findRichText: true);
-    expect(warning, findsOneWidget);
-    expect(find.ancestor(of: warning, matching: find.byType(TRSettingsForm)), findsNothing);
-    for (final label in [l.providerPublic, l.providerBody]) {
-      final row = find.text(label, findRichText: true).first;
-      await Scrollable.ensureVisible(t.element(row), alignment: 0.5);
-      await t.pumpAndSettle();
-      await t.tap(row);
-      await t.pumpAndSettle();
-    }
-    final body = t.widget<TRTextField>(find.byKey(const ValueKey('provider-extra-body')));
-    expect(jsonDecode(body.controller!.text), provider.extraBody);
-    final template = t
-        .widgetList<EditableText>(find.byType(EditableText))
-        .singleWhere((e) => e.controller.text == r'$SESSION_ID')
-        .controller;
-    await t.enterText(find.byKey(const ValueKey('provider-extra-body')), '[]');
-    await save();
-    expect(session.api.calls, isEmpty);
-    expect(find.text(l.providerBodyInvalid), findsOneWidget);
-    await t.enterText(find.byKey(const ValueKey('provider-extra-body')), '{"count":2}');
-    await t.enterText(
-      find.byWidgetPredicate((w) => w is EditableText && w.controller == template),
-      r'$REQUEST_ID',
-    );
-    await save();
-    final json = session.api.input!.toJson();
-    expect(json['keep_credentials'], true);
-    expect(json['header_templates'], {'x-session': r'$REQUEST_ID'});
-    expect(json['extra_body'], {'count': 2});
-    expect(json['headers'], isEmpty);
-    expect(json, isNot(contains('api_key')));
-    session.api.response.complete(LlmProviders.fromJson({'presets': [], 'providers': []}));
-    await t.pumpAndSettle();
+    expect(server.sent(_patch), [
+      {'draft_id': 'draft-1'},
+    ]);
   });
 
-  testWidgets('provider save and removal exclude each other through confirmation and recover on failure', (
-    t,
-  ) async {
-    final session = _Session();
-    final api = session.api;
-    final provider = LlmProviderView.fromJson({
-      'id': 'p',
-      'name': 'Example',
-      'preset': 'custom',
-      'base_url': 'https://example.test',
-      'model': 'test',
-      'key_source': 'none',
-      'header_names': [],
+  testWidgets('Back leaves Custom for the preset form without losing the name', (t) async {
+    await openProvider(t, presetProvider());
+    await type(t, field(l.providerName), 'Kept');
+    await press(t, l.providerSwitchCustom);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text(l.discardChanges), findsNothing);
+    expect(find.text(l.providerSwitchCustom), findsOneWidget);
+    expect(textOf(t, field(l.providerName)), 'Kept');
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text(l.discardChanges), findsOneWidget);
+  });
+
+  testWidgets('a local address needs its key again, or none at all', (t) async {
+    final server = await openProvider(
+      t,
+      providerJson('p', name: 'Mine', kind: 'local', preset: 'ollama', key: 'vault'),
+    );
+    await type(t, addressField, 'http://10.0.0.2/v1');
+    await press(t, 'Save changes');
+    expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    await press(t, l.providerRemoveCredentials);
+    await press(t, 'Save changes');
+    expect(server.sent(_check).single, {
+      'replace': 'p',
+      'connection': {'kind': 'preset', 'preset': 'ollama', 'base_url': 'http://10.0.0.2/v1'},
     });
-    await t.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: const Scaffold(body: Text('home')),
+  });
+
+  testWidgets('an account signs in again with the same vendor and has no Custom', (t) async {
+    captureLinks(t);
+    final server = await openProvider(
+      t,
+      providerJson('p', name: 'Mine', kind: 'account', preset: 'claude', key: 'vault'),
+    );
+    server.checks.addAll([
+      ConnectionServer.failure(400, 'sign_in_failed'),
+      ConnectionServer.checked('d', models: [], listing: 'unreachable'),
+    ]);
+    expect(find.text(l.providerSwitchCustom), findsNothing);
+    expect(find.textContaining('nofficial'), findsNothing);
+    expect(callbackField, findsNothing);
+    for (final code in ['bad', 'good']) {
+      await press(t, l.mcpSignInAgain);
+      await press(t, 'Save changes');
+      expect(errorOf(t, callbackField), l.providerSignInMissing);
+      await type(t, callbackField, code);
+      await press(t, 'Save changes');
+      if (code == 'bad') expect(find.text(l.providerSignInFailed), findsOneWidget);
+    }
+    expect(server.sent(_check).last, {
+      'replace': 'p',
+      'connection': {'kind': 'account', 'vendor': 'claude', 'callback': 'good'},
+    });
+    expect(server.sent(_patch), [
+      {'draft_id': 'd'},
+    ]);
+  });
+
+  testWidgets('a custom connection keeps its request options and secret headers', (t) async {
+    final server = await openProvider(
+      t,
+      providerJson(
+        'p',
+        name: 'Mine',
+        key: 'vault',
+        extra: {
+          'auth': 'header',
+          'auth_header': 'x-api-key',
+          'header_templates': {'x-session': r'$SESSION_ID'},
+          'extra_body': {'a': 1},
+          'header_names': ['x-private'],
+        },
       ),
     );
-    final context = t.element(find.text('home'));
-    final l = context.l10n;
-    final result = showTREditor<LlmProviders>(
-      context: context,
-      builder: (_) =>
-          ProviderDialog(session: session, presets: const [], provider: provider, canRemove: true),
-    );
-    await t.pumpAndSettle();
-    VoidCallback action(String label) =>
-        t.widget<TRButton>(find.ancestor(of: find.text(label), matching: find.byType(TRButton))).onPressed!;
-    final prompt = find.byType(TRAlertDialog, skipOffstage: false);
-    Future<void> choose(String label) async {
-      await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text(label)));
-      await t.pumpAndSettle();
-    }
+    expect(find.textContaining('x-private', findRichText: true), findsOneWidget);
+    await type(t, find.byKey(const ValueKey('provider-auth-header')), 'x-new');
+    await press(t, 'Save changes');
+    expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    await type(t, find.byKey(const ValueKey('provider-auth-header')), 'x-api-key');
+    await press(t, l.providerBody);
+    await type(t, find.byKey(const ValueKey('provider-extra-body')), '{"a":2}');
+    await press(t, 'Save changes');
+    final sent = server.sent(_check).single;
+    expect(sent['keep_credentials'], isTrue);
+    expect(sent['connection'], containsPair('extra_body', {'a': 2}));
+    expect(sent['connection'], containsPair('header_templates', {'x-session': r'$SESSION_ID'}));
+    expect(sent['connection'], isNot(contains('api_key')));
+  });
 
-    // Retain the callbacks that can fire before disabled buttons rebuild.
-    final remove = action(l.commonRemove);
-    final save = action(l.settingsSaveChanges);
-    remove();
-    remove();
+  testWidgets('the default stays until another is chosen, unless it is the last one', (t) async {
+    TRButton remove() => t.widget<TRButton>(find.widgetWithText(TRButton, 'Remove'));
+    await openProvider(t, presetProvider(), model: ('p', 'alpha'), others: [providerJson('other')]);
+    expect(remove().onPressed, isNull);
+    expect(find.text(l.providerDefaultLocked), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    final server = await openProvider(t, presetProvider(), model: ('p', 'alpha'));
+    final save = t.widget<TRButton>(find.widgetWithText(TRButton, 'Save changes')).onPressed!;
+    final action = remove().onPressed!;
+    action();
+    action();
     save();
     await t.pumpAndSettle();
-    expect(prompt, findsOneWidget);
-    expect(api.calls, isEmpty);
-    await choose(l.commonCancel);
-    expect(prompt, findsNothing);
-
-    action(l.settingsSaveChanges)();
+    expect(find.byType(TRAlertDialog), findsOneWidget);
+    final result = Completer<(int, Json)>();
+    server.saves.add(result.future);
+    await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Remove')));
+    await t.pump();
     save();
-    remove();
-    await t.pump();
-    expect(prompt, findsNothing);
-    expect(api.calls, ['save:p']);
-    api.response.completeError(const ApiException(400, 'Save failed'));
+    expect(server.sent('DELETE /api/settings/providers/p'), hasLength(1));
+    expect(server.sent(_patch), isEmpty);
+    result.complete((200, {...providersJson([]), 'presets': <Json>[]}));
     await t.pumpAndSettle();
-    expect(find.text('Save failed'), findsOneWidget);
-
-    api.response = Completer<LlmProviders>();
-    action(l.commonRemove)();
-    await t.pumpAndSettle();
-    await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text(l.commonRemove)));
-    await t.pump();
-    remove();
-    save();
-    expect(api.calls, ['save:p', 'delete:p']);
-    await t.pump(const Duration(milliseconds: 450));
-    await t.pump();
-    expect(t.widget<TRButton>(find.widgetWithText(TRButton, l.settingsSaveChanges)).loading, isFalse);
-    expect(t.widget<TRButton>(find.widgetWithText(TRButton, l.commonRemove)).loading, isTrue);
-    api.response.completeError(const ApiException(400, 'Delete failed'));
-    await t.pumpAndSettle();
-    expect(prompt, findsNothing);
-    expect(find.text('Delete failed'), findsOneWidget);
-
-    api.response = Completer<LlmProviders>();
-    action(l.commonRemove)();
-    await t.pumpAndSettle();
-    final deleted = LlmProviders.fromJson({'presets': [], 'providers': []});
-    api.response.complete(deleted);
-    await choose(l.commonRemove);
-    expect(api.calls, ['save:p', 'delete:p', 'delete:p']);
-    expect(await result, same(deleted));
+    expect(find.text(l.setupChatHint), findsOneWidget);
   });
 }

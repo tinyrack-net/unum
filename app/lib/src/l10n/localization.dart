@@ -93,12 +93,10 @@ extension LocalizedMessages on AppLocalizations {
     "Invalid task state" => errorTaskState,
     "invalid base URL" => errorProviderUrl,
     "use an HTTP(S) URL without credentials, query or fragment" => errorProviderUrlFormat,
-    "name and model are required" => errorProviderRequired,
     "invalid header name" => errorHeaderName,
     "reserved, duplicate or invalid header" => errorHeader,
     "invalid API key" => errorApiKey,
     "replace credentials when changing provider or endpoint" => errorEndpoint,
-    "Could not list models. Check the URL and credentials or enter a model ID." => errorModelList,
     "Choose a valid model ID." => errorModelId,
     "This provider was removed. Choose another model and resend." => errorRemovedProvider,
     "Invalid context window" => errorContextWindow,
@@ -143,9 +141,6 @@ extension LocalizedMessages on AppLocalizations {
     'no such server' => errorServer,
     'browser request ended' => errorBrowserEnded,
     'a reply is still in progress' => errorInProgress,
-    _ when message.startsWith('could not list models: ') => errorModelDetails(
-      message.substring('could not list models: '.length),
-    ),
     _ => message,
   };
 }

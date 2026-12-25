@@ -1,13 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/mcp_editor.dart';
 import 'package:unum_app/src/pages/project_dialog.dart';
 import 'package:unum_app/src/pages/provider_dialog.dart';
 import 'package:unum_app/src/pages/setup_page.dart';
+
+import 'support/providers.dart';
 
 void main() {
   final l = lookupAppLocalizations(const Locale('en'));
@@ -81,7 +82,6 @@ void main() {
       ),
     );
     expect(find.text(l.setupLength), findsOneWidget);
-    expect(find.text(l.setupRepeat), findsNothing);
     await t.enterText(field(l.authEmail), "member@example.test");
     await t.enterText(field(l.authPassword), 'demo-input');
     await t.tap(find.text(l.commonContinue));
@@ -95,25 +95,15 @@ void main() {
   testWidgets('saved header key keeps replacement guidance without an entry prompt', (t) async {
     final session = Scenario.find('model.edit')!.create();
     addTearDown(session.dispose);
-    final provider = LlmProviderView.fromJson({
-      'id': 'demo',
-      'name': 'Demo',
-      'preset': 'custom',
-      'base_url': 'https://example.test',
-      'model': 'demo',
-      'auth': 'header',
-      'auth_header': 'x-api-key',
-      'key_source': 'vault',
-      'header_names': [],
-    });
-    await open(t, ProviderDialog(session: session, presets: const [], provider: provider));
+    final saved = provider('demo', key: 'vault', extra: {'auth': 'header', 'auth_header': 'x-api-key'});
+    await open(t, ProviderDialog(session: session, provider: saved, canRemove: true));
     final key = t.widget<TRTextField>(field(l.modelKey));
     expect(key.obscureText, isTrue);
     expect(key.helperText, isNull);
     final hint = find.text(l.providerKeeping, findRichText: true);
     expect(hint, findsOneWidget);
     expect(find.ancestor(of: hint, matching: find.byType(TRSettingsForm)), findsNothing);
-    expect(key.placeholder, isNull);
+    expect(key.placeholder, l.providerSavedKey);
     await t.enterText(field(l.modelUrl), 'https://new.example.test');
     await t.pumpAndSettle();
     expect(hint, findsNothing);

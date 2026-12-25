@@ -148,8 +148,7 @@ class _InstructionsPageState extends State<InstructionsPage>
     await run(() async {
       final catalog = await queries.fetch(Queries.providers);
       if (!mounted) return;
-      final provider = catalog.providers.where((p) => p.id == catalog.defaultId).firstOrNull;
-      if (provider != null) model = (provider: provider.id, model: provider.model);
+      model = catalog.defaultModel;
       useSystem = false;
     });
   }

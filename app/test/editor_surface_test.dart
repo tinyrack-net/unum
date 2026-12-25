@@ -8,6 +8,8 @@ import 'package:unum_app/src/pages/provider_dialog.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 
+import 'support/providers.dart';
+
 Future<void> press(WidgetTester t, String label) async {
   final target = find.text(label, findRichText: true).last;
   await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
@@ -78,18 +80,14 @@ void main() {
     final session = DemoSession('model.edit', '/', AppStage.ready);
     addTearDown(session.dispose);
     final id = 'long-model-id-' * 7;
-    final provider = LlmProviderView.fromJson({
-      'id': 'demo',
-      'name': 'Demo',
-      'preset': 'custom',
-      'base_url': 'https://example.com',
-      'key_source': 'none',
-      'header_names': [],
-      'model': id,
-      'model_overrides': {
-        id: {'context_window': 128000},
+    final saved = provider(
+      'demo',
+      extra: {
+        'model_overrides': {
+          id: {'context_window': 128000},
+        },
       },
-    });
+    );
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
@@ -99,7 +97,7 @@ void main() {
             builder: (context) => TRButton(
               onPressed: () => showTREditor<LlmProviders>(
                 context: context,
-                builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
+                builder: (_) => ProviderDialog(session: session, provider: saved, canRemove: false),
               ),
               child: const Text('Open'),
             ),
@@ -109,16 +107,14 @@ void main() {
     );
     await t.pumpAndSettle();
     await press(t, 'Open');
-    await press(t, 'Model context windows');
     Rect text(String s) => t.getRect(find.text(s, findRichText: true).last);
-    final title = text('Model context windows');
-    final add = text('Add model limit');
+    final title = text('Settings by model');
     expect(text(id).top, greaterThan(title.bottom));
-    expect(add.top, greaterThan(text('128,000 tokens').bottom));
+    expect(text('128,000 tokens').top, greaterThanOrEqualTo(text(id).bottom));
     await press(t, '128,000 tokens');
+    await press(t, 'Context window (tokens)');
+    await press(t, 'Enter a number');
     final field = find.byKey(const ValueKey('provider-window-tokens'));
-    expect(text(id).bottom, lessThan(t.getRect(field).top));
-    expect(text(id).height, greaterThan(text('Model ID').height));
     await t.enterText(field, '400000');
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();

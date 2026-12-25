@@ -6,7 +6,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
-import 'model_picker.dart';
 
 /// Offered when the server cannot tell which levels a model accepts.
 const _commonEfforts = ['low', 'medium', 'high'];
