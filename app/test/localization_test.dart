@@ -28,6 +28,12 @@ void main() {
     final en = lookupAppLocalizations(const Locale('en'));
     expect(ko.serverError(en.commandHelpMessage), ko.commandHelpMessage);
     expect(ko.commandHelpMessage, contains('/goal'));
+    expect(ko.goalAchieved, '목표 달성');
+    expect(ko.serverError('Goal changed during confirmation'), ko.goalChanged);
+    expect(
+      ko.serverError('Replacing an unfinished goal requires user confirmation'),
+      ko.goalConfirmationRequired,
+    );
     expect(ko.serverError('Paused by user'), ko.goalPausedByUser);
     expect(ko.serverError('Sign-in denied or expired'), ko.authDenied);
     expect(ko.serverError('service: custom error'), 'service: custom error');

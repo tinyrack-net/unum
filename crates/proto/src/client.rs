@@ -167,6 +167,9 @@ pub enum ChatCommand {
     Resume,
     Goal {
         objective: String,
+        /// Exact snapshot the user confirmed replacing, never a blanket override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace_goal: Option<Goal>,
     },
     GoalPause,
     GoalResume,
@@ -184,6 +187,9 @@ pub enum GoalStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
+    /// Older saved goals have no ID. Timestamps alone cannot distinguish same-second replacements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     pub objective: String,
     pub status: GoalStatus,
     pub continuations: u32,
@@ -1448,6 +1454,10 @@ fn goal_wire_contract() {
     use serde_json::{from_value, json, to_value};
     for command in [
         json!({"name":"goal", "objective":"test"}),
+        json!({"name":"goal", "objective":"next", "replace_goal":{
+            "id":"09c343e8-c27b-4ed5-bddd-438c31a65a1c", "status":"paused", "objective":"test",
+            "continuations":0, "created_at":123, "reason":null
+        }}),
         json!({"name":"goal_pause"}),
         json!({"name":"goal_resume"}),
         json!({"name":"goal_clear"}),

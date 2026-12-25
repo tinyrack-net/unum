@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core_client.dart';
 import '../session.dart';
@@ -1351,6 +1352,7 @@ class _DemoChat extends ChatConnection {
       _stream.add(
         GoalChanged(
           store.goals[id] = Goal(
+            id: goal.id,
             objective: goal.objective,
             status: GoalStatus.completed,
             continuations: goal.continuations,
@@ -1398,7 +1400,7 @@ class _DemoChat extends ChatConnection {
   }
 
   @override
-  void execute(ChatCommand command, String instructions, ModelSelection? selection) {
+  void execute(ChatCommand command, String instructions, ModelSelection? selection, {Goal? replaceGoal}) {
     if (command != ChatCommand.goal) {
       _stream.add(CommandResult('Demo · ${command.name}'));
       return;
@@ -1410,6 +1412,7 @@ class _DemoChat extends ChatConnection {
         store.goals.remove(id);
       } else if (old != null) {
         store.goals[id] = Goal(
+          id: old.id,
           objective: old.objective,
           status: GoalStatus.paused,
           createdAt: old.createdAt,
@@ -1425,18 +1428,23 @@ class _DemoChat extends ChatConnection {
       _stream.add(CommandResult('No goal to resume.'));
       return;
     }
-    if (action == null && old != null) {
-      _stream.add(CommandResult('Clear the existing goal first'));
+    if (replaceGoal != null && !identical(replaceGoal, old)) {
+      _stream.add(CommandResult('Goal changed during confirmation'));
+      return;
+    }
+    if (action == null && old != null && old.status != GoalStatus.completed && replaceGoal == null) {
+      _stream.add(CommandResult('Replacing an unfinished goal requires user confirmation'));
       return;
     }
     send(action == null ? instructions : '/goal resume');
     _stream.add(
       GoalChanged(
         store.goals[id] = Goal(
-          objective: old?.objective ?? instructions,
+          id: action == null ? const Uuid().v4() : old?.id,
+          objective: action == null ? instructions : old!.objective,
           status: GoalStatus.active,
           continuations: 0,
-          createdAt: old?.createdAt ?? 1750000000,
+          createdAt: action == null ? 1750000000 : old!.createdAt,
         ),
       ),
     );

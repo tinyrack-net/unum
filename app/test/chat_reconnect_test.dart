@@ -88,9 +88,13 @@ class _Socket extends ChatConnection {
   @override
   void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) =>
       writes.add('send:$text');
+  Goal? replacement;
   @override
-  void execute(ChatCommand command, String instructions, ModelSelection? selection) =>
-      writes.add(command == ChatCommand.goal ? 'goal:$instructions' : 'command:${command.name}');
+  void execute(ChatCommand command, String instructions, ModelSelection? selection, {Goal? replaceGoal}) {
+    replacement = replaceGoal;
+    writes.add(command == ChatCommand.goal ? 'goal:$instructions' : 'command:${command.name}');
+  }
+
   @override
   void choose(String request, int option) => writes.add('choose:$option');
   @override
@@ -361,6 +365,64 @@ void main() {
     await settle(tester);
     expect(goalPill, findsNothing);
     expect(socket.adds, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, tags: 'chat_goal');
+
+  for (final status in GoalStatus.values) {
+    testWidgets('starting another goal when $status', (tester) async {
+      final socket = (await _mount(tester)).sockets.single;
+      final current = goal(status);
+      socket.snapshot(const [UserItem('before')], goal: current);
+      await settle(tester);
+      const command = '/goal Check shortcuts';
+      if (status == GoalStatus.completed) {
+        expect(find.bySemanticsLabel('Goal achieved'), findsOneWidget);
+        expect(inside(goalPill, find.text('Goal')), findsOneWidget);
+        expect(inside(goalPill, find.byIcon(LucideIcons.check)), findsOneWidget);
+        await tester.tap(goalPill);
+        await settle(tester);
+        expect(find.text('Goal · Completed'), findsOneWidget);
+        await tester.tap(goalPill);
+        await settle(tester);
+      }
+      _composer(tester).onSend(command);
+      await settle(tester);
+      if (status != GoalStatus.completed) {
+        expect(socket.writes, isEmpty);
+        expect(find.text('Replace current goal?'), findsOneWidget);
+        expect(find.textContaining('Verify release'), findsOneWidget);
+        await tester.tap(inside(find.byType(TRAlertDialog), find.text('Cancel')));
+        await settle(tester);
+        expect(_composer(tester).controller!.text, command);
+        expect(socket.writes, isEmpty);
+        _composer(tester).controller!.clear();
+        _composer(tester).onSend(command);
+        await settle(tester);
+        await tester.tap(find.text('Replace'));
+        await settle(tester);
+      }
+      expect(socket.writes, ['goal:Check shortcuts']);
+      expect(socket.replacement, status == GoalStatus.completed ? isNull : same(current));
+      expect(_composer(tester).controller!.text, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, tags: 'chat_goal');
+  }
+
+  testWidgets('a goal change during confirmation keeps the command without replacing anything', (
+    tester,
+  ) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('before')], goal: goal(GoalStatus.paused));
+    await settle(tester);
+    const command = '/goal Check shortcuts';
+    _composer(tester).onSend(command);
+    await settle(tester);
+    socket.frames.add(GoalChanged(goal(GoalStatus.completed)));
+    await settle(tester);
+    await tester.tap(find.text('Replace'));
+    await settle(tester);
+    expect(socket.writes, isEmpty);
+    expect(_composer(tester).controller!.text, command);
     await tester.pumpWidget(const SizedBox.shrink());
   }, tags: 'chat_goal');
 

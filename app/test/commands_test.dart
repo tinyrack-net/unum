@@ -38,6 +38,15 @@ void main() {
     expect(opened.goal!.continuations, 3);
     expect(opened.goal!.reason, 'Needs input');
     expect(opened.goal!.status, GoalStatus.blocked);
+    expect(opened.goal!.toJson(), goal);
+    final withId = {...goal, 'id': '030658b0-1283-4878-badd-aa7f436f7a78', 'reason': null};
+    final snapshot = Goal.fromJson(withId);
+    expect(ChatCommand.goal.toJson(' Another goal ', replaceGoal: snapshot), {
+      'name': 'goal',
+      'objective': 'Another goal',
+      'replace_goal': withId,
+    });
+    expect(ChatCommand.goal.toJson('resume', replaceGoal: snapshot), {'name': 'goal_resume'});
     for (final status in GoalStatus.values) {
       final event = CoreEvent.fromJson({
         'type': 'goal_changed',

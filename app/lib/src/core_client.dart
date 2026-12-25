@@ -3076,16 +3076,28 @@ class Goal {
     required this.status,
     required this.continuations,
     required this.createdAt,
+    this.id,
     this.reason,
   });
+  final String? id;
   final String objective;
   final GoalStatus status;
   final int continuations, createdAt;
   final String? reason;
 
+  Map<String, dynamic> toJson() => {
+    'id': ?id,
+    'objective': objective,
+    'status': status.name,
+    'continuations': continuations,
+    'created_at': createdAt,
+    'reason': reason,
+  };
+
   static Goal? fromJson(Map<String, dynamic>? json) => json == null
       ? null
       : Goal(
+          id: json['id'],
           objective: json['objective'],
           status: GoalStatus.values.byName(json['status']),
           continuations: json['continuations'],
@@ -3105,10 +3117,11 @@ enum ChatCommand {
   resume,
   goal;
 
-  Map<String, dynamic> toJson(String args) {
+  Map<String, dynamic> toJson(String args, {Goal? replaceGoal}) {
     if (this == goal) {
       final action = GoalAction.parse(args);
-      return action == null ? {'name': name, 'objective': args.trim()} : {'name': 'goal_${action.name}'};
+      if (action != null) return {'name': 'goal_${action.name}'};
+      return {'name': name, 'objective': args.trim(), 'replace_goal': ?replaceGoal?.toJson()};
     }
     return {'name': name, if (this == compact) 'instructions': args};
   }
@@ -3517,7 +3530,7 @@ class ChatConnection {
     return false;
   }
 
-  void execute(ChatCommand command, String instructions, ModelSelection? selection) {
+  void execute(ChatCommand command, String instructions, ModelSelection? selection, {Goal? replaceGoal}) {
     if (!_canSend()) return;
     final action = command == ChatCommand.goal ? GoalAction.parse(instructions) : null;
     if (action == null || action == GoalAction.resume) _observer?.runningChanged(_openId);
@@ -3525,7 +3538,7 @@ class ChatConnection {
       jsonEncode({
         'type': 'execute_command',
         'selection': ?selection?.toJson(),
-        'command': command.toJson(instructions),
+        'command': command.toJson(instructions, replaceGoal: replaceGoal),
       }),
     );
   }

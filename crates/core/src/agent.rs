@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use unum_proto::{
-    client::{Attachment, CredentialField, RequestKind},
+    client::{Attachment, CredentialField, GoalStatus, RequestKind},
     vault::SecretKind,
 };
 use uuid::Uuid;
@@ -312,13 +312,14 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     });
     if !delegated && !turn.conv.unattended() {
         specs.push(goal::get_tool());
-        if turn.session.is_some() && turn.conv.has_goal() {
+        let status = turn.conv.goal_status();
+        if turn.session.is_some() && status.is_some() {
             specs.push(goal::control_tool());
         }
-        if turn.conv.active_goal().is_some() {
+        if status == Some(GoalStatus::Active) {
             specs.push(goal::tool());
         } else if turn.session.is_some()
-            && !turn.conv.has_goal()
+            && matches!(status, None | Some(GoalStatus::Completed))
             && crate::policy::rule(&turn.policy, "goal_update") != Some(Decision::Deny)
         {
             // Automatic report-only follow-ups have no originating user session.

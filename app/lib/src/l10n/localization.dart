@@ -52,6 +52,8 @@ extension LocalizedMessages on AppLocalizations {
     'No goal to change.' || 'No goal to change' => goalMissing,
     'No goal to resume.' || 'No goal to resume' => goalNoResume,
     'Clear the existing goal first' => goalExists,
+    'Goal changed during confirmation' => goalChanged,
+    'Replacing an unfinished goal requires user confirmation' => goalConfirmationRequired,
     'Goal is not resumable' => goalNotResumable,
     'Goal is not active' => goalNotActive,
     'A goal needs an objective of 1–16384 characters.' => goalLength,
