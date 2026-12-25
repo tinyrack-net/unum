@@ -25,7 +25,7 @@ const patterns = <SettingsCategory, Type>{
   SettingsCategory.archive: Workspace,
   SettingsCategory.policy: Preferences,
   SettingsCategory.vault: Collection,
-  SettingsCategory.browser: Preferences,
+  SettingsCategory.browser: Collection,
   SettingsCategory.account: Detail,
   SettingsCategory.thisDevice: Preferences,
   SettingsCategory.about: Information,

@@ -29,6 +29,11 @@ class PermissionLinks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    // A long value beside the label would squeeze it out of a narrow row.
+    final width = MediaQuery.sizeOf(context).width;
+    final scaled = MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) > TRTypography.labelSize;
+    final stacked =
+        width < 360 || (scaled && TRAdaptiveWidthClass.fromWidth(width) == TRAdaptiveWidthClass.compact);
     TRNavigationRow row(bool skills) {
       final root = skills ? 'skill:*' : '*';
       final rules = policy?.rules ?? {};
@@ -49,10 +54,18 @@ class PermissionLinks extends StatelessWidget {
               ? l.policyUseDefault
               : l.permMode,
       };
+      final exceptions = count > 0 ? Text(l.policyExceptionCount(count)) : null;
+      final setting = policy == null ? LoadingRegion(child: LoadingSlot(Text(value))) : Text(value);
       return TRNavigationRow(
         label: Text(skills ? l.permSkills : l.permTools),
-        description: count > 0 ? Text(l.policyExceptionCount(count)) : null,
-        trailing: policy == null ? LoadingRegion(child: LoadingSlot(Text(value))) : Text(value),
+        description: stacked
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [setting, ?exceptions],
+              )
+            : exceptions,
+        trailing: stacked ? null : setting,
         onPressed: () {
           if (disabled) return;
           openPermissions(

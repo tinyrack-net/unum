@@ -120,6 +120,7 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
             alignToControl: true,
             leading: Icon(LucideIcons.keyRound),
             description: true,
+            wrapMetadata: true,
             trailing: loadingMenu,
           ),
           empty: SettingsEmptyState(

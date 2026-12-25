@@ -303,10 +303,9 @@ class _InstructionsPageState extends State<InstructionsPage>
       children: [
         if (loading || a != null) ...[
           form([
-            if (loading) ...[
-              LoadingField(inlineValue: true, label: l.commonName),
-              LoadingField(label: l.profileRole),
-            ] else ...[
+            if (loading)
+              LoadingField(inlineValue: true, label: l.commonName)
+            else
               TRTextField(
                 inlineValue: true,
                 label: l.commonName,
@@ -316,16 +315,17 @@ class _InstructionsPageState extends State<InstructionsPage>
                 enabled: !saving,
                 onChanged: (_) => setState(() {}),
               ),
-              TRTextField(
-                label: l.profileRole,
-                controller: description,
-                placeholder: l.profileRoleExample,
-                errorText: needsDescription ? l.profileNeedsDescription : null,
-                enabled: !saving,
-                maxLines: null,
-                onChanged: (_) => setState(() {}),
-              ),
-            ],
+            // The example wraps by language and width. Keep the actual field
+            // while loading instead of guessing its line count.
+            TRTextField(
+              label: l.profileRole,
+              controller: description,
+              placeholder: l.profileRoleExample,
+              errorText: !loading && needsDescription ? l.profileNeedsDescription : null,
+              enabled: !saving && !loading,
+              maxLines: null,
+              onChanged: (_) => setState(() {}),
+            ),
           ]),
           form([
             defaultAgent,

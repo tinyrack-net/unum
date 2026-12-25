@@ -705,7 +705,6 @@ void main() {
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.chat ||
-            SettingsCategory.browser ||
             SettingsCategory.policy ||
             SettingsCategory.notes ||
             SettingsCategory.scheduledTasks ||
@@ -715,6 +714,7 @@ void main() {
             SettingsCategory.environments ||
             SettingsCategory.mcp ||
             SettingsCategory.vault ||
+            SettingsCategory.browser ||
             SettingsCategory.capsules => Collection,
           };
           expect(

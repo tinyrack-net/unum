@@ -13,6 +13,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/loading.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
 import 'package:unum_app/src/pages/mcp_page.dart';
+import 'package:unum_app/src/pages/policy_page.dart';
 import 'package:unum_app/src/pages/this_device_page.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/widgets.dart' show AppDensity;
@@ -93,6 +94,67 @@ void main() {
     expect(t.widget<TRSwitch>(toggle).checked, isFalse);
     expect(find.textContaining('Not allowed'), findsOneWidget);
   });
+  for (final tag in ['en', 'ko', 'ja']) {
+    Widget localized(Widget page, {double scale = 1}) => MaterialApp(
+      theme: TinyrackTheme.light(),
+      locale: Locale(tag),
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: appDelegates,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: AppDensity(child: Scaffold(body: page)),
+    );
+    for (final width in [320.0, 390.0, 1280.0]) {
+      testWidgets('agent role does not move the page when it loads ($tag, $width)', (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = Size(width, 1800);
+        addTearDown(t.view.reset);
+        final session = _Session();
+        addTearDown(session.dispose);
+        await t.pumpWidget(localized(InstructionsPage(session: session, id: 'a')));
+        final l = t.element(find.byType(InstructionsPage)).l10n;
+        final loading = t.getTopLeft(find.text(l.profileDelegate));
+        session.api.profiles.complete(
+          const AgentProfiles(
+            revision: 1,
+            defaultId: 'a',
+            agents: [AgentProfile(id: 'a', name: 'Test')],
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(t.getTopLeft(find.text(l.profileDelegate)), loading);
+      });
+    }
+    testWidgets('permission labels stay readable in narrow rows and large text ($tag)', (t) async {
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      for (final width in [320.0, 390.0]) {
+        for (final scale in [1.0, 1.5, 2.0]) {
+          t.view.physicalSize = Size(width, 1800);
+          final session = DemoSession('settings.policy', '/settings/policy', AppStage.ready);
+          addTearDown(session.dispose);
+          await t.pumpWidget(
+            localized(
+              PolicySettings(key: UniqueKey(), session: session),
+              scale: scale,
+            ),
+          );
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+          final l = t.element(find.byType(PolicySettings)).l10n;
+          for (final label in [l.permTools, l.permSkills]) {
+            expect(
+              t.getSize(find.text(label)).height,
+              lessThanOrEqualTo(24 * scale * 2),
+              reason: '$label $width x$scale',
+            );
+          }
+        }
+      }
+    });
+  }
   for (final width in [390.0, 1280.0]) {
     testWidgets('profile model, default and permissions keep their loading slots at $width', (t) async {
       t.view.devicePixelRatio = 1;
