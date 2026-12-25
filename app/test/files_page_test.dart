@@ -273,17 +273,21 @@ void main() {
       final title = t.widget<TRPaneHeader>(find.byType(TRPaneHeader)).title;
       expect(find.byWidget(title).hitTestable(), findsOneWidget);
       expect(find.ancestor(of: find.byWidget(title), matching: surfaces), findsNothing);
-      const groups = 2;
-      expect(surfaces, findsNWidgets(groups));
-      final back = t.getRect(surfaces.first);
+      final label = t.getRect(find.byWidget(title));
+      final regions = [for (final f in surfaces.evaluate()) t.getRect(find.byWidget(f.widget))];
+      final controls = regions.where((r) => !r.overlaps(label)).toList();
+      expect(controls, hasLength(2));
+      if (title is Text) {
+        final glass = regions.singleWhere((r) => r.contains(label.center));
+        expect(glass.height, label.height);
+        expect(glass.width, lessThan(controls.last.left - controls.first.right));
+      }
+      final back = controls.first;
       initial ??= back;
       expect(back, initial);
       expect(back.height, TRControlMetrics.heightOf(TRUiSize.xl));
-      for (var i = 1; i < groups; i++) {
-        final rect = t.getRect(surfaces.at(i));
-        expect(rect.top, back.top);
-        expect(rect.bottom, back.bottom);
-      }
+      expect(controls.last.top, back.top);
+      expect(controls.last.bottom, back.bottom);
     }
   });
 
