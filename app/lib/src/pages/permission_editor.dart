@@ -224,7 +224,10 @@ class _PermissionEditorState extends State<PermissionEditor> {
   Widget _group(PermissionGroup group, List<PermissionItem> items) {
     final l = context.l10n;
     if (widget.loading) {
-      return TRDisclosureRow.placeholder(label: Text(group.label), description: const LoadingLine(.4));
+      return TRDisclosureRow.placeholder(
+        label: Text(group.label),
+        summary: LoadingSlot(Text(l.permSummary(0, 0))),
+      );
     }
     final id = group.key == _root ? '${group.key}:${group.label}' : group.key;
     final expansion = _filtered ? _filteredExpansion : _expanded;
@@ -252,7 +255,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
     return TRDisclosureRow(
       key: ValueKey('group:$id'),
       label: Text(group.label),
-      description: Text(summary),
+      summary: Text(summary),
       open: expansion[id] ?? _filtered,
       onOpenChange: (open) => setState(() => expansion[id] = open),
       content: TRDividedRows(

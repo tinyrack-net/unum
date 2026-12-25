@@ -3,6 +3,8 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../text_roles.dart';
+
 class ProviderHeader {
   final name = TextEditingController();
   final value = TextEditingController();
@@ -64,7 +66,7 @@ List<Widget> providerHeaderRows(
       ),
     ],
     TRNavigationRow(
-      label: Text(context.l10n.providerAddHeader),
+      label: AppText.support(context.l10n.providerAddHeader),
       disclosure: false,
       enabled: !busy,
       leading: const Icon(LucideIcons.plus),

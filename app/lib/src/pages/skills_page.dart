@@ -579,7 +579,8 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
       yield TRDisclosureRow(
         open: _filesOpen,
         onOpenChange: (open) => setState(() => _filesOpen = open),
-        label: Text('${l.skillsReferences} (${paths.length})'),
+        label: Text(l.skillsReferences),
+        summary: Text(l.skillsFileCount(paths.length)),
         content: TRDividedRows(
           children: [
             for (final path in paths)

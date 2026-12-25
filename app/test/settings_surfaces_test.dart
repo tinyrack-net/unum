@@ -238,7 +238,7 @@ void main() {
       'chat/attachments': 'Menu',
       'chat/capsule_source_review': 'Dialog',
       'chat/chat_markdown': 'Viewer',
-      'chat/chat_page': 'AlertDialog AlertDialog Editor Select',
+      'chat/chat_page': 'AlertDialog AlertDialog AlertDialog Editor Select',
       'chat/chat_setup': 'Drawer Select Popover',
       'chat/context_meter': 'Drawer Popover',
       'chat/queue_panel': 'Drawer Popover',

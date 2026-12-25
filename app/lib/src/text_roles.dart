@@ -46,6 +46,8 @@ enum AppText {
   );
   static TRText status(String data, {required bool failed, bool truncate = false}) =>
       (failed ? error : support)(data, truncate: truncate);
+  static TRText configured(String text) =>
+      TRText.inherit(text, color: TRTextColor.success, weight: TRTextWeight.medium);
   static TRText breadcrumb(String path) => TRText.inherit(path, color: TRTextColor.muted, truncate: true);
   static TRText dangerAction(String text) => TRText.inherit(text, color: TRTextColor.danger);
   static Widget selectableCode(String text) => TRText.selectable(text, variant: code._variant);

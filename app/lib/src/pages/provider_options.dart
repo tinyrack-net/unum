@@ -166,22 +166,39 @@ List<Widget> providerAuthFields(
   ];
 }
 
+Widget providerSummary(BuildContext context, int count, {String? fallback}) => count == 0
+    ? Text(fallback ?? context.l10n.providerNone)
+    : AppText.configured(context.l10n.providerItemCount(count));
+
 List<Widget> providerRequestFields(
   BuildContext context, {
   required ProviderOptions options,
   required List<ProviderHeader> headers,
+  int keptSecretCount = 0,
   required bool busy,
   required VoidCallback onChanged,
 }) {
   final l = context.l10n;
+  Widget bodySummary() {
+    try {
+      return options.extraBody.isEmpty ? Text(l.providerNone) : AppText.configured(l.providerConfigured);
+    } on ApiException {
+      return AppText.warning(l.providerCheckJson);
+    }
+  }
+
   return [
     TRDisclosureRow(
       label: Text(l.providerPublic),
+      summary: providerSummary(context, options.templates.length),
       content: TRDividedRows(
         children: [
-          AppText.support(
-            '${l.providerTemplateHint} ${r"$SESSION_ID, $REQUEST_ID, $MODEL_ID, $MESSAGE_ID, $RUN_ID"}',
-          ),
+          AppText.warning(l.providerTemplateHint),
+          if (options.templates.isNotEmpty)
+            TRDisclosureButton(
+              label: Text(l.providerVariables),
+              content: AppText.selectableCode(r'$SESSION_ID, $REQUEST_ID, $MODEL_ID, $MESSAGE_ID, $RUN_ID'),
+            ),
           ...providerHeaderRows(
             context,
             public: true,
@@ -194,12 +211,14 @@ List<Widget> providerRequestFields(
     ),
     TRDisclosureRow(
       label: Text(l.providerSecret),
+      summary: providerSummary(context, keptSecretCount + headers.length),
       content: TRDividedRows(
         children: providerHeaderRows(context, headers: headers, busy: busy, onChanged: onChanged),
       ),
     ),
     TRDisclosureRow(
       label: Text(l.providerBody),
+      summary: bodySummary(),
       content: TRDividedRows(
         children: [
           TRTextField(
