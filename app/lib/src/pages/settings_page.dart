@@ -112,13 +112,13 @@ enum SettingsCategory {
     SettingsCategory.agents ||
     SettingsCategory.account ||
     SettingsCategory.about ||
+    SettingsCategory.environments ||
     SettingsCategory.developer => false,
     SettingsCategory.chat ||
     SettingsCategory.skills ||
     SettingsCategory.notes ||
     SettingsCategory.scheduledTasks ||
     SettingsCategory.capsules ||
-    SettingsCategory.environments ||
     SettingsCategory.mcp ||
     SettingsCategory.files ||
     SettingsCategory.archive ||

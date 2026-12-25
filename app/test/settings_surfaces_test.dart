@@ -199,7 +199,7 @@ void main() {
       'command_center': 'Dialog Menu',
       'developer_page': 'Viewer Select',
       'document_toolbar': 'Menu Dialog Menu',
-      'environments_page': 'Danger Editor Viewer Editor Danger Menu',
+      'environments_page': 'Editor Viewer Editor Danger Danger',
       'files_page': 'Drawer Popover Menu Danger Menu RetentionChoice',
       'llm_fields': 'Select',
       'mcp_editor': 'Select Select',

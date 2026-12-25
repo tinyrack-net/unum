@@ -36,6 +36,7 @@ void main() {
     const direct = {
       SettingsCategory.model,
       SettingsCategory.agents,
+      SettingsCategory.environments,
       SettingsCategory.account,
       SettingsCategory.about,
       SettingsCategory.developer,
