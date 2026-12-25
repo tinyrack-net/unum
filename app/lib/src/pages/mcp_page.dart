@@ -315,24 +315,20 @@ class _McpSettingsState extends State<McpSettings>
             children: [
               TRDisclosureRow(
                 label: Text(l.mcpAdvanced),
-                content: TRFlowColumn.group(
+                content: TRDividedRows(
                   children: [
                     AppText.support(l.mcpYouStillChooseWhetherToSignIn),
-                    TRDividedRows(
-                      children: [
-                        if (_access == null)
-                          TRNavigationRow.staticContent(
-                            label: Text(l.mcpLetUnumAddServices),
-                            trailing: const LoadingRegion(child: loadingSwitch),
-                          )
-                        else
-                          TRNavigationRow.toggle(
-                            label: Text(l.mcpLetUnumAddServices),
-                            checked: _access == 'manage',
-                            onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
-                          ),
-                      ],
-                    ),
+                    if (_access == null)
+                      TRNavigationRow.staticContent(
+                        label: Text(l.mcpLetUnumAddServices),
+                        trailing: const LoadingRegion(child: loadingSwitch),
+                      )
+                    else
+                      TRNavigationRow.toggle(
+                        label: Text(l.mcpLetUnumAddServices),
+                        checked: _access == 'manage',
+                        onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
+                      ),
                   ],
                 ),
               ),

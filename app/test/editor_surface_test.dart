@@ -114,8 +114,10 @@ void main() {
     final title = text('Model context windows');
     final hint = text('Models not listed here use automatic limits.');
     expect(title.left, hint.left);
-    expect(hint.top, greaterThanOrEqualTo(title.bottom));
-    expect(text(id).top, greaterThan(hint.bottom));
+    final add = text('Add model limit');
+    expect(text(id).top, greaterThan(title.bottom));
+    expect(add.top, greaterThan(text('128,000 tokens').bottom));
+    expect(hint.top, greaterThan(add.bottom));
     await press(t, '128,000 tokens');
     final field = find.byKey(const ValueKey('provider-window-tokens'));
     expect(text(id).bottom, lessThan(t.getRect(field).top));

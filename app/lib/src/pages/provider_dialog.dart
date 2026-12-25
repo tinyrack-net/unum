@@ -490,47 +490,59 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
             children: [
               TRDisclosureRow(
                 label: Text(l.providerWindows),
-
+                summary: providerSummary(context, overrides.length, fallback: l.effortAuto),
                 content: TRDividedRows(
                   children: [
-                    AppText.support(l.providerWindowsHint),
                     for (final entry in overrides.entries)
                       TRNavigationRow(
-                        label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        label: TRText.inherit(
+                          entry.key,
+                          weight: TRTextWeight.medium,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         description: Text(l.providerWindowCount(numbers.format(entry.value))),
                         enabled: !busy,
                         onPressed: busy ? null : () => editLimit(entry.key),
                       ),
                     TRNavigationRow(
                       key: const ValueKey('provider-add-window'),
+                      disclosure: false,
                       leading: const Icon(LucideIcons.plus),
-                      label: Text(l.providerAddWindow),
+                      label: AppText.support(l.providerAddWindow),
                       enabled: !busy,
                       onPressed: busy ? null : editLimit,
                     ),
+                    if (overrides.isNotEmpty) AppText.support(l.providerWindowsHint),
                   ],
                 ),
               ),
               TRDisclosureRow(
                 label: Text(l.providerEfforts),
-
+                summary: providerSummary(context, efforts.length, fallback: l.effortAuto),
                 content: TRDividedRows(
                   children: [
-                    AppText.support(l.providerEffortsHint),
                     for (final entry in efforts.entries)
                       TRNavigationRow(
-                        label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        label: TRText.inherit(
+                          entry.key,
+                          weight: TRTextWeight.medium,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         description: Text(effortLabel(l, entry.value)),
                         enabled: !busy,
                         onPressed: busy ? null : () => editEffort(entry.key),
                       ),
                     TRNavigationRow(
                       key: const ValueKey('provider-add-effort'),
+                      disclosure: false,
                       leading: const Icon(LucideIcons.plus),
-                      label: Text(l.providerAddEffort),
+                      label: AppText.support(l.providerAddEffort),
                       enabled: !busy,
                       onPressed: busy ? null : editEffort,
                     ),
+                    if (efforts.isNotEmpty) AppText.support(l.providerEffortsHint),
                   ],
                 ),
               ),
@@ -538,6 +550,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 context,
                 options: options,
                 headers: headers,
+                keptSecretCount: replacing || removeCredentials ? 0 : (saved?.headerNames.length ?? 0),
                 busy: busy,
                 onChanged: () => setState(_credentialsChanged),
               ),

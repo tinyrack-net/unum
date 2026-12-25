@@ -101,8 +101,28 @@ void main() {
         await t.pumpAndSettle();
       }
 
+      final cards = find.byType(TRDisclosureRow);
+      expect(cards, findsNWidgets(3));
+      void checkGaps() {
+        for (var i = 1; i < 3; i++) {
+          final current = t.getRect(cards.at(i)), previous = t.getRect(cards.at(i - 1));
+          expect(current.top - previous.bottom, TRLayoutGap.heading);
+          expect(current.left, previous.left);
+          expect(current.right, previous.right);
+        }
+      }
+
+      checkGaps();
+      final secretCard = find.widgetWithText(TRDisclosureRow, l.providerSecret);
+      Finder summary(String value) => find.descendant(of: secretCard, matching: find.text(value));
+      expect(summary(l.providerNone), findsOneWidget);
       await press(l.providerSecret);
+      final add = find.ancestor(of: find.text(l.providerAddHeader), matching: find.byType(TRNavigationRow));
+      expect(t.getSize(add).height, 48);
+      expect(t.widget<TRNavigationRow>(add).disclosure, isFalse);
       await press(l.providerAddHeader);
+      checkGaps();
+      expect(summary(l.providerItemCount(1)), findsOneWidget);
       final value = c.headers.single.value;
       final secret = find.byWidgetPredicate((w) => w is TRTextField && w.controller == value);
       expect(t.widget<TRTextField>(secret).obscureText, isTrue);

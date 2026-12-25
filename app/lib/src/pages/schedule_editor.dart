@@ -301,7 +301,7 @@ class _EditorState extends State<_Editor>
     ];
     return TRDisclosureRow(
       label: Text(l.scheduleEndConditions),
-      description: Text(summary.isEmpty ? l.scheduleNoEnd : summary.join(' · ')),
+      summary: Text(summary.isEmpty ? l.scheduleNoEnd : summary.join(' · ')),
       open: _limitsOpen,
       onOpenChange: (open) => setState(() => _limitsOpen = open),
       content: TRDividedRows(
