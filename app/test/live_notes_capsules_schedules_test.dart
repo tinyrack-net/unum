@@ -69,13 +69,39 @@ class _Api implements CoreApi {
     'id': id,
     'name': 'saved-name',
     'description': 'Example',
-    'source': 'user',
-    'enabled': true,
+    'source': id == 'builtin' ? 'system' : 'user',
+    'enabled': skillEnabled,
     'updated_at': 0,
     'files': [],
     'body': 'Body',
     'revision': 'one',
   });
+
+  bool skillEnabled = true;
+  final skillSaves = <(String?, bool)>[];
+  final skillToggles = <(String, bool)>[];
+
+  @override
+  Future<void> setSkillEnabled(String id, bool enabled) async {
+    skillToggles.add((id, enabled));
+  }
+
+  @override
+  Future<SkillDetail> saveSkill({
+    String? revision,
+    String? metadata,
+    String? id,
+    required String name,
+    required String description,
+    required String body,
+    required bool enabled,
+    required List<SkillFileData> files,
+    List<String>? directories,
+  }) async {
+    skillSaves.add((id, enabled));
+    skillEnabled = enabled;
+    return skill(id!);
+  }
 
   @override
   Future<void> deleteSkill(String id) async {
@@ -397,14 +423,54 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  Finder skillSave() => find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save');
+  Finder skillRow(String label) => find.widgetWithText(TRNavigationRow, label);
+
+  testWidgets('skill toggle stays local until the header save button is pressed', (t) async {
+    final session = await _mount(t, (s) => SkillEditor(session: s, id: 'original-id'));
+    final save = skillSave();
+    expect(find.text(t.element(find.byType(SkillEditor)).l10n.skillsSelectionHint), findsNothing);
+    expect(find.descendant(of: save, matching: find.byIcon(LucideIcons.save)), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Show more'), findsNothing);
+    expect(t.widget<TRNavigationRow>(skillRow('Download saved ZIP')).onPressed, isNotNull);
+    final toggle = skillRow('Use this skill');
+    expect(t.widget<TRNavigationRow>(toggle).checked, isTrue);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(t.widget<TRNavigationRow>(toggle).checked, isFalse);
+    expect(session.api.skillSaves, isEmpty);
+    expect(session.api.skillToggles, isEmpty);
+    await t.tap(save);
+    await t.pumpAndSettle();
+    expect(session.api.skillSaves, [('original-id', false)]);
+    expect(session.api.skillToggles, isEmpty);
+    expect(t.widget<TRNavigationRow>(toggle).checked, isFalse);
+  });
+
+  testWidgets('built-in skill shows disabled editor controls but allows ZIP download', (t) async {
+    await _mount(t, (s) => SkillEditor(session: s, id: 'builtin'));
+    final l = t.element(find.byType(SkillEditor)).l10n;
+    expect(find.text(l.skillsSystemSkillReadOnly), findsOneWidget);
+    final fields = t.widgetList<TRTextField>(find.byType(TRTextField));
+    expect(fields.map((field) => field.controller!.text), ['saved-name', 'Example', 'Body']);
+    expect(fields.map((field) => field.enabled), everyElement(isFalse));
+    expect(t.widget<TRIconButton>(skillSave()).onPressed, isNull);
+    expect(t.widget<TRNavigationRow>(skillRow('Use this skill')).enabled, isFalse);
+    for (final label in ['Add reference file', 'Delete skill']) {
+      expect(t.widget<TRNavigationRow>(skillRow(label)).onPressed, isNull);
+    }
+    expect(t.widget<TRNavigationRow>(skillRow('Download saved ZIP')).onPressed, isNotNull);
+  });
+
   testWidgets('skill deletion confirms the saved name even with renamed or blank drafts', (t) async {
     final session = await _mount(t, (s) => SkillEditor(session: s, id: 'original-id'));
     for (final draft in ['changed', '', 'another']) {
       await t.enterText(find.byType(EditableText).first, draft);
       await t.pumpAndSettle();
-      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Show more').first);
+      final delete = skillRow('Delete skill');
+      await t.ensureVisible(delete);
       await t.pumpAndSettle();
-      await t.tap(find.text('Delete skill'));
+      await t.tap(delete);
       await t.pumpAndSettle();
       expect(find.text('Delete saved-name?'), findsOneWidget);
       expect(find.textContaining('Discard changes?'), findsOneWidget);

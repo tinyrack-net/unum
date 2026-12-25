@@ -217,7 +217,7 @@ void main() {
       'account_editor': 'Select Select',
       'settings_page': 'Editor Editor Danger Danger Editor Danger Dialog Menu Editor Menu',
       'skill_files': 'Menu Menu Danger Dialog Select',
-      'skills_page': 'Danger Dialog Dialog Danger',
+      'skills_page': 'Danger Dialog Danger',
       'vault_page': 'Danger Editor Menu',
       '../editor': 'Danger AlertDialog',
       '../settings_framework': 'Menu Danger Danger Select Select',
