@@ -279,6 +279,8 @@ struct Shared {
 
 mod document;
 mod embedded;
+mod file_preview;
+pub use file_preview::FileViewport;
 mod pod_capture;
 mod stream;
 mod viewer;

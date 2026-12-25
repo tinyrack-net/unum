@@ -922,7 +922,23 @@ outputs and removed files are excluded. `file_copy` materializes the original
 in an environment. Use `file_send` to publish a processed snapshot, or to
 re-share an existing ID by reference. Sending does not trigger model input.
 
-`file_read` accepts only a published ID. Select text lines, an oriented image
+`file_write` creates an unpublished UTF-8 draft. `file_edit` applies atomic literal,
+line-range, insert and append edits to the original coordinates of one text ID.
+Every success returns an independent new ID without changing or linking the source.
+Draft IDs work in any chat of the same account and do not expire; send by ID to
+publish. Drafts stay out of the Files timeline. `file_preview` returns raster images or a static offline
+HTML/Markdown rendering (up to 2 MiB, configured browser required) to the model,
+not the Files timeline. It supports viewport sizing, scrolling and expanding details.
+With `javascript: true` it runs an HTML file that Unum wrote with `file_write` (or edits
+of one), performs up to 12 click, fill, select and text checks, and returns the final
+screen, console output and errors. Uploads, environment files and copies of them never run.
+This needs owner consent in every approval mode; one consent can cover the chat until
+permissions change or the server restarts. Scheduled tasks cannot run scripts. The opaque
+sandbox blocks network requests but is not an OS-level boundary. Static markup and
+styles may differ from the client.
+
+`file_read` accepts a published ID or a text draft. Select numbered
+lines, tail or literal find with context, an oriented image
 crop and detail, PDF pages (up to eight per read; text or rendered pages), or
 an audio excerpt (up to 300 seconds, mono PCM WAV at up to 16 kHz). PDFium
 runs in bounded WebAssembly without host downloads. Audio input targets

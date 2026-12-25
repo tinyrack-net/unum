@@ -10,11 +10,12 @@ import tempfile
 import threading
 from contextlib import ExitStack, contextmanager, suppress
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from typing import BinaryIO
 
 from integration_resources import STATIC, Resources, requirements
+from loopback_http import ThreadingHTTPServer
 
 HOST = '127.0.0.1'
 SCRIPTS = Path(__file__).resolve().parent

@@ -17,6 +17,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 psl = "2"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true

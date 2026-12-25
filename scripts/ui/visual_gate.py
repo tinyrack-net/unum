@@ -6,13 +6,16 @@ import json
 import os
 import re
 import subprocess as sp
+import sys
 import tarfile
 import tempfile
 import threading
 from contextlib import chdir
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from loopback_http import ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / 'scripts/ui/capture.py'

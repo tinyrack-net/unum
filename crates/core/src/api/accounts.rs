@@ -394,7 +394,7 @@ mod tests {
     #[tokio::test]
     async fn primary_and_directory_survive_rename_and_restart() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = format!("sqlite://{}", dir.path().join("directory.db").display());
+        let url = unum_proto::sqlite::url(&dir.path().join("directory.db"));
         let db = Db::connect(&url).await?;
         let admin = bootstrap(&db, "").await?;
         assert_eq!(admin.email, "admin@localhost.invalid");
@@ -428,7 +428,7 @@ mod tests {
     #[tokio::test]
     async fn shared_directory_keeps_session_reset_and_settings_scoped() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let db = Db::connect(&format!("sqlite://{}", dir.path().join("shared.db").display())).await?;
+        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("shared.db"))).await?;
         let admin = bootstrap(&db, " Owner@Example.org ").await?;
         assert_eq!(admin.id, crate::PRIMARY);
         assert_eq!(admin.email, "owner@example.org");

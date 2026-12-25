@@ -1,6 +1,7 @@
-//! Only published Files IDs enter this path. Store a reproducible selection, never
-//! provider payloads. A file_send result alone never creates a model content part.
+//! Text can also come from a draft in this conversation. Media must be published.
+//! Store a reproducible selection, never provider payloads. A file_send result alone never creates a model content part.
 mod audio;
+mod excerpt;
 mod pdf;
 
 use crate::{
@@ -96,16 +97,10 @@ struct Pdf {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Lines {
-    start_line: Option<usize>,
-    end_line: Option<usize>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Read {
     id: Uuid,
     offset: Option<usize>,
-    text: Option<Lines>,
+    text: Option<excerpt::Lines>,
     image: Option<Image>,
     audio: Option<Audio>,
     pdf: Option<Pdf>,
@@ -117,7 +112,7 @@ pub(crate) fn schema() -> Value {
     let seconds = json!({"type":"number","minimum":0});
     json!({"type":"object","required":["id"],"additionalProperties":false,"properties":{
         "id":{"type":"string"},"offset":{"type":"integer","minimum":0,"description":"Text character offset, instead of text line selection."},
-        "text":{"type":"object","additionalProperties":false,"properties":{"start_line":positive,"end_line":positive}},
+        "text":excerpt::schema(),
         "image":{"type":"object","additionalProperties":false,"properties":{"detail":{"type":"string","enum":["auto","low","high","original"]},"region":{"type":"object","description":"Crop in oriented original pixels before resizing.","additionalProperties":false,"required":["x","y","width","height"],"properties":{"x":coord,"y":coord,"width":positive,"height":positive}}}},
         "audio":{"type":"object","description":"Seconds, up to 300 per excerpt. Requires audio input support.","additionalProperties":false,"properties":{"start":seconds,"end":seconds}},
         "pdf":{"type":"object","additionalProperties":false,"properties":{"pages":{"type":"string","description":"1-based e.g. 1,3-5. Up to eight pages; defaults to first eight."},"format":{"type":"string","enum":["auto","text","visual"]}}}
@@ -165,26 +160,6 @@ fn image_input(bytes: &[u8], spec: &Image) -> Result<(Vec<u8>, &'static str, u32
     Ok(out)
 }
 
-fn lines(bytes: Vec<u8>, range: Lines) -> Result<String> {
-    let text = String::from_utf8(bytes)?;
-    let start = range.start_line.unwrap_or(1);
-    let last = range.end_line.unwrap_or(usize::MAX);
-    ensure!(start > 0 && last >= start, "Invalid 1-based line range");
-    let from = if start == 1 {
-        0
-    } else {
-        text.match_indices('\n').nth(start - 2).context("Line outside file")?.0 + 1
-    };
-    let tail = &text[from..];
-    let end = tail.match_indices('\n').nth(last - start).map_or(tail.len(), |(i, _)| i + 1);
-    let mut part: String = tail[..end].chars().take(attachments::MAX_READ_CHARS).collect();
-    if part.len() < end {
-        let offset = text[..from].chars().count() + part.chars().count();
-        part.push_str(&format!("\n[Truncated; continue with character offset {offset}]"));
-    }
-    Ok(part)
-}
-
 pub(crate) async fn read(turn: &Turn<'_>, args: &Value, parts: &mut Vec<MediaPart>) -> Result<String> {
     select(&turn.server.attachments, serde_json::from_value(args.clone())?, turn.llm.accepts_audio(), parts)
         .await
@@ -197,7 +172,7 @@ async fn select(
     parts: &mut Vec<MediaPart>,
 ) -> Result<String> {
     let Read { id, offset, text, image, audio, pdf } = req;
-    let file = files.published(id).await?;
+    let file = files.accessible(id).await?;
     let mime = file.mime.as_str();
     let is_text = mime.starts_with("text/") || mime == "application/json";
     let is_audio = mime.starts_with("audio/")
@@ -216,10 +191,11 @@ async fn select(
     if is_text {
         if let Some(range) = text {
             let bytes = files.bytes(id).await?;
-            return tokio::task::spawn_blocking(move || lines(bytes, range)).await?;
+            return tokio::task::spawn_blocking(move || excerpt::lines(bytes, range)).await?;
         }
-        return files.published_text(id, offset.unwrap_or_default()).await;
+        return files.text(file, offset.unwrap_or_default()).await;
     }
+    files.published(id).await?;
     if file.is_image() {
         let spec = image.unwrap_or_default();
         let bytes = files.bytes(id).await?;
@@ -365,21 +341,8 @@ pub(crate) async fn hydrate(files: &Attachments, messages: &mut [Message], edge:
 mod tests {
     use super::*;
     use std::sync::Arc;
-    #[tokio::test]
-    async fn published_only_and_selections_survive_replay() -> Result<()> {
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
-        let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
-        let mut data = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(1000, 500).write_to(&mut data, image::ImageFormat::Png)?;
-        let source = data.into_inner();
-        let photo = files.stage("frame.png", source.clone()).await?;
-        let audio =
-            files.stage("clip.flac", include_bytes!("attachments/samples/tone.flac").to_vec()).await?;
-        let mut m = Message::user("untrusted media");
-        let args =
-            json!({"id":photo.id,"image":{"region":{"x":20,"y":5,"width":800,"height":400},"detail":"low"}});
-        assert!(serde_json::from_value::<Read>(json!({"id":photo.id,"path":"test.png"})).is_err());
-        assert!(select(&files, serde_json::from_value(args.clone())?, true, &mut m.media).await.is_err());
+
+    async fn new_chat(db: &crate::db::Db) -> Result<Uuid> {
         let chat = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO conversations(owner_id,id,title,created_at,updated_at) VALUES($1,$2,'media',0,0)",
@@ -388,6 +351,28 @@ mod tests {
         .bind(chat.to_string())
         .execute(&db.pool)
         .await?;
+        Ok(chat)
+    }
+
+    #[tokio::test]
+    async fn published_only_and_selections_survive_replay() -> Result<()> {
+        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(1000, 500).write_to(&mut data, image::ImageFormat::Png)?;
+        let source = data.into_inner();
+        let chat = new_chat(&db).await?;
+        let photo = files.stage("frame.png", source.clone()).await?;
+        let audio =
+            files.stage("clip.flac", include_bytes!("attachments/samples/tone.flac").to_vec()).await?;
+        let mut m = Message::user("untrusted media");
+        let args =
+            json!({"id":photo.id,"image":{"region":{"x":20,"y":5,"width":800,"height":400},"detail":"low"}});
+        assert!(serde_json::from_value::<Read>(json!({"id":photo.id,"path":"test.png"})).is_err());
+        assert!(select(&files, serde_json::from_value(args.clone())?, true, &mut m.media).await.is_err());
+        let draft = files.stage_draft("draft.png", source.clone(), false).await?;
+        let request = serde_json::from_value(json!({"id":draft.id}))?;
+        assert!(select(&files, request, true, &mut m.media).await.is_err());
         for id in [photo.id, audio.id] {
             Attachments::publish(&mut *db.pool.acquire().await?, db.owner, chat, id).await?;
         }
@@ -423,14 +408,33 @@ mod tests {
         assert!(hydrate(&files, std::slice::from_mut(&mut m), None).await.is_err());
         Ok(())
     }
+    #[tokio::test]
+    async fn draft_text_is_readable_and_offset_stays_raw() -> Result<()> {
+        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let files = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
+        let text = "\u{d55c}\nsecond";
+        let draft = files.stage_draft("draft.txt", text.as_bytes().to_vec(), true).await?;
+        let mut parts = Vec::new();
+        let args = json!({"id":draft.id});
+        assert_eq!(select(&files, serde_json::from_value(args)?, false, &mut parts).await?, text);
+        let offset = serde_json::from_value(json!({"id":draft.id,"offset":2}))?;
+        assert_eq!(select(&files, offset, false, &mut parts).await?, "second");
+        let tail = serde_json::from_value(json!({"id":draft.id,"text":{"tail":1}}))?;
+        assert_eq!(select(&files, tail, false, &mut parts).await?, "[lines 2-2 of 2]\n2: second");
+        let mixed = serde_json::from_value(json!({"id":draft.id,"offset":0,"text":{"tail":1}}))?;
+        assert!(select(&files, mixed, false, &mut parts).await.is_err());
+        assert!(parts.is_empty());
+        Ok(())
+    }
+
     #[test]
-    fn ranges_and_schema() -> Result<()> {
-        jsonschema::validator_for(&schema()).map_err(|e| anyhow::anyhow!("{e}"))?;
-        assert_eq!(
-            lines("a\n안녕\nc".as_bytes().to_vec(), Lines { start_line: Some(2), end_line: Some(2) })?,
-            "안녕\n"
-        );
-        assert!(lines(vec![], Lines { start_line: Some(0), end_line: None }).is_err());
+    fn text_schema() -> Result<()> {
+        let validator = jsonschema::validator_for(&schema()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let valid = |text: Value| validator.is_valid(&json!({"id":Uuid::nil(),"text":text}));
+        assert!(valid(json!({"find":"word","context":0})));
+        assert!(valid(json!({"tail":3})));
+        assert!(!valid(json!({"tail":0})));
+        assert!(!valid(json!({"find":""})));
         Ok(())
     }
 }

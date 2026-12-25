@@ -128,13 +128,13 @@ fn record(errors: &mut Vec<String>, message: Option<&str>) {
     }
 }
 
-async fn command(page: &Cdp, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+pub(super) async fn command(page: &Cdp, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
     match session {
         Some(id) => page.child_call(id, method, params).await,
         None => page.call(method, params).await,
     }
 }
-async fn offline(page: &Cdp, id: Option<&str>, dark: bool) -> Result<()> {
+pub(super) async fn offline(page: &Cdp, id: Option<&str>, dark: bool) -> Result<()> {
     for method in ["Page.enable", "Runtime.enable", "Network.enable"] {
         command(page, id, method, json!({})).await?;
     }
@@ -166,7 +166,7 @@ async fn offline(page: &Cdp, id: Option<&str>, dark: bool) -> Result<()> {
     .await?;
     Ok(())
 }
-async fn isolated_frame(page: &Cdp, id: Option<&str>) -> Result<i64> {
+pub(super) async fn isolated_frame(page: &Cdp, id: Option<&str>) -> Result<i64> {
     let tree = command(page, id, "Page.getFrameTree", json!({})).await?;
     let frame = if id.is_some() {
         &tree["frameTree"]["frame"]

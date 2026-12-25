@@ -162,6 +162,13 @@ impl<'a> CodeHost<'a> {
             );
             return turn.browsers.transfer(turn, name, args, &mut self.tool_media).await;
         }
+        if name == "file_preview" {
+            ensure!(
+                args["javascript"] != true || self.stack.is_empty(),
+                "capsules cannot run files in the preview browser"
+            );
+            return crate::file_preview::preview(turn, args, &mut self.tool_media).await;
+        }
         if name == "file_read" {
             return crate::media::read(turn, args, &mut self.tool_media).await;
         }

@@ -41,6 +41,9 @@ fn direct(name: &str) -> bool {
                 | "file_list"
                 | "file_search"
                 | "file_read"
+                | "file_write"
+                | "file_edit"
+                | "file_preview"
                 | "file_send"
         )
 }

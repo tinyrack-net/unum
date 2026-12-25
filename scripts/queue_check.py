@@ -348,6 +348,32 @@ async def reuse(client, token):
         assert answer(await until_done(reopened)) == 'reference-marker'
         print('ok:   reopening and explicitly reading the referenced ID still returns the original')
 
+        async def invoke(tool, args):
+            await reopened.send('user_message', text=f'@call {tool} {json.dumps(args)} @say {{{{last}}}}')
+            events = await until_done(reopened)
+            assert not any(e['type'] == 'assistant_attachment' for e in events)
+            return answer(events)
+
+        before = (await client.get('/api/files')).raise_for_status().json()
+        original = json.loads(await invoke('file_write', {'name':'sample.md', 'text':'# Title\nold'}))
+        result = json.loads(await invoke('file_edit', {'id':original['id'], 'edits':[
+            {'after_line':1,'text':'insert'}, {'start_line':2,'text':'new'}]}))
+        assert result['id'] != original['id'] and result['lines'] == 3
+        assert await invoke('file_read', {'id':original['id']}) == '# Title\nold'
+        excerpt = await invoke('file_read', {'id':result['id'],'text':{'find':'new','context':1}})
+        assert '2: insert\n3: new' in excerpt, excerpt
+        assert before == (await client.get('/api/files')).raise_for_status().json()
+        async with Socket(token) as elsewhere:
+            await elsewhere.open()
+            await elsewhere.snapshot([])
+            await elsewhere.send('user_message', text='@call file_read ' + json.dumps({'id':original['id']}) + ' @say {{last}}')
+            assert answer(await until_done(elsewhere)) == '# Title\nold', 'drafts are readable from another chat'
+        batch = {'files':[{'id':result['id']}]}
+        await reopened.send('user_message', text='@call file_send ' + json.dumps(batch) + ' @say done')
+        sent = [e['file'] for e in await until_done(reopened) if e['type']=='assistant_attachment']
+        assert [f['id'] for f in sent] == [result['id']], sent
+        print('ok:   immutable file edits, numbered excerpts and exact draft publication')
+
 
 async def worker_goal_isolation(token):
     from e2e import call, execute, script

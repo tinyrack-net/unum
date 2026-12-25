@@ -27,6 +27,9 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'file_copy' => (LucideIcons.copy, l.filesCopy),
     'file_list' => (LucideIcons.folderOpen, l.activityFindSharedFiles),
     'file_read' => (LucideIcons.fileText, l.activityReadASharedFile),
+    'file_write' => (LucideIcons.filePen, l.activityCreateTextFile),
+    'file_edit' => (LucideIcons.copy, l.activityEditFileCopy),
+    'file_preview' => (LucideIcons.eye, l.activityPreviewFile),
     'file_send' => (LucideIcons.filePen, l.activitySaveASharedFile),
     'fetch' => (
       LucideIcons.globe,
@@ -149,7 +152,7 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
       'capsule_save' => l.activityPreparingFileContents,
       'capsule_preview' || 'capsule_capture' || 'dry_run' => l.activityPreparingCodeTest,
       'runtime_run' => l.activityPreparingCodeRun,
-      'env_write_file' || 'file_send' => l.activityPreparingFileContents,
+      'env_write_file' || 'file_write' || 'file_edit' || 'file_send' => l.activityPreparingFileContents,
       'ask_user' => l.activityPreparingAQuestion,
       _ => l.activityPreparingTheNextAction,
     },

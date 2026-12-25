@@ -37,6 +37,47 @@ Future<TRChatRequestCard> _show(
 void main() {
   setUpAll(loadCaptureFonts);
   for (final tag in ['en', 'ko', 'ja']) {
+    testWidgets('file confirmations explain unpublished copies and static previews ($tag)', (t) async {
+      final locale = Locale(tag);
+      final l = lookupAppLocalizations(locale);
+      for (final (tool, question, description) in [
+        ('file_write', l.approvalAskCreateTextFile, l.approvalCreateTextFile),
+        ('file_edit', l.approvalAskEditFileCopy, l.approvalEditFileCopy),
+        ('file_preview', l.approvalAskPreviewFile, l.approvalPreviewFile),
+      ]) {
+        final card = await _show(
+          t,
+          ApprovalRequest(tool: tool, arguments: const {}, summary: 'server prose'),
+          locale: locale,
+        );
+        expect(card.eyebrow, l.filesSharedFiles);
+        expect(card.title, question);
+        expect(card.description, description);
+      }
+    });
+
+    testWidgets('running a file asks once per chat and discloses the risk ($tag)', (t) async {
+      final locale = Locale(tag);
+      final l = lookupAppLocalizations(locale);
+      for (final remember in [true, false]) {
+        final card = await _show(
+          t,
+          ApprovalRequest(
+            tool: 'file_preview',
+            arguments: const {'id': 'demo', 'javascript': true},
+            summary: 'server prose',
+            rememberChat: remember,
+          ),
+          locale: locale,
+        );
+        expect(card.title, l.approvalAskRunFile);
+        expect(card.description, contains(l.approvalRunFile));
+        expect(card.description!.contains(l.approvalRunFileChat), remember);
+        expect(find.text(l.requestAllowInThisChat), remember ? findsOneWidget : findsNothing);
+        expect(t.takeException(), isNull);
+      }
+    });
+
     testWidgets('browser confirmation fits a phone and preserves the target ($tag)', (t) async {
       t.view
         ..physicalSize = const Size(360, 800)

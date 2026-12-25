@@ -11,12 +11,11 @@ import json
 import re
 import threading
 import time
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
 
-from capture import DEVICES, Handler
+from capture import DEVICES, Handler, ThreadingHTTPServer
 
 OBJECTIVE = 'Verify the release on desktop and mobile, then summarize the remaining risks.'
 CHAT = dict(id='release', title='Release review', created_at=1760000000, updated_at=1760000000)

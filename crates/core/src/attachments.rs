@@ -3,11 +3,12 @@
 //! An upload is stored at once (bytes in object storage, metadata in the
 //! database) and stays pending until a message names it; sending binds it to
 //! the Files timeline for agent access. Files outlive the chat. Pending
-//! uploads older than [`PENDING_TTL`] are removed.
+//! uploads older than [`PENDING_TTL`] are removed. Agent drafts are kept.
 //!
 //! Store one authoritative original. Derive bounded, oriented model input
 //! at inference and cache a separate, disposable thumbnail for the client.
 mod browse;
+mod edit;
 mod pages;
 pub(crate) use pages::{GalleryRequest, TimelineRequest};
 mod thumbnail;
@@ -215,11 +216,22 @@ impl Attachments {
             ensure!(data.len() <= MAX_FILE_BYTES, "Files can be at most {} MB.", MAX_FILE_BYTES >> 20);
             (data, None, None)
         };
-        self.store_file("user", name, mime, bytes, AttachmentMetadata { width, height, removal: None }).await
+        self.store_file("user", None, name, mime, bytes, AttachmentMetadata { width, height, removal: None })
+            .await
     }
 
     /// Deliver a snapshot, never the resized model input used for user uploads.
     pub async fn stage(&self, name: &str, data: Vec<u8>) -> Result<Attachment> {
+        self.stage_snapshot(None, name, data).await
+    }
+
+    /// An unsent file the agent can use by ID from any of the owner's chats.
+    /// `authored` is only for text written entirely by the agent.
+    pub(crate) async fn stage_draft(&self, name: &str, data: Vec<u8>, authored: bool) -> Result<Attachment> {
+        self.stage_snapshot(Some(authored), name, data).await
+    }
+
+    async fn stage_snapshot(&self, draft: Option<bool>, name: &str, data: Vec<u8>) -> Result<Attachment> {
         ensure!(data.len() <= MAX_FILE_BYTES, "File exceeds attachment limit");
         let name = clean_name(name);
         let mime = sniff(&name, &data);
@@ -232,12 +244,13 @@ impl Attachments {
             metadata.width = Some(w);
             metadata.height = Some(h);
         }
-        self.store_file("assistant", name, mime, data, metadata).await
+        self.store_file("assistant", draft, name, mime, data, metadata).await
     }
 
     async fn store_file(
         &self,
         origin: &str,
+        draft: Option<bool>,
         name: String,
         mime: &str,
         bytes: Vec<u8>,
@@ -248,8 +261,8 @@ impl Attachments {
         let path = Objects::new(self.db.owner, a.id, false).original;
         self.store.put(&path, bytes.into()).await.context("could not store the file")?;
         let result = sqlx::query(
-            "INSERT INTO attachments (id, name, mime, size, metadata, origin, created_at, owner_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO attachments (id, name, mime, size, metadata, origin, created_at, owner_id, draft, authored) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(a.id.to_string())
         .bind(&a.name)
@@ -259,6 +272,8 @@ impl Attachments {
         .bind(origin)
         .bind(crate::chat::now() as i64)
         .bind(self.db.owner.to_string())
+        .bind(i64::from(draft.is_some()))
+        .bind(i64::from(draft == Some(true)))
         .execute(&self.db.pool)
         .await;
         if let Err(err) = result {
@@ -381,6 +396,33 @@ impl Attachments {
         row_to(&row)
     }
 
+    /// Agent access: published Files plus unsent agent drafts, in any chat.
+    /// Neither queued uploads nor unbound intermediate outputs are readable.
+    pub(crate) async fn accessible(&self, id: Uuid) -> Result<Attachment> {
+        let row = sqlx::query(
+            "SELECT a.* FROM attachments a WHERE a.owner_id=$1 AND a.id=$2 AND a.removal=''
+             AND (EXISTS (SELECT 1 FROM file_transfers t WHERE t.owner_id=a.owner_id AND t.file_id=a.id)
+               OR a.draft=1)",
+        )
+        .bind(self.db.owner.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.db.pool)
+        .await?
+        .context("no such file in Files or drafts")?;
+        row_to(&row)
+    }
+
+    /// Written entirely by the agent, not derived from anyone else's file.
+    pub(crate) async fn authored(&self, id: Uuid) -> Result<bool> {
+        let found: Option<i64> =
+            sqlx::query_scalar("SELECT authored FROM attachments WHERE owner_id=$1 AND id=$2 AND removal=''")
+                .bind(self.db.owner.to_string())
+                .bind(id.to_string())
+                .fetch_optional(&self.db.pool)
+                .await?;
+        Ok(found == Some(1))
+    }
+
     /// Metadata of a pending upload or of an attachment of any conversation.
     /// Only for the signed-in user, who owns all of them.
     pub async fn find(&self, id: Uuid) -> Result<Option<Attachment>> {
@@ -408,7 +450,7 @@ impl Attachments {
 
     /// Removes a pending upload (the user took it off the message).
     pub async fn discard(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE owner_id=$2 AND id=$1 AND conversation_id IS NULL AND queued_for IS NULL AND removal=''")
+        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE owner_id=$2 AND id=$1 AND conversation_id IS NULL AND queued_for IS NULL AND draft=0 AND removal=''")
             .bind(id.to_string())
             .bind(self.db.owner.to_string()).execute(&self.db.pool)
             .await?
@@ -622,7 +664,7 @@ impl Attachments {
         self.expire_sent().await?;
         let cutoff = crate::chat::now().saturating_sub(PENDING_TTL) as i64;
         let rows = sqlx::query(
-            "SELECT id FROM attachments WHERE owner_id=$2 AND conversation_id IS NULL AND queued_for IS NULL AND removal='' AND created_at < $1",
+            "SELECT id FROM attachments WHERE owner_id=$2 AND conversation_id IS NULL AND queued_for IS NULL AND draft=0 AND removal='' AND created_at < $1",
         )
         .bind(cutoff)
         .bind(self.db.owner.to_string()).fetch_all(&self.db.pool)
@@ -640,11 +682,12 @@ impl Attachments {
         self.text(self.get(conversation, id).await?, offset).await
     }
 
+    #[cfg(test)]
     pub async fn published_text(&self, id: Uuid, offset: usize) -> Result<String> {
         self.text(self.published(id).await?, offset).await
     }
 
-    async fn text(&self, a: Attachment, offset: usize) -> Result<String> {
+    pub(crate) async fn text(&self, a: Attachment, offset: usize) -> Result<String> {
         if a.is_image() {
             bail!("{} is an image, not a text file.", a.name);
         }

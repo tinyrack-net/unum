@@ -18,12 +18,13 @@ import tempfile
 import threading
 import time
 import uuid
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 
 # visual_gate runs this driver with python -I from an exported app tree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_lock
+from loopback_http import ThreadingHTTPServer
 
 APP = Path("app").resolve()
 WEB = APP / "build/capture"
@@ -174,7 +175,12 @@ async def render(browser, url, spec, clock_ms=None):
     )
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on(
+        "console",
+        lambda m: errors.append(f"{m.text} ({m.location.get('url', '')})")
+        if m.type == "error"
+        else None,
+    )
 
     async def reject(route):
         # Debug web asks Google for the SDK fallback; serve it locally.

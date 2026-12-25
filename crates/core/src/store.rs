@@ -578,7 +578,7 @@ async fn chat_modes_survive_concurrent_device_changes_and_restart() -> Result<()
         SendMode,
     };
     let dir = tempfile::tempdir()?;
-    let url = format!("sqlite://{}", dir.path().join("chat.db").display());
+    let url = unum_proto::sqlite::url(&dir.path().join("chat.db"));
     let db = Db::connect(&url).await?;
     assert_eq!(
         db.chat_settings().await?,
@@ -612,7 +612,7 @@ async fn chat_modes_survive_concurrent_device_changes_and_restart() -> Result<()
 #[tokio::test]
 async fn password_reset_is_single_use_and_revokes_sessions() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = Db::connect(&format!("sqlite://{}", dir.path().join("reset.db").display())).await?;
+    let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("reset.db"))).await?;
     let store = Store::new(db);
     let (session, token) = store.create_session("test", None).await?;
     assert!(store.issue_reset(crate::PRIMARY).await.is_err());
@@ -648,7 +648,7 @@ async fn password_reset_is_single_use_and_revokes_sessions() -> Result<()> {
 #[tokio::test]
 async fn legacy_credentials_and_settings_move_to_primary() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = Db::connect_until(&format!("sqlite://{}", dir.path().join("legacy.db").display()), 38).await?;
+    let db = Db::connect_until(&unum_proto::sqlite::url(&dir.path().join("legacy.db")), 38).await?;
     let hash = hash_password("legacy password")?;
     sqlx::query(
         "INSERT INTO settings(key,value) VALUES ('admin_password_hash',$1),('setup_completed','true')",

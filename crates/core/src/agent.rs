@@ -340,7 +340,7 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     ));
     specs.push(spec(
         "file_send",
-        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or published Files id. Shows files to the user without model input. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG; embedded JavaScript requires explicit user execution in the detail viewer; no external resources). Returns an array with published IDs.",
+        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or Files id (published or an unsent draft). An ID sends the exact original bytes. Shows files to the user without model input. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG; embedded JavaScript requires explicit user execution in the detail viewer; no external resources). Returns an array with published IDs.",
         json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
             "files":{"type":"array","minItems":1,"items":{
                 "type":"object","additionalProperties":false,"properties":{
@@ -350,8 +350,9 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
             }}
         }}),
     ));
-    specs.push(spec("file_read", "Read a published global Files ID as text, image, audio or PDF. Never accepts paths. Defaults are bounded; options select a region, seconds or pages.", crate::media::schema()));
-    specs.push(spec("file_copy", "Copy a published Files original into an environment for processing. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
+    specs.extend(file_tools::specs());
+    specs.push(spec("file_read", "Read a published Files ID or an unsent text draft. Use text.start_line/end_line (1-based inclusive), text.find with context, or text.tail for numbered excerpts. Bare reads and character offset return unnumbered text. Images, audio and PDF support regions, seconds or pages.", crate::media::schema()));
+    specs.push(spec("file_copy", "Copy a Files original (published or an unsent draft) into an environment for processing. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
     specs.extend(features.specs());
     let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     specs.retain(|s| available_in_context(&s.function.name, turn.conv.unattended(), delegated, capture));
@@ -975,6 +976,7 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
 }
 
 mod code_host;
+mod file_tools;
 mod goal;
 pub(crate) mod questions;
 pub(crate) use code_host::CodeHost;
@@ -1028,6 +1030,9 @@ async fn authorize(
         {
             return Ok(());
         }
+    }
+    if name == "file_preview" && args["javascript"] == true {
+        return authorize_script(turn, args, worker, current, decision).await;
     }
     // Only reads may be remembered across different arguments. No blanket
     // approval for payments, messaging, browser clicks or shell commands.
@@ -1095,6 +1100,58 @@ async fn authorize(
     Ok(())
 }
 
+/// Running a file always needs the owner's consent, whatever the approval mode.
+/// One consent can cover a chat, unless a rule asks for every preview.
+async fn authorize_script(
+    turn: &Turn<'_>,
+    args: &Value,
+    worker: Option<&crate::subagents::Worker<'_>>,
+    current: Policy,
+    decision: Decision,
+) -> Result<()> {
+    const GRANT: &str = "file_preview:javascript";
+    anyhow::ensure!(decision != Decision::Deny, "the user's policy does not allow file_preview");
+    let conv = worker.map_or(turn.conv, |w| w.parent);
+    anyhow::ensure!(
+        !turn.conv.unattended() && !conv.unattended(),
+        "JavaScript previews need a chat where the user can give consent"
+    );
+    // Refuse files that can never run before interrupting the user.
+    crate::file_preview::runnable(turn, args).await?;
+    let remember = decision == Decision::Auto;
+    if remember && conv.granted(current.revision, GRANT) {
+        return Ok(());
+    }
+    let summary = "Run this file, written by Unum, in an isolated offline browser. Screenshots, text and errors go to the model. Isolation cannot rule out that scripts transmit data.";
+    let answer = conv
+        .ask_for(
+            RequestKind::Approval {
+                tool: "file_preview".into(),
+                arguments: args.clone(),
+                summary: worker.map_or_else(|| summary.to_string(), |w| w.waiting(summary)),
+                action: None,
+                remember_chat: remember,
+                remember_service: false,
+            },
+            worker.is_some_and(|w| w.background),
+        )
+        .await;
+    if turn.current_policy().await? != current {
+        bail!("Permissions changed during approval; request the tool again");
+    }
+    match answer {
+        Some(Answer::Approved) => Ok(()),
+        Some(Answer::ApprovedChat) if remember => {
+            conv.grant(current.revision, GRANT.into());
+            Ok(())
+        }
+        Some(Answer::Denied | Answer::Dismissed) => {
+            bail!("The user denied running this file. Do not retry it; use a static preview or ask.")
+        }
+        _ => bail!("no approval"),
+    }
+}
+
 async fn send_files(turn: &Turn<'_>, args: &Value) -> Result<String> {
     let batch = args["files"].as_array().context("files must be an array")?;
     anyhow::ensure!(args.as_object().is_some_and(|o| o.len() == 1), "use files alone");
@@ -1128,7 +1185,9 @@ async fn prepare_file(turn: &Turn<'_>, args: &Value) -> Result<Attachment> {
         "unsupported file argument"
     );
     let file = match (args["id"].as_str(), args["text"].as_str(), args["path"].as_str()) {
-        (Some(id), None, None) if fields.len() == 1 => turn.server.attachments.published(id.parse()?).await?,
+        (Some(id), None, None) if fields.len() == 1 => {
+            turn.server.attachments.accessible(id.parse()?).await?
+        }
         (None, Some(text), None) if !fields.contains_key("env") => {
             let name = args["name"].as_str().filter(|v| !v.trim().is_empty()).context("missing file name")?;
             turn.server.attachments.stage(name, text.as_bytes().to_vec()).await?
@@ -1166,12 +1225,14 @@ async fn dispatch(
         "file_list" | "file_search" => {
             turn.server.attachments.browse(turn.conv.id, args, name == "file_search").await
         }
+        "file_write" => Ok(turn.server.attachments.write_text(args).await?.to_string()),
+        "file_edit" => Ok(turn.server.attachments.edit_text(args).await?.to_string()),
         "file_send" => send_files(turn, args).await,
         "file_copy" => {
             use base64::{Engine, engine::general_purpose::STANDARD};
             use unum_proto::envd::{Op, OpResult};
             let env = args["env"].as_str().context("missing environment")?;
-            let a = turn.server.attachments.published(serde_json::from_value(args["id"].clone())?).await?;
+            let a = turn.server.attachments.accessible(serde_json::from_value(args["id"].clone())?).await?;
             let path = args["path"].as_str().filter(|s| !s.is_empty()).context("missing destination path")?;
             let path = path.to_owned();
             let data = STANDARD.encode(turn.server.attachments.bytes(a.id).await?);

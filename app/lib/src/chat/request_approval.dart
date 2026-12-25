@@ -117,6 +117,27 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
       );
     case 'file_read':
       return _ApprovalDecision(l.requestReadFile, l.filesSharedFiles, description: l.approvalFileInput);
+    case 'file_write':
+      return _ApprovalDecision(
+        l.activityCreateTextFile,
+        l.filesSharedFiles,
+        question: l.approvalAskCreateTextFile,
+        description: l.approvalCreateTextFile,
+      );
+    case 'file_edit':
+      return _ApprovalDecision(
+        l.activityEditFileCopy,
+        l.filesSharedFiles,
+        question: l.approvalAskEditFileCopy,
+        description: l.approvalEditFileCopy,
+      );
+    case 'file_preview':
+      return _ApprovalDecision(
+        l.activityPreviewFile,
+        l.filesSharedFiles,
+        question: a['javascript'] == true ? l.approvalAskRunFile : l.approvalAskPreviewFile,
+        description: a['javascript'] == true ? l.approvalRunFile : l.approvalPreviewFile,
+      );
     case 'file_send':
       final single = switch (a['files']) {
         [final Map item] => item,
@@ -428,9 +449,11 @@ class _ApprovalCard extends StatelessWidget {
     final shell = tool == 'env_exec' || tool == 'shell';
     final browser = tool.startsWith('browser_') && args is Map && _approvalHost(args['origin']) != null;
     final scoped = !shell && !browser && (request.rememberChat || request.rememberService);
+    // Consent to run files covers this chat, so repeated fixes stay unattended.
+    final chatFirst = tool == 'file_preview' && scoped && request.rememberChat;
     final description = [
       if (decision.description case final text? when text.isNotEmpty) text,
-      if (scoped) l.approvalRepeat,
+      if (chatFirst) l.approvalRunFileChat else if (scoped) l.approvalRepeat,
     ];
     final facts = ActionFacts(tool: tool, arguments: args);
     return TRChatRequestCard(
@@ -502,11 +525,14 @@ class _ApprovalCard extends StatelessWidget {
         if (scoped)
           TRMenu.split(
             intent: AppAction.approval(destructive: decision.danger),
-            primaryAction: () => responder.approve(id),
-            trigger: Text(l.requestAllowOnce),
+            primaryAction: () =>
+                chatFirst ? responder.approve(id, scope: ApprovalScope.chat) : responder.approve(id),
+            trigger: Text(chatFirst ? l.requestAllowInThisChat : l.requestAllowOnce),
             label: l.requestMoreApprovalOptions,
             menuChildren: [
-              if (request.rememberChat)
+              if (chatFirst)
+                TRMenuItem(onPressed: () => responder.approve(id), child: Text(l.requestAllowOnce))
+              else if (request.rememberChat)
                 TRMenuItem(
                   onPressed: () => responder.approve(id, scope: ApprovalScope.chat),
                   child: Text(l.requestAllowThisActionInThisChat),

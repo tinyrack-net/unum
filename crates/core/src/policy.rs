@@ -91,6 +91,10 @@ pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, ar
         cap = strictest(cap, ceiling(p, "subagent_run", None));
         cap = strictest(cap, ceiling(p, "subagent_spawn", None));
     }
+    // Deriving a copy or a screenshot must not bypass a Files read restriction.
+    if service.is_none() && matches!(name, "file_edit" | "file_preview") {
+        cap = strictest(cap, decide(p, "file_read", None, false, args));
+    }
     strictest(cap, global_decision(p, name, service, read_only, args))
 }
 
@@ -147,6 +151,9 @@ pub(crate) fn global_decision(
                 | "file_list"
                 | "file_search"
                 | "file_read"
+                | "file_write"
+                | "file_edit"
+                | "file_preview"
                 | "file_send"
                 | "notes_search"
                 | "notes_read"
@@ -248,6 +255,18 @@ mod tests {
             assert_eq!(decide(&p), Deny);
         }
     }
+    #[test]
+    fn file_derivatives_respect_read_policy() {
+        for tool in ["file_edit", "file_preview"] {
+            for rule in [Decision::Ask, Decision::Deny] {
+                let mut p = Policy::default();
+                p.rules.insert(tool.into(), Decision::Auto);
+                p.rules.insert("file_read".into(), rule);
+                assert_eq!(decide(&p, tool, None, false, &Value::Null), rule);
+            }
+        }
+    }
+
     #[test]
     fn controls_cannot_relax_delegation_policy() {
         for tool in crate::subagents::controls() {

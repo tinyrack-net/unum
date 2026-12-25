@@ -40,6 +40,13 @@ void main() {
     expect(item.startedAt, DateTime.fromMillisecondsSinceEpoch(200000));
   });
 
+  test('file actions distinguish drafts and previews without exposing arguments', () {
+    const args = {'name': 'private', 'id': 'private', 'text': 'private'};
+    expect(describeAction('file_write', args).label, 'Create a text file');
+    expect(describeAction('file_edit', args).label, 'Edit a copy of a file');
+    expect(describeAction('file_preview', args).label, 'Preview a file');
+  });
+
   test('labels explain capsule actions without leaking tool arguments', () {
     expect(describeAction('dry_run', {'code': 'private', 'tests': 'private'}).label, 'Test code');
     expect(describeAction('runtime_run', {'code': 'private'}).label, 'Run code');

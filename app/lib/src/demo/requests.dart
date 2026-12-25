@@ -53,6 +53,18 @@ const demoRequests = <String, AgentRequest>{
     summary: '',
     arguments: {'to': 'minsu@example.test', 'subject': '주간 업무 보고', 'body': '이번 주 작업 내역을 정리해서 보내드립니다.'},
   ),
+  'run-file': ApprovalRequest(
+    tool: 'file_preview',
+    rememberChat: true,
+    summary: '',
+    arguments: {
+      'id': '6f1c2a34-5b7d-4e8f-9a0b-1c2d3e4f5a6b',
+      'javascript': true,
+      'actions': [
+        {'click': '#theme'},
+      ],
+    },
+  ),
   'command': ApprovalRequest(
     tool: 'env_exec',
     arguments: {
