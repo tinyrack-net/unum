@@ -21,6 +21,7 @@ import sys
 
 import httpx
 from playwright.async_api import Page, async_playwright
+from setup_fixture import setup
 
 BASE = sys.argv[1].rstrip("/")
 OUT = pathlib.Path(sys.argv[2])
@@ -81,12 +82,7 @@ async def shots(page: Page, name: str, measure=None):
 
 async def main():
     c = httpx.Client(timeout=60)
-    st = c.get(f"{BASE}/api/status").json()
-    r = c.post(f"{BASE}/api/setup", json={
-        "email":"admin@localhost.invalid", "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "requests",
-        "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
-    })
-    token = r.json()["token"]
+    token = setup(BASE, device='requests', permission_mode='smart')
     env_fixture.pair(BASE, token)
     h = {"authorization": f"Bearer {token}"}
 

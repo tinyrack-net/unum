@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
-import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
@@ -12,12 +11,17 @@ import 'provider_headers.dart';
 
 /// Public request settings are never part of the write-only credential set.
 class ProviderOptions {
-  ProviderOptions(LlmPreset? preset, [LlmProviderView? saved])
-    : initialProtocol = saved?.protocol ?? preset?.protocol ?? 'chat',
-      initialAuth = saved?.auth ?? preset?.auth ?? 'bearer',
-      initialHeader = saved?.authHeader ?? preset?.authHeader ?? '',
-      initialTemplates = saved?.headerTemplates ?? preset?.headerTemplates ?? const {},
-      initialBody = _format(saved?.extraBody ?? preset?.extraBody ?? const {});
+  ProviderOptions({
+    required String protocol,
+    required String auth,
+    required String authHeader,
+    required Map<String, String> headerTemplates,
+    Map<String, dynamic> extraBody = const {},
+  }) : initialProtocol = protocol,
+       initialAuth = auth,
+       initialHeader = authHeader,
+       initialTemplates = headerTemplates,
+       initialBody = _format(extraBody);
 
   static String _format(Map<String, dynamic> body) =>
       body.isEmpty ? '' : const JsonEncoder.withIndent('  ').convert(body);
@@ -36,6 +40,7 @@ class ProviderOptions {
   bool get authChanged => auth != initialAuth || authHeader != initialHeader;
   bool get lookupChanged =>
       authChanged || protocol != initialProtocol || !mapEquals(headerValues(templates), initialTemplates);
+  bool get changed => lookupChanged || body.text != initialBody;
 
   Map<String, dynamic> get extraBody {
     if (body.text.trim().isEmpty) return {};
@@ -48,17 +53,12 @@ class ProviderOptions {
     throw ApiException(400, currentMessages.providerBodyInvalid);
   }
 
-  PutLlmProvider input({
-    required String name,
-    required String preset,
+  /// Throws [ApiException] with a localized message for an invalid draft.
+  CustomConnection connection({
     required String baseUrl,
-    required String model,
     required String? apiKey,
     required List<ProviderHeader> headers,
-    bool keepCredentials = false,
-    List<String> savedHeaders = const [],
-    Map<String, int>? modelOverrides,
-    Map<String, String>? modelEfforts,
+    List<String> keptHeaders = const [],
   }) {
     final secrets = headerValues(headers);
     final values = headerValues(templates);
@@ -70,14 +70,11 @@ class ProviderOptions {
         values.containsKey(authHeader) ||
         secrets.containsKey(authHeader) ||
         secrets.keys.any(values.containsKey) ||
-        (keepCredentials && savedHeaders.any(values.containsKey))) {
+        keptHeaders.any(values.containsKey)) {
       throw ApiException(400, currentMessages.providerHeaderInvalid);
     }
-    return PutLlmProvider(
-      name: name,
-      preset: preset,
+    return CustomConnection(
       baseUrl: baseUrl,
-      model: model,
       apiKey: auth == 'none' ? null : apiKey,
       headers: secrets,
       protocol: protocol,
@@ -85,9 +82,6 @@ class ProviderOptions {
       authHeader: authHeader,
       headerTemplates: values,
       extraBody: extraBody,
-      keepCredentials: keepCredentials,
-      modelOverrides: modelOverrides,
-      modelEfforts: modelEfforts,
     );
   }
 
@@ -236,21 +230,4 @@ List<Widget> providerRequestFields(
       ),
     ),
   ];
-}
-
-/// A command, not a picker or an independent button inside a field row.
-TRNavigationRow modelLoadRow(
-  BuildContext context, {
-  required bool loading,
-  required bool reload,
-  required VoidCallback? onPressed,
-}) {
-  final l = context.l10n;
-  return TRNavigationRow(
-    disclosure: false,
-    enabled: !loading && onPressed != null,
-    label: Text(reload ? l.modelReload : l.modelLoad),
-    trailing: loading ? TRSpinner(label: l.modelLoading) : const Icon(LucideIcons.refreshCw),
-    onPressed: loading ? null : onPressed,
-  );
 }

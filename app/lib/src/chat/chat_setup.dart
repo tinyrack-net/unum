@@ -134,8 +134,7 @@ class _ChatSetupState extends State<ChatSetup> {
     if (w.agent?.model case ModelSelection(:final provider?, :final model?)) {
       return (provider: provider, model: model);
     }
-    final fallback = _providers?.providers.where((p) => p.id == _providers!.defaultId).firstOrNull;
-    return fallback == null ? null : (provider: fallback.id, model: fallback.model);
+    return _providers?.defaultModel;
   }
 
   ModelChoice? _chosen(ChatSetup w) => switch (w.selection) {
@@ -145,7 +144,7 @@ class _ChatSetupState extends State<ChatSetup> {
 
   bool _modelChanged(ChatSetup w) {
     final chosen = _chosen(w), inherited = _inherited(w);
-    return chosen != null && inherited != null && chosen != inherited;
+    return _providers != null && chosen != null && chosen != inherited;
   }
 
   void _choose(ChatSetup w, ModelChoice choice, {String? effort}) {

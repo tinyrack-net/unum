@@ -26,6 +26,7 @@ import time
 import httpx
 import pyotp
 from playwright.async_api import Page, async_playwright
+from setup_fixture import setup
 
 BASE = sys.argv[1].rstrip("/")
 SITE = os.environ.get("TEST_SITE_URL", "http://host.docker.internal:8810")
@@ -96,11 +97,7 @@ async def open_observer(page: Page, tag: str):
 
 async def main():
     c = httpx.Client(timeout=60)
-    st = c.get(f"{BASE}/api/status").json()
-    token = c.post(f"{BASE}/api/setup", json={
-        "email":"admin@localhost.invalid", "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "browser-ui",
-        "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
-    }).json()["token"]
+    token = setup(BASE, device='browser-ui')
 
     async with async_playwright() as p:
         b = await p.chromium.launch()

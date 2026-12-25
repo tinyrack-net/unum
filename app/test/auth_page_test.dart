@@ -5,7 +5,6 @@ import 'package:unum_app/src/pages/connect_page.dart';
 import 'package:unum_app/src/pages/setup_page.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
-import 'package:unum_app/src/pages/llm_fields.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -103,34 +102,10 @@ void main() {
     }
     await t.tap(find.text('Continue'));
     await t.pumpAndSettle();
-    expect(find.text('Finish setup'), findsOneWidget);
+    expect(find.text('Set up later'), findsOneWidget);
     expect(await t.binding.handlePopRoute(), isTrue);
     await t.pumpAndSettle();
     expect(t.widget<EditableText>(inputs.at(1)).controller.text, 'test-only');
-  });
-
-  test('server defaults are ready without loading models or toggling presets', () {
-    final defaults = LlmDefaults.fromJson({
-      'base_url': 'https://example.test/v1',
-      'model': 'mock',
-      'has_key': true,
-      'presets': [
-        {'id': 'custom', 'name': 'Custom', 'base_url': ''},
-      ],
-    });
-    final draft = LlmFieldsController(baseUrl: defaults.baseUrl, model: defaults.model, serverHasKey: true);
-    addTearDown(draft.dispose);
-    final initial = draft.provider.toJson();
-    expect(draft.useServerKey, isTrue);
-    expect(draft.manual, isTrue);
-    expect(draft.error, isNull);
-    draft.select(defaults.presets.single, defaults);
-    expect(draft.useServerKey, isFalse);
-    draft.apiKey.text = 'mock-only';
-    draft.select(null, defaults);
-    expect(draft.provider.toJson(), initial);
-    expect(draft.useServerKey, isTrue);
-    expect(draft.manual, isTrue);
   });
 
   testWidgets('local and remote server submission exclude each other before rebuild', (t) async {
@@ -237,7 +212,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Finish setup'), findsOneWidget);
+      expect(find.text('Set up later'), findsOneWidget);
+      // The provider search is the only input.
+      expect(find.byType(EditableText), findsOneWidget);
       expect(find.text('Email'), findsNothing);
       expect(find.text('Password'), findsNothing);
     });

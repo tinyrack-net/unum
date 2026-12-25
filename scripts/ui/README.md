@@ -99,6 +99,15 @@ Long-press the middle of the right edge to restore hidden controls.
 Run `uv run scripts/ui/demo.py http://localhost:7000 out/demo` to exercise
 the developer switch, drag, navigation and exit against a mocked signed-in session.
 
+## Provider connections
+
+`model.create.*`, `model.account*` and `model.edit.*` open one step or failure
+of the shared connection flow against a stateful in-process API. Live scripts
+finish first-run setup through `setup_fixture.setup`, which checks the server
+environment's mock endpoint and saves that draft. Secrets exist only in the
+open form: assert wire bodies with `app/test/support/connections.dart`, and
+never add a key or sign-in result to an error, log or cache.
+
 ## In the test loop
 
 `scripts/test.sh` runs `flows.py` (desktop and phone parts), `tour.py`

@@ -16,6 +16,7 @@ from PIL import Image
 from playwright.async_api import async_playwright
 
 from mock_fixture import require_mock_url
+from setup_fixture import setup
 
 BASE, CODE, DEST = sys.argv[1:4]
 OUT = Path(DEST)
@@ -185,9 +186,7 @@ async def complex_sessions(browser, token, device, width, height):
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     require_mock_url(url)
-    token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
-        'device_name': 'history-test', 'use_server_key': True, 'provider': {'name': 'Server',
-        'preset': 'bifrost', 'base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
+    token = setup(BASE, CODE, device='history-test')
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         try:

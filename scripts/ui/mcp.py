@@ -30,6 +30,7 @@ BASE = sys.argv[1].rstrip("/")
 OUT = pathlib.Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True)
 import os
+from setup_fixture import setup
 HOST = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
 LOCAL = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
 fails: list[str] = []
@@ -78,11 +79,7 @@ async def shot(page: Page, name: str):
 
 async def main():
     c = httpx.Client(timeout=60)
-    st = c.get(f"{BASE}/api/status").json()
-    token = c.post(f"{BASE}/api/setup", json={
-        "email":"admin@localhost.invalid", "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "mcp-ui",
-        "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
-    }).json()["token"]
+    token = setup(BASE, device='mcp-ui', permission_mode='smart')
     h = {"authorization": f"Bearer {token}"}
 
     # Only advertise public metadata. No shell or local process for this UI fixture.
