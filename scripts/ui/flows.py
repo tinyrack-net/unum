@@ -100,11 +100,16 @@ async def setup(page: Page):
     await page.goto(f"{BASE}/?setup_code={CODE}&password={PASSWORD}")
     await ready(page)
     discovery = []
-    page.on("request", lambda req: discovery.append(req.url) if req.url.endswith("/api/llm/models") else None)
+    page.on("request", lambda req: discovery.append(req.url) if "/api/llm/connections" in req.url else None)
     await button(page, "Continue")
     await button(page, "Continue")
     check(not discovery, "setup code verification does not query a model provider")
-    await button(page, "Set up later" if PART == "phone" else "Finish setup")
+    if PART == "phone":
+        await button(page, "Set up later")
+    else:
+        await button(page, "Server defaults")
+        check(await wait_text(page, "Connected to Server defaults.", 10), "the server connection lists its models")
+        await button(page, "Finish setup")
     await page.wait_for_timeout(2000)
     check(path(page) == "/", f"setup lands on the chat ({path(page)})")
     if PART == "phone":
@@ -230,15 +235,19 @@ async def phone(page: Page):
     # Root editor routes consume browser Back before the nested settings shell.
     await button(page, "Language model")
     await button(page, "Add provider")
+    await button(page, "Custom")
     await sem(page).get_by_role("textbox").first.click(timeout=3000)
     await page.wait_for_timeout(200)
     await page.keyboard.type("Draft")
     await page.go_back()
     await button(page, "Cancel")
-    check(path(page) == "/settings/model" and await has(page, "Model ID", exact=False),
+    check(path(page) == "/settings/model" and await has(page, "API base URL", exact=False),
           "cancelling Back keeps the provider editor over its category")
     await page.go_back()
     await button(page, "Discard")
+    check(await has(page, "Sign in with an account"), "discard returns to the provider picker")
+    await page.go_back()
+    await page.wait_for_timeout(600)
     check(path(page) == "/settings/model" and await has(page, "Back to settings"),
           "discard returns to the category, not the settings index")
     await button(page, "Add provider")

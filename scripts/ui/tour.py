@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "pillow"]
+# dependencies = ["playwright", "pillow", "httpx"]
 # ///
 """Walk through every screen of the web client and save screenshots.
 
@@ -29,6 +29,7 @@ import sys
 
 from PIL import Image
 from playwright.async_api import Page, async_playwright
+from setup_fixture import setup
 
 BASE, CODE, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 CHAT = "--chat" in sys.argv
@@ -477,16 +478,9 @@ async def main():
             import json
             import urllib.request
 
-            def post(path, body):
-                req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(),
-                                             headers={"content-type": "application/json"})
-                return json.load(urllib.request.urlopen(req))
-
             st = json.load(urllib.request.urlopen(BASE + "/api/status"))
             require_mock_url(st["llm_defaults"]["base_url"])
-            token = post("/api/setup", {"email":"admin@localhost.invalid", "setup_code": CODE, "password": PASSWORD, "device_name": "tour",
-                                        "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"],
-                                                "model": st["llm_defaults"]["model"]}})["token"]
+            token = setup(BASE, CODE, PASSWORD, "tour")
             await page.goto(BASE + "/")
             await page.evaluate(
                 f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
@@ -512,46 +506,45 @@ async def main():
         await page.wait_for_timeout(800)
         await shot(page, "03-setup-llm")
         if PART == "setup" and CHAT:
-            # Only the mock stack: point the preset at our fixture before discovery.
+            # Only the mock stack: aim a custom connection at our fixture.
             status = await (await page.request.get(BASE + "/api/status")).json()
             mock = status["llm_defaults"]["base_url"]
             require_mock_url(mock)
+            go = mock.removesuffix("/v1") + "/go"
             async def verify_mock(route):
-                payload = route.request.post_data_json
-                if payload.get("provider", {}).get("base_url") != mock.removesuffix("/v1") + "/go":
+                if route.request.post_data_json["connection"].get("base_url") != go:
                     await route.abort()
                     return
                 await route.continue_()
-            await page.route("**/api/llm/models", verify_mock)
-            await page.route("**/api/setup", verify_mock)
-            await click(page, "Server defaults", exact=True)
-            go = re.compile(r"^OpenCode Go")
-            await sem(page).get_by_text(go).or_(sem(page).get_by_label(go)).last.click(timeout=3000)
-            # Keep all expanded fields in the Flutter semantics viewport.
+            await page.route("**/api/llm/connections/check", verify_mock)
+            # Keep every field in the Flutter semantics viewport.
             await page.set_viewport_size({'width': 1280, 'height': 2000})
             await page.wait_for_timeout(500)
-            await click(page, "API address and headers")
-            await sem(page).get_by_role("textbox").first.click()
-            await page.wait_for_timeout(200)
-            await page.keyboard.press("ControlOrMeta+a")
-            await page.keyboard.type(mock.removesuffix("/v1") + "/go")
-            # Public headers and request body precede the secret rows. The last
-            # four fields are the new header pair, fixture key and manual model.
+            await click(page, "Custom", exact=True)
+            await page.wait_for_timeout(500)
             fields = sem(page).get_by_role('textbox')
+            await type_into(page, 0, 'OpenCode Go')
+            await type_into(page, 1, go)
+            await type_into(page, 2, 'mock-go-key')
             count = await fields.count()
+            await click(page, "Secret headers (Vault)")
+            await page.wait_for_timeout(400)
             await sem(page).get_by_role('button', name='Add header', exact=True).last.click(timeout=5000)
             await fields.nth(count+1).wait_for(timeout=5000)
-            assert await fields.count() == count + 2
-            await type_into(page, count-2, 'X-Test-Client')
-            await type_into(page, count-1, 'mock-go-header')
-            await type_into(page, count, 'mock-go-key')
-            async with page.expect_response(lambda r: r.url.endswith('/api/llm/models'), timeout=8000) as loading:
-                await click(page, 'Load models')
+            await type_into(page, count, 'X-Test-Client')
+            await type_into(page, count+1, 'mock-go-header')
+            await shot(page, "03b-setup-provider")
+            async with page.expect_response(lambda r: r.url.endswith('/api/llm/connections/check'), timeout=8000) as loading:
+                await click(page, 'Connect', exact=True)
             assert (await loading.value).ok, 'Mock model discovery failed'
+        else:
+            await click(page, "Server defaults", exact=True)
+        await page.wait_for_timeout(800)
+        if PART == "setup" and CHAT:
             await sem(page).get_by_role("button", name=re.compile("Choose a model")).last.click(timeout=3000)
             await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
             await page.wait_for_timeout(400)
-            await shot(page, "03b-setup-provider")
+        await shot(page, "03c-setup-model")
         await click(page, "Finish setup")
         await page.wait_for_timeout(2500)
         await shot(page, "05-chat-empty")

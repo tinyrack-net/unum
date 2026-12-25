@@ -108,9 +108,9 @@ def check(page, origin, folder, scene):
     elif scene == 'model.edit':
         marker = page.get_by_role('textbox', name='연결 이름')
         if dialog:
-            title = page.get_by_role('dialog').get_by_text('제공업체 수정', exact=True)
+            title = page.get_by_role('dialog').get_by_text('Unum Demo', exact=True)
         else:
-            nav, title, actions = button('뒤로$'), heading('제공업체 수정'), [button('저장$')]
+            nav, title, actions = button('뒤로$'), heading('Unum Demo'), [button('저장$')]
     elif scene == 'agents.edit':
         # Flutter merges this title into the route's banner. Measure its ink below.
         marker = page.get_by_role('textbox', name='이름', exact=True)

@@ -1,12 +1,13 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright"]
+# dependencies = ["playwright", "httpx"]
 # ///
 """Run against a fresh stack: uv run scripts/ui/chat_drop.py BASE CODE OUT."""
 import asyncio
 from playwright.async_api import async_playwright, expect
 import sys
 from pathlib import Path
+from setup_fixture import setup
 
 BASE, CODE = sys.argv[1:3]
 OUT = Path(sys.argv[3])
@@ -21,12 +22,7 @@ async def main():
         status = await (await page.request.get(BASE + '/api/status')).json()
         defaults = status['llm_defaults']
         assert defaults['model'] == 'mock-model', 'requires the isolated mock test stack'
-        setup = await page.request.post(BASE + '/api/setup', data={
-            'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': PASSWORD, 'device_name': 'drop-test',
-            'use_server_key': True, 'provider': {'name': 'Server', 'preset': 'bifrost',
-                'base_url': defaults['base_url'], 'model': defaults['model']}})
-        assert setup.ok, setup.status
-        token = (await setup.json())['token']
+        token = setup(BASE, CODE, PASSWORD, 'drop-test')
         await page.goto(BASE)
         await page.evaluate('''([url, token]) => {
             localStorage.setItem('flutter.core.url', JSON.stringify(url));

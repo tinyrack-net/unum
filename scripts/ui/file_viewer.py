@@ -16,6 +16,7 @@ from playwright.async_api import async_playwright
 
 from mock_fixture import require_mock_url
 from panel_state import wait_panel_closed
+from setup_fixture import setup
 
 BASE = sys.argv[1]
 OUT = Path(sys.argv[2])
@@ -26,10 +27,7 @@ async def main():
     with httpx.Client(base_url=BASE) as client:
         url = client.get('/api/status').json()['llm_defaults']['base_url']
         require_mock_url(url)
-        auth = client.post('/api/setup', json=dict(email='admin@localhost.invalid', setup_code='DEV-SETUP', password='00000000',
-            device_name='file-viewer', use_server_key=True,
-            provider=dict(name='Server', preset='bifrost', base_url=url, model='mock-model')))
-        token = auth.raise_for_status().json()['token']
+        token = setup(BASE, device='file-viewer')
         client.headers['authorization'] = 'Bearer ' + token
         # A cached derivative must never grant access after the draft is gone.
         png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')

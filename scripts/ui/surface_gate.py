@@ -54,7 +54,7 @@ def check(page, origin, folder):
         page.goto(origin + '/?scene=model.edit&lang=ja')
         page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
         back = button('戻る')
-        title = page.get_by_role('heading', name='プロバイダー編集', exact=True)
+        title = page.get_by_role('heading', name='Unum Demo', exact=True)
         back.wait_for()
         title.wait_for()
         capture('editor-header-ja')
@@ -147,14 +147,6 @@ def check(page, origin, folder):
     if key_paint != (0, floor(next_y), right-left-32, ceil(next_y+56)) or span != (left,0,right,1):
         raise AssertionError(f'Key must keep guidance outside its 56px target: {key_paint}')
     print(folder.name, 'URL and key', url_paint, key_paint, flush=True)
-    command = button('모델 불러오기')
-    cx, cy, cw, ch = bounds(command)
-    if (cx, cw, ch) != (left, right-left, 48):
-        raise AssertionError(f'Model load must be a full-width command: {bounds(command)}')
-    page.mouse.move(cx+3, cy+ch/2)
-    paint = ImageChops.difference(idle, capture('provider-command'))
-    if paint.crop((0, floor(cy+ch/2), idle.width, floor(cy+ch/2)+1)).getbbox() != (left,0,right,1):
-        raise AssertionError('Model load hover misses the row gutter')
     protocol = button('API 프로토콜')
     x, y, _, _ = bounds(protocol)
     page.mouse.click(x + 4, y + 10)

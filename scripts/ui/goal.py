@@ -32,8 +32,10 @@ API = {
     '/api/conversations/release/summary': CHAT,
     '/api/conversations/page': dict(items=[CHAT]), '/api/schedules/unread': 0,
     '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
-    '/api/settings/features': {}, '/api/settings/providers': dict(default_id='demo', presets=[], providers=[
-        dict(id='demo', name='Demo', preset='bifrost', base_url='', model='Demo', key_source='none', header_names=[])]),
+    '/api/settings/features': {}, '/api/settings/providers': dict(default_model=dict(provider='demo', model='Demo'), presets=[], providers=[
+        dict(id='demo', name='Demo', kind='local', preset='bifrost', base_url='http://mock.invalid/v1', protocol='chat',
+             auth='bearer', auth_header='', header_templates={}, extra_body={}, model_overrides={}, model_efforts={},
+             automatic_windows={}, key_source='none', header_names=[])]),
 }
 
 

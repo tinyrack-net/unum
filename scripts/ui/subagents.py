@@ -17,6 +17,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import e2e
 from panel_state import wait_panel_closed
 from queue_check import Socket, entry
+from setup_fixture import setup
 
 BASE, CODE, OUT = sys.argv[1:4]
 
@@ -121,11 +122,7 @@ async def check_background(page, host):
 
 async def main():
     async with httpx.AsyncClient() as client:
-        url = (await client.get(BASE + '/api/status')).json()['llm_defaults']['base_url']
-        auth = await client.post(BASE + '/api/setup', json={
-            'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000', 'device_name': 'subunum-test',
-            "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})
-        token = auth.raise_for_status().json()['token']
+        token = setup(BASE, CODE, device='subunum-test')
         env_fixture.pair(BASE, token)
         headers = {'authorization': 'Bearer ' + token}
         policy = (await client.get(BASE+'/api/settings/policy', headers=headers)).raise_for_status().json()

@@ -16,6 +16,7 @@ from playwright.async_api import async_playwright
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from mock_fixture import require_mock_url
 import e2e
+from setup_fixture import setup
 
 BASE, CODE, OUT = sys.argv[1:4]
 
@@ -25,8 +26,7 @@ async def main():
         url = (await c.get('status')).json()['llm_defaults']['base_url']
         require_mock_url(url)
         auth = {'email': 'admin@localhost.invalid', 'password': '00000000', 'device_name': 'instructions'}
-        token = (await c.post('setup', json={**auth, 'setup_code': CODE,
-                 "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']
+        token = setup(BASE, CODE, device='instructions')
         other = (await c.post('auth/login', json=auth)).raise_for_status().json()['token']
         second = {'authorization': 'Bearer ' + other}
         key = 'agents'
@@ -200,7 +200,7 @@ async def main():
                 print('ok   remote notes and offline rename without manual refresh', flush=True)
                 # A profile chooses its own model. Overriding only the model must
                 # keep the profile's instructions and persist both on the turn.
-                provider = (await c.get('settings/providers')).raise_for_status().json()['default_id']
+                provider = (await c.get('settings/providers')).raise_for_status().json()['default_model']['provider']
                 reviewer = {**default, 'id': str(uuid.uuid4()), 'name': 'Reviewer',
                             'instructions': 'TEST-INSTRUCTION-842',
                             'model': {'provider': provider, 'model': 'mock-other'}}

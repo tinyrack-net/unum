@@ -22,9 +22,10 @@ CURRENT = 'cliproxyapi/claude-opus-5-5'
 TARGET = 'vendor/RAW_coder-1.0'
 
 
-def provider(key, name, model):
-    return dict(id=key, name=name, preset='bifrost', base_url='', model=model,
-                key_source='none', header_names=[])
+def provider(key, name):
+    return dict(id=key, name=name, kind='local', preset='bifrost', base_url='http://mock.invalid/v1', protocol='chat',
+                auth='bearer', auth_header='', header_templates={}, extra_body={}, model_overrides={},
+                model_efforts={}, automatic_windows={}, key_source='none', header_names=[])
 
 
 async def check_multiline(page, host, size, trigger):
@@ -142,8 +143,8 @@ async def exercise(browser, size, width, height):
         '/api/schedules/unread': 0,
         '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
         '/api/conversations/page': dict(items=[]), '/api/settings/features': {},
-        '/api/settings/providers': dict(default_id='a', presets=[], providers=[
-            provider('a', 'My Gateway', CURRENT), provider('b', 'Work', 'shared/model')]),
+        '/api/settings/providers': dict(default_model=dict(provider='a', model=CURRENT), presets=[], providers=[
+            provider('a', 'My Gateway'), provider('b', 'Work')]),
         '/api/settings/providers/a/models': [CURRENT, 'shared/model', 'vendor/fast', 'vendor/fast'],
         '/api/settings/providers/a/options': dict(efforts=[], default_effort=None),
         '/api/settings/providers/b/options': dict(efforts=['low', 'high'], default_effort=None),
