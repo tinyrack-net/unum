@@ -932,8 +932,9 @@ not the Files timeline. Document screenshots stay in memory for that agent run a
 With `javascript: true` it runs an HTML file that Unum wrote with `file_write` (or edits
 of one), performs up to 12 click, fill, select and text checks, and returns the final
 screen, console output and errors. Uploads, environment files and copies of them never run.
-This needs owner consent in every approval mode; one consent can cover the chat until
-permissions change or the server restarts. Scheduled tasks cannot run scripts. The opaque
+It runs without asking under **Allow all** or a rule that allows the tool. Otherwise it asks,
+and one consent can cover the chat until permissions change or the server restarts. Ask and
+block rules always apply. Scheduled tasks cannot run scripts. The opaque
 sandbox blocks network requests but is not an OS-level boundary. Static markup and
 styles may differ from the client.
 

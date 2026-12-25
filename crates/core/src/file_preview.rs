@@ -52,7 +52,7 @@ pub(crate) fn schema() -> Value {
         "dark":{"type":"boolean","default":false,"description":"Prefer dark color scheme."},
         "scroll_y":{"type":"integer","minimum":0,"maximum":1000000,"description":"Vertical offset in CSS pixels."},
         "open_details":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":1,"maximum":u32::MAX},"description":"Expand these one-based HTML details elements in document order without clicking. Static previews only."},
-        "javascript":{"type":"boolean","default":false,"description":"Run the HTML file's inline scripts. Only files you wrote; needs user consent."},
+        "javascript":{"type":"boolean","default":false,"description":"Run the HTML file's inline scripts. Only files you wrote; follows the user's permissions."},
         "actions":{"type":"array","minItems":1,"maxItems":12,"items":{"oneOf":actions},"description":"With javascript:true, in order: {click:CSS}, {fill:CSS,value}, {select:CSS,value:optionValue}, {expectText:CSS,value:substring}. Each selector must match one visible element. Stops at the first failure."}
     }})
 }

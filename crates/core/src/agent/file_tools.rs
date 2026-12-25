@@ -26,7 +26,7 @@ pub(super) fn specs() -> [ToolSpec; 3] {
         ),
         spec(
             "file_preview",
-            "Inspect a Files id without sharing it. Sends an image to the model. HTML and Markdown use a configured offline browser without external resources. Default is static layout with scripts removed. javascript:true runs an HTML file written with file_write (or edits of one) after user consent, performs actions in order and returns the final screenshot, text, console output, errors and overflow. Each call starts from a fresh page.",
+            "Inspect a Files id without sharing it. Sends an image to the model. HTML and Markdown use a configured offline browser without external resources. Default is static layout with scripts removed. javascript:true runs an HTML file written with file_write (or edits of one) if the user's permissions allow it, performs actions in order and returns the final screenshot, text, console output, errors and overflow. Each call starts from a fresh page.",
             crate::file_preview::schema(),
         ),
     ]

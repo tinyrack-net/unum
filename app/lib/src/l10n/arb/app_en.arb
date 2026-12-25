@@ -1659,7 +1659,7 @@
   "policySmart": "Smart",
   "policySmartDescription": "Handle routine tasks automatically. List and read capsules and save new ones without asking. Ask for each capsule before editing it, and before risky actions like deleting skills.",
   "policyAllowAll": "Allow all",
-  "policyAllowAllDescription": "Run without asking unless a rule requires approval or blocks the action. Browser execution and schedule changes still require consent.",
+  "policyAllowAllDescription": "Run without asking unless a rule requires approval or blocks the action. Running capsules in the browser and schedule changes still require consent.",
   "policyFilesWorkspaces": "Files & workspaces",
   "policyRunCommands": "Run commands",
   "policyCreateOrReplaceFiles": "Create or replace files",

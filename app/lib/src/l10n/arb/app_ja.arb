@@ -1230,7 +1230,7 @@
   "policySmart": "スマート",
   "policySmartDescription": "日常の作業は自動で処理します。カプセルの一覧表示、読み取り、新規保存は確認しません。既存のカプセルを編集する際はカプセルごとに承認を求めます。スキルの削除などリスクのある操作も事前に確認します。",
   "policyAllowAll": "すべて許可",
-  "policyAllowAllDescription": "確認または拒否のルールがない操作は自動で実行します。ブラウザーでの実行とスケジュール変更には同意が必要です。",
+  "policyAllowAllDescription": "確認または拒否のルールがない操作は自動で実行します。カプセルのブラウザーでの実行とスケジュール変更には同意が必要です。",
   "policyFilesWorkspaces": "ファイルとワークスペース",
   "policyRunCommands": "コマンドを実行",
   "policyCreateOrReplaceFiles": "ファイルを作成または置き換え",

@@ -16,8 +16,10 @@ Read `README.md` for the architecture. Keep these invariants:
   host bindings, credentials or API access, restrict network and navigation,
   disclose residual egress risk and discard execution on stop or viewer exit.
   Exception: `file_preview` may run HTML the agent wrote itself (never uploads,
-  environment files or copies of them) in the offline preview browser after
-  explicit owner consent, which may cover one chat. Never run it unattended.
+  environment files or copies of them) in the offline preview browser when the
+  owner's permissions allow it: Allow all, or a rule allowing the tool, is
+  standing consent. Otherwise ask; one consent may cover a chat. Ask and block
+  rules and agent profile limits always win. Never run it unattended.
   The parent authorizes all host
   calls. This is crash isolation,
   not a separate OS security boundary. Environment operations go through env-hub.

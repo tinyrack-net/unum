@@ -21,7 +21,7 @@ use crate::{
     chat::{Answer, Conversation},
     llm::{FunctionSpec, LlmClient, ToolSpec},
     mcp_tools,
-    policy::{Decision, Policy},
+    policy::{Decision, Policy, ScriptConsent},
     skill_tools,
     skills::Skills,
     tools,
@@ -1035,7 +1035,7 @@ async fn authorize(
         }
     }
     if name == "file_preview" && args["javascript"] == true {
-        return authorize_script(turn, args, worker, current, decision).await;
+        return authorize_script(turn, args, worker, current).await;
     }
     // Only reads may be remembered across different arguments. No blanket
     // approval for payments, messaging, browser clicks or shell commands.
@@ -1103,26 +1103,26 @@ async fn authorize(
     Ok(())
 }
 
-/// Running a file always needs the owner's consent, whatever the approval mode.
-/// One consent can cover a chat, unless a rule asks for every preview.
+/// Running a file follows the owner's permissions: no prompt when they allow it,
+/// otherwise one consent per chat, or per run when a rule asks every time.
 async fn authorize_script(
     turn: &Turn<'_>,
     args: &Value,
     worker: Option<&crate::subagents::Worker<'_>>,
     current: Policy,
-    decision: Decision,
 ) -> Result<()> {
     const GRANT: &str = "file_preview:javascript";
-    anyhow::ensure!(decision != Decision::Deny, "the user's policy does not allow file_preview");
+    let consent = crate::policy::script_consent(&current, args);
+    anyhow::ensure!(consent != ScriptConsent::Denied, "the user's policy does not allow file_preview");
     let conv = worker.map_or(turn.conv, |w| w.parent);
     anyhow::ensure!(
         !turn.conv.unattended() && !conv.unattended(),
-        "JavaScript previews need a chat where the user can give consent"
+        "JavaScript previews are unavailable in scheduled tasks"
     );
     // Refuse files that can never run before interrupting the user.
     crate::file_preview::runnable(turn, args).await?;
-    let remember = decision == Decision::Auto;
-    if remember && conv.granted(current.revision, GRANT) {
+    let remember = consent == ScriptConsent::OncePerChat;
+    if consent == ScriptConsent::Allowed || remember && conv.granted(current.revision, GRANT) {
         return Ok(());
     }
     let summary = "Run this file, written by Unum, in an isolated offline browser. Screenshots, text and errors go to the model. Isolation cannot rule out that scripts transmit data.";

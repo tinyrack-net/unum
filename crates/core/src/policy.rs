@@ -98,6 +98,29 @@ pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, ar
     strictest(cap, global_decision(p, name, service, read_only, args))
 }
 
+/// Whether running agent-written HTML needs a prompt. Auto requires the owner's
+/// own setting: Allow all, or a rule that allows the tool. Modes that merely
+/// classify a static preview as harmless do not cover its scripts.
+pub(crate) fn script_consent(p: &Policy, args: &Value) -> ScriptConsent {
+    match decide(p, "file_preview", None, false, args) {
+        Decision::Deny => ScriptConsent::Denied,
+        Decision::Ask => ScriptConsent::EachTime,
+        Decision::Auto => match override_for(p, "file_preview", None) {
+            Some(Decision::Auto) => ScriptConsent::Allowed,
+            None if p.mode == Mode::Auto => ScriptConsent::Allowed,
+            _ => ScriptConsent::OncePerChat,
+        },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptConsent {
+    Allowed,
+    OncePerChat,
+    EachTime,
+    Denied,
+}
+
 pub(crate) fn global_decision(
     p: &Policy,
     name: &str,
@@ -255,6 +278,34 @@ mod tests {
             assert_eq!(decide(&p), Deny);
         }
     }
+    #[test]
+    fn running_files_follows_the_owners_permission() {
+        use ScriptConsent::*;
+        let consent = |mode, rules: &[(&str, Decision)], ceiling: &[(&str, Decision)]| {
+            let map = |v: &[(&str, Decision)]| v.iter().map(|(k, d)| (k.to_string(), *d)).collect();
+            let mut p = Policy { mode, rules: map(rules), ..Default::default() };
+            restrict(&mut p, &map(ceiling));
+            script_consent(&p, &Value::Null)
+        };
+        assert_eq!(consent(Mode::Auto, &[], &[]), Allowed);
+        for mode in [Mode::Ask, Mode::Smart] {
+            assert_eq!(consent(mode, &[], &[]), OncePerChat);
+            for rule in ["*", "file_preview"] {
+                assert_eq!(consent(mode, &[(rule, Decision::Auto)], &[]), Allowed);
+            }
+        }
+        for mode in [Mode::Auto, Mode::Ask, Mode::Smart] {
+            for tool in ["*", "file_preview", "file_read"] {
+                assert_eq!(consent(mode, &[(tool, Decision::Ask)], &[]), EachTime);
+                assert_eq!(consent(mode, &[(tool, Decision::Deny)], &[]), Denied);
+                // An agent profile can only tighten the owner's setting.
+                assert_eq!(consent(mode, &[], &[(tool, Decision::Ask)]), EachTime);
+                assert_eq!(consent(mode, &[], &[(tool, Decision::Deny)]), Denied);
+            }
+        }
+        assert_eq!(consent(Mode::Ask, &[], &[("*", Decision::Auto)]), OncePerChat);
+    }
+
     #[test]
     fn file_derivatives_respect_read_policy() {
         for tool in ["file_edit", "file_preview"] {
