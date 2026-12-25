@@ -835,6 +835,8 @@
   "viewerPlay": "재생",
   "viewerSeek": "재생 위치",
   "viewerOpen": "외부 앱으로 열기",
+  "viewerSaved": "파일을 저장했어요.",
+  "viewerShareFailed": "파일을 공유하지 못했어요.",
   "viewerShare": "공유",
   "viewerUnsupported": "이 파일은 미리보기를 지원하지 않아요.",
   "viewerModelReset": "시점 초기화",

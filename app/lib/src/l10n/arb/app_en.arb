@@ -1000,6 +1000,8 @@
   "viewerPlay": "Play",
   "viewerSeek": "Seek",
   "viewerOpen": "Open in another app",
+  "viewerSaved": "File saved",
+  "viewerShareFailed": "Could not share this file.",
   "viewerShare": "Share",
   "viewerUnsupported": "No preview available for this file.",
   "viewerModelReset": "Reset view",

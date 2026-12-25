@@ -488,11 +488,11 @@ class _AttachmentTileState extends State<_AttachmentTile> {
     _ => languages.containsKey(source.extension) ? LucideIcons.fileCode : LucideIcons.fileText,
   };
   bool saving = false;
-  Future<void> download(FileSource source) async {
+  Future<void> download(FileSource source, [FileExport action = FileExport.download]) async {
     if (saving) return;
     setState(() => saving = true);
     try {
-      await exportFile(context, source);
+      await exportFile(context, source, action: action);
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -562,6 +562,11 @@ class _AttachmentTileState extends State<_AttachmentTile> {
             TRMenuItem(
               onPressed: saving ? null : () => download(source),
               child: Text(mobileShare ? l.viewerShare : l.chatDownload),
+            ),
+          if (source.canExport && androidDownload)
+            TRMenuItem(
+              onPressed: saving ? null : () => download(source, FileExport.share),
+              child: Text(l.viewerShare),
             ),
         ],
         child: Builder(
