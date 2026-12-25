@@ -74,14 +74,13 @@ class StaticHtmlSurface extends StatefulWidget {
     required this.fallback,
     this.thumbnail = false,
     this.interactive = false,
-    this.pointerEnabled = true,
     this.model = false,
     required this.dark,
     super.key,
   });
   final String document;
   final Widget fallback;
-  final bool thumbnail, dark, interactive, pointerEnabled, model;
+  final bool thumbnail, dark, interactive, model;
 
   @override
   State<StaticHtmlSurface> createState() => _StaticHtmlSurfaceState();

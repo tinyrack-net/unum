@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
-import {loadModel} from './load.js';
+import {loadModel, sceneMeshCount} from './load.js';
 
 function unavailable() {
   const status = document.querySelector('#status');
@@ -40,16 +40,7 @@ async function show() {
   const bytes = await readBytes(encoded);
   const model = await loadModel(bytes, ext);
   const scene = new T.Scene();
-  let meshes = 0, triangles = 0;
-  model.traverse(n => {
-    if (n.isMesh) {
-      meshes++;
-      const count = n.geometry.index?.count ?? n.geometry.attributes.position.count;
-      triangles += count / 3 * (n.isInstancedMesh ? n.count : 1);
-      if (!Number.isFinite(triangles) || triangles > 1000000 || meshes > 4096) throw Error('Scene limit');
-    }
-    if (n.isPoints || n.isLine) meshes++;
-  });
+  const meshes = sceneMeshCount(model, ext);
   const bounds = new T.Box3().setFromObject(model, true);
   const radius = bounds.getBoundingSphere(new T.Sphere()).radius;
   if (!meshes || !Number.isFinite(radius) || radius <= 0) throw Error('Empty scene');

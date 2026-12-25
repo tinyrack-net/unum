@@ -173,6 +173,43 @@ export function withinModelLimit(length, ext) {
   return length > 0 && length <= (ext === 'blend' ? 256 : 32) * MiB;
 }
 
+// Indexed Blender meshes share positions. Allow more faces without increasing
+// the vertex, index, or expanded-byte budgets. Count instances as separate draws.
+export function sceneMeshCount(model, ext) {
+  let meshes = 0, triangles = 0, indexedBlend = ext === 'blend';
+  model.traverse(node => {
+    if (node.isMesh) {
+      indexedBlend &&= !!node.geometry.index;
+      const count = node.geometry.index?.count ?? node.geometry.attributes.position.count;
+      triangles += count / 3 * (node.isInstancedMesh ? node.count : 1);
+    }
+    if (node.isMesh || node.isPoints || node.isLine) meshes++;
+  });
+  check(meshes <= 4096 && triangles <= (indexedBlend ? 1_500_000 : 1_000_000));
+  return meshes;
+}
+
+// Unsupported Blender shader graphs can collapse the entire scene to a
+// white unlit silhouette. Show the surface like Blender's solid viewport
+// only when no mesh has authored colour, lighting or texture to preserve.
+export function shadeBlankScene(model) {
+  const meshes = [];
+  model.traverse(node => { if (node.isMesh) meshes.push(node); });
+  const blank = m => m.isMeshBasicMaterial && !m.map && !m.alphaMap &&
+    !m.vertexColors && !m.transparent && !m.wireframe && m.opacity === 1 &&
+    m.color.r === 1 && m.color.g === 1 && m.color.b === 1;
+  if (!meshes.every(node => [].concat(node.material).every(blank))) return;
+  const solids = new Map();
+  function solid({side}) {
+    if (!solids.has(side)) solids.set(side, new T.MeshStandardMaterial({side, color:0xb6c2d0}));
+    return solids.get(side);
+  }
+  for (const node of meshes) {
+    const m = node.material;
+    node.material = Array.isArray(m) ? m.map(solid) : solid(m);
+  }
+}
+
 export async function loadModel(bytes, ext) {
   check(withinModelLimit(bytes.length, ext));
   const buffer = bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -243,5 +280,6 @@ export async function loadModel(bytes, ext) {
     populated ||= count * copies > 0;
   });
   check(populated);
+  if (ext === 'blend') shadeBlankScene(model);
   return model;
 }
