@@ -430,3 +430,27 @@ build. `scripts/ui/header_gate.py` records PNGs and verifies title ink after
 scroll, navigation and action centers, and search transitions. CI runs both
 before image publication and uploads failed captures. Also exercise actual
 navigation and IME dismissal: mock layout alone cannot verify either.
+
+## Long single turns
+
+Use a local web profile build (`cd app` then `flutter build web --profile
+--no-web-resources-cdn --no-wasm-dry-run`). From the repository root:
+
+```sh
+uv run scripts/ui/chat_perf.py --mode long-turn --width 390 --height 844 --rows 1284
+```
+
+Compare 1284, 5000 and 10000 raw entries, repeating each size at least three
+times on the same idle host. Pass `--capture out/turn.png` for a visual check.
+Only use `--allow-unbounded` for a legacy baseline. The fixture mirrors the
+negotiated socket window (50 raw entries) and injects 40 tool call/result
+pairs. `first_ms` includes fixture serialization, socket delivery and Flutter
+work up to the first scene submission, not cold server loading, display
+presentation or device frame times. `frame_work_ms` measures the time from
+Flutter draw handling to scene submission (not rasterization). `raf_gap_ms` measures browser callback
+spacing during the live updates, not Flutter frame rate.
+
+Keep server cursor round trips and live controls covered in `rust:unum-core`;
+exercise stale page reconciliation, scroll anchoring, collapsed groups and
+live trimming in `flutter:transcript_paging` and `flutter:transcript_virtualization`.
+These structural checks avoid relying on a hardware-specific timing threshold.

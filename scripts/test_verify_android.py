@@ -86,6 +86,12 @@ class Android(unittest.TestCase):
                 self.assertIn(args[1], (SERIAL, 'emulator-5590'))
                 self.assertEqual(args[2:], ['emu', 'avd', 'name'])
 
+    def test_windows_console_line_endings_still_require_exact_identity(self):
+        self.assertEqual(self.emulator(DEVICES, b'unum_test\r\r\nOK\r\r\n').serial, SERIAL)
+        for reply in [b'other\r\r\nOK\r\r\n', b'unum_test\r\r\nextra\r\r\nOK\r\r\n']:
+            with self.assertRaisesRegex(RuntimeError, 'exactly one'):
+                self.emulator(DEVICES, reply)
+
     def test_revalidate_before_every_operation_including_cleanup(self):
         ok = b'unum_test\r\nOK\r\n'
         device = self.emulator(DEVICES, ok, ok, SERIAL.encode(), b'1', ok, SERIAL.encode(), b'OK', b'other\nOK')

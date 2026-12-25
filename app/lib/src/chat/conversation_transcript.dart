@@ -100,6 +100,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.snapshotStart,
     this.match,
     this.seeking = false,
+    this.pendingRequests = const [],
     this.loadingOlder = false,
     this.olderFailed = false,
     this.loadOlder,
@@ -128,6 +129,7 @@ class _ConversationTranscript extends StatefulWidget {
   final int itemStart, turnStart;
   final _Item? snapshotStart, match;
   final bool seeking;
+  final List<_RequestItem> pendingRequests;
   final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
   final _PageRange? pages;
@@ -190,6 +192,22 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   );
 
   bool _checkPending = false;
+  bool _manualPage = false;
+
+  void _loadManualPage() {
+    // Opt into history rather than discarding a requested page on the next
+    // live event. A collapsed page must not trigger another automatic read.
+    _manualPage = true;
+    widget.following.value = false;
+    widget.loadOlder?.call();
+  }
+
+  // A whole page of calls may collapse to a single line. Do not keep
+  // fetching history just to fill the viewport of a live conversation.
+  bool get _manualHistory =>
+      !widget.seeking &&
+      (widget.following.value || _manualPage) &&
+      widget.items.length >= _ChatPageState._tailRows;
 
   void _checkHistory() {
     if (_checkPending) return;
@@ -201,6 +219,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (!pos.hasContentDimensions || pos.viewportDimension <= 0) return;
       final height = pos.viewportDimension;
       if (widget.itemStart == 0 || !widget.online || widget.loadingOlder || widget.olderFailed) return;
+      if (_manualHistory) return;
       final buffer = height * 0.5;
       if (widget.seeking ||
           pos.maxScrollExtent - pos.minScrollExtent < buffer ||
@@ -221,6 +240,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     if (atBottom && !widget.following.value && pos.userScrollDirection == ScrollDirection.reverse) {
       widget.following.value = true;
     } else if (!atBottom && widget.following.value && byUser) {
+      _manualPage = false;
       widget.following.value = false;
     }
   }
@@ -305,35 +325,59 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   }
 
   Widget _transcript(BuildContext context, bool grouped) {
-    final children = <Widget>[
-      if (widget.leading case final leading?) ...[leading, const SizedBox(height: TRLayoutGap.group)],
-    ];
-    final sources = <int, _Item>{};
-    // Messages and standalone reply footers own separate body/action gutters.
-    final insetRows = <int>{};
-    // Tools that only exist to ask the user are shown as their request card.
-    final current = widget.items.reversed.takeWhile((i) => i is! _UserItem);
-    final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
-    final batches = <String, List<_RunItem>>{};
-    for (final child in widget.items.whereType<_RunItem>()) {
-      (batches[child.run.batch] ??= []).add(child);
+    // Build only a row plan here. In particular, action bars, joined answers,
+    // request forms and selection scopes are created only for laid-out rows.
+    final children = <Widget Function()>[];
+    final gaps = <int, double>{};
+    void gap(double height) {
+      gaps[children.length] = height;
+      children.add(() => SizedBox(height: height));
     }
-    final replaced = <_Item>{};
-    for (var i = 1; i < widget.items.length; i++) {
-      final call = widget.items[i - 1];
-      if (call is _ToolItem &&
-          widget.items[i] is _RequestItem &&
-          const {'ask_user', 'request_credential'}.contains(call.name) &&
-          call.ok != false) {
-        replaced.add(call);
+
+    if (widget.leading case final leading?) {
+      children.add(() => leading);
+      gap(TRLayoutGap.group);
+    }
+    final sources = <int, _Item>{};
+    final insetRows = <int>{};
+    final batches = <(String, bool), List<_RunItem>>{};
+    final raw = widget.items;
+    final origin = widget.snapshotStart == null ? 0 : raw.indexOf(widget.snapshotStart!);
+    final batchIds = <String>{};
+    for (var i = 0; i < raw.length; i++) {
+      if (raw[i] case final _RunItem child) {
+        batchIds.add(child.run.batch);
+        (batches[(child.run.batch, i >= origin)] ??= []).add(child);
       }
     }
-    final items = widget.items
-        .where((i) => i is! _ToolItem || !batches.containsKey(i.id))
-        .where((i) => i is! _RunItem || batches[i.run.batch]!.first == i)
-        .where((i) => i is! _AssistantItem || i.visible)
-        .where((i) => !replaced.contains(i))
-        .toList();
+    // The center is a raw cursor, not necessarily a visible item. Map it
+    // before filtering and never merge rows across it, even after prepends.
+    final items = <_Item>[];
+    var boundary = 0;
+    var newestUser = -1;
+    var waiting = false;
+    for (var i = 0; i < raw.length; i++) {
+      if (i == origin) boundary = items.length;
+      final item = raw[i];
+      if (item is _UserItem) {
+        newestUser = items.length;
+        waiting = false;
+      } else if (item is _RequestItem && item.state is RequestPending) {
+        waiting = true;
+      } else if (item is _AssistantItem && !item.visible) {
+        continue;
+      } else if (item is _RunItem && batches[(item.run.batch, i >= origin)]!.first != item) {
+        continue;
+      } else if (item is _ToolItem) {
+        if (batchIds.contains(item.id)) continue;
+        if (const {'ask_user', 'request_credential'}.contains(item.name) &&
+            item.ok != false &&
+            raw.elementAtOrNull(i + 1) is _RequestItem) {
+          continue;
+        }
+      }
+      items.add(item);
+    }
     if (!widget.running &&
         items.isNotEmpty &&
         (items.last is _UserItem ||
@@ -341,7 +385,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             (items.last is _SummaryItem && (items.last as _SummaryItem).checkpoint == null))) {
       items.add(_NoticeItem(context.l10n.chatEmptyAnswer));
     }
-    final live = widget.running && widget.online && !waiting;
+    final pending = widget.pendingRequests.where((r) => r.state is RequestPending);
+    final live = widget.running && widget.online && !waiting && pending.isEmpty;
     // Progress is the future tool row, not part of the preceding markdown.
     // Keep the same list index, gap and trailing actions before the first call.
     final progress = live && items.lastOrNull is! _ToolItem
@@ -355,7 +400,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     var split = 0;
     // Once Unum has produced output, only the response footer offers regeneration.
     // Errors and command markers alone can accumulate across repeated retries.
-    final newestUser = items.lastIndexWhere((i) => i is _UserItem);
     final unanswered = !items
         .skip(newestUser + 1)
         .any(
@@ -369,15 +413,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
     final pages = widget.session.pageTurns.value ? widget.pages : null;
     var turn = widget.turnStart - 1;
-    final answer = <String>[];
+    var answer = <_AssistantItem>[];
     final savedPods = <String, PodSummary>{};
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       if (item is _UserItem) {
         turn++;
-        answer.clear();
+        answer = [];
       } else if (item is _AssistantItem) {
-        answer.add(item.text);
+        answer.add(item);
       }
       if (item case _ToolItem(savedPod: final PodSummary saved)) {
         savedPods[saved.id] = saved;
@@ -387,78 +431,73 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (prev != null) {
         // The floating header is transparent. Keep the previous turn outside
         // the viewport while the new prompt rests at the normal top inset.
-        final gap = _gap(prev, item);
+        final space = _gap(prev, item);
         // Moving the reserved viewport must not shrink the preceding gap.
         final pageBreak = item is _UserItem && pages != null && turn >= pages.first && turn <= pages.last;
-        children.add(SizedBox(height: pageBreak && gap < padding.top ? padding.top : gap));
+        gap(pageBreak && space < padding.top ? padding.top : space);
       }
-      if (identical(item, widget.snapshotStart)) split = children.length;
+      if (i == boundary && widget.snapshotStart != null) split = children.length;
       if (anchored) anchorIndex = children.length;
       sources[children.length] = item;
       if (item is _UserItem || item is _AssistantItem) insetRows.add(children.length);
+      final number = turn;
+      final parts = answer;
+      // turnStart counts earlier prompts. A leading fragment belongs to
+      // turnStart - 1, but cannot be copied as if it were a full answer.
+      final partial = number < widget.turnStart && widget.itemStart > 0;
+      Widget actions(bool latest) {
+        if (partial && widget.actions == null) return const SizedBox.shrink();
+        return _actions(number, partial ? '' : parts.map((part) => part.text).join('\n\n'), latest: latest);
+      }
+
+      late final Widget Function() build;
       if (item is _RunItem) {
-        children.add(_batchCard(batches[item.run.batch]!));
-      } else if (item is _AttachmentItem && i + 1 < items.length && items[i + 1] is _AttachmentItem) {
+        final runs = batches[(item.run.batch, i >= boundary)]!;
+        build = () => _batchCard(runs);
+      } else if (item is _AttachmentItem) {
         final files = [item.file];
-        // Never absorb the first row of the anchored snapshot into an older page.
-        while (i + 1 < items.length &&
-            !identical(items[i + 1], widget.snapshotStart) &&
-            items[i + 1] is _AttachmentItem) {
+        while (i + 1 < items.length && i + 1 != boundary && items[i + 1] is _AttachmentItem) {
           files.add((items[++i] as _AttachmentItem).file);
         }
-        children.add(AttachmentGrid(api, files, onAttach: widget.onAttach));
-      } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
+        build = () => AttachmentGrid(api, files, onAttach: widget.onAttach);
+      } else if (grouped && item is _ToolItem) {
         final steps = [item];
-        while (i + 1 < items.length && items[i + 1] is _ToolItem) {
+        while (i + 1 < items.length && i + 1 != boundary && items[i + 1] is _ToolItem) {
           final step = items[++i] as _ToolItem;
           steps.add(step);
           if (step.savedPod case final saved?) savedPods[saved.id] = saved;
         }
-        children.add(
-          _Activity(steps: steps, liveTail: live && i == items.length - 1, onInspect: _inspectActivity),
-        );
+        final tail = live && i == items.length - 1;
+        build = () => _Activity(steps: steps, liveTail: tail, onInspect: _inspectActivity);
       } else {
-        final next = i + 1 < items.length ? items[i + 1] : null;
+        final next = items.elementAtOrNull(i + 1);
         final endsTurn = item is _AssistantItem && item.report != null
             ? item.report!
             : next == null
             ? !widget.running
             : next is _UserItem;
-        children.add(
-          _buildItem(
-            item,
-            userActions: item is _UserItem
-                ? widget.userActions?.call(turn, item, i == newestUser && unanswered)
-                : null,
-            endsTurn: endsTurn,
-            latest: next == null,
-            streaming: next == null && live,
-            actions: endsTurn && turn >= 0 && item is _AssistantItem
-                ? _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)
-                : null,
-          ),
+        final retry = i == newestUser && unanswered;
+        build = () => _buildItem(
+          item,
+          userActions: item is _UserItem ? widget.userActions?.call(number, item, retry) : null,
+          endsTurn: endsTurn,
+          latest: next == null,
+          streaming: next == null && live,
+          actions: endsTurn && number >= 0 && item is _AssistantItem ? actions(next == null) : null,
         );
       }
-      if (identical(item, widget.match)) {
-        children.last = DecoratedBox(
-          key: const ValueKey('transcript-match'),
-          decoration: BoxDecoration(
-            color: context.tinyrackTheme.surfaceSelected,
-            borderRadius: const BorderRadius.all(TRRadii.large),
-          ),
-          child: children.last,
-        );
-      }
+      children.add(build);
       final latest = i + 1 == items.length;
       // The approval follows the tool call in a persisted transcript. Keep the
       // result after both and outside the collapsible tool history.
       final followingItem = i + 1 < items.length ? items[i + 1] : null;
       if (savedPods.isNotEmpty && followingItem is! _RequestItem && followingItem is! _ToolItem) {
-        children.add(const SizedBox(height: TRLayoutGap.group));
+        gap(TRLayoutGap.group);
+        final pods = savedPods.values.toList();
         children.add(
-          TRNavigationGroup(
+          () => TRNavigationGroup(
             children: [
-              for (final pod in savedPods.values)
+              for (final pod in pods)
                 TRNavigationRow(
                   leading: const Icon(LucideIcons.box),
                   label: Text(pod.title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -478,56 +517,58 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         savedPods.clear();
       }
       if (latest && progress != null) {
-        children.add(SizedBox(height: _gap(item, null)));
-        children.add(progress);
+        gap(_gap(item, null));
+        children.add(() => progress);
       }
       if (turn >= 0 &&
           !(latest && widget.rejected != null) &&
-          (widget.responder != null || answer.isNotEmpty) &&
+          (widget.responder != null || (!partial && answer.isNotEmpty)) &&
           (item is! _AssistantItem || (latest && progress != null)) &&
           (latest || items[i + 1] is _UserItem)) {
         insetRows.add(children.length);
         children.add(
-          TRChatResponse(
+          () => TRChatResponse(
             footer: ReplyActions(
-              key: ValueKey(turn),
-              child: latest && widget.running ? null : _actions(turn, answer.join('\n\n'), latest: latest),
+              key: ValueKey(number),
+              child: latest && widget.running ? null : actions(latest),
             ),
           ),
         );
       }
     }
-    if (items.isEmpty && progress != null) children.add(progress);
+    if (items.isEmpty && progress != null) children.add(() => progress);
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
-    final rows = <Widget>[
-      for (final (index, c) in children.indexed)
-        _centered(
-          insetRows.contains(index)
-              ? _selectable(c)
-              : TRChatInset(
-                  child: c is _Activity || c is _TurnProgress || c is SizedBox ? c : _selectable(c),
-                ),
-        ),
-    ];
+    if (widget.snapshotStart != null && boundary == items.length) split = children.length;
+    // Requests outside the loaded window have no transcript index. Keep
+    // them reachable without inventing a turn or changing the last reply.
+    for (final request in pending) {
+      if (children.isNotEmpty) gap(ChatLayout.taskOrRequestGap);
+      sources[children.length] = request;
+      children.add(() => _buildItem(request, endsTurn: false, latest: false, streaming: false));
+    }
+    Widget row(int index) {
+      Widget child = children[index]();
+      if (widget.match != null && identical(sources[index], widget.match)) {
+        child = DecoratedBox(
+          key: const ValueKey('transcript-match'),
+          decoration: BoxDecoration(
+            color: context.tinyrackTheme.surfaceSelected,
+            borderRadius: const BorderRadius.all(TRRadii.large),
+          ),
+          child: child,
+        );
+      }
+      if (insetRows.contains(index)) return _centered(_selectable(child));
+      final plain = child is _Activity || child is _TurnProgress || child is SizedBox;
+      return _centered(TRChatInset(child: plain ? child : _selectable(child)));
+    }
+
     widget.scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
     final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
         final available = constraints.deflate(padding).maxHeight;
-        final content = start == null
-            ? rows
-            : [
-                ...rows.take(start),
-                // Grow into the reserved area first. Once full the transcript's
-                // normal follow policy takes over; keep the space on completion.
-                ConstrainedBox(
-                  constraints: constraints
-                      .deflate(padding)
-                      .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
-                ),
-              ];
         final width = constraints.maxWidth.clamp(1.0, TRChatTypography.columnWidth).toDouble();
         final font = MediaQuery.textScalerOf(context).scale(TRChatTypography.body.fontSize!);
         final layout = (width, font, grouped);
@@ -535,26 +576,30 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           _layout = layout;
           _heights = Expando<TranscriptExtent>();
         }
-        final extents = <TranscriptExtent>[
-          for (var i = 0; i < content.length; i++)
-            if (i == start)
-              TranscriptExtent(available)
-            else if (sources[i] case final item?)
-              _heights[item] ??= TranscriptExtent(_estimate(item, width, font))
-            else
-              TranscriptExtent(switch (children[i]) {
-                SizedBox(height: final height?) => height,
-                _ => ChatLayout.estimatedRowOverhead,
-              }),
-        ];
-        widget.scroll.page = start == null ? null : (row: extents[start], available: available);
-        if (widget.itemStart == 0 && widget.snapshotStart == null) {
+        final page = start == null ? null : TranscriptExtent(0);
+        final extents = List.generate(children.length, (i) {
+          final item = sources[i];
+          final extent = item == null
+              ? TranscriptExtent(gaps[i] ?? ChatLayout.estimatedRowOverhead)
+              : _heights[item] ??= TranscriptExtent(_estimate(item, width, font));
+          if (start != null && i >= start) page!.height += extent.height;
+          return extent;
+        });
+        widget.scroll.page = page == null ? null : (row: page, available: available);
+        TranscriptDelegate delegate({bool reverse = false}) => TranscriptDelegate(
+          builder: row,
+          extents: extents,
+          split: split,
+          reverse: reverse,
+          prompt: start,
+          page: page,
+        );
+        final centered = widget.itemStart != 0 || widget.snapshotStart != null;
+        if (!centered) {
           widget.scroll.centeredEnd = null;
-          return ListView.custom(
-            controller: widget.scroll,
-            padding: padding,
-            childrenDelegate: TranscriptDelegate(content, extents),
-          );
+          if (widget.responder == null) {
+            return ListView.custom(controller: widget.scroll, padding: padding, childrenDelegate: delegate());
+          }
         }
         // Grow upward from the original snapshot. Its rows keep their scroll
         // coordinates even for unmeasured, variable-height pages and live deltas.
@@ -563,60 +608,61 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         final inset = padding;
         final control = TRControlMetrics.heightOf(size);
         final header = inset.top + control + ChatLayout.historyControlGap;
-        _checkHistory();
+        if (centered) _checkHistory();
         return CustomScrollView(
           controller: widget.scroll,
-          center: center,
-          anchor: (inset.top / constraints.maxHeight).clamp(0.0, 1.0),
+          center: centered ? center : null,
+          anchor: centered ? (inset.top / constraints.maxHeight).clamp(0.0, 1.0) : 0,
           slivers: [
-            SliverLayoutBuilder(
-              builder: (context, metrics) {
-                _checkHistory();
-                return SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: widget.itemStart == 0 ? inset.top : header,
-                    child: widget.itemStart == 0
-                        ? null
-                        : Padding(
-                            padding: EdgeInsets.only(top: inset.top, bottom: ChatLayout.historyControlGap),
-                            child: Center(
-                              child: widget.olderFailed
-                                  ? TRButton(
-                                      uiSize: size,
-                                      appearance: AppAction.auxiliary,
-                                      onPressed: widget.online ? widget.loadOlder : null,
-                                      child: Text(context.l10n.routerRetry),
-                                    )
-                                  : widget.loadingOlder
-                                  ? const TRSpinner()
-                                  : null,
+            if (!centered)
+              SliverToBoxAdapter(child: SizedBox(height: inset.top))
+            else
+              SliverLayoutBuilder(
+                builder: (context, metrics) {
+                  _checkHistory();
+                  return SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: widget.itemStart == 0 ? inset.top : header,
+                      child: widget.itemStart == 0
+                          ? null
+                          : Padding(
+                              padding: EdgeInsets.only(top: inset.top, bottom: ChatLayout.historyControlGap),
+                              child: Center(
+                                child: widget.olderFailed
+                                    ? TRButton(
+                                        uiSize: size,
+                                        appearance: AppAction.auxiliary,
+                                        onPressed: widget.online ? widget.loadOlder : null,
+                                        child: Text(context.l10n.routerRetry),
+                                      )
+                                    : widget.loadingOlder
+                                    ? const TRSpinner()
+                                    : _manualHistory
+                                    ? TRButton(
+                                        uiSize: size,
+                                        appearance: AppAction.auxiliary,
+                                        onPressed: widget.online ? _loadManualPage : null,
+                                        child: Text(context.l10n.commonLoadMore),
+                                      )
+                                    : null,
+                              ),
                             ),
-                          ),
-                  ),
-                );
-              },
-            ),
-            if (split > 0)
-              SliverList(
-                delegate: TranscriptDelegate(
-                  content.sublist(0, split).reversed.toList(),
-                  extents.sublist(0, split).reversed.toList(),
-                ),
+                    ),
+                  );
+                },
               ),
-            SliverList(
-              key: center,
-              delegate: TranscriptDelegate(content.sublist(split), extents.sublist(split)),
-            ),
+            if (split > 0) SliverList(delegate: delegate(reverse: true)),
+            SliverList(key: center, delegate: delegate()),
             SliverLayoutBuilder(
               builder: (context, metrics) {
-                widget.scroll.centeredEnd = widget.match == null
-                    ? metrics.precedingScrollExtent +
-                          inset.bottom +
-                          inset.top -
-                          metrics.viewportMainAxisExtent
-                    : null;
-                _checkHistory();
-                return SliverToBoxAdapter(child: SizedBox(height: inset.bottom));
+                final bottom = inset.bottom + widget.scroll.pageSpace;
+                if (centered) {
+                  widget.scroll.centeredEnd = widget.match == null
+                      ? metrics.precedingScrollExtent + bottom + inset.top - metrics.viewportMainAxisExtent
+                      : null;
+                  _checkHistory();
+                }
+                return SliverToBoxAdapter(child: SizedBox(height: bottom));
               },
             ),
           ],

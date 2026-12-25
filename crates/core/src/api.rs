@@ -1149,17 +1149,22 @@ async fn ws_handler(
         guarded(
             app.clone(),
             session.id,
-            chat_session(
-                app,
-                session.id,
-                socket,
-                changes,
-                context_updates.subscribe(),
-                options.compact_runs,
-                options.paged_items,
-            ),
+            chat_session(app, session.id, socket, changes, context_updates.subscribe(), options),
         )
     })
+}
+
+// Replacements end in a user message and require an idle conversation:
+// there are no pending controls to carry across this boundary.
+fn bound_replacement(event: &mut CoreToClient) {
+    if let CoreToClient::Opened { items, item_start, turn_start, latest_route, .. } = event
+        && let Some(TranscriptItem::User { route, .. }) = items.last()
+    {
+        latest_route.clone_from(route);
+        let cut = items.len().saturating_sub(chat::PAGE);
+        *item_start += cut;
+        *turn_start += items.drain(..cut).filter(|i| matches!(i, TranscriptItem::User { .. })).count();
+    }
 }
 
 /// Strip duplicated delegation payloads only on the display transport. Never
@@ -1175,7 +1180,7 @@ impl CompactChat {
             match item {
                 TranscriptItem::Subagent { run } => *run = run.compact(),
                 TranscriptItem::Tool { id, name, arguments, ok, output, .. }
-                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn" | "subagent_resume") =>
+                    if chat::delegation_tool(name) =>
                 {
                     *arguments = serde_json::json!({});
                     match ok {
@@ -1193,13 +1198,15 @@ impl CompactChat {
 
     fn project(&mut self, event: &mut CoreToClient) {
         match event {
-            CoreToClient::Opened { items, .. } => {
+            CoreToClient::Opened { items, active_runs, pending_delegations, .. } => {
                 self.pending.clear();
+                self.pending.extend(pending_delegations.drain(..));
+                for run in active_runs {
+                    *run = run.compact();
+                }
                 self.compact_items(items);
             }
-            CoreToClient::ToolCall { id, name, arguments, .. }
-                if matches!(name.as_str(), "subagent_run" | "subagent_spawn" | "subagent_resume") =>
-            {
+            CoreToClient::ToolCall { id, name, arguments, .. } if chat::delegation_tool(name) => {
                 self.pending.insert(*id);
                 *arguments = serde_json::json!({});
             }
@@ -1223,9 +1230,15 @@ async fn chat_session(
     socket: WebSocket,
     mut archive_changes: broadcast::Receiver<()>,
     mut changes: tokio::sync::watch::Receiver<()>,
-    compact: bool,
-    paged: bool,
+    options: ChatOptions,
 ) {
+    let window = if options.bounded_items {
+        chat::Window::Bounded
+    } else if options.paged_items {
+        chat::Window::Turns
+    } else {
+        chat::Window::Full
+    };
     let mut subscribed = false;
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
@@ -1241,9 +1254,16 @@ async fn chat_session(
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
-            if compact {
+            // Regeneration broadcasts one legacy, whole-turn snapshot to all
+            // subscribers. Apply the negotiated cap here too, before serialization.
+            if options.bounded_items {
+                bound_replacement(&mut msg);
+            }
+            if options.compact_runs {
                 projection.project(&mut msg);
-            } else if let CoreToClient::SubagentBatch { runs } = msg {
+            } else if !options.bounded_items
+                && let CoreToClient::SubagentBatch { runs } = msg
+            {
                 // Existing clients expect individual run events.
                 for run in runs {
                     let Ok(text) = serde_json::to_string(&CoreToClient::Subagent { run }) else { continue };
@@ -1334,6 +1354,10 @@ async fn chat_session(
                             usage: None,
                             item_start: 0,
                             turn_start: 0,
+                            latest_route: None,
+                            active_runs: vec![],
+                            pending_requests: vec![],
+                            pending_delegations: vec![],
                             items: vec![],
                             running: false,
                             result_seq: 0,
@@ -1367,7 +1391,7 @@ async fn chat_session(
                     send_error("This conversation no longer exists.".into()).await;
                     continue;
                 };
-                let Ok(mut opened) = conv.open_socket(paged).await else {
+                let Ok(mut opened) = conv.open_socket(window).await else {
                     send_error("Could not load the transcript.".into()).await;
                     continue;
                 };
@@ -1402,6 +1426,10 @@ async fn chat_session(
                         usage: if opened.running || selection.is_none() { opened.usage } else { None },
                         item_start: opened.item_start,
                         turn_start: opened.turn_start,
+                        latest_route: opened.latest_route,
+                        active_runs: opened.active_runs,
+                        pending_requests: opened.pending_requests,
+                        pending_delegations: opened.pending_delegations,
                         items: opened.items,
                         running: opened.running,
                         result_seq: opened.result_seq,
@@ -2672,7 +2700,7 @@ async fn transcript_page(
     }
     let mut page = app
         .conversations
-        .transcript(id, query.before, limit)
+        .transcript_window(id, false, Some(query.before), limit, query.bounded_items)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such page"))?;
     app.attachments.mark_removed(id, &mut page.items).await?;
@@ -2726,7 +2754,7 @@ async fn archived_items(
     }
     let mut page = app
         .conversations
-        .transcript_window(id, true, query.before, limit)
+        .transcript_window(id, true, query.before, limit, query.bounded_items)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such archived conversation"))?;
     app.attachments.mark_removed(id, &mut page.items).await?;
@@ -2868,6 +2896,10 @@ mod session_tests {
         let mut opened = CoreToClient::Opened {
             item_start: 0,
             turn_start: 0,
+            latest_route: None,
+            active_runs: vec![],
+            pending_requests: vec![],
+            pending_delegations: vec![],
             usage: None,
             revision: 0,
             request_id: None,

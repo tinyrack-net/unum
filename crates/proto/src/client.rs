@@ -457,17 +457,24 @@ pub struct ChatOptions {
     pub compact_runs: bool,
     #[serde(default)]
     pub paged_items: bool,
+    /// Strict item windows, including partial turns.
+    #[serde(default)]
+    pub bounded_items: bool,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct TranscriptQuery {
     pub before: usize,
     pub limit: Option<usize>,
+    /// Strict item windows, including partial turns.
+    #[serde(default)]
+    pub bounded_items: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct TranscriptPage {
     pub item_start: usize,
+    /// Number of user entries strictly before item_start.
     pub turn_start: usize,
     pub items: Vec<TranscriptItem>,
 }
@@ -542,6 +549,17 @@ pub enum CoreToClient {
         item_start: usize,
         #[serde(default)]
         turn_start: usize,
+        /// Model of the latest user message, even outside this window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latest_route: Option<TurnModel>,
+        /// Live controls preceding item_start. Never count these as rows.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pending_requests: Vec<TranscriptItem>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active_runs: Vec<crate::subagents::Run>,
+        /// Internal: retain successful delegation result suppression across the cut.
+        #[serde(skip)]
+        pending_delegations: Vec<Uuid>,
         items: Vec<TranscriptItem>,
         running: bool,
         #[serde(default)]
@@ -876,6 +894,9 @@ pub struct ArchiveCountQuery {
 pub struct ArchiveTranscriptQuery {
     pub before: Option<usize>,
     pub limit: Option<usize>,
+    /// Strict item windows, including partial turns.
+    #[serde(default)]
+    pub bounded_items: bool,
 }
 
 /// `GET /api/conversations/archived`.

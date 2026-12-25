@@ -876,12 +876,25 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
     })
 }
 
+pub(crate) use entries::PAGE;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Window {
+    Full,
+    Turns,
+    Bounded,
+}
+
 /// What a client receives when it opens a conversation.
 pub struct Opened {
     pub goal: Option<Goal>,
     pub queue: CoreToClient,
     pub item_start: usize,
     pub turn_start: usize,
+    pub latest_route: Option<TurnModel>,
+    pub pending_requests: Vec<TranscriptItem>,
+    pub active_runs: Vec<Run>,
+    pub pending_delegations: Vec<Uuid>,
     pub usage: Option<ContextUsage>,
     pub revision: u64,
     pub items: Vec<TranscriptItem>,
@@ -889,6 +902,17 @@ pub struct Opened {
     pub result_seq: u64,
     pub activity: Option<Activity>,
     pub events: broadcast::Receiver<CoreToClient>,
+}
+
+pub(crate) fn delegation_tool(name: &str) -> bool {
+    matches!(name, "subagent_run" | "subagent_spawn" | "subagent_resume")
+}
+
+fn latest_model(items: &[TranscriptItem]) -> Option<TurnModel> {
+    items.iter().rev().find_map(|item| match item {
+        TranscriptItem::User { route, .. } => Some(route.clone()),
+        _ => None,
+    })?
 }
 
 impl Conversation {
@@ -1028,12 +1052,7 @@ impl Conversation {
 
     /// The model of the last message, which later turns keep.
     pub fn route(&self) -> Option<TurnModel> {
-        self.with(|st| {
-            st.stored.items.iter().rev().find_map(|item| match item {
-                TranscriptItem::User { route, .. } => Some(route.clone()),
-                _ => None,
-            })?
-        })
+        self.with(|st| latest_model(&st.stored.items))
     }
 
     pub fn summary(&self) -> ConversationSummary {
@@ -1048,12 +1067,12 @@ impl Conversation {
         entries::range(&mut conn, self.db.owner, self.id, stream, 0, end).await
     }
 
-    pub async fn open_socket(&self, paged: bool) -> Result<Opened> {
+    pub(crate) async fn open_socket(&self, window: Window) -> Result<Opened> {
         let mut snapshot = {
             let _guard = self.save.lock().await;
-            self.snapshot(paged)
+            self.snapshot(window)
         };
-        if !paged && snapshot.item_start != 0 {
+        if window == Window::Full && snapshot.item_start != 0 {
             let mut items = self.prefix::<TranscriptItem>("items", snapshot.item_start).await?;
             items.append(&mut snapshot.items);
             snapshot.items = items;
@@ -1077,27 +1096,52 @@ impl Conversation {
     }
 
     pub fn open(&self) -> Opened {
-        self.snapshot(false)
+        self.snapshot(Window::Full)
     }
 
     /// Transcript so far plus a subscription to what follows. Taken under one
     /// lock with every emit, so no event falls between the two.
-    fn snapshot(&self, paged: bool) -> Opened {
+    fn snapshot(&self, window: Window) -> Opened {
         let st = self.state.lock().unwrap();
-        let start = if paged && st.background.is_empty() {
-            entries::start(&st.stored.items, entries::PAGE)
-        } else {
-            0
+        let partial = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty());
+        let start = match window {
+            Window::Bounded => st.stored.items.len().saturating_sub(PAGE - usize::from(partial.is_some())),
+            Window::Turns if st.background.is_empty() => entries::start(&st.stored.items, PAGE),
+            _ => 0,
         };
-        let mut items = st.stored.items[start..].to_vec();
-        if let Some(p) = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty()) {
+        let (prefix, tail) = st.stored.items.split_at(start);
+        let mut items = tail.to_vec();
+        if let Some(p) = partial {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
+        let mut pending_requests = Vec::new();
+        let mut active_runs = Vec::new();
+        let mut pending_delegations = Vec::new();
+        let mut latest_route = None;
+        if window == Window::Bounded {
+            latest_route = latest_model(&st.stored.items);
+            for item in prefix {
+                match item {
+                    TranscriptItem::Request { state: RequestState::Pending, .. } => {
+                        pending_requests.push(item.clone())
+                    }
+                    TranscriptItem::Subagent { run } if run.status.active() => active_runs.push(run.clone()),
+                    TranscriptItem::Tool { id, name, ok: None, .. } if delegation_tool(name) => {
+                        pending_delegations.push(*id)
+                    }
+                    _ => {}
+                }
+            }
+        }
         Opened {
+            latest_route,
+            pending_requests,
+            active_runs,
+            pending_delegations,
             goal: st.stored.goal.clone(),
             queue: st.queue.event(),
             item_start: st.persisted.item_base + start,
-            turn_start: st.persisted.turn_base + entries::users(&st.stored.items[..start]),
+            turn_start: st.persisted.turn_base + entries::users(prefix),
             usage: st.visible_usage(),
             revision: st.revision,
             items,
@@ -2341,7 +2385,7 @@ async fn prepare_locked(
     }
     if previous.4 {
         // Replace the old answer on every open device before the first new delta.
-        let opened = conv.snapshot(true);
+        let opened = conv.snapshot(Window::Turns);
         let _ = conv.events.send(CoreToClient::Opened {
             id: Some(conv.id),
             request_id: None,
@@ -2349,6 +2393,10 @@ async fn prepare_locked(
             usage: None,
             item_start: opened.item_start,
             turn_start: opened.turn_start,
+            latest_route: None,
+            pending_requests: vec![],
+            active_runs: vec![],
+            pending_delegations: vec![],
             items: opened.items,
             running: true,
             result_seq: opened.result_seq,
@@ -2945,13 +2993,13 @@ mod archive_tests {
             c.finish(Some(TurnOutcome::Completed)).await?;
         }
         assert!(chats.archive(c.id).await?);
-        let latest = chats.transcript_window(c.id, true, None, 2).await?.unwrap();
+        let latest = chats.transcript_window(c.id, true, None, 2, false).await?.unwrap();
         assert_eq!((latest.item_start, latest.turn_start, latest.items.len()), (1, 1, 2));
-        let first = chats.transcript_window(c.id, true, Some(latest.item_start), 2).await?.unwrap();
+        let first = chats.transcript_window(c.id, true, Some(latest.item_start), 2, false).await?.unwrap();
         assert_eq!((first.item_start, first.turn_start, first.items.len()), (0, 0, 1));
-        assert!(chats.transcript_window(c.id, true, Some(4), 2).await?.is_none());
+        assert!(chats.transcript_window(c.id, true, Some(4), 2, false).await?.is_none());
         assert!(chats.restore(c.id).await?);
-        assert!(chats.transcript_window(c.id, true, None, 2).await?.is_none());
+        assert!(chats.transcript_window(c.id, true, None, 2, false).await?.is_none());
         Ok(())
     }
 

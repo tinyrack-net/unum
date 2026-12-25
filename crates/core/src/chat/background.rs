@@ -271,7 +271,11 @@ mod tests {
         c.with(|st| st.stored.items.extend((0..120).map(|seconds| TranscriptItem::Thought { seconds })));
         c.finish(Some(TurnOutcome::Completed)).await?;
         assert!(
-            c.open_socket(true).await?.items.iter().any(|i| matches!(i, TranscriptItem::Subagent { .. }))
+            c.open_socket(Window::Turns)
+                .await?
+                .items
+                .iter()
+                .any(|i| matches!(i, TranscriptItem::Subagent { .. }))
         );
         let chats = Conversations::load(db).await?;
         assert!(chats.repository.interrupted().await?.is_empty());
@@ -283,7 +287,7 @@ mod tests {
         assert_eq!(status.result_seq, 2);
         assert!(
             !restored
-                .open_socket(false)
+                .open_socket(Window::Full)
                 .await?
                 .items
                 .iter()
@@ -291,7 +295,7 @@ mod tests {
         );
         assert!(
             restored
-                .open_socket(false)
+                .open_socket(Window::Full)
                 .await?
                 .items
                 .iter()
@@ -594,7 +598,7 @@ mod tests {
             start(&c).await?;
             let (id, _, mut cancel) = register(&c, &Coordinator::default())?;
             let worker = c.clone();
-            let mut events = c.open_socket(true).await?.events;
+            let mut events = c.open_socket(Window::Turns).await?.events;
             let ask = tokio::spawn(async move {
                 let approval = RequestKind::Approval {
                     tool: "test".into(),
@@ -617,7 +621,7 @@ mod tests {
             let cid = c.id;
             drop(c);
             let c = chats.get(cid).await?.unwrap();
-            let mut opened = c.open_socket(true).await?;
+            let mut opened = c.open_socket(Window::Turns).await?;
             assert!(!opened.running);
             assert!(opened.items.iter().any(|item| matches!(item, TranscriptItem::Request { id, state: RequestState::Pending, .. } if *id == request)));
             if fail {

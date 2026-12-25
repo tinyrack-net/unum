@@ -1150,7 +1150,7 @@ class CoreApi {
   Future<TranscriptPage> transcriptPage(String id, {required int before}) async {
     final uri = config
         .http('/api/conversations/${Uri.encodeComponent(id)}/items')
-        .replace(queryParameters: {'before': '$before', 'limit': '50'});
+        .replace(queryParameters: {'before': '$before', 'limit': '50', 'bounded_items': 'true'});
     final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
     return TranscriptPage.fromJson(body as Map<String, dynamic>);
   }
@@ -1215,7 +1215,9 @@ class CoreApi {
   Future<TranscriptPage> archivedItems(String id, {int? before}) async {
     final uri = config
         .http('/api/conversations/${Uri.encodeComponent(id)}/archive')
-        .replace(queryParameters: {'limit': '50', if (before != null) 'before': '$before'});
+        .replace(
+          queryParameters: {'limit': '50', 'bounded_items': 'true', if (before != null) 'before': '$before'},
+        );
     final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
     return TranscriptPage.fromJson(body as Map<String, dynamic>);
   }
@@ -2397,7 +2399,8 @@ class Project {
   final String path;
 }
 
-/// Offsets count raw transcript entries and user turns, not rendered rows.
+/// [itemStart] counts preceding raw entries, not rendered rows. [turnStart]
+/// counts preceding users, including the prompt of a split first turn.
 class TranscriptPage {
   const TranscriptPage(this.items, {this.itemStart = 0, this.turnStart = 0});
 
@@ -2495,8 +2498,8 @@ class ModelSelection {
   };
 
   /// The conversation's model: the route of its last message.
-  static ModelSelection? restore(List<TranscriptItem> items) {
-    final route = items.reversed.whereType<UserItem>().firstOrNull?.route;
+  static ModelSelection? restore(List<TranscriptItem> items, {TurnModel? latestRoute}) {
+    final route = latestRoute ?? items.reversed.whereType<UserItem>().firstOrNull?.route;
     return route == null
         ? null
         : ModelSelection(
@@ -3211,6 +3214,12 @@ sealed class CoreEvent {
       goal: Goal.fromJson(j['goal']),
       itemStart: j['item_start'] as int? ?? 0,
       turnStart: j['turn_start'] as int? ?? 0,
+      latestRoute: j['latest_route'] == null ? null : TurnModel.fromJson(j['latest_route']),
+      pendingRequests: [
+        for (final item in j['pending_requests'] as List? ?? const [])
+          if (TranscriptItem.fromJson(item) case final RequestItem request) request,
+      ],
+      activeRuns: [for (final run in j['active_runs'] as List? ?? const []) SubagentRun.fromJson(run)],
       revision: j['revision'],
       requestId: j['request_id'],
       usage: j['usage'] == null ? null : ContextUsage.fromJson(j['usage']),
@@ -3308,6 +3317,9 @@ class Opened extends CoreEvent {
     required this.running,
     this.itemStart = 0,
     this.turnStart = 0,
+    this.latestRoute,
+    this.pendingRequests = const [],
+    this.activeRuns = const [],
     this.goal,
     this.activity,
     this.resultSeq,
@@ -3322,6 +3334,10 @@ class Opened extends CoreEvent {
   final String? id;
   final List<TranscriptItem> items;
   final int itemStart, turnStart;
+  final TurnModel? latestRoute;
+  // Sidecars, not transcript entries: never include them in raw cursors.
+  final List<RequestItem> pendingRequests;
+  final List<SubagentRun> activeRuns;
   final Goal? goal;
   final bool running;
 }
@@ -3341,7 +3357,10 @@ class AssistantDelta extends CoreEvent {
 }
 
 class SubagentEvent extends CoreEvent {
-  const SubagentEvent(this.run);
+  const SubagentEvent(this.run, {this.insert = false});
+  // Only a batch creates entries. A single update may belong to a run
+  // outside the loaded window and must never advance the raw item cursor.
+  final bool insert;
   final SubagentRun run;
 }
 
@@ -3412,7 +3431,14 @@ class ChatConnection {
   Future<void> connect() async {
     final uri = config.ws('/ws');
     final channel = WebSocketChannel.connect(
-      uri.replace(queryParameters: {...uri.queryParameters, 'compact_runs': 'true', 'paged_items': 'true'}),
+      uri.replace(
+        queryParameters: {
+          ...uri.queryParameters,
+          'compact_runs': 'true',
+          'paged_items': 'true',
+          'bounded_items': 'true',
+        },
+      ),
     );
     _channel = channel;
     await channel.ready;
@@ -3425,7 +3451,7 @@ class ChatConnection {
         if (json['type'] == 'subagent_batch') {
           // Register every queued sibling in order in the same socket callback.
           for (final run in json['runs'] as List) {
-            _events.add(SubagentEvent(SubagentRun.fromJson(run as Map<String, dynamic>)));
+            _events.add(SubagentEvent(SubagentRun.fromJson(run as Map<String, dynamic>), insert: true));
           }
           return;
         }
