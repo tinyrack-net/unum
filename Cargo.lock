@@ -488,7 +488,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "browser-hub"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "cdp"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "futures",
@@ -1368,7 +1368,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "env-hub"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "axum",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "envd"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5175,7 +5175,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "unum-core"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "argon2",
@@ -5218,7 +5218,7 @@ dependencies = [
 
 [[package]]
 name = "unum-proto"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "serde",
  "serde_json",
@@ -5227,7 +5227,7 @@ dependencies = [
 
 [[package]]
 name = "unum-runtime"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5301,7 +5301,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vault"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "aes-gcm",
  "anyhow",
