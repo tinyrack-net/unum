@@ -506,7 +506,7 @@ async def main():
         await page.wait_for_timeout(800)
         await shot(page, "03-setup-llm")
         if PART == "setup" and CHAT:
-            # Only the mock stack: aim a custom connection at our fixture.
+            # Only the mock stack: aim the connection at our fixture.
             status = await (await page.request.get(BASE + "/api/status")).json()
             mock = status["llm_defaults"]["base_url"]
             require_mock_url(mock)
@@ -520,14 +520,19 @@ async def main():
             # Keep every field in the Flutter semantics viewport.
             await page.set_viewport_size({'width': 1280, 'height': 2000})
             await page.wait_for_timeout(500)
-            await click(page, "Custom", exact=True)
+            # The preset's session header has to survive the switch.
+            await click(page, "OpenCode Go", exact=True)
+            await page.wait_for_timeout(500)
+            await click(page, "Switch to Custom", exact=True)
             await page.wait_for_timeout(500)
             fields = sem(page).get_by_role('textbox')
-            await type_into(page, 0, 'OpenCode Go')
-            await type_into(page, 1, go)
+            await fields.nth(1).click()
+            await page.wait_for_timeout(200)
+            await page.keyboard.press("ControlOrMeta+a")
+            await page.keyboard.type(go)
             await type_into(page, 2, 'mock-go-key')
             count = await fields.count()
-            await click(page, "Secret headers (Vault)")
+            await sem(page).get_by_role("button", name=re.compile("^Secret headers")).last.click(timeout=5000)
             await page.wait_for_timeout(400)
             await sem(page).get_by_role('button', name='Add header', exact=True).last.click(timeout=5000)
             await fields.nth(count+1).wait_for(timeout=5000)

@@ -7,7 +7,7 @@ import asyncio
 from playwright.async_api import async_playwright, expect
 import sys
 from pathlib import Path
-from setup_fixture import setup
+from setup_fixture import setup_offline
 
 BASE, CODE = sys.argv[1:3]
 OUT = Path(sys.argv[3])
@@ -22,7 +22,7 @@ async def main():
         status = await (await page.request.get(BASE + '/api/status')).json()
         defaults = status['llm_defaults']
         assert defaults['model'] == 'mock-model', 'requires the isolated mock test stack'
-        token = setup(BASE, CODE, PASSWORD, 'drop-test')
+        token = setup_offline(BASE, CODE, PASSWORD, 'drop-test')
         await page.goto(BASE)
         await page.evaluate('''([url, token]) => {
             localStorage.setItem('flutter.core.url', JSON.stringify(url));
