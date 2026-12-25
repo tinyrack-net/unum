@@ -372,6 +372,7 @@ void main() {
     expect(
       covered,
       unorderedEquals([
+        'browser_page.dart',
         'environments_page.dart',
         'instructions_page.dart',
         'mcp_page.dart',

@@ -24,7 +24,7 @@ void main() {
     }
   });
 
-  test('Vault excludes legacy browser storage and browser reset accepts 204', () async {
+  test('Vault excludes legacy browser storage', () async {
     final calls = <String>[];
     final api = CoreApi(
       const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
@@ -42,8 +42,23 @@ void main() {
       }),
     );
     expect((await api.secrets()).single.name, 'Work');
-    await api.resetBrowser();
-    expect(calls, ['GET /api/vault/secrets', 'POST /api/browser/reset']);
+    expect(calls, ['GET /api/vault/secrets']);
+  });
+
+  test('browser reset targets one encoded profile with an explicit unlink flag and accepts 204', () async {
+    for (final unlink in [false, true]) {
+      final api = CoreApi(
+        const CoreConfig(baseUrl: 'https://example.test/prefix', token: 'test'),
+        client: MockClient((request) async {
+          expect(request.headers['authorization'], 'Bearer test');
+          expect(request.method, 'POST');
+          expect(request.url.path, '/prefix/api/browser/profiles/${Uri.encodeComponent('업무')}/reset');
+          expect(jsonDecode(request.body), {'unlink': unlink});
+          return http.Response('', 204);
+        }),
+      );
+      await api.resetBrowserProfile('업무', unlink: unlink);
+    }
   });
 
   test('queued drafts carry file IDs, snapshots and promotions carry full attachments', () {

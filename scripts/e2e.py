@@ -1591,6 +1591,18 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
         _, events = await chat(token,script(call('browser_open',{'tab':'upload','url':f'{SITE}/upload'}),
             call('browser_upload',{'tab':'upload','ref':1,'id':files[0]['id']}),call('browser_snapshot',{'tab':'upload'}),'@say {{last}}'),media_cid,on_request=approve_browser)
         check('7 download.bin' in answer(events),'published Files upload uses a file input without paths')
+    studio_reset = profiles + '/Studio/reset'
+    assert (await c.post(studio_reset, json={'unlink': False})).status_code == 401
+    assert (await c.post(studio_reset, headers=h, json={'unlink': True})).status_code == 204
+    tabs = (await c.get(tabs_url, headers=h)).raise_for_status().json()
+    check([(t['profile'], t['tab']) for t in tabs] == [('default', 'main')],
+          'profile reset closes only the selected profile tabs')
+    default_reset = profiles + '/default/reset'
+    for unlink in (False, True):
+        assert (await c.post(default_reset, headers=h, json={'unlink': unlink})).status_code == 204
+        state = (await c.get(profiles, headers=h)).raise_for_status().json()
+        check(set(state['names']) == {'default', 'Studio'} and bool(state['logins'].get('default')) != unlink,
+              f'profile reset preserves profiles and applies unlink={unlink} to default')
     check((await c.delete(profiles+'/Studio',headers=h)).status_code==204,'remove browser profile')
     reset_url = f"{BASE}/api/browser/reset"
     check((await c.post(reset_url)).status_code == 401, "browser reset requires authentication")

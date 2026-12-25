@@ -86,6 +86,8 @@ void main() {
           ':unknown',
           'instructions',
           'agents/:id',
+          'browser/new',
+          'browser/profiles/:name',
           'skills/:id',
           'mcp/:id',
           'mcp/:id/edit',

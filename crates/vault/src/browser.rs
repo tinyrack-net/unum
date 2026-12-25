@@ -102,8 +102,28 @@ impl BrowserVault {
         if name == "default" || map.remove(name).is_none() {
             return Err(crate::not_found());
         }
-        self.0.store.purge_profile(&format!("profile:{name}:")).await?;
-        self.save_profiles(&map).await
+        self.purge_profile(name, Some(&map)).await
+    }
+    pub async fn reset_profile(&self, name: &str, unlink: bool) -> Result<(), ApiError> {
+        let mut map = self.profiles().await?;
+        let links = map.get_mut(name).ok_or_else(crate::not_found)?;
+        let update = unlink && !links.is_empty();
+        links.clear();
+        self.purge_profile(name, update.then_some(&map)).await
+    }
+    async fn purge_profile(
+        &self,
+        name: &str,
+        updated: Option<&BTreeMap<String, Vec<Uuid>>>,
+    ) -> Result<(), ApiError> {
+        let store = &self.0.store;
+        let index = if let Some(map) = updated {
+            let id = store.find(SecretKind::BrowserState, Self::INDEX).await?.ok_or_else(crate::not_found)?;
+            Some((id, Self::index_fields(map)?))
+        } else {
+            None
+        };
+        Ok(store.purge_profile(name, index).await?)
     }
     pub async fn reset(&self) -> Result<(), ApiError> {
         Ok(self.0.store.reset_browser().await?)

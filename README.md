@@ -339,8 +339,12 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   when its last tab closes or the browser connection is lost.
   Cookies and local storage persist across sessions, sealed separately from
   the credentials shown in Vault. Settings → Browser → Reset browser data
-  closes all Unum browser sessions and clears their saved data without
-  deleting credentials. Runtime scripts have no direct CDP or page execution
+  can clear one profile across all chats and direct viewers, optionally
+  unlinking its Vault logins without deleting credentials or the profile.
+  `POST /api/browser/profiles/{name}/reset` takes `{"unlink":false}` to keep
+  links or `{"unlink":true}` to remove them. The `default` profile includes
+  legacy site data. `POST /api/browser/reset` still closes all of the current
+  account's browser sessions and clears site data while keeping login links. Runtime scripts have no direct CDP or page execution
   access. Interactive inline code declaring `browser_snapshot` can use
   `await browser.document()` to explore a detached projection in
   QuickJS. Only Browser Hub reads Chromium's DOM snapshot. It retains structural

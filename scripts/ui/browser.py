@@ -11,7 +11,7 @@ a passkey page it steps past, its own question about how to verify (with
 options read from the page), and the code card. Checks the cards carry no
 explanation, only the site and a short reassurance, that the screenshot
 shows in the chat and that the Vault page lists the sign-in without exposing
-browser state. Reset browser data separately. Screenshots at desktop and phone width
+browser state. Manage data and login connections by profile. Screenshots at desktop and phone width
 in dark and light.
 """
 
@@ -390,18 +390,16 @@ async def main():
         await page.goto(BASE + "/settings/browser")
         await page.wait_for_function("document.querySelector('flt-semantics-placeholder,flt-semantics-host') != null")
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
-        assert await wait(page, r"Reset browser data", 8), (await labels(page))[-12:]
         def button(label):
             return sem(page).get_by_role('button', name=label, exact=True)
 
-        await button('Disconnect').first.wait_for(timeout=6000)
-        await shots(page, '10-default')
-        await sem(page).get_by_role('textbox').first.click()
-        await page.wait_for_timeout(250)
-        await page.keyboard.type('Studio')
+        await button('New profile').wait_for(timeout=8000)
+        await shots(page, '10-profiles')
+        await button('New profile').click()
+        await sem(page).get_by_role('textbox', name=re.compile('^Name')).first.fill('Studio')
         await button('Create profile').click()
         await button('Rename profile').wait_for(timeout=6000)
-        await shots(page, '10-profiles')
+        await shots(page, '10-studio')
         await button('Rename profile').click()
         await button('Rename').wait_for(timeout=5000)
         await shots(page, '10-rename')
@@ -414,25 +412,35 @@ async def main():
         await button('Rename').click(timeout=5000)
         assert await wait(page, 'Research', 5)
         await shots(page, '10-renamed')
+        await sem(page).get_by_role('button', name=re.compile('^Delete profile')).first.click()
+        assert await wait(page, 'This closes all tabs in this profile', 5)
+        await shots(page, '10-delete')
+        await button('Delete').last.click()
+        await button('New profile').wait_for(timeout=6000)
+        await shots(page, '10-deleted')
+        await sem(page).get_by_role('button', name=re.compile(r'^default\b')).first.click()
+        await button('Disconnect').first.wait_for(timeout=6000)
+        await shots(page, '10-default')
+
+        async def reset_profile(action, unlink, warning, shot):
+            await sem(page).get_by_role('button', name=re.compile('^' + re.escape(action))).first.click()
+            assert await wait(page, warning, 5), (await labels(page))[-12:]
+            await shots(page, shot)
+            async with page.expect_response(lambda r: r.url.endswith('/api/browser/profiles/default/reset')
+                                             and r.request.method == 'POST') as response:
+                await button(action).last.click()
+            result = await response.value
+            check(result.status == 204 and result.request.post_data_json == {'unlink': unlink},
+                  f'{action} applies to default only')
+
+        await reset_profile('Clear site data', False, 'Vault logins stay linked', '10-clear')
         await button('Disconnect').first.click()
         assert await wait(page, 'login stays in Vault', 5)
         await shots(page, '10-disconnect')
         await button('Disconnect').last.click()
         assert await wait(page, 'No Vault logins linked', 5)
         await shots(page, '10-disconnected')
-        await button('Delete').first.click()
-        assert await wait(page, 'This closes all tabs in this profile', 5)
-        await shots(page, '10-delete')
-        await button('Delete').last.click()
-        await button('Rename profile').wait_for(state='hidden', timeout=6000)
-        await shots(page, '10-deleted')
-        action = sem(page).get_by_role('button', name='Reset browser data', exact=True)
-        await action.first.click()
-        check(await wait(page, r"Credentials in Vault are kept", 5), 'reset explains scope before deletion')
-        await shots(page, '10-reset')
-        async with page.expect_response(lambda r: r.url.endswith('/api/browser/reset') and r.request.method == 'POST') as response:
-            await action.last.click()
-        check((await response.value).status == 204, 'confirmed reset reaches the server')
+        await reset_profile('Reset profile', True, 'disconnects all linked logins', '10-reset')
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

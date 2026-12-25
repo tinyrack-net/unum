@@ -299,6 +299,10 @@ pub struct Profiles {
     pub logins: BTreeMap<String, Vec<ProfileLogin>>,
 }
 #[derive(Serialize, Deserialize)]
+pub struct ResetProfile {
+    pub unlink: bool,
+}
+#[derive(Serialize, Deserialize)]
 pub struct NewProfile {
     pub name: String,
 }

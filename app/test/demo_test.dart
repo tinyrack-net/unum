@@ -137,6 +137,43 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+  for (final id in ['settings.browser', 'browser.create', 'browser.work', 'browser.reset']) {
+    testWidgets('$id opens the requested browser profile surface', (t) async {
+      final live = _OfflineSession();
+      final locale = LocaleController(await SharedPreferences.getInstance());
+      addTearDown(live.dispose);
+      addTearDown(locale.dispose);
+      await t.pumpWidget(DemoHost.preview(session: live, locale: locale, initial: Scenario.find(id)!));
+      await t.pumpAndSettle();
+      final l = currentMessages;
+      switch (id) {
+        case 'settings.browser':
+          expect(find.text('default'), findsOneWidget);
+          expect(find.text('업무'), findsOneWidget);
+          expect(find.text('사내 문서'), findsNothing);
+        case 'browser.create':
+          expect(find.byType(EditableText), findsOneWidget);
+          expect(find.text(l.browserAddProfile), findsOneWidget);
+        case 'browser.work':
+          expect(find.text('사내 문서'), findsOneWidget);
+          expect(find.text('개인 메일'), findsNothing);
+        case 'browser.reset':
+          expect(find.text(l.browserResetTitle('default')), findsOneWidget);
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  test('demo profile reset preserves other profiles and only disconnects on request', () async {
+    final session = Scenario.find('browser.work')!.create();
+    addTearDown(session.dispose);
+    final api = session.api;
+    for (final unlink in [false, true]) {
+      await api.resetBrowserProfile('업무', unlink: unlink);
+      final profiles = await api.browserProfiles();
+      expect(profiles.singleWhere((p) => p.name == '업무').logins, hasLength(unlink ? 0 : 2));
+      expect(profiles.singleWhere((p) => p.name == 'default').logins, hasLength(1));
+    }
+  });
   test('demo scenario manifest', () {
     final ids = Scenario.all.map((s) => s.id).toList();
     expect(ids.toSet(), hasLength(ids.length));

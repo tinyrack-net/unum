@@ -5,12 +5,14 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/browser_page.dart';
 import 'package:unum_app/src/session.dart';
@@ -22,6 +24,8 @@ class _Session extends Fake implements AppSession {
   _Session(this.api);
   @override
   final CoreApi api;
+  @override
+  final settingsExits = SettingsExits();
 }
 
 Future<void> _capture(WidgetTester t, GlobalKey key, String step) async {
@@ -45,28 +49,23 @@ class _Profiles extends Fake implements CoreApi {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadCaptureFonts);
-  testWidgets('loading matches default and empty links; creation validates before submit', (t) async {
+  testWidgets('creation keeps the name field in place and validates before submit', (t) async {
     final api = _Profiles();
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: Scaffold(body: BrowserSettings(session: _Session(api))),
+        home: Scaffold(body: BrowserSettings(session: _Session(api), creating: true)),
       ),
     );
     final l = t.element(find.byType(BrowserSettings)).l10n;
     final field = find.byType(TRTextField);
     final start = t.getRect(field);
-    final logins = t.getRect(find.text(l.browserLogins));
     final add = find.widgetWithText(TRButton, l.browserAddProfile);
     expect(t.widget<TRButton>(add).onPressed, isNull);
     api.loaded.complete([const BrowserProfile('default')]);
     await t.pumpAndSettle();
     expect(t.getRect(field), start);
-    expect(t.getRect(find.text(l.browserLogins)), logins);
-    expect(find.text(l.browserNoLogins), findsOneWidget);
-    expect(t.getRect(add).top - start.bottom, TRLayoutGap.group);
-    expect(t.getRect(add).right, start.right);
     for (final text in [' ', ' default ', 'bad name', 'a' * 33, '프로필_1-研究', '𐐀' * 32]) {
       await t.enterText(find.byType(EditableText), text);
       await t.pumpAndSettle();
@@ -94,7 +93,9 @@ void main() {
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: AppDensity(
-          child: Scaffold(body: BrowserSettings(session: _Session(api))),
+          child: Scaffold(
+            body: BrowserSettings(session: _Session(api), profile: 'default'),
+          ),
         ),
       ),
     );
@@ -118,6 +119,32 @@ void main() {
     expect(prompt, contains('default'));
   });
 
+  testWidgets('browser collection loads counts without exposing login details or an inline form', (t) async {
+    final api = _Profiles();
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: BrowserSettings(session: _Session(api))),
+      ),
+    );
+    final l = t.element(find.byType(BrowserSettings)).l10n;
+    expect(find.byIcon(LucideIcons.plus), findsOneWidget);
+    expect(find.byType(EditableText), findsNothing);
+    expect(find.text(l.browserLoginCount(0)), findsNothing);
+    api.loaded.complete(const [
+      BrowserProfile('default'),
+      BrowserProfile('Work', [ProfileLogin('1', 'Private login', 'https://example.org')]),
+    ]);
+    await t.pumpAndSettle();
+    expect(find.text(l.browserLoginCount(0)), findsOneWidget);
+    expect(find.text(l.browserLoginCount(1)), findsOneWidget);
+    expect(find.text('Private login'), findsNothing);
+    expect(find.text(l.browserClearAction), findsNothing);
+    expect(find.text(l.browserResetAction), findsNothing);
+    expect(find.byType(EditableText), findsNothing);
+  });
+
   testWidgets('the profile limit includes default and still permits management', (t) async {
     final api = _Profiles();
     api.loaded.complete([
@@ -134,8 +161,53 @@ void main() {
     await t.pumpAndSettle();
     final l = t.element(find.byType(BrowserSettings)).l10n;
     expect(find.text(l.browserProfileLimit), findsOneWidget);
-    expect(find.text(l.browserAddProfile), findsNothing);
-    expect(find.byIcon(LucideIcons.pencil), findsNWidgets(31));
+    expect(find.text('Work-31'), findsOneWidget);
+    expect(find.text(l.browserLoginCount(0)), findsNWidgets(32));
+    expect(find.text(l.browserResetAction), findsNothing);
+    expect(find.byType(EditableText), findsNothing);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: BrowserSettings(session: _Session(api), creating: true)),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byType(EditableText), findsNothing);
+    expect(find.text(l.browserProfileLimit), findsOneWidget);
+  });
+
+  testWidgets('clear keeps the selected profile linked; reset disconnects its logins', (t) async {
+    final session = Scenario.find('browser.work')!.create();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: TRFeedbackRegion(
+            semanticLabel: 'Status',
+            child: BrowserSettings(session: session, profile: '업무'),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(BrowserSettings)).l10n;
+    for (final action in [l.browserClearAction, l.browserResetAction]) {
+      await t.ensureVisible(find.text(action));
+      await t.pumpAndSettle();
+      await t.tap(find.text(action));
+      await t.pumpAndSettle();
+      await t.tap(find.text(action).last);
+      await t.pumpAndSettle();
+      final clear = action == l.browserClearAction;
+      expect(find.text('사내 문서'), clear ? findsOneWidget : findsNothing);
+      expect(find.text(l.browserNoLogins), clear ? findsNothing : findsOneWidget);
+      expect(find.text(clear ? l.browserClearDone : l.browserResetDone), findsOneWidget);
+      await t.pump(const Duration(seconds: 6));
+      await t.pumpAndSettle();
+    }
   });
 
   for (final mobile in [false, true]) {
@@ -163,22 +235,33 @@ void main() {
               localizationsDelegates: appDelegates,
               theme: mobile ? TinyrackTheme.dark() : TinyrackTheme.light(),
               home: AppDensity(
-                child: Scaffold(body: BrowserSettings(session: _Session(api))),
+                child: Scaffold(
+                  body: BrowserSettings(session: _Session(api), profile: name),
+                ),
               ),
             ),
           ),
         );
         await t.pumpAndSettle();
         final l = t.element(find.byType(BrowserSettings)).l10n;
-        final label = t.getRect(find.text(name));
-        expect(label.left, t.getRect(find.text('default')).left);
-        expect(label.right, lessThan(t.getRect(find.byIcon(LucideIcons.pencil)).left));
-        expect(t.getCenter(find.byIcon(LucideIcons.pencil)).dy, closeTo(label.center.dy, 1));
-        if (mobile) expect(label.height, greaterThan(t.getSize(find.text('default')).height));
+        expect(find.text(name), findsOneWidget);
+        expect(find.text(login), findsOneWidget);
+        expect(find.text(origin), findsOneWidget);
+        final left = t.getTopLeft(find.text(l.browserRename)).dx;
+        for (final label in [
+          login,
+          origin,
+          l.browserClearAction,
+          l.browserResetAction,
+          l.browserDeleteAction,
+        ]) {
+          expect(t.getTopLeft(find.text(label)).dx, left, reason: label);
+        }
         await _capture(t, key, 'long-$variant');
         for (final (action, step, warning) in [
-          (l.commonDelete, 'delete', l.browserDeleteWarning),
+          (l.browserDeleteAction, 'delete', l.browserDeleteWarning),
           (l.browserUnlink, 'disconnect', l.browserUnlinkWarning),
+          (l.browserClearAction, 'clear', l.browserClearWarning),
           (l.browserResetAction, 'reset', l.browserResetWarning),
         ]) {
           final target = mobile && step == 'disconnect' ? find.byIcon(LucideIcons.unlink) : find.text(action);
@@ -187,6 +270,8 @@ void main() {
           await t.tap(target);
           await t.pumpAndSettle();
           expect(find.textContaining(warning), findsOneWidget);
+          if (step == 'reset') expect(find.text(l.browserResetTitle(name)), findsOneWidget);
+          if (step == 'clear') expect(find.text(l.browserClearTitle(name)), findsOneWidget);
           if (step == 'delete') expect(find.text(l.commonDeletePrompt(name)), findsOneWidget);
           if (step == 'disconnect') {
             expect(find.textContaining('${l.browserUnlinkDetails(login, name)}\n$origin'), findsOneWidget);
@@ -243,33 +328,40 @@ void main() {
         final key = GlobalKey();
         Future<void> capture(String step) => _capture(t, key, '$step-$variant');
 
+        final router = GoRouter(
+          initialLocation: '/settings/browser/profiles/Studio',
+          routes: [
+            GoRoute(
+              path: '/settings/browser/profiles/:name',
+              // Match the production settings detail route's location key on rename.
+              builder: (_, state) => BrowserSettings(
+                key: ValueKey(state.matchedLocation),
+                session: _Session(api),
+                profile: state.pathParameters['name'],
+              ),
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
         await t.pumpWidget(
           RepaintBoundary(
             key: key,
-            child: MaterialApp(
+            child: MaterialApp.router(
+              routerConfig: router,
               localizationsDelegates: appDelegates,
               theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
-              home: AppDensity(
-                child: Scaffold(body: BrowserSettings(session: _Session(api))),
-              ),
+              builder: (_, child) => AppDensity(child: Scaffold(body: child)),
             ),
           ),
         );
         await t.pumpAndSettle();
         final l = t.element(find.byType(BrowserSettings)).l10n;
-        expect(find.byIcon(LucideIcons.pencil), findsOneWidget);
         final unlink = mobile ? find.byIcon(LucideIcons.unlink) : find.text(l.browserUnlink);
         expect(unlink, findsNWidgets(2));
         await capture('linked');
-        await t.enterText(find.byType(EditableText), 'Studio');
-        await t.pumpAndSettle();
-        expect(find.text(l.browserNameTaken), findsOneWidget);
-        await capture('duplicate-create');
-        await t.enterText(find.byType(EditableText), '');
-        await t.pumpAndSettle();
         for (final inUse in [true, false]) {
           active = inUse;
-          await t.tap(find.byIcon(LucideIcons.pencil));
+          await t.tap(find.text(l.browserRename));
           await t.pumpAndSettle();
           await t.enterText(find.byType(EditableText).last, 'a' * 33);
           await t.pumpAndSettle();
@@ -286,7 +378,7 @@ void main() {
           if (inUse) expect(find.text(l.browserInUse), findsOneWidget);
         }
         expect(find.text('Work'), findsOneWidget);
-        expect(find.text('Work\nhttps://studio.example.org'), findsOneWidget);
+        expect(find.text('https://studio.example.org'), findsOneWidget);
         for (final cancel in [true, false]) {
           final button = unlink.first;
           await t.ensureVisible(button);
