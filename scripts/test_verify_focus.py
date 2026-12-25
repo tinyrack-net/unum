@@ -28,4 +28,6 @@ class ChatReconnectFocus(unittest.TestCase):
         self.assertCountEqual([case.split("'", 1)[0] for case in cases if "tags: 'chat_goal'" in case], [
             'goal layer shares the dock with queue on mobile and controls the running goal',
             'goal opens locally, starts once and reconnect replaces state without replay',
+            'starting another goal when $status',
+            'a goal change during confirmation keeps the command without replacing anything',
         ])
