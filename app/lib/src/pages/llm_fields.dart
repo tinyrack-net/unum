@@ -259,7 +259,6 @@ class _LlmFieldsState extends State<LlmFields> {
             modelLoadRow(context, loading: c.loading, reload: c.models.isNotEmpty, onPressed: _load),
           ],
         ),
-        if (c.error == null && c.manual) AppText.support(context.l10n.setupModelHint),
         if (c.error case final issue?)
           TRAlert(
             variant: TRStatusVariant.warning,

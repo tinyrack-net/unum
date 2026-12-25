@@ -331,43 +331,37 @@ class _InstructionsPageState extends State<InstructionsPage>
             defaultAgent,
             toggle(l.profileDelegate, allowSubagent, (v) => setState(() => allowSubagent = v)),
           ]),
-          TRFlowColumn.related(
-            children: [
-              Section(
-                title: l.customInstructions,
-                child: form([
-                  toggle(l.instructionsEnable, enabled, (v) => setState(() => enabled = v)),
-                  if (loading)
-                    LoadingField.input(
-                      label: l.skillsInstructions,
-                      lines: instructionLines,
-                      helperText: '0 / ${AgentProfile.limit}',
-                    )
-                  else
-                    TRTextField(
-                      label: l.skillsInstructions,
-                      controller: instructions,
-                      focusNode: inputFocus,
-                      enabled: !saving,
-                      placeholder: l.instructionsExample,
-                      minLines: instructionLines,
-                      maxLines: null,
-                      helperText: '$count / ${AgentProfile.limit}',
-                      errorText: count > AgentProfile.limit
-                          ? '${l.instructionsLimit} · $count / ${AgentProfile.limit}'
-                          : null,
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  toggle(
-                    l.instructionsAgentEdit,
-                    enabled && agentEdit,
-                    enabled ? (v) => setState(() => agentEdit = v) : null,
-                  ),
-                ]),
+          Section(
+            title: l.customInstructions,
+            child: form([
+              toggle(l.instructionsEnable, enabled, (v) => setState(() => enabled = v)),
+              if (loading)
+                LoadingField.input(
+                  label: l.skillsInstructions,
+                  lines: instructionLines,
+                  helperText: '0 / ${AgentProfile.limit}',
+                )
+              else
+                TRTextField(
+                  label: l.skillsInstructions,
+                  controller: instructions,
+                  focusNode: inputFocus,
+                  enabled: !saving,
+                  placeholder: l.instructionsExample,
+                  minLines: instructionLines,
+                  maxLines: null,
+                  helperText: '$count / ${AgentProfile.limit}',
+                  errorText: count > AgentProfile.limit
+                      ? '${l.instructionsLimit} · $count / ${AgentProfile.limit}'
+                      : null,
+                  onChanged: (_) => setState(() {}),
+                ),
+              toggle(
+                l.instructionsAgentEdit,
+                enabled && agentEdit,
+                enabled ? (v) => setState(() => agentEdit = v) : null,
               ),
-              AppText.support(l.instructionsHint),
-              AppText.support(l.instructionsAgentEditHint),
-            ],
+            ]),
           ),
           Section(
             title: l.settingsModel,
@@ -402,7 +396,6 @@ class _InstructionsPageState extends State<InstructionsPage>
           ),
           Section(
             title: l.settingsPolicy,
-            description: l.permProfileReview,
             child: PermissionLinks(
               agentName: name.text,
               session: widget.session,

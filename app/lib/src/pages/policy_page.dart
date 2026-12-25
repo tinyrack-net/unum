@@ -207,17 +207,12 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
       children: [
         if (error != null) loadError,
         if (p != null || error == null) ...[
-          TRFlowColumn.related(
-            children: [
-              PermissionModePicker(
-                value: p?.mode,
-                disabled: p == null || commandBusy,
-                onChanged: (v) {
-                  if (p != null && identical(p, policy) && v != p.mode) save(p.change(mode: v));
-                },
-              ),
-              if (p?.mode == 'auto') AppText.support(context.l10n.policyExceptionsDescription),
-            ],
+          PermissionModePicker(
+            value: p?.mode,
+            disabled: p == null || commandBusy,
+            onChanged: (v) {
+              if (p != null && identical(p, policy) && v != p.mode) save(p.change(mode: v));
+            },
           ),
           PermissionLinks(
             session: session,
@@ -275,11 +270,7 @@ class _ServicePermissionsState extends State<ServicePermissions>
               : TRDividedRows(
                   children: [
                     if (error != null) loadError,
-                    rule(
-                      '$prefix*',
-                      context.l10n.policyServicePermission,
-                      description: context.l10n.policyServiceRulesDescription,
-                    ),
+                    rule('$prefix*', context.l10n.policyServicePermission),
                     for (final t in s.tools)
                       rule(
                         serviceToolKey(prefix, t.name),

@@ -781,6 +781,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
               ),
             ],
           ),
+          if ((data?.days ?? 0) > 0) AppText.support(l.filesExpiryHint),
         ],
       );
     }

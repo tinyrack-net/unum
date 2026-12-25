@@ -493,7 +493,6 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
 
                 content: TRDividedRows(
                   children: [
-                    AppText.support(l.providerWindowsHint),
                     for (final entry in overrides.entries)
                       TRNavigationRow(
                         label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -516,7 +515,6 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
 
                 content: TRDividedRows(
                   children: [
-                    AppText.support(l.providerEffortsHint),
                     for (final entry in efforts.entries)
                       TRNavigationRow(
                         label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),

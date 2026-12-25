@@ -635,7 +635,8 @@ class _SchedulesState extends State<_SchedulesView>
           TRSettingsForm(
             children: [
               TRNavigationRow.toggle(
-                label: Text(context.l10n.schedulesEnable),
+                label: Text(l.schedulesEnable),
+                description: data?.enabled == false ? Text(l.schedulesPausedHint) : null,
                 checked: data?.enabled ?? false,
                 onChanged: data == null || busy
                     ? null

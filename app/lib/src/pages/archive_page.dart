@@ -15,6 +15,7 @@ import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import 'settings_page.dart' show SettingsCategory, SettingsUp;
 
 class ArchiveSettings extends StatefulWidget {
@@ -252,6 +253,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
               ),
             ],
           ),
+          if ((data?.days ?? 0) > 0) AppText.support(l.archiveExpiryHint),
           viewerLink(context, l.manageArchive, SettingsCategory.archive),
         ],
       );

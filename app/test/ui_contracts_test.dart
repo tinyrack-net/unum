@@ -54,11 +54,10 @@ void main() {
       Finder inside(Finder f) => find.descendant(of: page, matching: f);
       final row = t.getRect(inside(find.byType(TRSelect<String>)).first);
       final advanced = t.getRect(inside(find.byType(TRNavigationRow)).first);
-      final intro = t.getRect(inside(find.textContaining('This mode saves automatically')).first);
+      expect(inside(find.textContaining('This mode saves automatically')), findsNothing);
       expect(row.height, 48);
       expect(advanced.left, row.left);
       expect(advanced.right, row.right);
-      expect(intro.left, row.left);
       if (width >= 1280) {
         expect(row.width, 768);
         final header = inside(find.byType(TRPaneHeader)).first;

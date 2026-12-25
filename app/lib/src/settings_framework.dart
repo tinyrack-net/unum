@@ -341,8 +341,6 @@ class SettingsPage extends StatelessWidget {
             contentMaxWidth: limit,
             header: header,
             children: [
-              if (category != null && category.showIntroduction)
-                AppText.support(category.description(context.l10n)),
               if (error case final message?) SettingsErrorState(message, retry: retry),
               ...children,
             ],

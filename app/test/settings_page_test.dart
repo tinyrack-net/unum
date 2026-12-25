@@ -640,7 +640,7 @@ void main() {
       matching: find.byType(TRSelect<String>),
     );
     expect(tester.widget<TRSelect<String>>(mode).value, 'auto');
-    expect(find.textContaining('Even in Allow all'), findsOneWidget);
+    expect(find.textContaining('Even in Allow all'), findsNothing);
     expect(find.text('Smart'), findsNothing);
     final surface = tester.getRect(find.ancestor(of: mode, matching: find.byType(TRSettingsForm)));
     expect(tester.getRect(mode), surface);
