@@ -247,12 +247,13 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
   int _inspection = 0;
 
-  void _inspectActivity(bool opening) {
-    if (widget.responder == null) return;
+  void _inspectActivity(_Item row, bool opening) {
     final change = ++_inspection;
+    if (_heights[row] case final extent?) widget.scroll.holdTop(extent);
+    final live = widget.responder != null;
     // On the first frame an opening disclosure is still zero-height. Checking
     // atTail then would scroll the command out of view as its result grows.
-    if (opening) widget.following.value = false;
+    if (live && opening) widget.following.value = false;
     final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : TRMotion.normal;
     Duration? start;
     void afterLayout(Duration frame) {
@@ -262,8 +263,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         WidgetsBinding.instance.addPostFrameCallback(afterLayout);
         return;
       }
+      widget.scroll.releaseTops();
       // Collapse may restore the tail without dispatching a scroll event.
-      if (widget.scroll.atTail) widget.following.value = true;
+      if (live && widget.scroll.atTail) widget.following.value = true;
     }
 
     WidgetsBinding.instance.addPostFrameCallback(afterLayout);
@@ -316,7 +318,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       },
       open: children.any((child) => child.open),
       onOpenChange: (open) {
-        _inspectActivity(open);
+        _inspectActivity(children.first, open);
         setState(() {
           for (final child in children) {
             child.open = open;
@@ -492,7 +494,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           if (step.savedPod case final saved?) savedPods[saved.id] = saved;
         }
         final tail = live && i == items.length - 1;
-        build = () => _Activity(steps: steps, liveTail: tail, onInspect: _inspectActivity);
+        build = () =>
+            _Activity(steps: steps, liveTail: tail, onInspect: (open) => _inspectActivity(item, open));
       } else {
         final next = items.elementAtOrNull(i + 1);
         final endsTurn = item is _AssistantItem && item.report != null
@@ -617,6 +620,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           reverse: reverse,
           prompt: start,
           page: page,
+          onReverseResize: widget.scroll.reverseResized,
         );
         final centered = widget.itemStart != 0 || widget.snapshotStart != null;
         if (!centered) {
@@ -776,7 +780,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       compactSuccess: true,
       open: summary.open,
       onOpenChange: (open) {
-        _inspectActivity(open);
+        _inspectActivity(summary, open);
         setState(() => summary.open = open);
       },
       details: TRText(summary.text),
@@ -805,7 +809,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       description: Text(context.l10n.serverError(message)),
     ),
     final _RunItem child => _agentActivity([child]),
-    final _ToolItem tool => _Activity(steps: [tool], liveTail: streaming, onInspect: _inspectActivity),
+    final _ToolItem tool => _Activity(
+      steps: [tool],
+      liveTail: streaming,
+      onInspect: (open) => _inspectActivity(tool, open),
+    ),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
       absorbing: !widget.online || r.responding,

@@ -51,6 +51,17 @@ class TranscriptController extends ScrollController {
   // The trailing sliver supplies it during the same layout pass.
   double? centeredEnd;
 
+  // Rows before the center grow upward. While the reader toggles one, move the
+  // viewport by the same amount in that layout so its header stays in place.
+  final _toggled = <TranscriptExtent>{};
+  double _shift = 0;
+
+  void holdTop(TranscriptExtent row) => _toggled.add(row);
+  void releaseTops() => _toggled.clear();
+  void reverseResized(TranscriptExtent row, double delta) {
+    if (_toggled.contains(row)) _shift -= delta;
+  }
+
   // Consumed once by the new conversation's keyed viewport, before paint.
   double? restoreOffset;
 
@@ -102,6 +113,15 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
     final end = owner.centeredEnd;
     if (end != null && end < 0 && maxScrollExtent == 0) {
       maxScrollExtent = end.clamp(minScrollExtent, 0.0);
+    }
+    final shift = owner._shift;
+    owner._shift = 0;
+    if (shift != 0 && hasPixels) {
+      final target = (pixels + shift).clamp(minScrollExtent, maxScrollExtent);
+      if (target != pixels) {
+        correctPixels(target);
+        return false;
+      }
     }
     final resized = _viewport != viewportDimension;
     _viewport = viewportDimension;

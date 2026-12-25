@@ -18,6 +18,7 @@ class TranscriptDelegate extends SliverChildBuilderDelegate {
     bool reverse = false,
     int? prompt,
     TranscriptExtent? page,
+    void Function(TranscriptExtent row, double delta)? onReverseResize,
   }) {
     int source(int index) => reverse ? split - index - 1 : split + index;
     final count = reverse ? split : extents.length - split;
@@ -25,6 +26,7 @@ class TranscriptDelegate extends SliverChildBuilderDelegate {
       (index) => builder(source(index)),
       _Suffix(count, (index) => extents[source(index)], (index, delta) {
         if (page != null && prompt != null && source(index) >= prompt) page.height += delta;
+        if (reverse) onReverseResize?.call(extents[source(index)], delta);
       }),
     );
   }
