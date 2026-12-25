@@ -111,7 +111,9 @@ class Emulator:
                               stdout=subprocess.PIPE).stdout
 
     def _dedicated(self, serial):
-        return self._run('-s', serial, 'emu', 'avd', 'name').decode().splitlines() == [AVD, 'OK']
+        # Windows adb may translate the emulator console's CRLF a second time.
+        reply = self._run('-s', serial, 'emu', 'avd', 'name')
+        return reply.replace(b'\r\r\n', b'\r\n').splitlines() == [AVD.encode(), b'OK']
 
     def run(self, *args, timeout=15):
         # The console requires the emulator serial. Pin all ADB services to

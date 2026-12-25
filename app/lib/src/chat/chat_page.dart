@@ -134,7 +134,52 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _scroll.restoreOffset = null;
   }
 
-  Object? _olderRequest;
+  _PageRead? _olderRequest;
+  final _index = _TranscriptIndex();
+
+  // Keep an amortized tail, not a growing list for the lifetime of the socket.
+  // A reader, search or bookmark owns its exact coordinates until it returns
+  // to the tail. Pending forms move into a separate, non-positional list.
+  static const _tailRows = 128;
+  static const _trimAt = _tailRows + 64;
+
+  int? _tailOrigin() {
+    final prompt = _items.lastIndexWhere((item) => item is _UserItem);
+    final start = _items.length - 24;
+    final index = start > prompt ? start : prompt;
+    return index > 0 ? index : null;
+  }
+
+  void _trimTail() {
+    if (_items.length <= _trimAt || !_following.value || _seeking || _restoring != null || _open == null) {
+      return;
+    }
+    var count = _items.length - _tailRows;
+    // Keep a disclosure and its replacement request or sibling runs together
+    // whenever the group fits. Older pages may still split them.
+    final first = _items[count];
+    if (first is _RequestItem && _items[count - 1] is _ToolItem) count--;
+    if (first is _RunItem) {
+      while (count > 1) {
+        final prev = _items[count - 1];
+        if (prev is! _RunItem || prev.run.batch != first.run.batch) break;
+        count--;
+      }
+      final call = _items[count - 1];
+      if (count > 1 && call is _ToolItem && call.id == first.run.batch) count--;
+    }
+    final dropped = _items.take(count);
+    _itemStart += dropped.storedCount;
+    _turnStart += dropped.whereType<_UserItem>().length;
+    dropped.forEach(_index.forget);
+    _items.removeRange(0, count);
+    _snapshotStart = null;
+    _match = null;
+    _origin = _tailOrigin();
+    _olderRequest = null;
+    _olderFailed = false;
+  }
+
   bool _olderFailed = false;
   _Link _link = _Link.connecting;
   late final _scroll = TranscriptController(
@@ -394,6 +439,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _pages = null;
       _restoring = null;
       _items.clear();
+      _index.reset(_items);
       _origin = null;
       _snapshotStart = null;
       _itemStart = _turnStart = 0;
@@ -804,7 +850,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _recent.remember(
       id,
       split == 0 ? _items : _items.sublist(split),
-      _itemStart + split,
+      _itemStart + _items.take(split).storedCount,
       _turnStart + _items.take(split).whereType<_UserItem>().length,
       _running,
       _origin,
@@ -843,6 +889,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _seeking = false;
       _items.clear();
       if (preview != null) _items.addAll(preview.items);
+      _index.reset(_items);
       _itemStart = preview?.itemStart ?? 0;
       _turnStart = preview?.turnStart ?? 0;
       _snapshotStart = null;
@@ -891,7 +938,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final id = _open;
     final before = _itemStart;
     if (id == null || before == 0 || _olderRequest != null || _meter.opening || !_monitor.online) return;
-    final request = Object();
+    final request = _PageRead();
     setState(() {
       _olderFailed = false;
       _olderRequest = request;
@@ -909,6 +956,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         throw const FormatException('Invalid transcript page');
       }
       final older = page.items.map(_fromTranscript).toList();
+      for (final (i, row) in older.indexed) {
+        request.reconcile(row);
+        // Reuse live forms (including their in-flight response guard) when
+        // their authoritative position first enters the loaded interval.
+        if (row is _RequestItem && row.state is RequestPending) {
+          older[i] = _index.detached[row.id] ?? row;
+        }
+        _index.add(older[i]);
+      }
+      _approvalNeeded.value = _pendingRequests.isNotEmpty;
+      if (_items.whereType<_UserItem>().isEmpty) _savedModel ??= ModelSelection.restore(page.items);
       _snapshotStart ??= _items.firstOrNull;
       _items.insertAll(0, older);
       _itemStart = page.itemStart;
@@ -943,13 +1001,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final offset = _scroll.offset;
     if (!offset.isFinite || _items.isEmpty) return null;
     final anchor = _layoutStart ?? _items.first;
-    if (anchor is! _UserItem) return null;
+    if (!anchor.stored) return null;
     final index = _items.indexOf(anchor);
     if (index < 0) return null;
+    final absolute = _itemStart + _items.take(index).storedCount;
     return _ReadingPosition(
-      _itemStart + index,
+      absolute,
       _turnStart + _items.take(index).whereType<_UserItem>().length,
-      offset < 0 ? _itemStart : _itemStart + index,
+      offset < 0 ? _itemStart : absolute,
       offset,
       _ReadingPosition.identify(anchor),
     );
@@ -969,7 +1028,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
     _restoring = null;
     if (!_olderFailed && mark.matches(_items, _itemStart, _turnStart)) {
-      // A conversation started locally uses ListView (null center). Changing
+      // A local chat uses a non-centered viewport (null center). Changing
       // that to a centered sliver at row zero replaces its ScrollPosition.
       _origin = mark.index == 0 ? null : mark.index - _itemStart;
       _snapshotStart = null;
@@ -978,8 +1037,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       // not leave a one-shot offset for an unrelated future scrollable.
       _scroll.restoreOffset = _scroll.hasClients ? null : mark.offset;
     } else {
-      final newest = _items.lastIndexWhere((item) => item is _UserItem);
-      _origin = newest > 0 ? newest : null;
+      _origin = _tailOrigin();
       _snapshotStart = null;
       _following.value = true;
       _scroll.restoreOffset = null;
@@ -1042,6 +1100,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     } else if (e is ContextUsage) {
       if (!_meter.update(e)) return;
     }
+    final previousLength = _items.length;
     setState(() {
       switch (e) {
         case QueueAck(:final id, :final message):
@@ -1112,11 +1171,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _stopping = false;
           _reconcileSend(items, e.turnStart);
           // A fresh snapshot replaces results, not the reader's disclosure choices.
-          final disclosures = {
-            for (final tool in _items.whereType<_ToolItem>()) (tool.id, tool.name): tool.disclosure,
-          };
+          final disclosures = {for (final tool in _index.tools.values) (tool.id, tool.name): tool.disclosure};
           final forms = {
-            for (final r in _items.whereType<_RequestItem>())
+            for (final r in _index.requests.values)
               if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
           };
           _olderRequest = null;
@@ -1127,12 +1184,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _itemStart = e.itemStart;
           _turnStart = e.turnStart;
           _snapshotStart = null;
-          _savedModel = ModelSelection.restore(items);
+          _savedModel = ModelSelection.restore(items, latestRoute: e.latestRoute);
           if (running) _pendingModel = null;
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
-          for (final tool in _items.whereType<_ToolItem>()) {
+          _index.reset(_items, e);
+          for (final tool in _index.tools.values) {
             final previous = disclosures[(tool.id, tool.name)];
             if (previous != null) tool.disclosure = previous;
           }
@@ -1141,13 +1199,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (_pages != null && _pages?.last != _nextTurn - 1) _pages = null;
           final keepOrigin = _pages != null && samePage && (_origin == null || _origin! < _items.length);
           if (!keepOrigin && (_following.value || _origin == null || _origin! >= _items.length)) {
-            final newest = _items.lastIndexWhere((item) => item is _UserItem);
-            _origin = newest > 0 ? newest : null;
+            _origin = _tailOrigin();
           }
           // A still-pending form may be submitted manually again; never
           // retain the old form's submitted flag or replay its values.
           if (forms.isNotEmpty) {
-            for (final r in _items.whereType<_RequestItem>()) {
+            for (final r in _index.requests.values) {
               r.formVersion = forms[r.id] ?? 0;
             }
           }
@@ -1223,34 +1280,45 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             _items.add(_AssistantItem(text, fresh: true));
           }
         case SubagentEvent(:final run):
-          final existing = _items.whereType<_RunItem>().where((i) => i.run.id == run.id).firstOrNull;
-          if (existing == null) {
-            _items.add(_RunItem(run));
+          if (e.insert && !_index.runs.containsKey(run.id)) {
+            final row = _RunItem(run);
+            _items.add(row);
+            _index.add(row);
           } else {
-            existing.run = run;
+            if (!_index.runs.containsKey(run.id)) _olderRequest?.runs[run.id] = run;
+            _index.update(run);
           }
         case ToolCallEvent(:final id, :final name, :final arguments, :final startedAt):
-          // Older servers omit the start; the call has just begun.
-          _items.add(_ToolItem(id, name, arguments, startedAt: startedAt ?? DateTime.now()));
+          final row = _ToolItem(id, name, arguments, startedAt: startedAt ?? DateTime.now());
+          _items.add(row);
+          _index.add(row);
         case ToolResultEvent(:final id, :final ok, :final output):
-          for (final item in _items.whereType<_ToolItem>()) {
-            if (item.id == id) {
-              item.finish(ok, output);
-              if (item.name.startsWith('browser_')) _browserChanges.add(null);
-            }
+          final item = _index.tools[id];
+          if (item == null) {
+            _olderRequest?.tools[id] = e;
+          } else {
+            item.finish(ok, output);
+            if (item.name.startsWith('browser_')) _browserChanges.add(null);
           }
         case RequestEvent(:final id, :final request):
-          _items.add(_RequestItem(id, request, const RequestPending()));
+          final row = _RequestItem(id, request, const RequestPending());
+          _items.add(row);
+          _index.add(row);
         case AssistantAttachmentEvent(:final file):
           _items.add(_AttachmentItem(file));
         case ImageEvent(:final data, :final ratio):
           _items.add(_ImageItem(data, ratio));
         case RequestUpdated(:final id, :final state):
-          for (final item in _items.whereType<_RequestItem>()) {
-            if (item.id == id) {
-              item.state = state;
-              item.responding = false;
-            }
+          final item = _index.requests[id];
+          if (item == null || _index.detached.containsKey(id)) {
+            _olderRequest?.requests[id] = state;
+          }
+          if (state is! RequestPending && _index.detached.remove(id) != null) {
+            _index.requests.remove(id);
+          }
+          if (item != null) {
+            item.state = state;
+            item.responding = false;
           }
         case TurnDone(:final stopped):
           _stopping = false;
@@ -1266,7 +1334,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case CoreError(:final message):
           if (_checkingAdd) _finishAdd(accepted: false);
           _stopping = false;
-          for (final r in _items.whereType<_RequestItem>()) {
+          for (final r in _index.requests.values) {
             if (r.responding) {
               r.responding = false;
               r.formVersion++;
@@ -1288,8 +1356,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           }
           _loading = false;
       }
+      if (e is! Opened && (_items.length > previousLength || e is RequestUpdated || e is TurnDone)) {
+        _trimTail();
+      }
       if (e is Opened || e is RequestEvent || e is RequestUpdated) {
-        _approvalNeeded.value = _items.whereType<_RequestItem>().any((item) => item.state is RequestPending);
+        _approvalNeeded.value = _pendingRequests.isNotEmpty;
       }
     });
   }
@@ -1403,7 +1474,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   // Only accept one response until request_updated or a fresh snapshot.
   void _respond(String request, void Function(ChatConnection) write) {
     if (!_synced) return;
-    final item = _items.whereType<_RequestItem>().where((r) => r.id == request).firstOrNull;
+    final item = _index.requests[request];
     if (item == null || item.responding || item.state is! RequestPending) return;
     setState(() => item.responding = true);
     _write(write);
@@ -1449,7 +1520,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _respond(request, (conn) => conn.submitCredential(request, fields));
 
   Iterable<_RequestItem> get _pendingRequests =>
-      _items.whereType<_RequestItem>().where((item) => item.state is RequestPending);
+      _index.requests.values.where((item) => item.state is RequestPending);
   bool get _secureEntry => _pendingRequests.any(
     (item) => switch (item.request) {
       BrowserHelpRequest() ||
@@ -1492,7 +1563,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         profiles.where((a) => a.id == current?.agentId).firstOrNull ??
         profiles.where((a) => a.id == _profiles?.defaultId).firstOrNull;
     final waiting = (_loading && _items.isEmpty) || (_restoring != null && !_loading);
-    final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
+    final empty = _items.isEmpty && _index.detached.isEmpty && _rejected == null && !_loading && !_running;
     final pendingRequests = _pendingRequests;
     // Desktop can clear the session before the chat route finishes unmounting.
     final browserApi = widget.session.config == null ? null : widget.session.api;
@@ -1505,10 +1576,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final goal = _goal;
     // Background runs can outlive their parent turn and span multiple batches.
     final activeRuns = [
-      for (final item in _items.whereType<_RunItem>())
-        if (item.run.active && item.run.status == 'waiting_for_approval') item.run,
-      for (final item in _items.whereType<_RunItem>())
-        if (item.run.active && item.run.status != 'waiting_for_approval') item.run,
+      for (final run in _index.active.values)
+        if (run.status == 'waiting_for_approval') run,
+      for (final run in _index.active.values)
+        if (run.status != 'waiting_for_approval') run,
     ];
     final conversation = _open;
     void stopError(String message) {
@@ -1646,6 +1717,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           items: _rejected == null ? _items : [..._items, _rejected!.item, _rejected!.error],
                           onAttach: canAttach ? _draft.addReference : null,
                           viewerAttach: _viewerAttach,
+                          pendingRequests: _index.detached.values.toList(),
                           sending: _sending?.item,
                           rejected: _rejected?.item,
                           userActions: _userActions,
@@ -1677,6 +1749,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   label: context.l10n.chatScrollToLatest,
                   onPressed: () {
                     _following.value = true;
+                    setState(_trimTail);
                     _scroll.moveToTail();
                   },
                 ),
@@ -1696,13 +1769,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                             child: BrowserTabsScope(
                               api: browserApi,
                               changes: _browserChanges.stream,
-                              id:
-                                  !secureEntry &&
-                                      _items.whereType<_ToolItem>().any(
-                                        (item) => item.name.startsWith('browser_'),
-                                      )
-                                  ? conversation
-                                  : null,
+                              id: !secureEntry && _index.browser ? conversation : null,
                               builder: (tabs) => Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
@@ -2074,7 +2141,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final enabled = !_branching && _open != null && _synced && !(_running && latest);
     final actions = TRChatInset.actions(
       child: _messageActions([
-        if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+        if (turn >= _turnStart && text.isNotEmpty)
+          CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
         if (_pendingBranch == (_open, turn)) ...[
           const TRSpinner(),
           Flexible(child: Semantics(liveRegion: true, child: TRText(context.l10n.chatBranching))),

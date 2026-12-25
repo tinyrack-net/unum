@@ -11,15 +11,28 @@ class TranscriptExtent {
 /// The sliver already knows the exact offset through the last laid-out row.
 /// Only add the remaining rows, never extrapolate from the current viewport.
 class TranscriptDelegate extends SliverChildBuilderDelegate {
-  factory TranscriptDelegate(List<Widget> rows, List<TranscriptExtent> extents) {
-    assert(rows.length == extents.length);
-    return TranscriptDelegate._(rows, _Suffix(extents));
+  factory TranscriptDelegate({
+    required Widget Function(int) builder,
+    required List<TranscriptExtent> extents,
+    required int split,
+    bool reverse = false,
+    int? prompt,
+    TranscriptExtent? page,
+  }) {
+    int source(int index) => reverse ? split - index - 1 : split + index;
+    final count = reverse ? split : extents.length - split;
+    return TranscriptDelegate._(
+      (index) => builder(source(index)),
+      _Suffix(count, (index) => extents[source(index)], (index, delta) {
+        if (page != null && prompt != null && source(index) >= prompt) page.height += delta;
+      }),
+    );
   }
 
-  TranscriptDelegate._(List<Widget> rows, this._suffix)
+  TranscriptDelegate._(Widget Function(int) builder, this._suffix)
     : super(
-        (_, index) => _Measure(delegate: _suffix, index: index, child: rows[index]),
-        childCount: rows.length,
+        (_, index) => _Measure(delegate: _suffix, index: index, child: builder(index)),
+        childCount: _suffix.count,
       );
 
   final _Suffix _suffix;
@@ -34,26 +47,31 @@ class TranscriptDelegate extends SliverChildBuilderDelegate {
 }
 
 class _Suffix {
-  _Suffix(this.extents) : _tail = extents.length;
-  final List<TranscriptExtent> extents;
+  _Suffix(this.count, this.extentAt, this.changed) : _tail = count;
+  final int count;
+  final TranscriptExtent Function(int) extentAt;
+  final void Function(int, double) changed;
   int _tail;
   double _remaining = 0;
 
   void _measure(int index, double height) {
-    final extent = extents[index];
-    if (index >= _tail) _remaining += height - extent.height;
+    final extent = extentAt(index);
+    final delta = height - extent.height;
+    if (delta == 0) return;
+    changed(index, delta);
+    if (index >= _tail) _remaining += delta;
     extent.height = height;
   }
 
   double after(int lastIndex) {
     // Move the suffix boundary by the rows crossed, not the whole history.
     while (_tail > lastIndex + 1) {
-      _remaining += extents[--_tail].height;
+      _remaining += extentAt(--_tail).height;
     }
     while (_tail < lastIndex + 1) {
-      _remaining -= extents[_tail++].height;
+      _remaining -= extentAt(_tail++).height;
     }
-    return _tail == extents.length || _remaining < 0 ? 0 : _remaining;
+    return _tail == count || _remaining < 0 ? 0 : _remaining;
   }
 }
 

@@ -390,7 +390,7 @@ impl ConversationRepository {
     }
 }
 
-pub(super) const PAGE: usize = 50;
+pub(crate) const PAGE: usize = 50;
 pub(super) fn users(items: &[TranscriptItem]) -> usize {
     items.iter().filter(|i| matches!(i, TranscriptItem::User { .. })).count()
 }
@@ -421,7 +421,7 @@ impl Conversations {
         before: usize,
         limit: usize,
     ) -> Result<Option<unum_proto::client::TranscriptPage>> {
-        self.transcript_window(id, false, Some(before), limit).await
+        self.transcript_window(id, false, Some(before), limit, false).await
     }
 
     pub(crate) async fn transcript_window(
@@ -430,9 +430,38 @@ impl Conversations {
         archived: bool,
         before: Option<usize>,
         limit: usize,
+        bounded: bool,
     ) -> Result<Option<unum_proto::client::TranscriptPage>> {
         use unum_proto::client::TranscriptPage;
+        let limit = if bounded { limit.min(PAGE) } else { limit };
         let _slot = self.runtimes.lock(id).await;
+        // The live page may include unsaved calls or updates. Hold admission
+        // through any prefix read so a regeneration cannot splice two versions.
+        let live = if bounded && !archived { self.current(id) } else { None };
+        let mut suffix = Vec::new();
+        let _save = if let Some(c) = &live {
+            let guard = c.save.lock().await;
+            if let Some(end) = before {
+                let start = end.saturating_sub(limit);
+                let base = c.with(|st| {
+                    let base = st.persisted.item_base;
+                    let local_end = end.saturating_sub(base);
+                    if st.deleted || local_end > st.stored.items.len() {
+                        return None;
+                    }
+                    let local_start = start.saturating_sub(base);
+                    suffix.extend_from_slice(&st.stored.items[local_start..local_end]);
+                    Some((base, st.persisted.turn_base + users(&st.stored.items[..local_start])))
+                });
+                let Some((base, turn_start)) = base else { return Ok(None) };
+                if start >= base {
+                    return Ok(Some(TranscriptPage { item_start: start, turn_start, items: suffix }));
+                }
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let mut tx = self.db.pool.begin().await?;
         let Some(len) = sqlx::query_scalar::<_, i64>(
             "SELECT item_count FROM conversations WHERE id=$1 AND owner_id=$2 \
@@ -448,16 +477,24 @@ impl Conversations {
         };
         let len = usize::try_from(len)?;
         let before = before.unwrap_or(len);
-        if before > len {
+        let persisted_end = before - suffix.len();
+        if persisted_end > len {
             return Ok(None);
         }
-        let (item_start, turn_start) =
-            boundary(&mut tx, self.db.owner, id, before.saturating_sub(limit)).await?;
-        let page = TranscriptPage {
-            item_start,
-            turn_start,
-            items: range(&mut tx, self.db.owner, id, "items", item_start, before).await?,
+        let target = before.saturating_sub(limit);
+        let (item_start, turn_start) = if bounded {
+            // User rows carry zero-based turn numbers. Count only those strictly
+            // before target, including the user of a partially visible turn.
+            let previous = sqlx::query_scalar::<_, i64>(
+                "SELECT turn_number FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$2 AND turn_number IS NOT NULL AND position<$3 ORDER BY position DESC LIMIT 1",
+            ).bind(id.to_string()).bind(self.db.owner.to_string()).bind(target as i64).fetch_optional(&mut *tx).await?;
+            (target, usize::try_from(previous.unwrap_or(-1) + 1)?)
+        } else {
+            boundary(&mut tx, self.db.owner, id, target).await?
         };
+        let mut items = range(&mut tx, self.db.owner, id, "items", item_start, persisted_end).await?;
+        items.append(&mut suffix);
+        let page = TranscriptPage { item_start, turn_start, items };
         tx.commit().await?;
         Ok(Some(page))
     }
@@ -524,6 +561,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bounded_single_turn_round_trips_live_and_archived_pages() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        for count in [1_284, 10_000] {
+            let c = chats.create("long turn", None).await?;
+            c.with(|st| {
+                st.stored.history.push(Message::user("question"));
+                st.stored.items.push(TranscriptItem::User {
+                    text: "question".into(),
+                    attachments: vec![],
+                    route: Some(TurnModel {
+                        agent_id: None,
+                        provider: Uuid::nil(),
+                        model: "mock".into(),
+                        context_window: None,
+                        effort: None,
+                    }),
+                });
+                st.stored.items.extend((1..count).map(|i| TranscriptItem::Thought { seconds: i as u64 }));
+            });
+            c.finish(None).await?;
+            let id = c.id;
+            drop(c);
+            let c = chats.get(id).await?.unwrap();
+            assert_eq!(c.open_socket(Window::Turns).await?.items.len(), count);
+            let opened = c.open_socket(Window::Bounded).await?;
+            assert_eq!(opened.latest_route.unwrap().model, "mock");
+            assert_eq!((opened.item_start, opened.turn_start, opened.items.len()), (count - PAGE, 1, PAGE));
+            assert_eq!(chats.transcript(id, count - PAGE, PAGE).await?.unwrap().item_start, 0);
+            for archived in [false, true] {
+                if archived {
+                    assert!(chats.archive(id).await?);
+                }
+                let mut end = if archived { count } else { opened.item_start };
+                while end > 0 {
+                    let cursor = (end != count).then_some(end);
+                    let page = chats.transcript_window(id, archived, cursor, 200, true).await?.unwrap();
+                    assert_eq!(page.items.len(), end.min(PAGE));
+                    assert_eq!(page.item_start + page.items.len(), end);
+                    assert_eq!(page.turn_start, usize::from(page.item_start != 0));
+                    for (pos, item) in (page.item_start..end).zip(page.items) {
+                        match item {
+                            TranscriptItem::User { .. } => assert_eq!(pos, 0),
+                            TranscriptItem::Thought { seconds } => assert_eq!(seconds as usize, pos),
+                            _ => panic!("unexpected item"),
+                        }
+                    }
+                    end = page.item_start;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bounded_live_controls_and_partial_text_do_not_shift_rows() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = chats.create("live", None).await?;
+        let worker = Uuid::new_v4();
+        let tool = Uuid::new_v4();
+        c.with(|st| {
+            st.background.insert(worker, watch::channel(false).0);
+            st.stored.items.push(TranscriptItem::Subagent { run: run(worker) });
+            st.stored.items.push(request(Uuid::new_v4()));
+            st.stored.items.push(TranscriptItem::Tool {
+                id: tool,
+                name: "subagent_run".into(),
+                arguments: serde_json::json!({}),
+                ok: None,
+                output: None,
+                started_at: None,
+            });
+            st.stored.items.extend((0..PAGE).map(|_| TranscriptItem::Thought { seconds: 1 }));
+            st.partial = Some("stream".into());
+        });
+        let opened = c.open_socket(Window::Bounded).await?;
+        assert_eq!((opened.item_start, opened.turn_start, opened.items.len()), (4, 0, PAGE));
+        assert!(matches!(opened.items.last(), Some(TranscriptItem::Assistant {text}) if text=="stream"));
+        assert_eq!(opened.pending_requests.len(), 1);
+        assert_eq!(opened.active_runs[0].id, worker);
+        assert_eq!(opened.pending_delegations, [tool]);
+        assert_eq!(c.open_socket(Window::Turns).await?.items.len(), PAGE + 4);
+        c.finish_activity(tool, None, true, "done".into());
+        c.update_run(worker, false, |r| r.steps = 7);
+        let page = chats.transcript_window(c.id, false, Some(opened.item_start), PAGE, true).await?.unwrap();
+        assert_eq!(page.items.len(), 4);
+        assert!(matches!(&page.items[0], TranscriptItem::Subagent {run} if run.steps==7));
+        assert!(matches!(&page.items[2], TranscriptItem::Tool { ok: Some(true), .. }));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn paged_reload_checkpoint_offsets_and_legacy_socket() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
@@ -542,12 +670,16 @@ mod tests {
         });
         c.finish(None).await?;
         assert_eq!(c.with(|s| s.stored.items.len()), 50);
-        let original = c.open_socket(false).await?.items;
+        let original = c.open_socket(Window::Full).await?.items;
         drop(c);
         let c = chats.get(id).await?.unwrap();
         assert_eq!(c.with(|s| s.stored.history.len()), 60);
         assert_eq!(c.active_history().1, "checkpoint");
-        let mut tail = c.open_socket(true).await?;
+        // Straddle the cold/live join, cutting between question and answer.
+        let joined = chats.transcript_window(id, false, Some(194), 4, true).await?.unwrap();
+        assert_eq!((joined.item_start, joined.turn_start), (190, 95));
+        assert_eq!(serde_json::to_value(joined.items)?, serde_json::to_value(&original[190..194])?);
+        let mut tail = c.open_socket(Window::Turns).await?;
         assert_eq!((tail.item_start, tail.turn_start, tail.items.len()), (191, 95, 50));
         while tail.item_start > 0 {
             let mut page = chats.transcript(id, tail.item_start, 50).await?.unwrap();
@@ -563,7 +695,7 @@ mod tests {
         drop(c);
         let c = chats.get(id).await?.unwrap();
         assert_eq!(c.active_history().2.len(), 61);
-        assert_eq!(c.open_socket(false).await?.items.len(), 242);
+        assert_eq!(c.open_socket(Window::Full).await?.items.len(), 242);
         Ok(())
     }
 
@@ -698,7 +830,7 @@ mod tests {
         assert_eq!(c.active_history().1, "checkpoint");
         assert_eq!(c.active_history().2.len(), 1);
         assert_eq!(chats.get(empty).await?.unwrap().open().items.len(), 0);
-        let mut tail = c.open_socket(true).await?;
+        let mut tail = c.open_socket(Window::Turns).await?;
         while tail.item_start > 0 {
             let mut page = chats.transcript(legacy, tail.item_start, 50).await?.unwrap();
             assert_eq!(page.turn_start + users(&page.items), tail.turn_start);

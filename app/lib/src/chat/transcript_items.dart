@@ -1,6 +1,18 @@
 part of 'chat_page.dart';
 
-sealed class _Item {}
+sealed class _Item {
+  // The server never stores local notices, command feedback or blank streams.
+  bool get stored => switch (this) {
+    _CommandItem() || _NoticeItem() => false,
+    _ErrorItem(:final turnFailed) => turnFailed,
+    _AssistantItem(:final fresh, :final visible) => !fresh || visible,
+    _ => true,
+  };
+}
+
+extension _RawEntries on Iterable<_Item> {
+  int get storedCount => where((row) => row.stored).length;
+}
 
 // A delegated task is not a user turn: no retry, answer footer or empty-answer notice.
 class _TaskItem extends _Item {
@@ -181,3 +193,96 @@ _Item _fromTranscript(TranscriptItem i) => switch (i) {
   AssistantAttachmentItem(:final file) => _AttachmentItem(file),
   ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
 };
+
+/// Identity indexes cover the loaded interval only. Background runs can live
+/// longer than their rows, so retain active controls until a terminal update.
+class _TranscriptIndex {
+  final tools = <String, _ToolItem>{};
+  final runs = <String, _RunItem>{};
+  final requests = <String, _RequestItem>{};
+  final active = <String, SubagentRun>{};
+  final detached = <String, _RequestItem>{};
+  bool browser = false;
+
+  void reset(Iterable<_Item> rows, [Opened? snapshot]) {
+    tools.clear();
+    runs.clear();
+    requests.clear();
+    active.clear();
+    detached.clear();
+    if (snapshot != null) {
+      for (final request in snapshot.pendingRequests) {
+        if (request.state is RequestPending) {
+          requests[request.id] = detached[request.id] = _fromTranscript(request) as _RequestItem;
+        }
+      }
+      snapshot.activeRuns.forEach(update);
+    }
+    browser = false;
+    rows.forEach(add);
+  }
+
+  void add(_Item item) {
+    switch (item) {
+      case _ToolItem():
+        tools[item.id] = item;
+        browser |= item.name.startsWith('browser_');
+      case _RunItem():
+        runs[item.run.id] = item;
+        update(item.run);
+      case _RequestItem():
+        detached.remove(item.id);
+        requests[item.id] = item;
+      default:
+        break;
+    }
+  }
+
+  void forget(_Item item) {
+    switch (item) {
+      case _ToolItem():
+        tools.remove(item.id);
+      case _RunItem():
+        runs.remove(item.run.id);
+      case _RequestItem():
+        if (item.state is RequestPending) {
+          detached[item.id] = item;
+        } else {
+          requests.remove(item.id);
+        }
+      default:
+        break;
+    }
+  }
+
+  void update(SubagentRun run) {
+    runs[run.id]?.run = run;
+    if (run.active) {
+      active[run.id] = run;
+    } else {
+      active.remove(run.id);
+    }
+  }
+}
+
+/// WS updates that race an HTTP prepend win over the older HTTP snapshot.
+/// Drop these references with the request, even on failure or route change.
+class _PageRead {
+  final runs = <String, SubagentRun>{};
+  final tools = <String, ToolResultEvent>{};
+  final requests = <String, RequestState>{};
+
+  void reconcile(_Item row) {
+    switch (row) {
+      case _RunItem():
+        row.run = runs[row.run.id] ?? row.run;
+      case _ToolItem():
+        final result = tools[row.id];
+        if (result != null) row.finish(result.ok, result.output);
+      case _RequestItem():
+        row.state = requests[row.id] ?? row.state;
+      default:
+        break;
+    }
+  }
+}

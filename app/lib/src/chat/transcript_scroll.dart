@@ -17,11 +17,19 @@ class TranscriptController extends ScrollController {
   bool get atTail => !hasClients || !position.hasContentDimensions || position.extentAfter <= 1;
   bool reduceMotion = false;
 
-  // The final row is at least one usable viewport tall. While it fits,
+  // The latest turn spans lazy rows on either side of the center. While it fits,
   // maxScrollExtent is exactly the prompt's top offset, not the reply end.
   // Read the measured extent during layout, including token-only updates
   // that do not rebuild the transcript. Never store a second follow flag.
   ({TranscriptExtent row, double available})? page;
+  // The trailing sliver reads this after both lists have measured their rows.
+  // A single aggregate accounts for the prompt even when it is offscreen.
+  double get pageSpace {
+    final current = page;
+    if (current == null) return 0;
+    return (current.available - current.row.height).clamp(0.0, current.available);
+  }
+
   TranscriptScrollMode get mode {
     if (!follow()) return TranscriptScrollMode.detached;
     final current = page;

@@ -100,21 +100,32 @@ class _RecentTranscript {
   final double? offset;
 }
 
-// The coordinate system is the top of one absolute user turn. Keep only
+// The coordinate system is the top of one raw row, even in a split turn. Keep only
 // bounded identity metadata, never the transcript, attachments or form data.
 class _ReadingPosition {
   const _ReadingPosition(this.index, this.turn, this.first, this.offset, this.signature);
   final int index, turn, first, signature;
   final double offset;
 
-  static int identify(_UserItem item) => Object.hash(item.text, Object.hashAll(item.files.map((f) => f.id)));
+  // Never hash an entire image or a multi-megabyte tool result. Mutable
+  // streaming fields must not invalidate a position on reconnect.
+  static int identify(_Item item) => Object.hash(item.runtimeType, switch (item) {
+    _UserItem() => Object.hash(item.text, Object.hashAll(item.files.map((f) => f.id))),
+    _AssistantItem() => item.text.substring(0, item.text.length.clamp(0, 64)),
+    _ToolItem() => item.id,
+    _RunItem() => item.run.id,
+    _RequestItem() => item.id,
+    _SummaryItem() => item.id,
+    _ThoughtItem() => item.seconds,
+    _AttachmentItem() => item.file.id,
+    _ImageItem() => item.bytes.length,
+    _ErrorItem() => item.message,
+    _CommandItem() || _NoticeItem() || _TaskItem() => null,
+  });
 
   bool matches(List<_Item> rows, int start, int turnStart) {
     final i = index - start;
     if (i < 0 || i >= rows.length) return false;
-    final row = rows[i];
-    return row is _UserItem &&
-        identify(row) == signature &&
-        turn == turnStart + rows.take(i).whereType<_UserItem>().length;
+    return identify(rows[i]) == signature && turn == turnStart + rows.take(i).whereType<_UserItem>().length;
   }
 }

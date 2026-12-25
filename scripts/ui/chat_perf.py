@@ -7,6 +7,8 @@
 Use an existing Flutter JS profile build. JSON lines measure browser callbacks,
 Flutter submissions (not presented frames), and logical pixels at submission.
 --mode open measures socket snapshot delivery to the first transcript submission.
+--mode long-turn --rows 1284 simulates a single turn with mixed activity.
+The fixture emulates server windowing only when negotiated by the client.
 Use --turns 5, 15 or 25 to compare increasing history lengths.
 --mode retention also accepts release builds. It checks for detached browser
 selection menus after repeatedly opening the same two long conversations.
@@ -15,13 +17,14 @@ selection menus after repeatedly opening the same two long conversations.
 from account_fixture import account as fixture_account
 import argparse
 import asyncio
+from collections import deque
 import json
 import math
 import re
 import sys
 import threading
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
@@ -35,6 +38,7 @@ API = {
     '/api/agents': dict(revision=0, default_id='default', agents=[]),
     '/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                         llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+    '/api/conversations/example/summary': dict(id='example', title='Example chat', created_at=0, updated_at=0),
     '/api/conversations/page': dict(items=[dict(id='example', title='Example chat', created_at=0, updated_at=0)]),
     '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
     '/api/schedules/unread': 0, '/api/settings/features': {},
@@ -50,8 +54,14 @@ def instrument(web):
         ('_TranscriptPosition.applyContentDimensions',
          r'\._TranscriptPosition\.prototype = \{(?:(?!\n  \};).)*?\n    applyContentDimensions\$2\([^)]*\) \{',
          'window.chatPosition = this;'),
+        ('handleDrawFrame', r'\n    handleDrawFrame\$0\(\) \{',
+         'if (window.turnFrames) window.turnStart = performance.now();'),
         ('renderScene', r'\n    renderScene\$2\([^)]*\) \{', '''
          if (window.chatPosition) {
+           if (window.turnFrames && Number.isFinite(window.turnStart)) {
+             turnFrames.push(performance.now() - window.turnStart);
+             window.turnStart = undefined;
+           }
            window.chatLast = window.chatPosition._pixels;
            window.firstTranscript ??= performance.now();
            window.chatSample?.scenes.push([performance.now(), window.chatLast]);
@@ -133,12 +143,40 @@ async def retention(page, opened, errors):
         raise RuntimeError(f'Browser selection menu retention: {samples}, {errors}')
 
 
+def long_turn(count):
+    # Synthetic compact wire items, with a stable mix and no private data.
+    yield dict(type='user', text='Check the simulation')
+    for i in range(count - 1):
+        block, j = divmod(i, 1283)
+        key = f'{block}-{j}'
+        if j == 0:
+            yield dict(type='compacted', checkpoint=dict(summary='Checkpoint', model='mock',
+                       before=1000, after=100, covered_until=500, created_at=1, trigger='manual'))
+            continue
+        # Interleave 78 batches, 153 runs, 169 files, 882 tools and 78 replies.
+        group = (j * 78 - 1) // 1282
+        offset = j - group * 1282 // 78 - 1
+        if offset == 0 or (offset == 1 and group < 75):
+            yield dict(type='subagent', run=dict(id=key, batch=f'{block}-{group}', model='mock',
+                       status='completed', steps=5, started_at=1, finished_at=2, activity=[],
+                       task=dict(agent='default', title='Check results', task='')))
+        elif offset in (2, 3) or (offset == 4 and group < 13):
+            yield dict(type='assistant_attachment', file=dict(id=key, name=f'report-{key}.txt',
+                       mime='text/plain', size=800))
+        elif offset == 11:
+            yield dict(type='assistant', text=f'### Simulation {key}\n\n' +
+                       '|Metric|A|B|\n|---|---:|---:|\n|Meals|5259|5139|\n\n**Validation in progress.**')
+        else:
+            yield dict(type='tool', id=key, name='env_exec', arguments=dict(cmd='check'),
+                       ok=True, output='x' * 1850)
+
+
 async def run(browser, web, js, client, doc, mode, args):
     live = mode in ('follow', 'stream-scroll')
     manual = mode in ('scroll', 'stream-scroll')
     page = await browser.new_page(viewport=dict(width=args.width, height=args.height), service_workers='block')
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(e.stack or str(e)))
 
     async def route(r):
         url = urlsplit(r.request.url)
@@ -160,13 +198,17 @@ async def run(browser, web, js, client, doc, mode, args):
     opened = asyncio.get_running_loop().create_future()
     visits = asyncio.Queue()
 
+    bounded = False
+
     def socket(ws):
         def send(kind, **fields):
             ws.send(json.dumps(dict(type=kind, **fields)))
 
         def receive(msg):
+            nonlocal bounded
             request = json.loads(msg)
             if request['type'] == 'open':
+                bounded = parse_qs(urlsplit(ws.url).query).get('bounded_items') == ['true']
                 if mode == 'retention':
                     send('opened', id=request['id'], running=False, items=[
                         dict(type='user', text='Report'), dict(type='assistant', text=doc * 2)])
@@ -207,6 +249,34 @@ async def run(browser, web, js, client, doc, mode, args):
             return await retention(page, visits, errors)
         await page.goto('http://127.0.0.1/c/example')
         send = await asyncio.wait_for(opened, 30)
+        if mode == 'long-turn':
+            if not bounded and not args.allow_unbounded:
+                raise RuntimeError('Client did not negotiate bounded_items; use --allow-unbounded only for a baseline')
+            items = list(deque(long_turn(args.rows), maxlen=50 if bounded else None))
+            offset = args.rows - len(items)
+            start = await page.evaluate('performance.now()')
+            send('opened', id='example', running=True, items=items, item_start=offset,
+                 turn_start=int(offset > 0))
+            await page.wait_for_function('Number.isFinite(window.firstTranscript)', timeout=60000)
+            elapsed = await page.evaluate('firstTranscript') - start
+            await page.evaluate('''() => new Promise(resolve => requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve())))''')
+            if args.capture:
+                await page.screenshot(path=args.capture)
+            await page.evaluate('window.turnFrames = []; window.ticks = []; requestAnimationFrame(function tick(t) {'
+                                'ticks.push(t); requestAnimationFrame(tick); })')
+            for i in range(40):
+                send('tool_call', id=f'live-{i}', name='env_exec', arguments=dict(cmd='check'))
+                await asyncio.sleep(.025)
+                send('tool_result', id=f'live-{i}', ok=True, output='ok')
+                await asyncio.sleep(.025)
+            ticks, frames = await page.evaluate('[ticks, turnFrames]')
+            if errors or elapsed < 0 or len(ticks) < 2 or not frames:
+                raise RuntimeError(f'Invalid long turn sample: {errors}')
+            print(json.dumps(dict(mode=mode, rows=args.rows, delivered=len(items), first_ms=round(elapsed),
+                                  frame_work_ms=stats(frames), submissions=len(frames),
+                                  raf_gap_ms=stats([b-a for a, b in zip(ticks, ticks[1:])]))), flush=True)
+            return
         if mode == 'open':
             items = [row for i in range(args.turns) for row in (
                 dict(type='user', text=f'Question {i}'), dict(type='assistant', text=doc))]
@@ -273,8 +343,13 @@ async def main():
     parser.add_argument('--turns', type=int, default=25)
     parser.add_argument('--live-list', type=int, default=0, help='seed the streaming reply with N list rows')
     parser.add_argument('--headed', action='store_true')
-    parser.add_argument('--mode', choices=(*MODES, 'retention'), action='append')
+    parser.add_argument('--mode', choices=(*MODES, 'retention', 'long-turn'), action='append')
+    parser.add_argument('--allow-unbounded', action='store_true', help='benchmark a legacy client')
+    parser.add_argument('--rows', type=int, default=1284)
+    parser.add_argument('--capture', type=Path)
     args = parser.parse_args()
+    if args.rows < 1:
+        parser.error('--rows must be positive')
     if args.turns < 1:
         parser.error('--turns must be positive')
     web = args.web.resolve()

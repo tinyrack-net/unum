@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/chat_markdown.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
+import 'package:unum_app/src/chat/request_card.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
@@ -73,6 +74,7 @@ class _Backend implements LocalBackend {
   late final client = MockClient((req) async {
     if (req.url.path == '/api/conversations/demo/items') {
       expect(req.url.queryParameters['limit'], '50');
+      expect(req.url.queryParameters['bounded_items'], 'true');
       requests.add(int.parse(req.url.queryParameters['before']!));
       final response = Completer<http.Response>();
       responses.add(response);
@@ -114,7 +116,149 @@ Future<_Backend> _mount(WidgetTester t) async {
   return backend;
 }
 
+Map<String, dynamic> _run(String status) => {
+  'id': 'worker',
+  'batch': 'batch',
+  'model': 'small',
+  'status': status,
+  'steps': 1,
+  'started_at': 1,
+  'activity': [],
+  'task': {'agent': 'review', 'title': 'Review', 'task': 'Read'},
+};
+
+const _request = {
+  'type': 'request',
+  'id': 'request',
+  'state': {'state': 'pending'},
+  'request': {
+    'kind': 'choice',
+    'question': 'Which?',
+    'options': ['A', 'B'],
+  },
+};
+
 void main() {
+  test('partial snapshots keep route and active controls outside raw offsets', () {
+    final opened = CoreEvent.fromJson({
+      'type': 'opened',
+      'id': 'demo',
+      'running': true,
+      'turn_start': 3,
+      'item_start': 90,
+      'latest_route': {'provider': 'local', 'model': 'small', 'effort': 'high'},
+      'pending_requests': [_request],
+      'active_runs': [_run('running')],
+      'items': [
+        {'type': 'assistant', 'text': 'tail'},
+      ],
+    }) as Opened;
+    expect(opened.items.single, isA<AssistantItem>());
+    expect(opened.pendingRequests.single.id, 'request');
+    expect(opened.activeRuns.single.active, isTrue);
+    expect(ModelSelection.restore(opened.items, latestRoute: opened.latestRoute)?.effort, 'high');
+  });
+
+  testWidgets('sidecar controls reconcile over a stale in-flight page without adding rows', (t) async {
+    final b = await _mount(t);
+    b.socket.frames.add(
+      CoreEvent.fromJson({
+        'type': 'opened',
+        'id': 'demo',
+        'running': false,
+        'request_id': b.socket.request,
+        'revision': 1,
+        'turn_start': 1,
+        'item_start': 4,
+        'pending_requests': [_request],
+        'active_runs': [_run('running')],
+        'items': [
+          {'type': 'assistant', 'text': 'tail'},
+        ],
+      }),
+    );
+    await t.pump();
+    await t.pump();
+    expect(b.requests, [4]);
+    expect(find.byType(RequestCard), findsOneWidget);
+    final history = find.byKey(const ValueKey('agent-history-batch'));
+    expect(history, findsNothing);
+    b.socket.frames.add(SubagentEvent(SubagentRun.fromJson(_run('completed'))));
+    b.socket.frames.add(const RequestUpdated('request', RequestDenied()));
+    b.socket.frames.add(const ToolResultEvent('tool', true, 'done'));
+    await t.pump();
+    await t.pump();
+    expect(history, findsNothing);
+    expect(find.byType(RequestCard), findsNothing);
+    b.responses.single.complete(
+      http.Response(
+        jsonEncode({
+          'turn_start': 0,
+          'item_start': 0,
+          'items': [
+            {'type': 'user', 'text': 'Go'},
+            {'type': 'tool', 'id': 'tool', 'name': 'read', 'arguments': {}},
+            {'type': 'subagent', 'run': _run('running')},
+            _request,
+          ],
+        }),
+        200,
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.widget<TRChatToolDisclosure>(history).status, TRChatToolStatus.succeeded);
+    expect(
+      t
+          .widgetList<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure))
+          .where((w) => w.status == TRChatToolStatus.running),
+      isEmpty,
+    );
+    expect(t.widget<RequestCard>(find.byType(RequestCard)).state, isA<RequestDenied>());
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('long live turns trim at a raw cursor and restore the previous page', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(0, 1, running: true);
+    await t.pump();
+    // Neither command feedback nor an off-window update advances the cursor.
+    b.socket.frames.add(CommandResult('feedback'));
+    b.socket.frames.add(SubagentEvent(SubagentRun.fromJson(_run('completed'))));
+    for (var i = 0; i < 200; i++) {
+      b.socket.frames.add(const AssistantStart());
+      b.socket.frames.add(AssistantDelta('Step $i'));
+    }
+    b.socket.frames.add(const TurnDone());
+    await t.pumpAndSettle();
+    final view = find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController);
+    final pos = t.widget<ScrollView>(view).controller!.position;
+    expect(pos.extentAfter, 0);
+    expect(t.widgetList<ChatMarkdown>(find.byType(ChatMarkdown)).map((w) => w.data), contains('Step 199'));
+    pos.pointerScroll(-pos.extentBefore);
+    await t.pump();
+    await t.pump();
+    expect(b.requests, [64]);
+    b.responses.single.complete(
+      http.Response(
+        jsonEncode({
+          'turn_start': 0,
+          'item_start': 0,
+          'items': [
+            {'type': 'user', 'text': 'Question 0'},
+            {'type': 'assistant', 'text': 'Answer 0'},
+            for (var i = 0; i < 62; i++) {'type': 'assistant', 'text': 'Step $i'},
+          ],
+        }),
+        200,
+      ),
+    );
+    await t.pumpAndSettle();
+    pos.pointerScroll(-pos.extentBefore);
+    await t.pumpAndSettle();
+    expect(find.text('Question 0'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a failed restore releases the composer and never loops on a bad page', (t) async {
     final b = await _mount(t);
     b.socket.snapshot(0, 25);
