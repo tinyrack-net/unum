@@ -101,7 +101,7 @@ Future<void> command(WidgetTester t, String label) async {
 }
 
 void main() {
-  testWidgets('model gallery swipes until tapped and restores paging without remounting', (t) async {
+  testWidgets('model takes the first drag and gallery arrows still change files', (t) async {
     const desktop = MethodChannel('net.tinyrack.unum/capsule-desktop');
     final messenger = t.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(desktop, (call) async => call.method == 'supported' ? true : null);
@@ -117,21 +117,19 @@ void main() {
     await open(t, model, [model, photo('next.png')]);
     final surface = find.byType(StaticHtmlSurface);
     final element = t.element(surface);
-    bool enabled() => t.widget<StaticHtmlSurface>(surface).pointerEnabled;
-    expect(enabled(), isFalse);
-    const center = Offset(195, 400);
-    await t.tapAt(center);
-    await t.pumpAndSettle();
-    expect(enabled(), isTrue);
-    await t.dragFrom(center, const Offset(-180, 0));
+    expect(t.widget<StaticHtmlSurface>(surface).interactive, isTrue);
+    expect(find.text('Drag to rotate'), findsOneWidget);
+    await t.dragFrom(t.getCenter(surface), const Offset(-180, 0));
     await t.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await command(t, 'Done');
-    expect(enabled(), isFalse);
     expect(t.element(surface), same(element));
-    await t.dragFrom(center, const Offset(-180, 0));
-    await t.pumpAndSettle();
+    await command(t, 'Reset view');
+    expect(t.element(surface), isNot(same(element)));
+    await command(t, 'Next file');
     expect(find.text('2 / 2'), findsOneWidget);
+    await command(t, 'Previous file');
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(surface, findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   for (final width in [390.0, 1800.0]) {

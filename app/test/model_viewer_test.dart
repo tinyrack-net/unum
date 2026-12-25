@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:archive/archive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -84,11 +84,17 @@ void main() {
     }
   });
 
-  testWidgets('a Blender poster remains visible without a WebView', (t) async {
-    const channel = MethodChannel('net.tinyrack.unum/capsule-desktop');
+  testWidgets('a Blender poster remains visible when the renderer cannot load', (t) async {
+    // Windows assumes WebView support without querying the desktop channel.
+    // Fail the renderer asset even if modelDocument cached it in an earlier test.
+    const script = 'assets/model/viewer.js';
+    rootBundle.evict(script);
     final messenger = t.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async => false);
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMessageHandler('flutter/assets', (_) async => null);
+    addTearDown(() {
+      messenger.setMockMessageHandler('flutter/assets', null);
+      rootBundle.evict(script);
+    });
     final bytes = Uint8List(48)..setAll(0, 'BLENDER-v405TEST'.codeUnits);
     ByteData.sublistView(bytes)
       ..setUint32(16, 12, Endian.little)

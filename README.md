@@ -978,9 +978,9 @@ The detail viewer opens BLEND, FBX, GLB, self-contained glTF, OBJ, STL and
 PLY snapshots (up to 32 MiB per file; compressed BLEND scenes may expand to 256 MiB) locally in the sandboxed file surface. It uses a
 packaged Three.js renderer, not Blender, a conversion API or a CDN. Only the
 bundled viewer code runs; external files, scripts and network resources are
-not loaded. In a touch gallery, swipe to switch files, tap a model to interact,
-then choose Done to resume browsing. Drag to orbit, pinch or scroll to zoom, use two fingers to pan,
-and double-click or use Reset view to fit the model. This is a static preview,
+not loaded. Drag directly on the model to orbit, pinch or scroll to zoom,
+and use two fingers to pan. Use the gallery arrows to change files.
+Double-click or use Reset view to fit the model. This is a static preview,
 not a Blender render: modifiers, textures and materials can differ. Without a
 compatible WebView and WebGL 2, a Blender poster is shown when available.
 Automatic thumbnails never start the 3D renderer. Export uses the unchanged

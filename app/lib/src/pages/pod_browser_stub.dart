@@ -21,14 +21,13 @@ class StaticHtmlSurface extends StatelessWidget {
     required String document,
     required this.fallback,
     bool thumbnail = false,
-    bool interactive = false,
-    this.pointerEnabled = true,
+    this.interactive = false,
     bool model = false,
     required bool dark,
     super.key,
   });
-  final bool pointerEnabled;
   final Widget fallback;
+  final bool interactive;
   @override
   Widget build(BuildContext context) => fallback;
 }

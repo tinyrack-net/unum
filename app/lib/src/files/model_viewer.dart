@@ -37,9 +37,9 @@ String _encode((String, Uint8List) input) {
 Future<String> modelDocument(Preview preview, Uint8List? poster, String error) async {
   final ext = preview.file.extension;
   if (!modelExtensions.contains(ext) || preview.kind != FileKind.model) throw const FormatException();
+  final script = await rootBundle.loadString('assets/model/viewer.js');
   final input = (ext, preview.data);
   final data = preview.data.length < 65536 && ext != 'blend' ? _encode(input) : await compute(_encode, input);
-  final script = await rootBundle.loadString('assets/model/viewer.js');
   final image = poster == null ? '' : '<img alt="" src="data:image/png;base64,${base64Encode(poster)}">';
   return '''<style>
 body{margin:0;overflow:hidden;background:#f6f7f9;color:#334155;font:14px system-ui}
@@ -64,7 +64,6 @@ class _ModelViewerState extends State<ModelViewer> {
   Uint8List? poster;
   String? document;
   bool failed = false;
-  bool interacting = false;
   int generation = 0;
 
   @override
@@ -112,29 +111,13 @@ class _ModelViewerState extends State<ModelViewer> {
     final overlay =
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.linux);
-    final canToggle = html != null && gallery != null && !overlay;
-    final browsing = canToggle && !interacting;
-    void toggle() => setState(() => interacting = !interacting);
-
     final scaffold = ViewerScaffold(
       chrome: widget.chrome,
       preview: widget.preview,
-      // Keep the viewport mounted across mode changes so the model retains its camera.
-      swipe: html == null || canToggle,
-      middle: html == null
-          ? null
-          : Text(
-              browsing ? l.viewerModelBrowse : l.viewerModelDrag,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+      // The loaded model owns canvas gestures. Navigation stays in the rail.
+      swipe: html == null,
+      middle: html == null ? null : Text(l.viewerModelDrag, maxLines: 1, overflow: TextOverflow.ellipsis),
       actions: [
-        if (canToggle)
-          TRViewerAction(
-            label: browsing ? l.viewerModelInteract : l.viewerModelDone,
-            icon: browsing ? LucideIcons.hand : LucideIcons.check,
-            onPressed: toggle,
-          ),
         if (html != null)
           TRViewerAction(
             label: l.viewerModelReset,
@@ -144,22 +127,13 @@ class _ModelViewerState extends State<ModelViewer> {
       ],
       body: html == null
           ? fallback(failed)
-          : GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: browsing ? toggle : null,
-              onHorizontalDragUpdate: canToggle && interacting ? (_) {} : null,
-              child: IgnorePointer(
-                ignoring: browsing,
-                child: StaticHtmlSurface(
-                  key: ValueKey(generation),
-                  document: html,
-                  dark: Theme.of(context).brightness == Brightness.dark,
-                  interactive: true,
-                  pointerEnabled: !browsing,
-                  model: true,
-                  fallback: fallback(true),
-                ),
-              ),
+          : StaticHtmlSurface(
+              key: ValueKey(generation),
+              document: html,
+              dark: Theme.of(context).brightness == Brightness.dark,
+              interactive: true,
+              model: true,
+              fallback: fallback(true),
             ),
     );
     // Native desktop overlays own their rectangle; let touch drags on the rails page files.
