@@ -254,7 +254,7 @@ void main() {
     final fields = find.byType(EditableText);
     EditableText field(int index) => t.widget<EditableText>(fields.at(index));
     Future<void> save() async {
-      await t.tap(find.text('Save'));
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'));
       await t.pumpAndSettle();
     }
 
@@ -302,6 +302,8 @@ void main() {
     expect(find.byType(CodeEditor), findsNothing);
     expect(find.byType(TRSplitView), findsNothing);
     expect(find.text('SKILL.md'), findsNothing);
+    expect(find.text('Download saved ZIP'), findsNothing);
+    expect(find.text('Delete skill'), findsNothing);
     final before = tester.getSize(fields.last);
     final body = List.filled(18, '지침').join('\n');
     await tester.enterText(fields.last, body);
@@ -312,7 +314,8 @@ void main() {
     expect(tester.widget<TRNavigationRow>(target).disclosure, isFalse);
     final glyph = find.descendant(of: target, matching: find.byType(Icon)).first;
     final rail = tester.getTopLeft(find.text('Instructions')).dx;
-    expect(tester.getTopLeft(glyph).dx, closeTo(rail, .01));
+    expect(tester.getTopLeft(glyph).dx, greaterThan(tester.getTopRight(add).dx));
+    expect(tester.getTopLeft(add).dx, closeTo(rail, .01));
     expect(tester.getRect(target).width, tester.getRect(find.byType(TRSettingsForm).last).width);
     await tester.ensureVisible(add);
     await tester.pumpAndSettle();
@@ -336,7 +339,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('examples/guide.md'), findsOneWidget);
     expect(tester.widget<TRDisclosureRow>(find.byType(TRDisclosureRow)).open, isTrue);
-    expect(tester.getTopLeft(glyph).dx, closeTo(rail, .01));
+    expect(tester.getTopLeft(find.text('Reference files')).dx, closeTo(rail, .01));
+    expect(tester.getTopLeft(add).dx, closeTo(rail, .01));
     expect(find.text(body), findsOneWidget);
   });
 

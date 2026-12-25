@@ -214,7 +214,7 @@ void main() {
   for (final (base, pending, index) in [
     ('settings.scheduled-tasks.browse', 'settings.scheduled-tasks.browse.loading', 0),
     ('settings.mcp', 'settings.mcp.loading', 0),
-    ('settings.skills', 'settings.skills.loading', 1),
+    ('settings.skills', 'settings.skills.loading', 0),
     ('settings.vault', 'settings.vault.loading', 0),
     ('env.default', 'env.loading', 0),
     ('settings.account', 'settings.account.loading', 0),

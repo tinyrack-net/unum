@@ -1,5 +1,4 @@
 import '../resource_actions.dart';
-import 'agent_permissions.dart';
 import '../action_roles.dart';
 import '../command_lane.dart';
 
@@ -16,7 +15,6 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 
 import 'asset_documents.dart';
@@ -144,14 +142,6 @@ class _SkillsSettingsState extends State<SkillsSettings>
       error: error,
       retry: () => reconcile(_load),
       children: [
-        TRSettingsGroup(
-          children: [
-            TRNavigationRow(
-              label: Text(context.l10n.permSkills),
-              onPressed: () => openPermissions(context, session, true),
-            ),
-          ],
-        ),
         ...settingsCollection(
           items: skills,
           error: error,
@@ -188,19 +178,21 @@ TRNavigationRow _skillRow(
   required VoidCallback onOpen,
   required ValueChanged<bool>? onToggle,
 }) {
+  final system = s.source == 'system';
+  final toggle = TRSwitch(
+    checked: s.enabled,
+    disabled: system || onToggle == null,
+    onCheckedChange: system ? null : onToggle,
+    semanticLabel: system
+        ? '${s.name} ? ${context.l10n.skillsSystemReadOnly}'
+        : context.l10n.commonUse(s.name.toString()),
+  );
   return TRNavigationRow(
     label: Text(s.name),
     description: Text(s.description),
     disclosure: false,
     onPressed: onOpen,
-    trailing: s.source == 'system'
-        ? TRTooltip(message: context.l10n.skillsSystemReadOnly, child: const Icon(LucideIcons.lockKeyhole))
-        : TRSwitch(
-            checked: s.enabled,
-            disabled: onToggle == null,
-            onCheckedChange: onToggle,
-            semanticLabel: context.l10n.commonUse(s.name.toString()),
-          ),
+    trailing: system ? TRTooltip(message: context.l10n.skillsSystemReadOnly, child: toggle) : toggle,
   );
 }
 
@@ -459,31 +451,6 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
     );
   }
 
-  Future<void> _options() async {
-    final l = context.l10n;
-    final action = await showTRDialog<VoidCallback>(
-      context: context,
-      builder: (c) => TRDialog(
-        title: Text(l.skillsSkill),
-        content: TRNavigationGroup(
-          children: [
-            TRNavigationRow(
-              disclosure: false,
-              label: Text(l.skillsExportZip),
-              onPressed: () => Navigator.pop(c, _downloadZip),
-            ),
-            TRNavigationRow(
-              disclosure: false,
-              label: AppText.destructive(l.requestDeleteSkill),
-              onPressed: () => Navigator.pop(c, _delete),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (mounted) action?.call();
-  }
-
   Future<void> _file([String? path]) async {
     final draft = _draft;
     final l = context.l10n;
@@ -584,7 +551,11 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
         content: TRDividedRows(
           children: [
             for (final path in paths)
-              TRNavigationRow(disclosure: false, label: Text(path), onPressed: () => _file(path)),
+              TRNavigationRow(
+                disclosure: false,
+                label: Text(path),
+                onPressed: _system ? null : () => _file(path),
+              ),
           ],
         ),
       );
@@ -592,36 +563,27 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
     yield TRNavigationRow(
       key: const ValueKey('reference-add'),
       disclosure: false,
-      leading: const Icon(LucideIcons.plus),
-      onPressed: _loading || commandBusy ? null : () => _file(),
+      trailing: const Icon(LucideIcons.plus),
+      onPressed: _system || _loading || commandBusy ? null : () => _file(),
       label: Text(l.skillsAddReference),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_system) {
-      return SettingsPage(
-        pattern: const Detail(),
-        leading: widget.leading,
-        heading: SettingsHeading.secondary(_name.text),
-        error: _error,
-        retry: _load,
-        children: [
-          Section(
-            title: context.l10n.skillsSystemSkillReadOnly,
-            description: _description.text,
-            child: SelectionArea(child: ChatMarkdown(_draft.files['']!)),
-          ),
-        ],
-      );
-    }
+    final ready = !_loading && !_loadFailed && !commandBusy;
     final l = context.l10n;
     final form = TRFlowColumn.group(
       children: [
         TRSettingsForm(
           children: [
+            TRNavigationRow.toggle(
+              label: Text(l.skillsUseThisSkill),
+              checked: _enabled,
+              onChanged: !ready || _system ? null : (v) => setState(() => _enabled = v),
+            ),
             TRTextField(
+              enabled: !_system,
               inlineValue: true,
               label: l.commonName,
               controller: _name,
@@ -636,6 +598,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
                   : null,
             ),
             TRTextField(
+              enabled: !_system,
               label: l.skillsWhenToUseIt,
               controller: _description,
               focusNode: _whenFocus,
@@ -648,16 +611,12 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
             ),
           ],
         ),
-        AppText.support(
-          [
-            if (_isNew && !(_validateFields || (_nameEdited && _name.text.isNotEmpty)))
-              l.skillsLowercaseLettersDigitsAndDashes,
-            l.skillsSelectionHint,
-          ].join('\n'),
-        ),
+        if (_isNew && !(_validateFields || (_nameEdited && _name.text.isNotEmpty)))
+          AppText.support(l.skillsLowercaseLettersDigitsAndDashes),
         TRSettingsForm(
           children: [
             TRTextField(
+              enabled: !_system,
               label: l.skillsInstructions,
               controller: _body,
               minLines: 10,
@@ -667,6 +626,23 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
           ],
         ),
         TRSettingsGroup(children: _references().toList()),
+        if (!_isNew)
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                disclosure: false,
+                leading: const Icon(LucideIcons.download),
+                label: Text(l.skillsExportZip),
+                onPressed: ready ? _downloadZip : null,
+              ),
+              TRNavigationRow(
+                disclosure: false,
+                leading: const Icon(LucideIcons.trash2),
+                label: _system ? Text(l.requestDeleteSkill) : AppText.destructive(l.requestDeleteSkill),
+                onPressed: ready && !_system ? _delete : null,
+              ),
+            ],
+          ),
       ],
     );
     return SettingsPage(
@@ -674,19 +650,17 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
         label: l.commonSave,
         busy: commandRunning(),
         showSaveProgress: !_removing,
-        save: commandBusy || _loading || _loadFailed ? null : _save,
-        remove: _isNew
-            ? null
-            : TRPaneAction(
-                iconOnly: true,
-                label: l.filesMore,
-                icon: LucideIcons.ellipsis,
-                loading: _removing,
-                onPressed: _loading || _loadFailed || commandBusy ? null : _options,
-              ),
+        saveIcon: LucideIcons.save,
+        save: ready && !_system ? _save : null,
       ),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(_isNew ? l.skillsNewSkill : l.skillsEditTitle),
+      heading: SettingsHeading.secondary(
+        _isNew
+            ? l.skillsNewSkill
+            : _system
+            ? l.skillsSystemSkillReadOnly
+            : l.skillsEditTitle,
+      ),
       error: _error,
       retry: _loadFailed || (!_isNew && !dirty && !commandBusy) ? _load : null,
       children: [if (!_loadFailed) _loading ? LoadingRegion(child: form) : form],
