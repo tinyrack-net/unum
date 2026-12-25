@@ -131,7 +131,10 @@ async fn proxied(
             }
             if oauth::needs_refresh(&secret.fields) {
                 if let Some(vendor) = provider {
-                    vendor.refresh(app, &mut secret.fields).await.map_err(|_| {
+                    vendor.refresh(app, &mut secret.fields).await.map_err(|e| {
+                        if e.is::<provider::Unavailable>() {
+                            return ApiError(StatusCode::BAD_GATEWAY, "provider unavailable".into());
+                        }
                         ApiError(StatusCode::UNAUTHORIZED, "provider refresh failed; reconnect".into())
                     })?;
                 } else {
@@ -143,7 +146,13 @@ async fn proxied(
             }
         }
         if let Some(vendor) = provider {
-            let request = vendor.request(http, &req, &secret.fields)?;
+            #[cfg_attr(not(any(test, feature = "mock")), expect(unused_mut))]
+            let mut request = vendor.request(http, &req, &secret.fields)?;
+            #[cfg(any(test, feature = "mock"))]
+            if let Some(base) = app.providers.mock.get() {
+                let url = request.url().as_str().replacen(vendor.resource, base, 1);
+                *request.url_mut() = url.parse().expect("mock URL");
+            }
             app.store.record_use(req.secret, "proxy", vendor.resource).await?;
             return http
                 .execute(request)
@@ -230,6 +239,23 @@ impl Vault {
     pub async fn create(&self, req: &PutSecret) -> Result<SecretInfo, ApiError> {
         let origin = validate(req)?;
         Ok(self.0.store.create(req.kind, req.name.trim(), &origin, &req.fields).await?)
+    }
+    /// Stores the credential of an unsaved connection. It stays unlisted until
+    /// [`Self::promote_draft`].
+    pub async fn create_draft(&self, req: &PutSecret) -> Result<Uuid, ApiError> {
+        let origin = validate(req)?;
+        Ok(self.0.store.create_draft(req.kind, req.name.trim(), &origin, &req.fields).await?)
+    }
+    pub async fn promote_draft(&self, id: Uuid, name: &str) -> Result<bool, ApiError> {
+        Ok(self.0.store.promote(id, name).await?)
+    }
+    /// Never deletes a credential that was promoted.
+    pub async fn discard_draft(&self, id: Uuid) -> Result<bool, ApiError> {
+        Ok(self.0.store.discard_draft(id).await?)
+    }
+    /// `(owner, id)` of every draft, for cleanup after a restart.
+    pub async fn drafts(&self) -> Result<Vec<(Uuid, Uuid)>, ApiError> {
+        Ok(self.0.store.drafts().await?)
     }
     pub async fn replace(&self, id: Uuid, req: &PutSecret) -> Result<SecretInfo, ApiError> {
         let origin = validate(req)?;

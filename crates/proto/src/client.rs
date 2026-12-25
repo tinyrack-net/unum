@@ -1045,11 +1045,22 @@ pub struct LlmDefaults {
     pub has_key: bool,
 }
 
-/// A preset supplies defaults for the wire protocol and authentication. Empty URL requires user input.
+/// How a connection is offered and edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmKind {
+    ApiKey,
+    Local,
+    Account,
+    Custom,
+}
+
+/// The server owns a preset's transport. Only a local preset takes an address.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmPreset {
     pub id: String,
     pub name: String,
+    pub kind: LlmKind,
     pub base_url: String,
     pub protocol: String,
     pub auth: String,
@@ -1057,7 +1068,7 @@ pub struct LlmPreset {
     pub header_templates: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmModelOverride {
     pub context_window: usize,
@@ -1078,65 +1089,172 @@ pub struct AutomaticWindow {
     pub window_source: WindowSource,
 }
 
-/// Credentials are write-only. PUT can explicitly retain an existing binding.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PutLlmProvider {
-    #[serde(default)]
-    pub keep_credentials: bool,
-    pub name: String,
-    pub preset: String,
-    #[serde(default)]
-    pub base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_header: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_templates: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
-    pub model: String,
-    /// Omit to preserve the saved map; an empty map clears it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_overrides: Option<BTreeMap<String, LlmModelOverride>>,
-    /// Default thinking levels by model ID. Omit to preserve the saved map.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_efforts: Option<BTreeMap<String, String>>,
-    pub api_key: Option<String>,
-    #[serde(default)]
-    pub headers: std::collections::BTreeMap<String, String>,
+/// `code` beside the `error` message when a connection cannot be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionErrorCode {
+    KeyRejected,
+    /// Worth retrying.
+    Unreachable,
+    SignInFailed,
+    /// Check the connection again.
+    DraftExpired,
+    Invalid,
 }
 
+/// Proof of a first-run setup attempt. Accepted only while the server is unconfigured.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupAccess {
+    pub setup_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_ticket: Option<String>,
+}
+
+/// `POST /api/llm/connections/account/{vendor}/start`
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupAccess>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AccountStarted {
+    pub url: String,
+}
+
+/// What to connect to. Credentials are write-only and go straight to Vault.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LlmConnection {
+    Preset {
+        preset: String,
+        /// Local presets only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<String>,
+    },
+    Account {
+        vendor: String,
+        callback: String,
+    },
+    Custom {
+        base_url: String,
+        protocol: String,
+        auth: String,
+        #[serde(default)]
+        auth_header: String,
+        #[serde(default)]
+        header_templates: BTreeMap<String, String>,
+        #[serde(default)]
+        extra_body: serde_json::Map<String, serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<String>,
+        /// Secret headers.
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+    /// The endpoint and key from the server environment, during setup only.
+    Server {},
+    /// List the models of an existing draft again, without a new sign-in.
+    Draft {
+        draft_id: Uuid,
+    },
+}
+
+/// `POST /api/llm/connections/check`: authenticate and list models without
+/// changing any saved connection.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckConnection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupAccess>,
+    /// The saved connection this draft will replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<Uuid>,
+    /// With `replace`: keep the saved secret set. Requires the same endpoint
+    /// and authentication.
+    #[serde(default)]
+    pub keep_credentials: bool,
+    pub connection: LlmConnection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelListing {
+    Ok,
+    /// The user has to enter a model ID.
+    Unsupported,
+    /// Signed in, but the list could not be read now. Check the draft again.
+    Unreachable,
+}
+
+/// The draft is single use and expires. It never contains a credential.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CheckedConnection {
+    pub draft_id: Uuid,
+    pub models: Vec<String>,
+    pub listing: ModelListing,
+}
+
+/// `POST /api/settings/providers`. The name is chosen automatically when omitted.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveConnection {
+    pub draft_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A model of this connection to start new chats with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+/// `PATCH /api/settings/providers/{id}`. Omitted fields keep their value.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchLlmProvider {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_overrides: Option<BTreeMap<String, LlmModelOverride>>,
+    /// Default thinking levels by model ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_efforts: Option<BTreeMap<String, String>>,
+    /// A checked replacement for the endpoint or credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<Uuid>,
+}
+
+/// The transport fields are the effective ones, resolved by the server.
 #[derive(Serialize, Deserialize)]
 pub struct LlmProviderView {
     pub id: Uuid,
     pub name: String,
-    pub preset: String,
+    pub kind: LlmKind,
+    /// The preset or account vendor; absent for a custom connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub base_url: String,
     pub protocol: String,
     pub auth: String,
     pub auth_header: String,
     pub header_templates: BTreeMap<String, String>,
     pub extra_body: serde_json::Map<String, serde_json::Value>,
-    pub model: String,
-    #[serde(default)]
     pub model_overrides: BTreeMap<String, LlmModelOverride>,
-    #[serde(default)]
     pub model_efforts: BTreeMap<String, String>,
-    #[serde(default)]
     pub automatic_windows: BTreeMap<String, AutomaticWindow>,
     pub key_source: String,
     pub header_names: Vec<String>,
 }
 
-/// `POST /api/settings/providers/{id}/default`: the model new chats start
-/// with, and the one a chat moves to when its provider is removed.
-#[derive(Clone, Serialize, Deserialize)]
+/// `PUT /api/settings/providers/default`: the model new chats start with, and
+/// the one a chat moves to when its provider is removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultModel {
+    pub provider: Uuid,
     pub model: String,
 }
 
@@ -1144,21 +1262,8 @@ pub struct DefaultModel {
 pub struct LlmProviders {
     pub presets: Vec<LlmPreset>,
     pub providers: Vec<LlmProviderView>,
-    pub default_id: Option<Uuid>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct ProviderAccountLogin {
-    pub url: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderAccountSave {
-    pub id: Option<Uuid>,
-    pub name: String,
-    pub model: String,
-    pub callback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<DefaultModel>,
 }
 
 /// Check the setup code without contacting any model provider.
@@ -1217,29 +1322,29 @@ pub struct ResetPasswordRequest {
     pub password: String,
 }
 
+/// A checked connection to save as part of setup.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupConnection {
+    pub draft_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub default_model: String,
+}
+
 /// `POST /api/setup` (public, requires the setup code from the server logs).
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetupRequest {
     pub email: String,
     pub permission_mode: Option<crate::policy::Mode>,
     pub setup_ticket: Option<String>,
     pub setup_code: String,
     pub password: String,
-    pub provider: Option<PutLlmProvider>,
-    #[serde(default)]
-    pub use_server_key: bool,
+    /// Omit to connect a model later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<SetupConnection>,
     pub device_name: String,
-}
-
-/// `POST /api/llm/models`: lists models with the given settings. Requires a
-/// session or the setup code.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct LlmModelsRequest {
-    pub setup_ticket: Option<String>,
-    pub provider: PutLlmProvider,
-    #[serde(default)]
-    pub use_server_key: bool,
-    pub setup_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

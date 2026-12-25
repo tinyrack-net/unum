@@ -150,18 +150,6 @@ struct Choice {
     message: Message,
 }
 
-#[derive(Deserialize)]
-struct ModelsResponse {
-    data: Vec<ModelEntry>,
-}
-
-#[derive(Deserialize)]
-struct ModelEntry {
-    #[serde(flatten)]
-    metadata: serde_json::Value,
-    id: String,
-}
-
 fn unexpected_eof() -> anyhow::Error {
     anyhow::Error::new(std::io::Error::new(
         std::io::ErrorKind::UnexpectedEof,
@@ -424,27 +412,33 @@ impl LlmClient {
         ))
     }
 
-    pub(super) async fn chat_models(&self) -> Result<Vec<super::Discovered>> {
-        let req = self.transport.get("models");
-        let resp = self.transport.send(req).await.context("request failed")?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("Model discovery returned {status}");
-        }
-        let body: ModelsResponse = resp.json().await.context("invalid response")?;
-        let mut ids: Vec<_> = body
-            .data
-            .into_iter()
-            .map(|m| super::Discovered {
-                window: super::detected(&m.metadata),
-                output: None,
-                efforts: super::effort::reported(&m.metadata),
-                id: m.id,
+    pub(super) async fn chat_models(&self) -> Result<Vec<super::Discovered>, super::ListError> {
+        let body = self.list_page(self.transport.get("models")).await?;
+        let entries = body["data"].as_array().ok_or(super::ListError::Unsupported)?;
+        let mut ids: Vec<_> = entries
+            .iter()
+            .filter(|item| !self.transport.opencode() || generates_text(item))
+            .filter_map(|item| {
+                Some(super::Discovered {
+                    id: item["id"].as_str()?.to_owned(),
+                    window: super::detected(item),
+                    output: None,
+                    efforts: super::effort::reported(item),
+                })
             })
             .collect();
+        if ids.is_empty() && !entries.is_empty() && !entries.iter().any(|item| item["id"].is_string()) {
+            return Err(super::ListError::Unsupported);
+        }
         ids.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(ids)
     }
+}
+
+/// OpenCode lists embedding, decision and media models beside the text models
+/// its Chat Completions endpoint serves. Entries can lack a type.
+fn generates_text(item: &serde_json::Value) -> bool {
+    item["type"].as_str().is_none_or(|kind| kind == "chat")
 }
 
 #[cfg(test)]

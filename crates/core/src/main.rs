@@ -112,6 +112,51 @@ pub struct App {
 
     /// One-time code required to run first-run setup. Printed to the logs.
     pub setup_code: Arc<str>,
+    /// Checked connections that are not saved yet.
+    pub(crate) drafts: Arc<api::connections::Drafts>,
+}
+
+impl App {
+    async fn assemble(
+        mut args: Args,
+        db: db::Db,
+        store: Store,
+        auth: api::oidc::Auth,
+        (accounts, hub, vault, browser_vault): (Arc<Accounts>, Environments, Vault, vault::BrowserVault),
+        setup_code: String,
+    ) -> Result<Arc<Self>> {
+        let conversations = chat::Conversations::load(db.clone()).await?;
+        let env_events = db.clone();
+        hub.on_owner_change(move |owner| env_events.scoped(owner).changed("envs"));
+        let vault_events = db.clone();
+        vault.on_owner_change(move |owner| vault_events.scoped(owner).changed("vault"));
+        let runtime = Arc::new(runtime::Resources::new(&args.data_dir, db.clone()).await?);
+        Ok(Arc::new(App {
+            accounts,
+            diagnostics: Default::default(),
+            auth: Arc::new(auth),
+            models: llm::catalog::Catalog::load(db.clone()).await?,
+            hub,
+            vault: vault.clone(),
+            store,
+            conversations,
+            attachments: attachments::Attachments::new(db.clone(), runtime.store.clone()),
+            runtime,
+            skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
+            mcp: mcp::Mcp::new(db.clone(), vault),
+            devices: devices::Devices::default(),
+            browsers: browser::Browsers::from_config(
+                args.browser_backend,
+                args.desktop,
+                args.browser_cdp_url.take(),
+                browser_vault,
+                std::time::Duration::from_secs(args.browser_idle_secs),
+            ),
+            setup_code: setup_code.into(),
+            drafts: Default::default(),
+            args: Arc::new(args),
+        }))
+    }
 }
 
 fn main() -> Result<()> {
@@ -161,6 +206,8 @@ async fn serve() -> Result<()> {
     let (vault, browser_vault) =
         Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
             .await?;
+    store.migrate_llm().await?;
+    api::connections::recover(&store, &vault).await?;
     // Migrate delegation before the notes API can replace the old feature settings.
     store.agent_profiles().await?;
     let accounts = Accounts::load(&store, &auth).await?;
@@ -178,37 +225,7 @@ async fn serve() -> Result<()> {
     if !args.web_dir.join("index.html").exists() {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
-    let conversations = chat::Conversations::load(db.clone()).await?;
-    let env_events = db.clone();
-    hub.on_owner_change(move |owner| env_events.scoped(owner).changed("envs"));
-    let vault_events = db.clone();
-    vault.on_owner_change(move |owner| vault_events.scoped(owner).changed("vault"));
-    let runtime = Arc::new(runtime::Resources::new(&args.data_dir, db.clone()).await?);
-    let app = Arc::new(App {
-        accounts,
-        diagnostics: Default::default(),
-        auth: Arc::new(auth),
-        models: llm::catalog::Catalog::load(db.clone()).await?,
-        hub,
-        vault: vault.clone(),
-        store,
-        conversations,
-        attachments: attachments::Attachments::new(db.clone(), runtime.store.clone()),
-        runtime,
-        skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
-        mcp: mcp::Mcp::new(db.clone(), vault),
-        devices: devices::Devices::default(),
-        browsers: browser::Browsers::from_config(
-            args.browser_backend,
-            desktop,
-            args.browser_cdp_url.take(),
-            browser_vault,
-            std::time::Duration::from_secs(args.browser_idle_secs),
-        ),
-        setup_code: setup_code.into(),
-        args: Arc::new(args),
-    });
-
+    let app = App::assemble(args, db, store, auth, (accounts, hub, vault, browser_vault), setup_code).await?;
     app.start_maintenance();
     let setup_for_app = app.setup_code.clone();
     let listen = listener.local_addr()?;

@@ -50,3 +50,4 @@ jsonschema = { version = "0.37", default-features = false }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
+vault = { path = "../vault", features = ["mock"] }

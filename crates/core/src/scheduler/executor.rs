@@ -37,21 +37,23 @@ async fn execute(
         ),
     };
     let settings = app.store.llm().await?;
-    let provider = settings.selected().context("Configure a default model")?;
-    let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
     let profiles = app.store.agent_profiles().await?;
     let profile = profiles.resolve(None);
+    let own_model = model.is_none() && script.is_none() && profile.model.is_some();
+    anyhow::ensure!(own_model || settings.selected().is_some(), "Configure a default model");
+    let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
     let mut policy = app.store.policy().await?;
     crate::policy::restrict(&mut policy, &profile.permissions);
     let llm = if model.is_none() && script.is_none() {
         crate::api::profile_llm(app, profile, conv.id).await?
     } else {
+        let (provider, default) = settings.selected().context("Configure a default model")?;
         LlmClient::for_model(
             provider,
             &app.vault,
             conv.id,
             &app.models,
-            model.clone().unwrap_or_else(|| provider.model.clone()),
+            model.clone().unwrap_or_else(|| default.to_owned()),
             None,
         )
     };

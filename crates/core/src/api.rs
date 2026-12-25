@@ -22,10 +22,9 @@ use tracing::{info, warn};
 use unum_proto::{
     client::{
         ArchiveList, AuthResponse, ChangePasswordRequest, ChatOptions, ChatSettings, ChatSettingsPatch,
-        ClientToCore, ConversationPage, ConversationPageQuery, ConversationSummary, CoreToClient,
-        LlmDefaults, LlmModelsRequest, LoginRequest, ModelSelection, Project, PutArchiveRetention,
-        PutLlmProvider, PutProject, ServerStatus, SessionView, SetupCheck, SetupRequest, TranscriptItem,
-        TurnModel,
+        ClientToCore, ConnectionErrorCode, ConversationPage, ConversationPageQuery, ConversationSummary,
+        CoreToClient, LlmDefaults, LoginRequest, ModelSelection, Project, PutArchiveRetention, PutProject,
+        ServerStatus, SessionView, SetupCheck, SetupRequest, TranscriptItem, TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -43,10 +42,10 @@ use crate::{
 
 pub(crate) mod accounts;
 mod browser_watch;
+pub(crate) mod connections;
 mod direct_browser;
 mod instructions;
 pub(crate) mod oidc;
-mod provider_accounts;
 mod providers;
 type AppState = Arc<UserScope>;
 
@@ -62,7 +61,8 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/status", get(status))
         .route("/setup", post(setup))
         .route("/setup/check", post(check_setup))
-        .route("/llm/models", post(llm_models))
+        .route("/llm/connections/account/{vendor}/start", post(connections::start))
+        .route("/llm/connections/check", post(connections::check))
         .route("/auth/login", post(login))
         .route("/auth/oidc/start", post(oidc::start))
         .route("/auth/oidc/callback", get(oidc::callback))
@@ -114,11 +114,9 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .merge(instructions::routes())
-        .route("/settings/providers/accounts/{vendor}/start", post(provider_accounts::start))
-        .route("/settings/providers/accounts/{vendor}/save", post(provider_accounts::save))
         .route("/settings/providers", get(providers::list).post(providers::create))
-        .route("/settings/providers/{id}", delete(providers::remove).put(providers::replace))
-        .route("/settings/providers/{id}/default", post(providers::select))
+        .route("/settings/providers/default", put(providers::select))
+        .route("/settings/providers/{id}", delete(providers::remove).patch(providers::update))
         .route("/settings/providers/{id}/models", get(providers::models))
         .route("/settings/providers/{id}/options", get(providers::options))
         .route("/settings/policy", get(get_policy).put(put_policy))
@@ -224,29 +222,38 @@ pub fn router(app: Arc<crate::App>) -> Router {
 // ---------------------------------------------------------------------------
 // Errors and auth
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(StatusCode, String, Option<ConnectionErrorCode>);
 
 impl ApiError {
     fn new(status: StatusCode, msg: impl ToString) -> Self {
-        Self(status, msg.to_string())
+        Self(status, msg.to_string(), None)
+    }
+
+    fn code(mut self, code: ConnectionErrorCode) -> Self {
+        self.2 = Some(code);
+        self
     }
 }
 
 impl From<::vault::ApiError> for ApiError {
     fn from(e: ::vault::ApiError) -> Self {
-        Self(e.0, e.to_string())
+        Self(e.0, e.to_string(), None)
     }
 }
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
-        Self(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+        Self(StatusCode::BAD_GATEWAY, format!("{e:#}"), None)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+        let mut body = serde_json::json!({ "error": self.1 });
+        if let Some(code) = self.2 {
+            body["code"] = serde_json::json!(code);
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 
@@ -299,9 +306,10 @@ async fn authorize(
             | "/api/auth/reset"
             | "/oauth/callback"
     ) || path.starts_with("/api/auth/oidc/");
-    let discovery = path == "/api/llm/models";
+    // First-run setup connects a model before any session exists.
+    let connecting = path.starts_with("/api/llm/connections/");
     let (mut parts, body) = req.into_parts();
-    let scope = if public || (discovery && bearer(&parts).is_none()) {
+    let scope = if public || (connecting && bearer(&parts).is_none()) {
         root.for_owner(crate::PRIMARY)
     } else {
         let Authed(session) = Authed::required(&root.store, bearer(&parts).as_deref()).await?;
@@ -378,7 +386,7 @@ async fn status(Extension(app): Extension<AppState>) -> ApiResult<ServerStatus> 
         version: env!("CARGO_PKG_VERSION").into(),
         configured: configured(&app.store).await?,
         llm_defaults: LlmDefaults {
-            presets: providers::presets(),
+            presets: crate::store::presets(),
             base_url: app.args.llm_base_url.clone(),
             model: app.args.llm_model.clone(),
             has_key: app.args.llm_api_key.as_deref().is_some_and(|k| !k.is_empty()),
@@ -395,33 +403,6 @@ fn check_setup_code(app: &UserScope, code: &str) -> Result<(), ApiError> {
         ));
     }
     Ok(())
-}
-
-// Server credentials are only available to the configured endpoint during setup.
-fn same_endpoint(a: &str, b: &str) -> bool {
-    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
-}
-
-fn setup_provider(
-    app: &UserScope,
-    mut input: PutLlmProvider,
-    use_server_key: bool,
-) -> Result<(crate::store::Provider, Option<PutSecret>), ApiError> {
-    if input.keep_credentials {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "no saved credentials during setup"));
-    }
-    if use_server_key {
-        if input.preset != "bifrost"
-            || input.auth.as_deref().is_some_and(|auth| auth != "bearer")
-            || !input.headers.is_empty()
-            || input.api_key.is_some()
-            || !same_endpoint(input.base_url.as_deref().unwrap_or_default(), &app.args.llm_base_url)
-        {
-            return Err(ApiError::new(StatusCode::BAD_REQUEST, "server key requires the server endpoint"));
-        }
-        input.api_key = app.args.llm_api_key.clone();
-    }
-    providers::prepare(Uuid::new_v4(), input, None)
 }
 
 async fn chat_settings(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<ChatSettings> {
@@ -460,81 +441,59 @@ async fn setup(
     Extension(app): Extension<AppState>,
     Json(req): Json<SetupRequest>,
 ) -> ApiResult<AuthResponse> {
+    connections::detached(async move { complete_setup(&app, req).await }).await
+}
+
+async fn complete_setup(app: &UserScope, req: SetupRequest) -> ApiResult<AuthResponse> {
     let _guard = app.accounts.write.lock().await;
     if configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
-    check_setup_code(&app, &req.setup_code)?;
+    check_setup_code(app, &req.setup_code)?;
     let identity = app.auth.check_setup(req.setup_ticket.as_deref())?;
     let email = identity.as_ref().map_or(req.email.trim(), |profile| profile.email.as_str());
     if !accounts::valid_email(email) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid email"));
     }
-    let connections = if let Some(provider) = req.provider {
-        let (mut p, secret) = setup_provider(&app, provider, req.use_server_key)?;
-        if let Some(secret) = secret {
-            p.credential = Some(app.vault.create(&secret).await?.id);
-        }
-        crate::store::Connections { default_id: Some(p.id), providers: vec![p] }
-    } else {
-        crate::store::Connections { default_id: None, providers: vec![] }
-    };
-    if let Err(e) = app
-        .store
-        .setup(
-            email,
-            identity.as_ref(),
-            identity.is_none().then_some(req.password.as_str()),
-            &connections,
-            req.permission_mode,
-        )
-        .await
-    {
-        providers::discard(&app, connections.selected().and_then(|p| p.credential)).await;
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, e));
+    let access = connections::setup_access(req.setup_ticket.as_deref());
+    let draft =
+        req.connection.as_ref().map(|c| app.drafts.take(c.draft_id, app.owner, access)).transpose()?;
+    let mut llm = crate::store::Connections::default();
+    let saved = async {
+        let provider = match (&draft, &req.connection) {
+            (Some(draft), Some(c)) => {
+                Some(connections::add(&mut llm, draft, c.name.as_deref(), Some(&c.default_model))?)
+            }
+            _ => None,
+        };
+        app.store
+            .setup(
+                email,
+                identity.as_ref(),
+                identity.is_none().then_some(req.password.as_str()),
+                &llm,
+                req.permission_mode,
+            )
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+        Ok::<_, ApiError>(provider)
     }
+    .await;
+    match (saved, draft) {
+        (Ok(Some(provider)), Some(draft)) => connections::commit(app, draft, &provider).await,
+        (Ok(_), _) => {}
+        (Err(e), draft) => {
+            // Keep the checked connection for a corrected attempt.
+            app.drafts.restore(draft);
+            return Err(e);
+        }
+    }
+    app.drafts.clear(app).await;
     app.auth.finish_setup();
     let (session, token) = app.store.create_session(&req.device_name, identity.map(|p| p.key)).await?;
     info!(device = %session.name, "first-run setup completed");
     let view = session_view(&session, session.id);
     Ok(Json(AuthResponse { token, session: view }))
-}
-
-async fn llm_models(
-    Extension(app): Extension<AppState>,
-    authed: Option<Authed>,
-    Json(req): Json<LlmModelsRequest>,
-) -> ApiResult<Vec<String>> {
-    if authed.is_none() {
-        if configured(&app.store).await? {
-            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"));
-        }
-        check_setup_code(&app, req.setup_code.as_deref().unwrap_or_default())?;
-        app.auth.check_setup(req.setup_ticket.as_deref())?;
-    }
-    let mut input = req.provider;
-    input.model = "discovery".into();
-    if authed.is_some() && req.use_server_key {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "use the saved provider"));
-    }
-    let (p, secret) = setup_provider(&app, input, req.use_server_key)?;
-    let client = LlmClient::provider(&p, &app.vault, Uuid::new_v4()).preview(secret)?;
-    list_models(&app, client).await.map_err(|e| {
-        ApiError::new(e.0, "Could not list models. Check the URL and credentials or enter a model ID.")
-    })
-}
-
-async fn list_models(app: &UserScope, client: LlmClient) -> ApiResult<Vec<String>> {
-    let models = tokio::time::timeout(Duration::from_secs(20), client.models())
-        .await
-        .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    // Discovery metadata is a hint; failure to persist it must not hide models.
-    let limits: Vec<_> = models.iter().map(|m| (client.window_key(&m.id), m.window, m.output)).collect();
-    let _ = app.models.record_limits(limits).await;
-    let efforts: Vec<_> = models.iter().map(|m| (client.window_key(&m.id), m.efforts.clone())).collect();
-    let _ = app.models.record_efforts(efforts).await;
-    Ok(Json(models.into_iter().map(|m| m.id).collect()))
 }
 
 async fn login(
@@ -710,7 +669,7 @@ async fn env_mcp(
 /// Keep the hub's status (disabled, offline, outdated envd, rejected settings).
 fn hub_error(e: anyhow::Error) -> ApiError {
     match env_hub::error_status(&e) {
-        Some(status) => ApiError(status, format!("{e:#}")),
+        Some(status) => ApiError::new(status, format!("{e:#}")),
         None => e.into(),
     }
 }
@@ -833,13 +792,12 @@ pub(crate) async fn profile_llm(
     conversation: Uuid,
 ) -> anyhow::Result<LlmClient> {
     let settings = app.store.llm().await?;
-    let provider = match &profile.model {
-        Some(m) => settings.providers.iter().find(|p| p.id == m.provider),
+    let (provider, model) = match &profile.model {
+        Some(m) => settings.find(m.provider).map(|p| (p, m.model.as_str())),
         None => settings.selected(),
     }
     .ok_or_else(|| anyhow::anyhow!("Configure a model for this agent"))?;
-    let model = profile.model.as_ref().map_or(&provider.model, |m| &m.model);
-    Ok(LlmClient::for_model(provider, &app.vault, conversation, &app.models, model.clone(), None)
+    Ok(LlmClient::for_model(provider, &app.vault, conversation, &app.models, model.to_owned(), None)
         .with_effort(profile.model.as_ref().and_then(|m| m.effort.clone())))
 }
 
