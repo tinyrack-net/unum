@@ -928,7 +928,7 @@ Every success returns an independent new ID without changing or linking the sour
 Draft IDs work in any chat of the same account and do not expire; send by ID to
 publish. Drafts stay out of the Files timeline. `file_preview` returns raster images or a static offline
 HTML/Markdown rendering (up to 2 MiB, configured browser required) to the model,
-not the Files timeline. It supports viewport sizing, scrolling and expanding details.
+not the Files timeline. Document screenshots stay in memory for that agent run and are never stored. It supports viewport sizing, scrolling and expanding details.
 With `javascript: true` it runs an HTML file that Unum wrote with `file_write` (or edits
 of one), performs up to 12 click, fill, select and text checks, and returns the final
 screen, console output and errors. Uploads, environment files and copies of them never run.

@@ -529,6 +529,7 @@ impl Runner<'_> {
         let conv = turn.conv;
 
         let dialog = worker.filter(|w| w.background);
+        let mut previews = crate::media::Previews::new(&turn.server.attachments);
         let mut stop = conv.stop_signal();
         // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
         let mut step = 0_u32;
@@ -878,6 +879,8 @@ impl Runner<'_> {
                 } else {
                     result
                 };
+                // Track before any early return, including failed unattended calls.
+                previews.track(&tool_media);
                 // A cancelled handoff must not run later tool calls in the same
                 // model response, even when the model requested them in advance.
                 let result = if problem.is_none()

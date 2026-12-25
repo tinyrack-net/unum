@@ -50,6 +50,8 @@ pub struct Attachments {
     store: Arc<dyn ObjectStore>,
     thumbnails: Arc<thumbnail::Cache>,
     pub(crate) media_cache: Arc<crate::media::Cache>,
+    /// Screenshots for the running agent. Memory only: never a file or a row.
+    pub(crate) previews: Arc<crate::media::Cache>,
 }
 
 struct Objects {
@@ -130,7 +132,7 @@ pub(crate) fn decode_image(data: &[u8]) -> Result<image::DynamicImage> {
     Ok(img)
 }
 
-fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
+pub(crate) fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
     let mut img = decode_image(data)?;
     if img.width().max(img.height()) > MAX_IMAGE_EDGE {
         img = img.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, image::imageops::FilterType::Lanczos3);
@@ -164,7 +166,13 @@ fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
 
 impl Attachments {
     pub fn new(db: Db, store: Arc<dyn ObjectStore>) -> Self {
-        Self { db, store, thumbnails: Arc::new(thumbnail::Cache::new()), media_cache: Default::default() }
+        Self {
+            db,
+            store,
+            thumbnails: Arc::new(thumbnail::Cache::new()),
+            media_cache: Default::default(),
+            previews: Default::default(),
+        }
     }
 
     pub fn scoped(&self, owner: Uuid) -> Self {
@@ -173,6 +181,7 @@ impl Attachments {
             store: self.store.clone(),
             thumbnails: self.thumbnails.clone(),
             media_cache: self.media_cache.clone(),
+            previews: self.previews.clone(),
         }
     }
 

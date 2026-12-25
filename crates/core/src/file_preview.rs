@@ -1,4 +1,4 @@
-//! Model-only previews. The transcript references a bounded image, never
+//! Model-only previews. The transcript references a transient image, never
 //! executable markup or a browser session. No publication or chat attachment.
 use crate::{agent::Turn, llm::MediaPart};
 use anyhow::{Context, Result, ensure};
@@ -80,6 +80,8 @@ pub(crate) async fn preview(turn: &Turn<'_>, args: &Value, parts: &mut Vec<Media
     if request.javascript == Some(true) {
         runnable(turn, args).await?;
     }
+    // Held in memory for this run only, never stored as a file.
+    let mut shot = None;
     let (attachment, mime, width, height, layout) = if file.is_image() {
         ensure!(args.as_object().is_some_and(|v| v.len() == 1), "Image preview accepts only id");
         // Validate the actual bytes before recording a history reference.
@@ -99,12 +101,16 @@ pub(crate) async fn preview(turn: &Turn<'_>, args: &Value, parts: &mut Vec<Media
         let bytes = STANDARD.decode(jpeg)?;
         ensure!(bytes.len() <= unum_proto::client::MAX_IMAGE_BYTES, "Preview image too large");
         files.accessible(id).await?;
-        let shot = files.stage_draft("preview.jpg", bytes, false).await?;
-        let w = shot.metadata.width.context("invalid preview image")?;
-        let h = shot.metadata.height.context("invalid preview image")?;
-        (shot.id, shot.mime, w, h, layout)
+        let (bytes, mime, w, h) =
+            tokio::task::spawn_blocking(move || crate::attachments::prepare_image(&bytes)).await??;
+        shot = Some(bytes);
+        (Uuid::new_v4(), mime.to_owned(), w, h, layout)
     };
-    parts.push(MediaPart { attachment, mime, width, height, source: Default::default(), data: None });
+    let part = MediaPart { attachment, mime, width, height, source: Default::default(), data: None };
+    if let Some(bytes) = shot {
+        files.previews.insert(&part, bytes);
+    }
+    parts.push(part);
     Ok(json!({"id":id,"representation":"image","width":width,"height":height,"layout":layout}).to_string())
 }
 

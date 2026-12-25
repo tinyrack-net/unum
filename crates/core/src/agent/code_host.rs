@@ -46,6 +46,13 @@ impl Drop for Activity<'_> {
     }
 }
 
+// A cancelled or unattended host never hands its media to a run.
+impl Drop for CodeHost<'_> {
+    fn drop(&mut self) {
+        crate::media::Previews::new(&self.runner.turn.server.attachments).track(&self.tool_media);
+    }
+}
+
 impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
         Self { runner, tool_media: vec![], pins: None, stack: vec![], budget: Budget::default() }

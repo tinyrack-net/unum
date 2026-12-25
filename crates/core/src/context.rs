@@ -209,7 +209,9 @@ impl<'a> Manager<'a> {
             }
             if let Some(files) = self.attachments {
                 for part in std::mem::take(&mut message.media) {
-                    if files.find(part.attachment).await?.is_some() {
+                    if files.previews.contains(part.attachment)
+                        || files.find(part.attachment).await?.is_some()
+                    {
                         message.media.push(part);
                     } else {
                         message

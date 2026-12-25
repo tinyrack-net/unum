@@ -20,6 +20,9 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct Cache(std::sync::Mutex<std::collections::VecDeque<(Uuid, Source, Vec<u8>)>>);
 impl Cache {
+    pub(crate) fn contains(&self, id: Uuid) -> bool {
+        self.0.lock().unwrap().iter().any(|(file, _, _)| *file == id)
+    }
     fn get(&self, id: Uuid, source: &Source) -> Option<Vec<u8>> {
         self.0
             .lock()
@@ -28,7 +31,7 @@ impl Cache {
             .find(|(file, s, _)| *file == id && s == source)
             .map(|(_, _, data)| data.clone())
     }
-    fn insert(&self, part: &MediaPart, data: Vec<u8>) {
+    pub(crate) fn insert(&self, part: &MediaPart, data: Vec<u8>) {
         let mut queue = self.0.lock().unwrap();
         queue.retain(|(id, s, _)| *id != part.attachment || *s != part.source);
         queue.push_back((part.attachment, part.source.clone(), data));
@@ -43,6 +46,28 @@ impl Cache {
     }
     pub(crate) fn remove(&self, id: Uuid) {
         self.0.lock().unwrap().retain(|(file, _, _)| *file != id);
+    }
+}
+
+/// Previews seen by one agent run. Dropping it on completion, error or
+/// cancellation releases them; history keeps only a reference to nothing.
+pub(crate) struct Previews {
+    cache: std::sync::Arc<Cache>,
+    ids: Vec<Uuid>,
+}
+impl Previews {
+    pub(crate) fn new(files: &Attachments) -> Self {
+        Self { cache: files.previews.clone(), ids: Vec::new() }
+    }
+    pub(crate) fn track(&mut self, parts: &[MediaPart]) {
+        self.ids.extend(parts.iter().map(|p| p.attachment));
+    }
+}
+impl Drop for Previews {
+    fn drop(&mut self) {
+        for &id in &self.ids {
+            self.cache.remove(id);
+        }
     }
 }
 
@@ -280,6 +305,9 @@ pub(crate) async fn hydrate(files: &Attachments, messages: &mut [Message], edge:
         for part in &mut message.media {
             let id = part.attachment;
             let bytes = match part.source.clone() {
+                Source::Attachment if files.previews.contains(id) => {
+                    files.previews.get(id, &Source::Attachment).context("Preview released")?
+                }
                 Source::Attachment => {
                     let (bytes, mime, w, h) = files.model_image(id).await?;
                     part.mime = mime.into();
@@ -408,6 +436,40 @@ mod tests {
         assert!(hydrate(&files, std::slice::from_mut(&mut m), None).await.is_err());
         Ok(())
     }
+    #[tokio::test]
+    async fn previews_live_only_as_long_as_their_run() -> Result<()> {
+        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(640, 320).write_to(&mut data, image::ImageFormat::Jpeg)?;
+        let part = MediaPart {
+            attachment: Uuid::new_v4(),
+            mime: "image/jpeg".into(),
+            width: 640,
+            height: 320,
+            source: Source::Attachment,
+            data: None,
+        };
+        files.previews.insert(&part, data.into_inner());
+        let mut message = Message::user("preview");
+        message.media.push(part.clone());
+        {
+            let mut run = Previews::new(&files);
+            run.track(&message.media);
+            let mut seen = message.clone();
+            hydrate(&files, std::slice::from_mut(&mut seen), Some(320)).await?;
+            assert_eq!((seen.media[0].width, seen.media[0].height), (320, 160));
+            assert!(seen.media[0].data.is_some());
+            let rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM attachments").fetch_one(&db.pool).await?;
+            assert_eq!(rows, 0);
+            assert!(files.accessible(part.attachment).await.is_err());
+        }
+        assert!(!files.previews.contains(part.attachment));
+        assert!(hydrate(&files, std::slice::from_mut(&mut message), None).await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn draft_text_is_readable_and_offset_stays_raw() -> Result<()> {
         let db = crate::db::Db::connect("sqlite::memory:").await?;
