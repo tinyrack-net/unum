@@ -11,6 +11,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/loading.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
+import 'package:unum_app/src/pages/agent_permissions.dart';
 import 'package:unum_app/src/pages/archive_page.dart';
 import 'package:unum_app/src/pages/files_page.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
@@ -399,13 +400,10 @@ void main() {
     expect(find.text('No files exchanged yet.'), findsOneWidget);
   });
 
-  testWidgets('Skills opens global permissions and retries a failed access read', (t) async {
+  testWidgets('global skill permissions retry a failed access read', (t) async {
     final session = _Session();
     session.api.rows.complete([]);
-    await t.pumpWidget(_app(SkillsSettings(session: session)));
-    await t.pumpAndSettle();
-    expect(session.api.accessReads, 0);
-    await t.tap(find.text('Skill permissions'));
+    await t.pumpWidget(_app(PermissionPage(session: session, skills: true)));
     await t.pumpAndSettle();
     expect(find.text('Could not load permissions'), findsOneWidget);
     expect(find.byType(TRSelect<String>), findsNothing);
@@ -416,17 +414,53 @@ void main() {
     expect(t.widget<TRSelect<String>>(find.byKey(const ValueKey('skill:*'))).value, 'deny');
   });
 
-  testWidgets('skill permissions remain accessible during loading and after list failure', (tester) async {
+  testWidgets('loaded skills list has no permissions shortcut', (t) async {
+    final session = _Session();
+    session.api.rows.complete([
+      SkillSummary.fromJson({
+        'id': 'example',
+        'name': 'example',
+        'description': 'Test',
+        'source': 'user',
+        'enabled': true,
+        'files': [],
+        'updated_at': 0,
+      }),
+      SkillSummary.fromJson({
+        'id': 'builtin',
+        'name': 'files',
+        'description': 'System skill',
+        'source': 'system',
+        'enabled': true,
+        'files': [],
+        'updated_at': 0,
+      }),
+    ]);
+    await t.pumpWidget(_app(SkillsSettings(session: session)));
+    await t.pumpAndSettle();
+    expect(find.text('example'), findsOneWidget);
+    TRSwitch toggle(String name) => t.widget<TRSwitch>(
+      find.descendant(of: find.widgetWithText(TRNavigationRow, name), matching: find.byType(TRSwitch)),
+    );
+    expect(toggle('example').disabled, isFalse);
+    expect(toggle('files').checked, isTrue);
+    expect(toggle('files').disabled, isTrue);
+    expect(toggle('files').onCheckedChange, isNull);
+    expect(find.text('Skill permissions'), findsNothing);
+    expect(session.api.accessReads, 0);
+  });
+
+  testWidgets('skills list omits permissions while loading and after failure', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(SkillsSettings(session: session)));
-    expect(find.text('Skill permissions'), findsOneWidget);
+    expect(find.text('Skill permissions'), findsNothing);
     expect(find.byType(LoadingRegion), findsOneWidget);
     session.api.rows.completeError(const ApiException(500, 'Load failed'));
     await tester.pumpAndSettle();
     expect(find.byType(TRSkeleton), findsNothing);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.byType(TRSwitch), findsNothing);
-    expect(find.text('Skill permissions'), findsOneWidget);
+    expect(find.text('Skill permissions'), findsNothing);
   });
 
   testWidgets('project picker jumps to a distant page and waits for demand on empty search slices', (

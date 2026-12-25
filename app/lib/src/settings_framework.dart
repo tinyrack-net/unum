@@ -81,18 +81,22 @@ final class Editing extends SettingsPattern {
     required this.save,
     required this.busy,
     this.showSaveProgress = true,
+    this.saveIcon,
     this.remove,
   });
   final String label;
   final VoidCallback? save;
   final bool busy;
   final bool showSaveProgress;
+  final IconData? saveIcon;
   final TRPaneAction? remove;
   @override
   List<TRPaneAction> get actions => [
     ?remove,
     TRPaneAction(
       label: label,
+      icon: saveIcon,
+      iconOnly: saveIcon != null,
       intent: AppAction.commit,
       onPressed: busy ? null : save,
       loading: busy && showSaveProgress,

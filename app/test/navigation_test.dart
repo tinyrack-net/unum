@@ -742,7 +742,7 @@ void main() {
           router.go(url);
           await check(url);
           checkHeaderActions(url);
-          final expected = const {'skills/s', 'scheduled-tasks/t'}.contains(suffix) ? Detail : Editing;
+          final expected = suffix == 'scheduled-tasks/t' ? Detail : Editing;
           expect(
             t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType,
             expected,
