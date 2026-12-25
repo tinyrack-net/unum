@@ -307,7 +307,9 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
   }
 
   late Future<Preview> future = _preview(file);
-  bool busy = false, controlsVisible = true;
+  FileExport? pendingExport;
+  bool get busy => pendingExport != null;
+  bool controlsVisible = true;
   Preview? current;
   late final motion = GalleryMotion(this, files, select);
   final focus = FocusNode();
@@ -556,17 +558,19 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     final preview = current = snapshot.data;
     final l = context.l10n;
     final external = file.canExport && !kIsWeb && canHandOff(file.name);
-    Future<void> save([bool open = false]) async {
-      if (busy) return;
-      setState(() => busy = true);
+    Future<void> save([FileExport action = FileExport.download]) async {
+      if (busy || !mounted || file != this.file) return;
+      setState(() => pendingExport = action);
       try {
-        await exportFile(context, file, external: open, original: preview?.original);
+        await exportFile(context, file, action: action, original: preview?.original);
       } finally {
-        if (mounted) setState(() => busy = false);
+        if (mounted) setState(() => pendingExport = null);
       }
     }
 
     final saveLabel = mobileShare ? l.viewerShare : l.chatDownload;
+    final saveIcon = mobileShare ? LucideIcons.share : LucideIcons.download;
+    final saving = pendingExport == FileExport.download;
     final error = snapshot.error;
     final colors = context.tinyrackTheme;
     final icon = switch (preview?.kind) {
@@ -602,28 +606,42 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
             icon: widget.expanded ? LucideIcons.minimize : LucideIcons.maximize,
             onPressed: widget.toggle,
           ),
+        if (androidDownload && file.canExport)
+          TRPaneAction(
+            iconOnly: true,
+            label: l.viewerShare,
+            icon: LucideIcons.share,
+            loading: pendingExport == FileExport.share,
+            onPressed: busy ? null : () => save(FileExport.share),
+          ),
         TRPaneAction(
           iconOnly: true,
           label: l.viewerFileInfo,
           icon: LucideIcons.info,
           onPressed: () async {
-            final open = await showViewerInfo(context, file, future, canOpen: compact && external && !busy);
-            if (open && context.mounted) await save(true);
+            final open = await showViewerInfo(
+              context,
+              file,
+              future,
+              canOpen: compact && !androidDownload && external && !busy,
+            );
+            if (open && context.mounted) await save(FileExport.open);
           },
         ),
-        if (!compact && external)
+        if ((!compact || androidDownload) && external)
           TRPaneAction(
             iconOnly: true,
             label: l.viewerOpen,
             icon: LucideIcons.externalLink,
-            onPressed: busy ? null : () => save(true),
+            loading: pendingExport == FileExport.open,
+            onPressed: busy ? null : () => save(FileExport.open),
           ),
         if (file.canExport)
           TRPaneAction(
             iconOnly: true,
             label: saveLabel,
-            icon: mobileShare ? LucideIcons.share : LucideIcons.download,
-            loading: busy,
+            icon: saveIcon,
+            loading: saving,
             onPressed: busy ? null : () => save(),
           ),
         if (!compact)
@@ -683,13 +701,16 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
             children: [
               Icon(LucideIcons.fileQuestion, color: colors.textMuted, size: UnumSize.previewGlyph),
               Text(preview.unavailable == PreviewUnavailable.tooLarge ? l.viewerLarge : l.viewerUnsupported),
-              if (external) TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
-              TRButton(
-                intent: AppAction.commit,
-                leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                onPressed: busy || !file.canExport ? null : () => save(),
-                child: Text(saveLabel),
-              ),
+              if (external)
+                TRButton(onPressed: busy ? null : () => save(FileExport.open), child: Text(l.viewerOpen)),
+              if (file.canExport)
+                TRButton(
+                  intent: AppAction.commit,
+                  leading: Icon(saveIcon),
+                  loading: saving,
+                  onPressed: busy ? null : () => save(),
+                  child: Text(saveLabel),
+                ),
             ],
           ),
         ),

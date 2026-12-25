@@ -835,6 +835,8 @@
   "viewerPlay": "再生",
   "viewerSeek": "再生位置",
   "viewerOpen": "別のアプリで開く",
+  "viewerSaved": "ファイルを保存しました。",
+  "viewerShareFailed": "ファイルを共有できませんでした。",
   "viewerShare": "共有",
   "viewerUnsupported": "このファイルはプレビューできません。",
   "viewerModelReset": "視点をリセット",

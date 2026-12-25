@@ -100,6 +100,14 @@ Future<void> command(WidgetTester t, String label) async {
   await t.pumpAndSettle();
 }
 
+Future<void> showDetails(WidgetTester t) async {
+  if (find.byIcon(LucideIcons.info).evaluate().isEmpty) {
+    await t.tap(find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRMenu)));
+    await t.pumpAndSettle();
+  }
+  await t.tap(find.byIcon(LucideIcons.info));
+}
+
 void main() {
   testWidgets('model takes the first drag and gallery arrows still change files', (t) async {
     const desktop = MethodChannel('net.tinyrack.unum/capsule-desktop');
@@ -179,7 +187,7 @@ void main() {
         await t.pumpAndSettle();
         expect(api.lookups, 0);
       }
-      await t.tap(find.byIcon(LucideIcons.info));
+      await showDetails(t);
       await t.pumpAndSettle();
       expect(api.lookups, 1);
       expect(find.textContaining('Auto-delete:'), findsOneWidget);
@@ -195,7 +203,7 @@ void main() {
     final deleted = _transfer(null, kept: true);
     final source = FileSource.attachment(api, deleted.file, transfer: deleted);
     await open(t, source, [source]);
-    await t.tap(find.byIcon(LucideIcons.info));
+    await showDetails(t);
     await t.pumpAndSettle();
     expect(api.lookups, 0);
     expect(find.text('Keep forever'), findsOneWidget);
@@ -209,7 +217,7 @@ void main() {
     await open(t, source, [source]);
     for (final data in [null, <FileTransfer>[]]) {
       api.transfers = data;
-      await t.tap(find.byIcon(LucideIcons.info));
+      await showDetails(t);
       await t.pumpAndSettle();
       expect(find.text('Unavailable'), findsOneWidget);
       expect(find.text('TXT · text/plain'), findsOneWidget);
@@ -516,14 +524,20 @@ void main() {
     expect(next, findsNothing);
     expect(find.byIcon(mobileShare ? LucideIcons.share : LucideIcons.download), findsOneWidget);
     expect(find.byIcon(LucideIcons.externalLink), findsNothing);
-    await t.tap(find.byIcon(LucideIcons.info));
+    if (androidDownload) {
+      await t.tap(find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRMenu)));
+      await t.pumpAndSettle();
+      expect(find.text('Open in another app'), findsOneWidget);
+      expect(find.text('Share'), findsOneWidget);
+    }
+    await showDetails(t);
     await t.pumpAndSettle();
     expect(find.byType(TRDrawer), findsOneWidget);
     expect(find.text('File information'), findsOneWidget);
     expect(find.text('PNG · image/png'), findsOneWidget);
     expect(find.text(byteLabel(bytes.length)), findsOneWidget);
     expect(find.text('1 × 1 px'), findsOneWidget);
-    expect(find.text('Open in another app'), findsOneWidget);
+    expect(find.text('Open in another app'), androidDownload ? findsNothing : findsOneWidget);
     expect(reads, 1);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
@@ -540,7 +554,7 @@ void main() {
     );
     await open(t, file, [file]);
     expect(find.byIcon(mobileShare ? LucideIcons.share : LucideIcons.download), findsNothing);
-    await t.tap(find.byIcon(LucideIcons.info));
+    await showDetails(t);
     await t.pumpAndSettle();
     expect(find.text('999 B'), findsOneWidget);
     expect(find.text('Open in another app'), findsNothing);
