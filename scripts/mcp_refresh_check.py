@@ -21,12 +21,8 @@ B = os.environ.get("BASE", "http://127.0.0.1:7000")
 L = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
 H = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
 c = httpx.Client(timeout=60)
-st = c.get(f"{B}/api/status").json()
-checked = c.post(f"{B}/api/llm/connections/check", json={
-    "setup": {"setup_code": "DEV-SETUP"}, "connection": {"kind": "server"}}).raise_for_status().json()
 tok = c.post(f"{B}/api/setup", json={
     "email":"admin@localhost.invalid", "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "refresh",
-    "connection": {"draft_id": checked["draft_id"], "default_model": st["llm_defaults"]["model"]},
 }).json()["token"]
 h = {"authorization": f"Bearer {tok}"}
 s = c.post(f"{B}/api/mcp", headers=h, json={"title": "OAuth", "url": f"{H}/oauth/mcp", "auth": "oauth"}).json()
