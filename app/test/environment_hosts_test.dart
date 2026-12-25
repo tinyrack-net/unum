@@ -70,12 +70,19 @@ Future<_Session> _mount(WidgetTester t) async {
   return session;
 }
 
+Future<void> _openHost(WidgetTester t) async {
+  await t.tap(find.widgetWithText(TRNavigationRow, 'studio'));
+  await t.pumpAndSettle();
+  expect(find.byType(TRSwitch), findsOneWidget);
+}
+
 void main() {
   testWidgets('failed host refresh keeps the update action; retry reads without requeuing', (t) async {
     final api = (await _mount(t)).api;
     api.hosts.single.complete([_host]);
     await t.pumpAndSettle();
-    await t.tap(find.byType(TRMenu));
+    await _openHost(t);
+    await t.ensureVisible(find.text('Update'));
     await t.pumpAndSettle();
     await t.tap(find.text('Update'));
     await t.pumpAndSettle();
@@ -86,10 +93,9 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('studio'), findsOneWidget);
     expect(t.widget<SettingsErrorState>(find.byType(SettingsErrorState)).message, 'Hosts unavailable');
-    await t.tap(find.byType(TRMenu));
-    await t.pumpAndSettle();
+    await _openHost(t);
     expect(find.text('Update'), findsOneWidget);
-    await t.tapAt(const Offset(1, 1));
+    await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await t.tap(find.text('Retry'));
     await t.pumpAndSettle();
@@ -98,8 +104,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(SettingsErrorState), findsNothing);
     expect(api.updates, ['link']);
-    await t.tap(find.byType(TRMenu));
-    await t.pumpAndSettle();
+    await _openHost(t);
     expect(find.text('Update'), findsNothing);
   });
 
@@ -128,8 +133,7 @@ void main() {
       await t.pumpAndSettle();
       expect(session.unauthorizedCalls, 0);
       expect(find.byType(SettingsErrorState), findsNothing);
-      await t.tap(find.byType(TRMenu));
-      await t.pumpAndSettle();
+      await _openHost(t);
       expect(find.text('Update'), findsOneWidget);
     });
   }

@@ -36,32 +36,25 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
   late final CoreApi _api = widget.session.api;
   List<EnvInfo>? _envs;
   String? _error;
-  String? _activeEnv;
+  final _changes = ValueNotifier<int>(0);
+
+  @override
+  void dispose() {
+    _changes.dispose();
+    super.dispose();
+  }
+
   // Reads never lock the controls. Each change instead supersedes reads
   // already in flight so they cannot overwrite the saved state.
   int _generation = 0;
   bool get _idle => !commandBusy;
   List<OnlineDevice> _online = [];
 
-  VoidCallback? _updateAction(EnvInfo env) {
+  OnlineDevice? _updateDevice(EnvInfo env) {
     if (env.state != 'connected' || !env.enabled || commandBusy) return null;
     final host = env.wsl?.parentEnv ?? env.name;
     final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
-    if (d == null) return null;
-    return () async {
-      final l = context.l10n;
-      final approved = await confirmSettingsDanger(
-        context,
-        title: l.updateDeviceTitle(d.name),
-        description: l.updateDeviceHint,
-        action: l.updateInstall,
-      );
-      if (!approved || !mounted || commandBusy) return;
-      await _run(env.name, () async {
-        await _api.requestDeviceUpdate(d.id);
-        return l.updateQueued;
-      });
-    };
+    return d;
   }
 
   @override
@@ -93,9 +86,11 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
       final envs = await widget.session.fetchEnvironments();
       if (stale()) return false;
       setState(() => _envs = envs);
+      _changes.value++;
       final devices = await widget.session.queries.fetch(Queries.devices);
       if (!mounted || stale()) return false;
       setState(() => _online = devices);
+      _changes.value++;
       widget.session.onScenario(context, 'env.create', _create);
       if (envs.isNotEmpty) {
         widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
@@ -112,12 +107,14 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
     return true;
   }
 
-  Future<void> _run(String env, Future<String?> Function() action) async {
+  Future<bool> _run(Future<String?> Function() action) async {
+    var success = false;
     var refresh = false;
     await runCommand(
       () async {
         try {
           final message = await action();
+          success = true;
           if (message != null) {
             _toast(message);
             refresh = true;
@@ -129,13 +126,12 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
         }
       },
       onStart: () {
-        _activeEnv = env;
         _generation++;
         _error = null;
       },
-      onFinish: () => _activeEnv = null,
     );
     if (refresh && mounted) await _refresh();
+    return success;
   }
 
   Future<void> _create() async {
@@ -145,7 +141,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
     );
     if (result == null || !mounted) return;
     final l = context.l10n;
-    await _run(result, () async {
+    await _run(() async {
       final created = await _api.createEnv(name: result);
       final token = created.pairingToken;
       if (mounted) {
@@ -162,19 +158,39 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
   }
 
   Future<void> _edit(EnvInfo env) async {
-    final details = await showTREditor<(String, String)>(
+    await showTREditor<void>(
       context: context,
-      builder: (_) => _EditEnvironment(env),
+      builder: (_) => ValueListenableBuilder<int>(
+        valueListenable: _changes,
+        builder: (context, _, _) {
+          final current = _envs?.where((e) => e.name == env.name).firstOrNull;
+          final parent = _envs?.where((e) => e.name == current?.wsl?.parentEnv).firstOrNull;
+          return _EnvironmentDetail(
+            env: current ?? env,
+            available: current != null,
+            parent: parent,
+            open: _edit,
+            device: current == null ? null : _updateDevice(current),
+            error: () => _error,
+            toggle: (value) => _toggle(env, value),
+            save: (name, description) => _run(() async {
+              final message = context.l10n.environmentSaved;
+              await _api.setEnvDetails(env.name, name, description);
+              return message;
+            }),
+            update: (device) => _run(() async {
+              final message = context.l10n.updateQueued;
+              await _api.requestDeviceUpdate(device.id);
+              return message;
+            }),
+            disconnect: () => _delete(env, from: context),
+          );
+        },
+      ),
     );
-    if (details == null || !mounted) return;
-    final message = context.l10n.environmentSaved;
-    await _run(env.name, () async {
-      await _api.setEnvDetails(env.name, details.$1, details.$2);
-      return message;
-    });
   }
 
-  Future<void> _toggle(EnvInfo env, bool enabled) => _run(env.name, () async {
+  Future<bool> _toggle(EnvInfo env, bool enabled) => _run(() async {
     final saved = await _api.setEnvEnabled(env.name, enabled);
     if (mounted) {
       setState(
@@ -184,19 +200,20 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
         ],
       );
     }
+    if (mounted) _changes.value++;
     return null;
   });
 
-  Future<void> _delete(EnvInfo env) async {
+  Future<bool> _delete(EnvInfo env, {BuildContext? from}) async {
     final l = context.l10n;
     final ok = await confirmSettingsDanger(
-      context,
+      from ?? context,
       title: context.l10n.environmentDisconnectTitle(env.name),
       action: context.l10n.environmentDisconnect,
       description: context.l10n.environmentDisconnectHint,
     );
-    if (ok != true || !mounted) return;
-    await _run(env.name, () async {
+    if (ok != true || !mounted) return false;
+    return _run(() async {
       await _api.deleteEnv(env.name);
       return l.environmentDisconnectDone(env.name);
     });
@@ -232,20 +249,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
         ...settingsCollection(
           items: envs,
           error: _error,
-          skeleton: const LoadingRows(
-            settings: true,
-            disclosure: false,
-            alignToControl: true,
-            widths: [.42, .56],
-            description: true,
-            wrapMetadata: true,
-            leading: Icon(LucideIcons.laptop),
-            trailing: Row(
-              spacing: TRLayoutGap.action,
-              mainAxisSize: MainAxisSize.min,
-              children: [loadingSwitch, loadingMenu],
-            ),
-          ),
+          skeleton: const LoadingRows(settings: true, widths: [.42, .56], leading: Icon(LucideIcons.laptop)),
           empty: create.empty(
             title: context.l10n.environmentsAddEnvironment,
             description: !offerDesktop
@@ -256,16 +260,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
           content: (envs) => [
             TRSettingsGroup(
               children: [
-                for (final env in envs)
-                  _environmentRow(
-                    context,
-                    env: env,
-                    busy: _activeEnv == env.name,
-                    onToggle: _idle ? (v) => _toggle(env, v) : null,
-                    onEdit: _idle ? () => _edit(env) : null,
-                    onUpdate: _updateAction(env),
-                    onDelete: _idle ? () => _delete(env) : null,
-                  ),
+                for (final env in envs) _environmentRow(context, env, _idle ? () => _edit(env) : null),
               ],
             ),
           ],
@@ -275,134 +270,201 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
   }
 }
 
-TRNavigationRow _environmentRow(
-  BuildContext context, {
-  required EnvInfo env,
-  required bool busy,
-  required ValueChanged<bool>? onToggle,
-  required VoidCallback? onEdit,
-  required VoidCallback? onUpdate,
-  required VoidCallback? onDelete,
-}) {
+TRNavigationRow _environmentRow(BuildContext context, EnvInfo env, VoidCallback? open) {
+  final l = context.l10n;
   final colors = context.tinyrackTheme;
-  final (stateColor, stateLabel) = switch (env.state) {
-    'connected' => (colors.successForeground, context.l10n.environmentsConnected),
-    _ => (colors.textMuted, context.l10n.environmentsDisconnected),
-  };
-  final meta = <String>[
-    stateLabel,
-    if (!env.enabled) context.l10n.agentsDisabled,
-    if (env.displayName != env.name) env.name,
-    if (env.wsl case final wsl?)
-      'WSL ${wsl.version} · ${wsl.parentEnv}'
-    else
-      context.l10n.environmentsComputer,
-    if (env.hostname != null && env.hostname != env.displayName && env.hostname != env.name) env.hostname!,
-  ];
-
-  return TRNavigationRow.staticContent(
-    leading: Icon(LucideIcons.laptop, color: stateColor),
-    label: Text(env.displayName),
-    description: Text([meta.join(' · '), if (env.description.isNotEmpty) env.description].join('\n')),
-    trailing: Row(
-      spacing: TRLayoutGap.action,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Semantics(
-          container: true,
-          child: TRSwitch(
-            semanticLabel: env.displayName,
-            checked: env.enabled,
-            disabled: onToggle == null,
-            onCheckedChange: onToggle,
-          ),
-        ),
-        if (busy)
-          TRIconButton(
-            appearance: AppAction.auxiliary,
-            icon: const Icon(LucideIcons.ellipsis),
-            label: context.l10n.environmentActions(env.displayName),
-            loading: true,
-            loadingLabel: context.l10n.homeLoadingPage,
-            onPressed: null,
-          )
-        else
-          TRMenu.icon(
-            icon: const Icon(LucideIcons.ellipsis),
-            label: context.l10n.environmentActions(env.displayName),
-            menuChildren: [
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.pencil),
-                onPressed: onEdit,
-                child: Text(context.l10n.commonEdit),
-              ),
-              if (onUpdate != null)
-                TRMenuItem(
-                  leadingIcon: const Icon(LucideIcons.download),
-                  onPressed: onUpdate,
-                  child: Text(context.l10n.updateInstall),
-                ),
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.unlink),
-                onPressed: onDelete,
-                child: Text(context.l10n.environmentDisconnect),
-              ),
-            ],
-          ),
-      ],
+  final connected = env.state == 'connected';
+  final state = connected ? l.environmentsConnected : l.environmentsDisconnected;
+  final status = !env.enabled
+      ? l.environmentAccessOff
+      : connected
+      ? null
+      : state;
+  return TRNavigationRow(
+    leading: Icon(
+      env.wsl == null ? LucideIcons.laptop : LucideIcons.terminal,
+      color: connected ? colors.successForeground : colors.textMuted,
+      semanticLabel: connected || !env.enabled ? state : null,
     ),
+    label: Text(env.displayName, maxLines: 1, overflow: TextOverflow.ellipsis),
+    trailing: status == null ? null : AppText.support(status, maxLines: 1),
+    onPressed: open,
   );
 }
 
-class _EditEnvironment extends StatefulWidget {
-  const _EditEnvironment(this.env);
+class _EnvironmentDetail extends StatefulWidget {
+  const _EnvironmentDetail({
+    required this.env,
+    required this.available,
+    required this.parent,
+    required this.open,
+    required this.device,
+    required this.error,
+    required this.toggle,
+    required this.save,
+    required this.update,
+    required this.disconnect,
+  });
   final EnvInfo env;
+  final bool available;
+  final EnvInfo? parent;
+  final OnlineDevice? device;
+  final Future<void> Function(EnvInfo) open;
+  final String? Function() error;
+  final Future<bool> Function(bool) toggle;
+  final Future<bool> Function(String, String) save;
+  final Future<bool> Function(OnlineDevice) update;
+  final Future<bool> Function() disconnect;
 
   @override
-  State<_EditEnvironment> createState() => _EditEnvironmentState();
+  State<_EnvironmentDetail> createState() => _EnvironmentDetailState();
 }
 
-class _EditEnvironmentState extends State<_EditEnvironment> {
-  late String name = widget.env.displayName;
-  late String description = widget.env.description;
+class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane {
+  late final original = widget.env;
+  late String name = original.displayName;
+  late String description = original.description;
+  String? error;
+
+  Future<void> _perform(Future<bool> Function() action, {bool close = false}) async {
+    await runCommand(() async {
+      final done = await action();
+      if (!mounted) return;
+      if (!done) error = widget.error();
+      if (done && close && ModalRoute.isCurrentOf(context) == true) Navigator.pop(context);
+    }, onStart: () => error = null);
+  }
+
+  Future<bool> _update(OnlineDevice device) async {
+    final l = context.l10n;
+    final approved = await confirmSettingsDanger(
+      context,
+      title: l.updateDeviceTitle(device.name),
+      description: l.updateDeviceHint,
+      action: l.updateInstall,
+    );
+    if (!mounted || !approved || widget.device?.id != device.id) return false;
+    return widget.update(device);
+  }
+
+  TRNavigationRow _info(String label, String value) => TRNavigationRow.staticContent(
+    label: Row(
+      spacing: TRLayoutGap.action,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(child: Text(label)),
+        Expanded(flex: 2, child: AppText.secondary(value, align: TRTextAlign.end)),
+      ],
+    ),
+  );
+
+  String? _known(String? value) {
+    final text = value?.trim();
+    return text == null || text.isEmpty || text.toLowerCase() == 'unknown' ? null : text;
+  }
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final env = widget.env;
+    final dirty = name.trim() != original.displayName || description.trim() != original.description;
+    final enabled = widget.available && !commandBusy;
     final nameLength = name.trim().runes.length;
     final length = description.trim().runes.length;
     final valid = nameLength > 0 && nameLength <= 80 && length <= 1000;
     return AppEditor(
-      title: Text(l.environmentEdit),
-      content: TRFlowColumn.group(
+      title: Text(l.environmentDetail),
+      busy: commandBusy,
+      changed: dirty,
+      content: TRFlowColumn.pageGroups(
         children: [
-          AppText.support(l.environmentPurposeHint),
+          if (error case final message?) SettingsErrorState(message),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(l.environmentAllowAccess),
+                checked: env.enabled,
+                onChanged: enabled ? (value) => _perform(() => widget.toggle(value)) : null,
+              ),
+            ],
+          ),
           TRSettingsForm(
             children: [
               TRTextField(
                 label: '${l.environmentDisplayName} ($nameLength/80)',
-                initialValue: widget.env.displayName,
-                autofocus: true,
+                initialValue: original.displayName,
                 onChanged: (v) => setState(() => name = v),
               ),
               TRTextarea(
                 label: '${l.environmentDescription} ($length/1000)',
                 name: l.environmentDescription,
-                initialValue: widget.env.description,
+                initialValue: original.description,
                 minLines: 3,
                 onChanged: (v) => setState(() => description = v),
               ),
             ],
           ),
+          TRFlowColumn.group(
+            children: [
+              AppText.hintLabel(l.environmentInfo),
+              TRSettingsGroup(
+                children: [
+                  _info(
+                    l.environmentConnection,
+                    widget.available && env.state == 'connected'
+                        ? l.environmentsConnected
+                        : l.environmentsDisconnected,
+                  ),
+                  _info(l.environmentId, env.name),
+                  _info(l.environmentType, env.wsl == null ? l.environmentsComputer : 'WSL'),
+                  if (_known(env.os) case final os?)
+                    _info(l.environmentOs, switch (os) {
+                      'macos' => 'macOS',
+                      'windows' => 'Windows',
+                      'linux' => 'Linux',
+                      _ => os,
+                    }),
+                  if (_known(env.hostname) case final host?) _info(l.environmentHostname, host),
+                  if (env.wsl case final wsl?) ...[
+                    TRNavigationRow(
+                      label: Text(l.environmentParent),
+                      description: Text(widget.parent?.displayName ?? wsl.parentEnv),
+                      disclosure: widget.parent != null,
+                      onPressed: widget.parent == null ? null : () => widget.open(widget.parent!),
+                    ),
+                    TRNavigationRow.staticContent(
+                      label: Text(l.environmentDistribution),
+                      description: Text(wsl.distribution),
+                    ),
+                    _info('WSL', wsl.version.toString()),
+                  ],
+                  if (widget.device case final device?)
+                    TRNavigationRow(
+                      label: Text(l.updateInstall),
+                      disclosure: false,
+                      onPressed: enabled && !dirty
+                          ? () => _perform(() => _update(device), close: true)
+                          : null,
+                    ),
+                ],
+              ),
+            ],
+          ),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                label: AppText.destructive(l.environmentDisconnect),
+                disclosure: false,
+                onPressed: enabled && !dirty ? () => _perform(widget.disconnect, close: true) : null,
+              ),
+            ],
+          ),
         ],
       ),
-
-      changed: name != widget.env.displayName || description != widget.env.description,
       primaryAction: TRButton(
         intent: AppAction.commit,
-        onPressed:
-            valid && (name.trim() != widget.env.displayName || description.trim() != widget.env.description)
-            ? () => Navigator.pop(context, (name.trim(), description.trim()))
+        onPressed: enabled && valid && dirty
+            ? () => _perform(() => widget.save(name.trim(), description.trim()), close: true)
             : null,
         child: Text(l.commonSave),
       ),
