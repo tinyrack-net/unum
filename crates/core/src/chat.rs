@@ -1105,7 +1105,10 @@ impl Conversation {
         let st = self.state.lock().unwrap();
         let partial = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty());
         let start = match window {
-            Window::Bounded => st.stored.items.len().saturating_sub(PAGE - usize::from(partial.is_some())),
+            Window::Bounded => entries::send_start(
+                &st.stored.items,
+                st.stored.items.len().saturating_sub(PAGE - usize::from(partial.is_some())),
+            ),
             Window::Turns if st.background.is_empty() => entries::start(&st.stored.items, PAGE),
             _ => 0,
         };
