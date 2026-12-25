@@ -362,8 +362,8 @@ class SettingsCategoryList extends StatelessWidget {
           AppText.secondary(context.l10n.settingsNoMatch),
         for (final group in _SettingsGroup.values)
           if (SettingsCategory.destinations.any((c) => c._group == group && matches(c, context.l10n)))
-            TRNavigationSection(
-              label: Semantics(header: true, child: Text(group.label(context.l10n))),
+            TRSettingsSection(
+              title: group.label(context.l10n),
               child: _categoryGroup([
                 for (final c in SettingsCategory.destinations.where(
                   (c) => c._group == group && matches(c, context.l10n),
@@ -384,9 +384,7 @@ class SettingsCategoryList extends StatelessWidget {
               ]),
             ),
       ];
-      if (query != null) {
-        return TRFlowColumn.sections(mainAxisSize: MainAxisSize.max, children: groups);
-      }
+      if (query != null) return TRFlowColumn.pageGroups(children: groups);
       return TRNavigationPane(topInset: TRFloatingPane.topInsetOf(context), children: groups);
     },
   );
@@ -574,8 +572,8 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
 
   Widget _providers(LlmProviders? c) {
     final l = context.l10n;
-    return TRNavigationSection(
-      label: Semantics(header: true, child: Text(l.providerList)),
+    return TRSettingsSection(
+      title: l.providerList,
       child: c == null
           ? const LoadingRegion(
               child: TRSettingsGroup(
@@ -628,8 +626,8 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
           _providers(connections),
         ],
         if (connections != null)
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(context.l10n.accountProviderTitle)),
+          TRSettingsSection(
+            title: context.l10n.accountProviderTitle,
             child: TRSettingsGroup(
               children: [
                 for (final vendor in ['codex', 'claude'])
@@ -987,8 +985,8 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
 
         if (_me?.role == AccountRole.admin &&
             (_users?.isNotEmpty == true || _accountError == null || widget.session.status?.oidcOnly == false))
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(l.accountUsers)),
+          TRSettingsSection(
+            title: l.accountUsers,
             child: TRSettingsGroup(
               children: [
                 if (widget.session.status?.oidcOnly == false)
@@ -1009,8 +1007,8 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
             ),
           ),
         if (sessions != null || _sessionError == null)
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(l.settingsDevices)),
+          TRSettingsSection(
+            title: l.settingsDevices,
             child: sessions == null
                 ? const LoadingRegion(
                     child: LoadingRows(

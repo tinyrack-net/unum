@@ -401,17 +401,15 @@ class _NotesPageState extends State<NotesPage>
     );
     final hasScope = projects.isNotEmpty || project != null;
     final create = CollectionCreate(l.notesNew, () => open(null));
+    final scopeTitle = project == null ? null : '${l.scheduleScope}: ${label(project)}';
     final canAppend = viewing && more && !_readBlocked && appliedSearch == search.text.trim();
     return SettingsPage(
       collection: viewing && notes.isNotEmpty
           ? SliverMainAxisGroup(
               key: ValueKey((project, appliedSearch)),
               slivers: [
-                if (project != null)
-                  SliverPadding(
-                    padding: const EdgeInsets.only(bottom: TRLayoutGap.section),
-                    sliver: SliverToBoxAdapter(child: TRText('${l.scheduleScope}: ${label(project)}')),
-                  ),
+                if (scopeTitle != null)
+                  SliverToBoxAdapter(child: TRSettingsSection.heading(title: scopeTitle)),
                 _NoteGrid(notes: notes, open: open),
               ],
             )
@@ -472,7 +470,7 @@ class _NotesPageState extends State<NotesPage>
           ),
           if (!initialized)
             LoadingRegion(
-              child: TRFlowColumn.sections(
+              child: TRFlowColumn.pageGroups(
                 mainAxisSize: MainAxisSize.max,
                 children: [
                   TRSettingsForm(
@@ -526,9 +524,11 @@ class _NotesPageState extends State<NotesPage>
             ),
           ],
         ] else if (viewing) ...[
-          if (notes.isEmpty && project != null) TRText('${l.scheduleScope}: ${label(project)}'),
           if (notes.isEmpty && !_waiting && !_queued && error == null)
             ...settingsCollection<Note>(
+              section: scopeTitle == null
+                  ? null
+                  : (child) => TRSettingsSection(title: scopeTitle, child: child),
               items: notes.isEmpty && busy && (!_listReady || appliedSearch != search.text.trim())
                   ? null
                   : notes,

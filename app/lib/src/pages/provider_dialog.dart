@@ -332,7 +332,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
         options.auth != 'none';
     return AppEditor(
       title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
-      content: TRFlowColumn.sections(
+      content: TRFlowColumn.pageGroups(
         children: [
           Section.list(
             title: l.mcpConnection,

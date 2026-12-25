@@ -53,7 +53,7 @@ class _CollectionViewportState extends State<CollectionViewport> {
             SliverPadding(padding: padding, sliver: widget.sliver),
             if (widget.footer case final child?)
               SliverPadding(
-                padding: padding.copyWith(top: TRLayoutGap.section, bottom: TRLayoutGap.pageBlock),
+                padding: padding.copyWith(top: TRLayoutGap.pageGroup, bottom: TRLayoutGap.pageBlock),
                 sliver: SliverToBoxAdapter(child: child),
               ),
           ],

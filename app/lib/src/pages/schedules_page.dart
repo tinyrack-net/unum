@@ -132,6 +132,7 @@ class _RunHistory {
 Widget _scheduleRows({
   required Key key,
   required List<Widget> header,
+  String? title,
   required int count,
   required Widget Function(int start, int end) group,
 }) {
@@ -139,11 +140,21 @@ Widget _scheduleRows({
   return SliverMainAxisGroup(
     key: key,
     slivers: [
-      if (header.isNotEmpty) SliverToBoxAdapter(child: TRFlowColumn.sections(children: header)),
+      if (header.isNotEmpty || title != null)
+        SliverToBoxAdapter(
+          child: TRFlowColumn.pageGroups(
+            children: [
+              ...header,
+              if (title != null) TRSettingsSection.heading(title: title),
+            ],
+          ),
+        ),
       SliverList.builder(
         itemCount: (count + size - 1) ~/ size,
         itemBuilder: (_, i) => Padding(
-          padding: i == 0 && header.isEmpty ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.group),
+          padding: i == 0 && (header.isEmpty || title != null)
+              ? EdgeInsets.zero
+              : const EdgeInsets.only(top: TRLayoutGap.pageGroup),
           child: group(i * size, ((i + 1) * size).clamp(0, count)),
         ),
       ),
@@ -408,10 +419,8 @@ class _SchedulesState extends State<_SchedulesView>
         : t != null && before != null
         ? () => _loadMore(t.id, snapshot, before)
         : null;
-    final jobHeader = [
-      if (filter != 'all') TRText(_state(filter)),
-      if (data != null && !data.enabled) TRText(context.l10n.schedulesDisabled),
-    ];
+    final jobTitle = filter == 'all' ? null : _state(filter);
+    final jobHeader = [if (data != null && !data.enabled) TRText(context.l10n.schedulesDisabled)];
     final showWriteError = _changing && error != null && retryRead == null && t != null;
     final details = <Widget>[
       if (showWriteError) SettingsErrorState(error!),
@@ -506,9 +515,9 @@ class _SchedulesState extends State<_SchedulesView>
             ],
           ),
         ],
-        TRSectionHeader(title: context.l10n.schedulesHistory),
         if (rows.isEmpty && (historyReady || error == null))
-          TRSettingsForm(
+          Section.list(
+            title: l.schedulesHistory,
             children: [
               if (t.unread > 0)
                 TRNavigationRow(
@@ -535,6 +544,7 @@ class _SchedulesState extends State<_SchedulesView>
           ? _scheduleRows(
               key: ValueKey((term, filter)),
               header: jobHeader,
+              title: jobTitle,
               count: jobs.length,
               group: (start, end) => TRSettingsGroup(
                 children: [
@@ -556,6 +566,7 @@ class _SchedulesState extends State<_SchedulesView>
           ? _scheduleRows(
               key: ValueKey(t.id),
               header: details,
+              title: l.schedulesHistory,
               count: rows.length,
               group: (start, end) => TRSettingsForm(
                 children: [
@@ -661,6 +672,7 @@ class _SchedulesState extends State<_SchedulesView>
         ] else if (viewing) ...[
           if (jobs == null || jobs.isEmpty) ...jobHeader,
           ...settingsCollection<ScheduledTask>(
+            section: jobTitle == null ? null : (child) => TRSettingsSection(title: jobTitle, child: child),
             items: jobs,
             error: showWriteError ? null : error,
             skeleton: const LoadingRows(

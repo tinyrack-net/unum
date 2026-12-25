@@ -280,6 +280,9 @@ TRNavigationRow _environmentRow(BuildContext context, EnvInfo env, VoidCallback?
       : connected
       ? null
       : state;
+  final stacked =
+      TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact ||
+      MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) > TRTypography.labelSize;
   return TRNavigationRow(
     leading: Icon(
       env.wsl == null ? LucideIcons.laptop : LucideIcons.terminal,
@@ -287,7 +290,8 @@ TRNavigationRow _environmentRow(BuildContext context, EnvInfo env, VoidCallback?
       semanticLabel: connected || !env.enabled ? state : null,
     ),
     label: Text(env.displayName, maxLines: 1, overflow: TextOverflow.ellipsis),
-    trailing: status == null ? null : AppText.support(status, maxLines: 1),
+    description: stacked && status != null ? Text(status) : null,
+    trailing: stacked || status == null ? null : AppText.support(status, maxLines: 1),
     onPressed: open,
   );
 }
@@ -404,51 +408,47 @@ class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane
               ),
             ],
           ),
-          TRFlowColumn.group(
-            children: [
-              AppText.hintLabel(l.environmentInfo),
-              TRSettingsGroup(
-                children: [
-                  _info(
-                    l.environmentConnection,
-                    widget.available && env.state == 'connected'
-                        ? l.environmentsConnected
-                        : l.environmentsDisconnected,
+          TRSettingsSection(
+            title: l.environmentInfo,
+            child: TRSettingsGroup(
+              children: [
+                _info(
+                  l.environmentConnection,
+                  widget.available && env.state == 'connected'
+                      ? l.environmentsConnected
+                      : l.environmentsDisconnected,
+                ),
+                _info(l.environmentId, env.name),
+                _info(l.environmentType, env.wsl == null ? l.environmentsComputer : 'WSL'),
+                if (_known(env.os) case final os?)
+                  _info(l.environmentOs, switch (os) {
+                    'macos' => 'macOS',
+                    'windows' => 'Windows',
+                    'linux' => 'Linux',
+                    _ => os,
+                  }),
+                if (_known(env.hostname) case final host?) _info(l.environmentHostname, host),
+                if (env.wsl case final wsl?) ...[
+                  TRNavigationRow(
+                    label: Text(l.environmentParent),
+                    description: Text(widget.parent?.displayName ?? wsl.parentEnv),
+                    disclosure: widget.parent != null,
+                    onPressed: widget.parent == null ? null : () => widget.open(widget.parent!),
                   ),
-                  _info(l.environmentId, env.name),
-                  _info(l.environmentType, env.wsl == null ? l.environmentsComputer : 'WSL'),
-                  if (_known(env.os) case final os?)
-                    _info(l.environmentOs, switch (os) {
-                      'macos' => 'macOS',
-                      'windows' => 'Windows',
-                      'linux' => 'Linux',
-                      _ => os,
-                    }),
-                  if (_known(env.hostname) case final host?) _info(l.environmentHostname, host),
-                  if (env.wsl case final wsl?) ...[
-                    TRNavigationRow(
-                      label: Text(l.environmentParent),
-                      description: Text(widget.parent?.displayName ?? wsl.parentEnv),
-                      disclosure: widget.parent != null,
-                      onPressed: widget.parent == null ? null : () => widget.open(widget.parent!),
-                    ),
-                    TRNavigationRow.staticContent(
-                      label: Text(l.environmentDistribution),
-                      description: Text(wsl.distribution),
-                    ),
-                    _info('WSL', wsl.version.toString()),
-                  ],
-                  if (widget.device case final device?)
-                    TRNavigationRow(
-                      label: Text(l.updateInstall),
-                      disclosure: false,
-                      onPressed: enabled && !dirty
-                          ? () => _perform(() => _update(device), close: true)
-                          : null,
-                    ),
+                  TRNavigationRow.staticContent(
+                    label: Text(l.environmentDistribution),
+                    description: Text(wsl.distribution),
+                  ),
+                  _info('WSL', wsl.version.toString()),
                 ],
-              ),
-            ],
+                if (widget.device case final device?)
+                  TRNavigationRow(
+                    label: Text(l.updateInstall),
+                    disclosure: false,
+                    onPressed: enabled && !dirty ? () => _perform(() => _update(device), close: true) : null,
+                  ),
+              ],
+            ),
           ),
           TRSettingsGroup(
             children: [

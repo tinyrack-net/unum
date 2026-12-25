@@ -391,12 +391,14 @@ class PageBody extends StatelessWidget {
                 insets: insets.copyWith(bottom: TRLayoutGap.pageBlock),
                 maxWidth: contentMaxWidth,
                 next: next,
-                footer: children.isEmpty ? null : TRFlowColumn.sections(children: children),
+                footer: children.isEmpty ? null : TRFlowColumn.pageGroups(children: children),
               );
             }
             return ListView(
               padding: insets.copyWith(bottom: TRLayoutGap.pageBlock),
-              children: [content(TRFlowColumn.sections(mainAxisSize: MainAxisSize.max, children: children))],
+              children: [
+                content(TRFlowColumn.pageGroups(mainAxisSize: MainAxisSize.max, children: children)),
+              ],
             );
           },
         ),
@@ -412,8 +414,14 @@ class PageBody extends StatelessWidget {
 /// A settings heading and its content share one column. Only the grouped
 /// controls own a surface. Use Section.list for complex divided disclosures.
 class Section extends StatelessWidget {
-  const Section({required this.title, this.description, this.child, this.trailing, this.footer, super.key})
-    : rows = null;
+  const Section({
+    required this.title,
+    this.description,
+    required Widget this.child,
+    this.trailing,
+    this.footer,
+    super.key,
+  }) : rows = null;
   const Section.list({required this.title, this.description, required List<Widget> children, super.key})
     : rows = children,
       child = null,
@@ -425,13 +433,20 @@ class Section extends StatelessWidget {
   final Widget? child, trailing;
   final List<Widget>? footer;
   @override
-  Widget build(BuildContext context) => TRFlowColumn.group(
-    mainAxisSize: MainAxisSize.max,
-    children: [
-      TRSectionHeader(title: title, description: description, trailing: trailing),
-      if (rows case final items?) TRSettingsForm(children: items),
-      ?child,
-      if (footer case final actions?) TRActionGroup(alignment: WrapAlignment.end, children: actions),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final content = child ?? TRSettingsForm(children: rows!);
+    return TRSettingsSection(
+      title: title,
+      description: description,
+      trailing: trailing,
+      child: footer == null
+          ? content
+          : TRFlowColumn.group(
+              children: [
+                content,
+                TRActionGroup(alignment: WrapAlignment.end, children: footer!),
+              ],
+            ),
+    );
+  }
 }

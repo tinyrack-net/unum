@@ -228,7 +228,7 @@ void main() {
           await mount(tester, id);
           final page = find.byType(SettingsPage);
           final scope = base == 'settings.account'
-              ? find.descendant(of: page, matching: find.byType(TRNavigationSection)).last
+              ? find.descendant(of: page, matching: find.byType(TRSettingsSection)).last
               : page;
           final row = find.descendant(of: scope, matching: find.byType(TRNavigationRow)).at(index);
           final config = tester.widget<TRNavigationRow>(row);
