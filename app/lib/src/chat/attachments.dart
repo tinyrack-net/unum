@@ -406,20 +406,21 @@ class _AttachmentGridState extends State<AttachmentGrid> {
         .toList(growable: false);
   }
 
-  // Balance rows (e.g. six files in two rows of three rather than five
-  // plus one). Keep a trio together even in a phone-sized reading column.
+  // One large square, a pair or a 2x2 album share the same footprint.
+  // Other counts balance across rows according to the actual reading width.
   ({double width, int columns}) _layout(double width) {
     final count = widget.files.length;
-    if (count == 1 && const {'html', 'htm'}.contains(sources.single?.extension)) {
-      return (width: math.min(width, TRMeasurements.measureXl), columns: 1);
-    }
-    if (count == 1) return (width: math.min(width, TRMeasurements.measureMd), columns: 1);
     const gap = ChatLayout.attachmentGridGap;
+    if (count == 1 || count == 2 || count == 4) {
+      final extent = math.min(width, TRMeasurements.measureXl);
+      if (count == 1 || extent <= gap) return (width: extent, columns: 1);
+      return (width: (extent - gap) / 2, columns: 2);
+    }
     const minWidth = TRMeasurements.measureMd / 2;
     final capacity = ((width + gap) ~/ (minWidth + gap)).clamp(1, count);
     final rows = (count / capacity).ceil();
     final columns = (count / rows).ceil();
-    return (width: math.min(TRMeasurements.measureSm, (width + gap) / columns - gap), columns: columns);
+    return (width: math.min(TRMeasurements.measureMd, (width + gap) / columns - gap), columns: columns);
   }
 
   @override
@@ -446,16 +447,10 @@ class _AttachmentGridState extends State<AttachmentGrid> {
                 spacing: ChatLayout.attachmentGridGap,
                 children: [
                   for (var j = i; j < i + columns && j < widget.files.length; j++)
-                    SizedBox(
+                    SizedBox.square(
                       key: sources[j] == null ? ValueKey(j) : ObjectKey(sources[j]),
-                      width: width,
-                      child: _AttachmentTile(
-                        widget.files[j],
-                        sources[j],
-                        gallery,
-                        single: widget.files.length == 1,
-                        onAttach: widget.onAttach,
-                      ),
+                      dimension: width,
+                      child: _AttachmentTile(widget.files[j], sources[j], gallery, onAttach: widget.onAttach),
                     ),
                 ],
               ),
@@ -467,9 +462,8 @@ class _AttachmentGridState extends State<AttachmentGrid> {
 }
 
 class _AttachmentTile extends StatefulWidget {
-  const _AttachmentTile(this.file, this.source, this.gallery, {required this.single, required this.onAttach});
+  const _AttachmentTile(this.file, this.source, this.gallery, {required this.onAttach});
   final ValueChanged<ChatAttachment>? onAttach;
-  final bool single;
   final ChatAttachment file;
   final FileSource? source;
   final List<FileSource> gallery;
@@ -511,38 +505,31 @@ class _AttachmentTileState extends State<_AttachmentTile> {
       _ => l.filesRemoved,
     };
     final html = const {'html', 'htm'}.contains(source?.extension);
-    final ratio = html
-        ? 1.0
-        : widget.single && file.isImage && (file.height ?? 0) > 0
-        ? (file.width! / file.height!).clamp(1.0, 2.0)
-        : 4 / 3;
-    final preview = AspectRatio(
-      aspectRatio: ratio,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: ColoredBox(
-              color: colors.surfaceMuted,
-              child: source == null
-                  ? Icon(LucideIcons.fileX, color: colors.textMuted)
-                  : FileThumbnail(
-                      source: source,
-                      renderHtml: html,
-                      fallback: Icon(image ? LucideIcons.image : _icon(source), color: colors.textMuted),
-                    ),
-            ),
+    final preview = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: ColoredBox(
+            color: colors.surfaceMuted,
+            child: source == null
+                ? Icon(LucideIcons.fileX, color: colors.textMuted)
+                : FileThumbnail(
+                    source: source,
+                    renderHtml: html,
+                    fit: BoxFit.cover,
+                    fallback: Icon(image ? LucideIcons.image : _icon(source), color: colors.textMuted),
+                  ),
           ),
-          if (!image || status != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TRLayoutGap.inline,
-                vertical: TRLayoutGap.caption,
-              ),
-              child: AppText.tag(status ?? file.name, truncate: true),
+        ),
+        if (!image || status != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: TRLayoutGap.inline,
+              vertical: TRLayoutGap.caption,
             ),
-        ],
-      ),
+            child: AppText.tag(status ?? file.name, truncate: true),
+          ),
+      ],
     );
     if (source == null) {
       return Semantics(

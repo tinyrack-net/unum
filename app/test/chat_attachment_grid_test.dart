@@ -182,6 +182,37 @@ void main() {
     );
   });
 
+  testWidgets('every file send keeps its own gallery and order', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.binding.setSurfaceSize(const Size(900, 1600));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(
+      _app(
+        ReadOnlyTranscript(
+          session: session,
+          items: const [
+            ToolItem('a', 'file_send', {}, ok: true, output: 'saved'),
+            AssistantAttachmentItem(first),
+            ToolItem('b', 'file_send', {}, ok: true, output: 'saved'),
+            AssistantAttachmentItem(second),
+            ToolItem('c', 'file_send', {}, ok: false, output: 'error'),
+            AssistantAttachmentItem(first),
+            ToolItem('d', 'env_exec', {}, ok: true, output: 'ok'),
+            AssistantAttachmentItem(second),
+          ],
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.widgetList<AttachmentGrid>(find.byType(AttachmentGrid)).map((grid) => grid.files), [
+      [first],
+      [second],
+      [first],
+      [second],
+    ]);
+  });
+
   testWidgets('grid wraps, retains sources, and skips unavailable files in preview and download', (t) async {
     final api = _Api();
     Widget grid(double width, List<ChatAttachment> files) =>
@@ -194,7 +225,7 @@ void main() {
     expect(t.getTopLeft(thumbnails.last).dy, greaterThan(t.getBottomLeft(thumbnails.first).dy));
     await t.pumpWidget(grid(720, [first, expired, second, removed]));
     await t.pumpAndSettle();
-    expect(t.getTopLeft(thumbnails.last).dy, t.getTopLeft(thumbnails.first).dy);
+    expect(t.getTopLeft(thumbnails.last).dy, greaterThan(t.getBottomLeft(thumbnails.first).dy));
     expect(t.widget<FileThumbnail>(thumbnails.first).source, same(original));
     expect(thumbnails, findsNWidgets(2));
     expect(find.byType(TRContextMenu), findsNWidgets(2));
@@ -211,6 +242,50 @@ void main() {
     expect(api.reads, isNot(contains(expired.id)));
     expect(api.reads, isNot(contains(removed.id)));
   });
+
+  for (final width in [272.0, 640.0]) {
+    testWidgets('square gallery shows every image and document at $width', (t) async {
+      await t.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final api = _Api();
+      const files = [
+        ChatAttachment('wide', 'wide.png', 'image/png', 1, 640, 160),
+        first,
+        ChatAttachment('tall', 'tall.jpg', 'image/jpeg', 1, 100, 500),
+        second,
+        ChatAttachment('zip', 'docs.zip', 'application/zip', 1, null, null),
+        ChatAttachment('pdf', 'notes.pdf', 'application/pdf', 1, null, null),
+        ChatAttachment('last', 'last.txt', 'text/plain', 1, null, null),
+      ];
+      for (final count in [1, 2, 4, 7]) {
+        await t.pumpWidget(
+          _app(SizedBox(width: width, child: AttachmentGrid(api, files.take(count).toList()))),
+        );
+        await t.pumpAndSettle();
+        final cards = find.byType(TRCard);
+        expect(cards, findsNWidgets(count));
+        final previews = t.widgetList<FileThumbnail>(find.byType(FileThumbnail));
+        expect(previews.map((p) => p.source.name), files.take(count).map((f) => f.name));
+        expect(previews.map((p) => p.fit), everyElement(BoxFit.cover));
+        final columns = count == 1
+            ? 1
+            : count == 7 && width > 300
+            ? 4
+            : 2;
+        final tile = t.getRect(cards.first);
+        for (var i = 0; i < count; i++) {
+          final rect = t.getRect(cards.at(i));
+          expect(rect.size, Size.square(tile.width));
+          expect(rect.right, lessThanOrEqualTo(width));
+          expect(rect.left, closeTo(tile.left + (i % columns) * (tile.width + TRSpacing.small), .01));
+          expect(rect.top, closeTo(tile.top + (i ~/ columns) * (tile.height + TRSpacing.small), .01));
+        }
+        for (final file in files.take(count)) {
+          expect(find.text(file.name), file.isImage ? findsNothing : findsOneWidget);
+        }
+      }
+    });
+  }
 
   testWidgets('six files balance across two rows instead of leaving a single orphan', (t) async {
     final files = [for (var i = 0; i < 6; i++) ChatAttachment('$i', '$i.txt', 'text/plain', 1, null, null)];
@@ -267,6 +342,8 @@ void main() {
   testWidgets('secondary click and long press append removable references without reading originals', (
     t,
   ) async {
+    await t.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => t.binding.setSurfaceSize(null));
     final api = _Api();
     final draft = DraftAttachments(api);
     addTearDown(draft.dispose);

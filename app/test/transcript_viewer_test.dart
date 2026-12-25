@@ -188,7 +188,7 @@ void main() {
     history[history.indexWhere((item) => item is SubagentItem && item.run.id == 'agent-2')] = SubagentItem(
       SubagentRun.fromJson({
         'id': 'agent-2',
-        'batch': 'release',
+        'batch': 'mobile',
         'model': 'demo',
         'status': 'running',
         'steps': 1,
@@ -208,6 +208,7 @@ void main() {
     await settle();
     final row = find.byKey(const ValueKey('agent-2'));
     expect(row, findsNothing);
+    expect(find.byKey(const ValueKey('agent-history-mobile')), findsNothing);
     await t.tap(find.byKey(const ValueKey('agent-history-release')));
     await settle();
     final list = find.ancestor(of: row, matching: find.byType(Scrollable)).first;
@@ -296,8 +297,8 @@ void main() {
     checkHeader();
     await t.tap(find.byKey(const ValueKey('agent-history-batch')));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('agent')));
-    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('agent')), findsOneWidget);
+    expect(find.byType(TRSelect<String>), findsNothing);
     checkHeader();
     final answers = t.widgetList<StreamingReply>(find.byType(StreamingReply));
     expect(answers.map((a) => a.text), ['First', 'Final']);

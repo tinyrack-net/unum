@@ -269,7 +269,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     WidgetsBinding.instance.addPostFrameCallback(afterLayout);
   }
 
-  Widget _batchCard(List<_RunItem> children) {
+  Widget _agentActivity(List<_RunItem> children) {
     final runs = children.map((child) => child.run).toList();
     final active = runs.where((r) => r.active).length;
     final status = active > 0
@@ -280,9 +280,31 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         ? TRChatToolStatus.denied
         : TRChatToolStatus.succeeded;
     final l = context.l10n;
+    final tasks = _AgentTasks(
+      session: widget.session,
+      conversation: widget.conversation,
+      approval: widget.approval,
+      runs: runs,
+      live: widget.responder != null,
+      onStopError: widget.onStopError,
+    );
+    final key = ValueKey('agent-history-${runs.first.batch}');
+    if (runs.length == 1) {
+      return TRChatToolDisclosure.action(
+        key: key,
+        compact: true,
+        compactSuccess: true,
+        icon: LucideIcons.bot,
+        label: runs.single.title,
+        status: status,
+        statusLabel: l.statusLabel(runs.single.status),
+        onPressed: () => tasks.inspect(context, runs.single),
+      );
+    }
     return TRChatToolDisclosure(
-      key: ValueKey('agent-history-${runs.first.batch}'),
+      key: key,
       compact: true,
+      compactSuccess: true,
       icon: LucideIcons.bot,
       label: l.agentsSummary('${runs.length - active}/${runs.length}'),
       status: status,
@@ -292,19 +314,16 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         TRChatToolStatus.denied => l.chatCancelled,
         TRChatToolStatus.succeeded => l.chatDone,
       },
-      open: children.first.open,
+      open: children.any((child) => child.open),
       onOpenChange: (open) {
         _inspectActivity(open);
-        setState(() => children.first.open = open);
+        setState(() {
+          for (final child in children) {
+            child.open = open;
+          }
+        });
       },
-      details: _AgentTasks(
-        session: widget.session,
-        conversation: widget.conversation,
-        approval: widget.approval,
-        runs: runs,
-        live: widget.responder != null,
-        onStopError: widget.onStopError,
-      ),
+      details: tasks,
     );
   }
 
@@ -340,14 +359,19 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
     final sources = <int, _Item>{};
     final insetRows = <int>{};
-    final batches = <(String, bool), List<_RunItem>>{};
     final raw = widget.items;
     final origin = widget.snapshotStart == null ? 0 : raw.indexOf(widget.snapshotStart!);
+    // A reply can spawn several batches interleaved with tools or prose.
+    // Keep one row at the first run without crossing a prompt or the sliver center.
+    final agents = <_RunItem, List<_RunItem>>{};
     final batchIds = <String>{};
+    List<_RunItem>? reply;
     for (var i = 0; i < raw.length; i++) {
+      if (i == origin || raw[i] is _UserItem) reply = null;
       if (raw[i] case final _RunItem child) {
         batchIds.add(child.run.batch);
-        (batches[(child.run.batch, i >= origin)] ??= []).add(child);
+        reply ??= agents[child] = [];
+        reply.add(child);
       }
     }
     // The center is a raw cursor, not necessarily a visible item. Map it
@@ -366,7 +390,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         waiting = true;
       } else if (item is _AssistantItem && !item.visible) {
         continue;
-      } else if (item is _RunItem && batches[(item.run.batch, i >= origin)]!.first != item) {
+      } else if (item is _RunItem && !agents.containsKey(item)) {
         continue;
       } else if (item is _ToolItem) {
         if (batchIds.contains(item.id)) continue;
@@ -452,8 +476,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
       late final Widget Function() build;
       if (item is _RunItem) {
-        final runs = batches[(item.run.batch, i >= boundary)]!;
-        build = () => _batchCard(runs);
+        final runs = agents[item]!;
+        build = () => _agentActivity(runs);
       } else if (item is _AttachmentItem) {
         final files = [item.file];
         while (i + 1 < items.length && i + 1 != boundary && items[i + 1] is _AttachmentItem) {
@@ -698,7 +722,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     if (next is _UserItem) return ChatLayout.betweenTurnsGap;
     if (previous is _UserItem) return ChatLayout.withinTurnGap;
     if (previous is _RequestItem || next is _RequestItem) return ChatLayout.taskOrRequestGap;
-    if (previous is _ToolItem && next is _ToolItem) return 0;
+    if ((previous is _ToolItem || previous is _RunItem) && (next is _ToolItem || next is _RunItem)) return 0;
     return ChatLayout.withinTurnGap;
   }
 
@@ -780,7 +804,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       title: Text(context.l10n.commonSomethingWentWrong),
       description: Text(context.l10n.serverError(message)),
     ),
-    final _RunItem child => _batchCard([child]),
+    final _RunItem child => _agentActivity([child]),
     final _ToolItem tool => _Activity(steps: [tool], liveTail: streaming, onInspect: _inspectActivity),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
@@ -796,7 +820,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     _AttachmentItem(:final file) => AttachmentGrid(api, [file], onAttach: widget.onAttach),
     _ImageItem(:final bytes, :final ratio) => _Screenshot(bytes: bytes, ratio: ratio),
     _CommandItem(:final text) => TRText(context.l10n.serverError(text)),
-    _NoticeItem(:final message) => TRChatStatusRow(
+    _NoticeItem(:final message) => TRChatStatusRow.notice(
       label: message,
       status: TRChatToolStatus.denied,
       icon: LucideIcons.circleStop,
@@ -965,8 +989,9 @@ class _ActivityState extends State<_Activity> {
     final current = active ?? steps.last;
     return TRChatToolDisclosure(
       compact: true,
+      compactSuccess: true,
       icon: LucideIcons.layers,
-      label: !running ? '$count · ${title(current)}' : '$completed/${steps.length} · ${title(current)}',
+      label: !running ? count : '$completed/${steps.length} · ${title(current)}',
       secondaryLabel: issues.isEmpty ? null : '· ${issues.join(' · ')}',
       status: status,
       statusLabel: running
@@ -1018,6 +1043,10 @@ class _ToolCall extends StatelessWidget {
         ? basename
         : null;
     final l = context.l10n;
+    final secondary = [
+      if (!inGroup && file != null) file,
+      if (status == TRChatToolStatus.running && duration.isNotEmpty) duration,
+    ];
     return TRChatToolDisclosure(
       compact: true,
       compactSuccess: true,
@@ -1028,10 +1057,10 @@ class _ToolCall extends StatelessWidget {
           ? l.factGuide
           : d.label,
       subject: inGroup ? file : null,
-      secondaryLabel: !inGroup && file != null ? '· $file' : null,
+      secondaryLabel: secondary.isEmpty ? null : '· ${secondary.join(' · ')}',
       status: status,
       statusLabel: switch (status) {
-        TRChatToolStatus.running => duration.isEmpty ? context.l10n.chatRunning : duration,
+        TRChatToolStatus.running => context.l10n.chatRunning,
         TRChatToolStatus.failed => context.l10n.chatFailed,
         TRChatToolStatus.denied => item.cancelled ? context.l10n.chatCancelled : context.l10n.chatNotAllowed,
         _ => context.l10n.chatDone,

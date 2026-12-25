@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'capture_fonts.dart';
+import 'capture_gallery.dart';
 import 'capture_scene.dart' show scene;
 
 void main() {
@@ -20,11 +21,15 @@ void main() {
           ? ui.Brightness.dark
           : ui.Brightness.light;
       final key = GlobalKey();
-      await tester.pumpWidget(RepaintBoundary(key: key, child: scene(spec['scene'])));
+      final String name = spec['scene'];
+      final gallery = galleryScenes.contains(name);
+      final child = gallery ? (await tester.runAsync(() => galleryScene(name)))! : scene(name);
+      await tester.pumpWidget(RepaintBoundary(key: key, child: child));
       // Streaming and skeleton scenes intentionally never settle.
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
+      if (gallery) await settleGallery(tester, name);
       final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
       await tester.runAsync(() async {
         final image = await boundary.toImage();

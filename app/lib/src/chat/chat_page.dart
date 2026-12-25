@@ -146,8 +146,22 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   int? _tailOrigin() {
     final prompt = _items.lastIndexWhere((item) => item is _UserItem);
     final start = _items.length - 24;
-    final index = start > prompt ? start : prompt;
+    final index = start > prompt ? _sendStart(start, prompt + 1) : prompt;
     return index > 0 ? index : null;
+  }
+
+  // Rows never merge across a layout seam. Move it before the call that sent
+  // these files, so one send stays one gallery.
+  int _sendStart(int index, int first) {
+    if (_items[index] is! _AttachmentItem) return index;
+    var start = index;
+    while (start > first && _items[start - 1] is _AttachmentItem) {
+      start--;
+    }
+    if (start > first) {
+      if (_items[start - 1] case _ToolItem(name: 'file_send')) start--;
+    }
+    return start;
   }
 
   void _trimTail() {
@@ -159,6 +173,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // whenever the group fits. Older pages may still split them.
     final first = _items[count];
     if (first is _RequestItem && _items[count - 1] is _ToolItem) count--;
+    if (first is _AttachmentItem) count = _sendStart(count, 1);
     if (first is _RunItem) {
       while (count > 1) {
         final prev = _items[count - 1];
@@ -1172,6 +1187,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _reconcileSend(items, e.turnStart);
           // A fresh snapshot replaces results, not the reader's disclosure choices.
           final disclosures = {for (final tool in _index.tools.values) (tool.id, tool.name): tool.disclosure};
+          final openRuns = {
+            for (final row in _index.runs.values)
+              if (row.open) row.run.id,
+          };
           final forms = {
             for (final r in _index.requests.values)
               if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
@@ -1190,6 +1209,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             ..clear()
             ..addAll(items.map(_fromTranscript));
           _index.reset(_items, e);
+          for (final id in openRuns) {
+            _index.runs[id]?.open = true;
+          }
           for (final tool in _index.tools.values) {
             final previous = disclosures[(tool.id, tool.name)];
             if (previous != null) tool.disclosure = previous;

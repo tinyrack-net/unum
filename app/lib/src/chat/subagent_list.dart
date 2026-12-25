@@ -10,17 +10,18 @@ import '../l10n/localization.dart';
 import '../text_roles.dart';
 import 'chat_layout.dart';
 
-/// A batch in submission order. Selection opens the inspector outside the list.
+/// Runs in submission order, independent of batch. Selection opens the inspector outside the list.
 class SubagentList extends StatelessWidget {
   const SubagentList({
     super.key,
     this.live = false,
+    this.inline = false,
     required this.runs,
     required this.onSelect,
     required this.onStopAll,
   });
 
-  final bool live;
+  final bool live, inline;
   final List<SubagentRun> runs;
   final ValueChanged<SubagentRun> onSelect;
   final VoidCallback? onStopAll;
@@ -33,24 +34,27 @@ class SubagentList extends StatelessWidget {
     final colors = context.tinyrackTheme;
     return TRFlowColumn.related(
       children: [
-        TRSectionHeader(
-          title: live
-              ? l.agentsActive('${runs.length}')
-              : l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
-          trailing: Visibility(
-            maintainState: true,
-            maintainAnimation: true,
-            maintainSize: true,
-            visible: active && onStopAll != null,
-            child: TRIconButton(
-              uiSize: UnumSize.secondary(context),
-              appearance: AppAction.auxiliary,
-              icon: const Icon(LucideIcons.square),
-              label: l.agentsStopAll,
-              onPressed: active ? onStopAll : null,
+        if (!inline || (active && onStopAll != null))
+          TRSectionHeader(
+            title: inline
+                ? l.agentsActive('${runs.where((r) => r.active).length}')
+                : live
+                ? l.agentsActive('${runs.length}')
+                : l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
+            trailing: Visibility(
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              visible: active && onStopAll != null,
+              child: TRIconButton(
+                uiSize: UnumSize.secondary(context),
+                appearance: AppAction.auxiliary,
+                icon: const Icon(LucideIcons.square),
+                label: l.agentsStopAll,
+                onPressed: active ? onStopAll : null,
+              ),
             ),
           ),
-        ),
         TRDividedRows(
           children: [
             for (final run in runs)
@@ -75,7 +79,7 @@ class SubagentList extends StatelessWidget {
                   excludeSemantics: true,
                   child: TRText.inherit(run.title, truncate: true),
                 ),
-                description: live ? Text(l.statusLabel(run.status)) : null,
+                description: live && !inline ? Text(l.statusLabel(run.status)) : null,
                 trailing: SizedBox(width: ChatLayout.elapsedColumnWidth, child: _Elapsed(run)),
               ),
           ],

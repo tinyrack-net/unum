@@ -402,6 +402,27 @@ pub(super) fn start(items: &[TranscriptItem], limit: usize) -> usize {
         .rposition(|i| matches!(i, TranscriptItem::User { .. }))
         .unwrap_or(0)
 }
+// Extra rows a bounded page may include to keep one file_send together.
+const SEND_LOOKBACK: usize = 100;
+/// Clients draw a send as one gallery and never merge rows across pages. Move
+/// a page start inside such a run back to its call. Larger runs still split.
+pub(super) fn send_start(items: &[TranscriptItem], index: usize) -> usize {
+    let is_file = |i: usize| matches!(items.get(i), Some(TranscriptItem::AssistantAttachment { .. }));
+    if !is_file(index) {
+        return index;
+    }
+    let mut start = index;
+    while start > 0 && is_file(start - 1) {
+        start -= 1;
+        if index - start >= SEND_LOOKBACK {
+            return index;
+        }
+    }
+    match start.checked_sub(1).map(|i| &items[i]) {
+        Some(TranscriptItem::Tool { name, .. }) if name == "file_send" => start - 1,
+        _ => start,
+    }
+}
 async fn boundary(conn: &mut AnyConnection, owner: Uuid, id: Uuid, target: usize) -> Result<(usize, usize)> {
     let row=sqlx::query("SELECT position,turn_number FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$3 AND turn_number IS NOT NULL AND position<=$2 ORDER BY position DESC LIMIT 1")
         .bind(id.to_string()).bind(target as i64).bind(owner.to_string()).fetch_optional(conn).await?;
@@ -442,20 +463,21 @@ impl Conversations {
         let _save = if let Some(c) = &live {
             let guard = c.save.lock().await;
             if let Some(end) = before {
-                let start = end.saturating_sub(limit);
-                let base = c.with(|st| {
+                let page = c.with(|st| {
                     let base = st.persisted.item_base;
                     let local_end = end.saturating_sub(base);
                     if st.deleted || local_end > st.stored.items.len() {
                         return None;
                     }
-                    let local_start = start.saturating_sub(base);
+                    // The live range begins at a prompt, so no send crosses it.
+                    let local_start = send_start(&st.stored.items, local_end.saturating_sub(limit));
                     suffix.extend_from_slice(&st.stored.items[local_start..local_end]);
-                    Some((base, st.persisted.turn_base + users(&st.stored.items[..local_start])))
+                    let turn_start = st.persisted.turn_base + users(&st.stored.items[..local_start]);
+                    Some((end.saturating_sub(limit) >= base, base + local_start, turn_start))
                 });
-                let Some((base, turn_start)) = base else { return Ok(None) };
-                if start >= base {
-                    return Ok(Some(TranscriptPage { item_start: start, turn_start, items: suffix }));
+                let Some((complete, item_start, turn_start)) = page else { return Ok(None) };
+                if complete {
+                    return Ok(Some(TranscriptPage { item_start, turn_start, items: suffix }));
                 }
             }
             Some(guard)
@@ -483,6 +505,16 @@ impl Conversations {
         }
         let target = before.saturating_sub(limit);
         let (item_start, turn_start) = if bounded {
+            let mut target = target;
+            if target > 0 && target < persisted_end {
+                let at =
+                    range::<TranscriptItem>(&mut tx, self.db.owner, id, "items", target, target + 1).await?;
+                if matches!(at[0], TranscriptItem::AssistantAttachment { .. }) {
+                    let first = target.saturating_sub(SEND_LOOKBACK);
+                    let rows = range(&mut tx, self.db.owner, id, "items", first, target + 1).await?;
+                    target = first + send_start(&rows, target - first);
+                }
+            }
             // User rows carry zero-based turn numbers. Count only those strictly
             // before target, including the user of a partially visible turn.
             let previous = sqlx::query_scalar::<_, i64>(
@@ -608,6 +640,82 @@ mod tests {
                         }
                     }
                     end = page.item_start;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bounded_pages_never_start_inside_a_file_send() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let user = || TranscriptItem::User { text: "q".into(), attachments: vec![], route: None };
+        // 99 files plus their call fit the lookback; 130 files do not.
+        for (size, whole) in [(1, true), (30, true), (99, true), (130, false)] {
+            for tail in [0, 10, 49, 50] {
+                let c = chats.create("files", None).await?;
+                let id = c.id;
+                let file = Uuid::new_v4();
+                sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at,owner_id) VALUES($1,$2,'f','text/plain',1,1,$3)")
+                    .bind(file.to_string()).bind(id.to_string()).bind(db.owner.to_string()).execute(&db.pool).await?;
+                let mut items = vec![];
+                for _ in 0..2 {
+                    items.push(user());
+                    items.extend((0..60).map(|i| TranscriptItem::Thought { seconds: i }));
+                    items.push(TranscriptItem::Tool {
+                        id: Uuid::new_v4(),
+                        name: "file_send".into(),
+                        arguments: serde_json::json!({}),
+                        ok: Some(true),
+                        output: Some("sent".into()),
+                        started_at: None,
+                    });
+                    items.extend((0..size).map(|i| TranscriptItem::AssistantAttachment {
+                        file: unum_proto::client::Attachment {
+                            id: file,
+                            name: format!("{i}.txt"),
+                            mime: "text/plain".into(),
+                            size: 1,
+                            metadata: Default::default(),
+                        },
+                    }));
+                    items.extend((0..tail).map(|i| TranscriptItem::Thought { seconds: i }));
+                }
+                c.with(|st| {
+                    st.stored.history.push(Message::user("q"));
+                    st.stored.items = items.clone();
+                });
+                c.finish(None).await?;
+                drop(c);
+                let c = chats.get(id).await?.unwrap();
+                // The second turn is live, the first is read from the database.
+                assert_eq!(c.with(|st| st.persisted.item_base), items.len() / 2);
+                let opened = c.open_socket(Window::Bounded).await?;
+                for archived in [false, true] {
+                    let (mut end, mut seen) = (items.len(), vec![]);
+                    if archived {
+                        assert!(chats.archive(id).await?);
+                    } else {
+                        end = opened.item_start;
+                        seen = opened.items.clone();
+                        assert_eq!(opened.turn_start, users(&items[..end]));
+                        assert!(!whole || !matches!(seen[0], TranscriptItem::AssistantAttachment { .. }));
+                    }
+                    while end > 0 {
+                        let cursor = (end != items.len()).then_some(end);
+                        let mut page =
+                            chats.transcript_window(id, archived, cursor, PAGE, true).await?.unwrap();
+                        let split = matches!(page.items[0], TranscriptItem::AssistantAttachment { .. });
+                        assert!(!whole || !split, "{size} files, tail {tail}, archived {archived}");
+                        assert_eq!(page.item_start + page.items.len(), end);
+                        assert!(page.items.len() <= PAGE + 100);
+                        assert_eq!(page.turn_start, users(&items[..page.item_start]));
+                        end = page.item_start;
+                        page.items.append(&mut seen);
+                        seen = page.items;
+                    }
+                    assert_eq!(serde_json::to_value(&seen)?, serde_json::to_value(&items)?);
                 }
             }
         }
