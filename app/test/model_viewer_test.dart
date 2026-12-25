@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:archive/archive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -90,8 +90,16 @@ void main() {
     const script = 'assets/model/viewer.js';
     rootBundle.evict(script);
     final messenger = t.binding.defaultBinaryMessenger;
+    // Resolve the Linux capability probe inside the test clock and exercise
+    // the same missing renderer path as on Windows.
+    const desktop = MethodChannel('net.tinyrack.unum/capsule-desktop');
+    messenger.setMockMethodCallHandler(desktop, (call) async {
+      expect(call.method, 'supported');
+      return true;
+    });
     messenger.setMockMessageHandler('flutter/assets', (_) async => null);
     addTearDown(() {
+      messenger.setMockMethodCallHandler(desktop, null);
       messenger.setMockMessageHandler('flutter/assets', null);
       rootBundle.evict(script);
     });

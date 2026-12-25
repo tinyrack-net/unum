@@ -113,17 +113,13 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
         ...settingsCollection(
           items: secrets,
           error: error,
-          section: (child) => TRNavigationSection(
-            label: Semantics(header: true, child: Text(context.l10n.vaultStoredCredentials)),
-            child: child,
-          ),
+          section: (child) => TRSettingsSection(title: context.l10n.vaultStoredCredentials, child: child),
           skeleton: const LoadingRows(
             settings: true,
             disclosure: false,
             alignToControl: true,
             leading: Icon(LucideIcons.keyRound),
             description: true,
-            wrapMetadata: true,
             trailing: loadingMenu,
           ),
           empty: SettingsEmptyState(

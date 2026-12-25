@@ -6,7 +6,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 /// Inspect actual mounted instances, across all registered scenarios. Comparing siblings
 /// alone misses the case where every row loses the same gutter.
 class SurfaceAudit {
-  int forms = 0, groups = 0, rows = 0, inputs = 0, compact = 0;
+  int headings = 0, forms = 0, groups = 0, rows = 0, inputs = 0, compact = 0;
 
   Rect testerRect(Element node) {
     final box = node.renderObject! as RenderBox;
@@ -14,6 +14,47 @@ class SurfaceAudit {
   }
 
   void inspect(String scene) {
+    for (final element in find.byType(TRSettingsSection).evaluate()) {
+      final section = element.widget as TRSettingsSection;
+      final scope = find.byElementPredicate((e) => identical(e, element));
+      final caption = find.descendant(of: scope, matching: find.text(section.title)).evaluate().first;
+      final style = (caption.renderObject! as RenderParagraph).text.style!;
+      final reason = '$scene: ${section.title}';
+      expect(section.title.trim(), isNotEmpty, reason: reason);
+      final touch = TRUiDensityScope.of(element) == TRUiDensity.comfortable;
+      expect(style.fontSize, touch ? 14 : 13, reason: reason);
+      expect(style.height! * style.fontSize!, closeTo(touch ? 20 : 18, .01), reason: reason);
+      expect(style.fontWeight, FontWeight.w600, reason: reason);
+      expect(style.color, element.tinyrackTheme.textMuted, reason: reason);
+      final frame = testerRect(element);
+      final text = testerRect(caption);
+      double start(Rect r) => Directionality.of(element) == TextDirection.rtl ? r.right : r.left;
+      expect(start(text), closeTo(start(frame), .01), reason: reason);
+      final bottom = section.description != null
+          ? testerRect(find.descendant(of: scope, matching: find.text(section.description!)).evaluate().first)
+                .bottom
+          : section.trailing == null
+          ? text.bottom
+          : testerRect(
+              find
+                  .ancestor(
+                    of: find.byElementPredicate((e) => identical(e, caption)),
+                    matching: find.byType(Row),
+                  )
+                  .evaluate()
+                  .first,
+            ).bottom;
+      final body = section.child;
+      if (body != null) {
+        final card = testerRect(find.descendant(of: scope, matching: find.byWidget(body)).evaluate().first);
+        expect(card.left, closeTo(frame.left, .01), reason: reason);
+        expect(card.right, closeTo(frame.right, .01), reason: reason);
+        expect(card.top - bottom, closeTo(TRLayoutGap.heading, .01), reason: reason);
+      } else {
+        expect(frame.bottom - bottom, closeTo(TRLayoutGap.heading, .01), reason: reason);
+      }
+      headings++;
+    }
     for (final element in find.byType(TRPaneHeader).evaluate()) {
       final header = element.widget as TRPaneHeader;
       expect(header.session, isTrue, reason: scene);
@@ -62,6 +103,7 @@ class SurfaceAudit {
               isA<TRSettingsForm>(),
               isA<TRListCard>(),
               isA<TRSectionHeader>(),
+              isA<TRSettingsSection>(),
             ),
           ),
           reason: '$scene: mixed controls inside ${host.runtimeType}',
@@ -200,10 +242,11 @@ class SurfaceAudit {
   }
 
   void verify() {
+    expect(headings, greaterThan(0));
     expect(forms, greaterThan(0));
     expect(groups, greaterThan(0));
     debugPrint(
-      'Surface audit: $forms forms, $groups groups, $rows direct rows, $inputs text inputs, $compact compact checks',
+      'Surface audit: $headings group headings, $forms forms, $groups groups, $rows direct rows, $inputs text inputs, $compact compact checks',
     );
     expect(rows, greaterThan(0));
     expect(inputs, greaterThan(0));

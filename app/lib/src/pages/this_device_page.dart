@@ -99,7 +99,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
                     : context.l10n.thisNotConnectedToTheServer,
                 context.l10n.deviceCapabilities(_kind().toString()),
               ].join(' '),
-              child: TRFlowColumn.group(
+              child: TRFlowColumn.pageGroups(
                 mainAxisSize: MainAxisSize.max,
                 children: [
                   if (link.settingsFeatures.isNotEmpty)

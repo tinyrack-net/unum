@@ -282,7 +282,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
           : SliverList.separated(
               key: ValueKey(query),
               itemCount: (rows.length + size - 1) ~/ size,
-              separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
+              separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.pageGroup),
               itemBuilder: (_, i) => TRSettingsGroup(
                 children: [
                   for (final entry in rows.getRange(i * size, ((i + 1) * size).clamp(0, rows.length)))

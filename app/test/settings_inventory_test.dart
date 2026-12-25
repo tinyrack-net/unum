@@ -455,7 +455,7 @@ void main() {
       for (final developer in [false, true]) {
         session.developer = developer;
         await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
-        expect(find.byType(TRNavigationSection), findsNWidgets(5));
+        expect(find.byType(TRSettingsSection), findsNWidgets(5));
         expect(find.byType(TRSettingsGroup), findsNWidgets(compact ? 5 : 0));
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [

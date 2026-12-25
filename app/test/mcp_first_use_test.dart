@@ -29,7 +29,7 @@ void main() {
     await open(tester, 'mcp.create');
     expect(find.byType(TRStepsRoot), findsNothing);
     expect(find.byType(TRRadioGroup), findsNothing);
-    expect(find.byType(TRSectionHeader), findsNWidgets(3));
+    expect(find.byType(TRSettingsSection), findsNWidgets(3));
     expect(find.text(l.mcpSharedScope).hitTestable(), findsOneWidget);
     expect(tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first).value, 'remote');
     final paste = find.byType(TRTextField).first;

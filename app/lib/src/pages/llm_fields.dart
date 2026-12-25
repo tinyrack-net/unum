@@ -178,7 +178,7 @@ class _LlmFieldsState extends State<LlmFields> {
     // lists it (or the list could not be loaded).
     final models = [if (current.isNotEmpty && !c.models.contains(current)) current, ...c.models];
     final l = context.l10n;
-    return TRFlowColumn.sections(
+    return TRFlowColumn.pageGroups(
       children: [
         Section.list(
           title: l.mcpConnection,

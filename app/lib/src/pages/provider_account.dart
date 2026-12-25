@@ -126,7 +126,7 @@ class _ProviderAccountState extends State<ProviderAccountEditor> with CommandLan
       title: Text(brand),
       busy: commandBusy,
       fields: {name: widget.saved?.name ?? brand, model: widget.saved?.model ?? '', callback: ''},
-      content: TRFlowColumn.sections(
+      content: TRFlowColumn.pageGroups(
         children: [
           AppText.support(l.accountProviderNotice),
           Section.list(

@@ -573,46 +573,50 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
   Widget build(BuildContext context) {
     final ready = !_loading && !_loadFailed && !commandBusy;
     final l = context.l10n;
-    final form = TRFlowColumn.group(
+    final form = TRFlowColumn.pageGroups(
       children: [
-        TRSettingsForm(
+        TRFlowColumn.related(
           children: [
-            TRNavigationRow.toggle(
-              label: Text(l.skillsUseThisSkill),
-              checked: _enabled,
-              onChanged: !ready || _system ? null : (v) => setState(() => _enabled = v),
+            TRSettingsForm(
+              children: [
+                TRNavigationRow.toggle(
+                  label: Text(l.skillsUseThisSkill),
+                  checked: _enabled,
+                  onChanged: !ready || _system ? null : (v) => setState(() => _enabled = v),
+                ),
+                TRTextField(
+                  enabled: !_system,
+                  inlineValue: true,
+                  label: l.commonName,
+                  controller: _name,
+                  placeholder: 'pdf-report',
+                  focusNode: _nameFocus,
+                  textInputAction: TextInputAction.next,
+                  onChanged: (_) => setState(() => _nameEdited = true),
+                  errorText:
+                      (_validateFields || (_nameEdited && _name.text.isNotEmpty)) &&
+                          !_validSkillName(_name.text.trim())
+                      ? l.skillsLowercaseLettersDigitsAndDashes
+                      : null,
+                ),
+                TRTextField(
+                  enabled: !_system,
+                  label: l.skillsWhenToUseIt,
+                  controller: _description,
+                  focusNode: _whenFocus,
+                  onChanged: (_) {
+                    if (_validateFields) setState(() {});
+                  },
+                  errorText: _validateFields && !_validWhen ? l.skillsWhenRequired : null,
+                  maxLines: null,
+                  placeholder: l.skillsUseWhenTheUserAsksForA,
+                ),
+              ],
             ),
-            TRTextField(
-              enabled: !_system,
-              inlineValue: true,
-              label: l.commonName,
-              controller: _name,
-              placeholder: 'pdf-report',
-              focusNode: _nameFocus,
-              textInputAction: TextInputAction.next,
-              onChanged: (_) => setState(() => _nameEdited = true),
-              errorText:
-                  (_validateFields || (_nameEdited && _name.text.isNotEmpty)) &&
-                      !_validSkillName(_name.text.trim())
-                  ? l.skillsLowercaseLettersDigitsAndDashes
-                  : null,
-            ),
-            TRTextField(
-              enabled: !_system,
-              label: l.skillsWhenToUseIt,
-              controller: _description,
-              focusNode: _whenFocus,
-              onChanged: (_) {
-                if (_validateFields) setState(() {});
-              },
-              errorText: _validateFields && !_validWhen ? l.skillsWhenRequired : null,
-              maxLines: null,
-              placeholder: l.skillsUseWhenTheUserAsksForA,
-            ),
+            if (_isNew && !(_validateFields || (_nameEdited && _name.text.isNotEmpty)))
+              AppText.support(l.skillsLowercaseLettersDigitsAndDashes),
           ],
         ),
-        if (_isNew && !(_validateFields || (_nameEdited && _name.text.isNotEmpty)))
-          AppText.support(l.skillsLowercaseLettersDigitsAndDashes),
         TRSettingsForm(
           children: [
             TRTextField(
