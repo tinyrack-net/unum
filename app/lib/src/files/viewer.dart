@@ -172,6 +172,8 @@ class FileWorkspace extends StatefulWidget {
 }
 
 class _FileWorkspaceState extends State<FileWorkspace> {
+  // Keys the chat beside a viewer leaves unhandled.
+  FocusOnKeyEventCallback? panelKeys;
   final chat = GlobalKey();
   final panel = GlobalKey();
   WorkspacePanel? current;
@@ -241,8 +243,11 @@ class _FileWorkspaceState extends State<FileWorkspace> {
         },
         child: CallbackShortcuts(
           bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
-          child: Focus(
+          // A scope keeps focus inside the workspace when the composer blurs
+          // or full screen hides the chat, so the viewer still gets its keys.
+          child: FocusScope(
             autofocus: true,
+            onKeyEvent: (node, event) => panelKeys?.call(node, event) ?? KeyEventResult.ignored,
             child: wide && !expanded
                 ? TRSplitView(
                     first: content,
@@ -313,10 +318,48 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
   Preview? current;
   late final motion = GalleryMotion(this, files, select);
   final focus = FocusNode();
+  _FileWorkspaceState? host;
+
+  // Handle arrows at both ends too: otherwise directional traversal moves
+  // focus out of the viewer. Text fields keep them for the caret.
+  KeyEventResult _key(FocusNode _, KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    final back = const SingleActivator(LogicalKeyboardKey.arrowLeft).accepts(event, keys);
+    final forward = const SingleActivator(LogicalKeyboardKey.arrowRight).accepts(event, keys);
+    if (files.length < 2 || !(back || forward)) return KeyEventResult.ignored;
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if (focused?.widget is EditableText || focused?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return KeyEventResult.ignored;
+    }
+    _step(back ? -1 : 1);
+    return KeyEventResult.handled;
+  }
+
+  void _step(int by) {
+    final target = index + by;
+    if (target >= 0 && target < files.length) motion.select(index, target, current);
+  }
+
+  // A menu trigger keeps focus after its menu closes and turns arrows into
+  // traversal before they reach [_key]. An open menu still owns them.
+  void _traverse(DirectionalFocusIntent intent) {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    final by = switch (intent.direction) {
+      TraversalDirection.left => -1,
+      TraversalDirection.right => 1,
+      _ => 0,
+    };
+    if (by == 0 || files.length < 2 || (focused != null && MenuController.maybeIsOpenOf(focused) == true)) {
+      DirectionalFocusAction().invoke(intent);
+    } else {
+      _step(by);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    host = context.findAncestorStateOfType<_FileWorkspaceState>()?..panelKeys = _key;
     // On web the activating attachment can regain focus when semantics update.
     // Request it after the viewer has actually joined the focus tree.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -492,6 +535,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
 
   @override
   void dispose() {
+    if (host?.panelKeys == _key) host!.panelKeys = null;
     motion.dispose();
     focus.dispose();
     super.dispose();
@@ -524,24 +568,34 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
           )
         : null;
     return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): widget.close,
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): ?gallery?.previous,
-        const SingleActivator(LogicalKeyboardKey.arrowRight): ?gallery?.next,
-      },
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.close},
       child: Focus(
         focusNode: focus,
-        // Hidden bars keep their layout but ignore pointers. Catch taps in
-        // those gaps while leaving image gestures to the canvas.
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: controlsVisible ? null : () => setState(() => controlsVisible = true),
-          child: FutureBuilder<Preview>(
-            // A new snapshot must not retain the previous file's bytes or player.
-            key: ObjectKey(future),
-            future: future,
-            builder: (context, snapshot) =>
-                LayoutBuilder(builder: (context, box) => panel(context, snapshot, gallery, box.maxWidth)),
+        onKeyEvent: _key,
+        // Clicking anywhere in the viewer takes focus back from the chat.
+        child: Actions(
+          actions: {
+            DirectionalFocusIntent: CallbackAction<DirectionalFocusIntent>(
+              onInvoke: (intent) => _traverse(intent),
+            ),
+          },
+          child: Listener(
+            onPointerDown: (_) {
+              if (!focus.hasFocus) focus.requestFocus();
+            },
+            // Hidden bars keep their layout but ignore pointers. Catch taps in
+            // those gaps while leaving image gestures to the canvas.
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: controlsVisible ? null : () => setState(() => controlsVisible = true),
+              child: FutureBuilder<Preview>(
+                // A new snapshot must not retain the previous file's bytes or player.
+                key: ObjectKey(future),
+                future: future,
+                builder: (context, snapshot) =>
+                    LayoutBuilder(builder: (context, box) => panel(context, snapshot, gallery, box.maxWidth)),
+              ),
+            ),
           ),
         ),
       ),
