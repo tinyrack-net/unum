@@ -69,7 +69,7 @@ List<Widget> providerHeaderRows(
       label: AppText.support(context.l10n.providerAddHeader),
       disclosure: false,
       enabled: !busy,
-      leading: const Icon(LucideIcons.plus),
+      trailing: const Icon(LucideIcons.plus),
       onPressed: busy ? null : () => update(() => headers.add(ProviderHeader())),
     ),
   ];

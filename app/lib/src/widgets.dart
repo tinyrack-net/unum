@@ -55,7 +55,7 @@ const double pageMaxWidth = TRMeasurements.pageWidth;
 class AuthScaffold extends StatelessWidget {
   const AuthScaffold({
     required this.title,
-    required this.description,
+    this.description,
     this.loading = false,
     required this.fields,
     required this.actions,
@@ -65,7 +65,7 @@ class AuthScaffold extends StatelessWidget {
   });
 
   final String title;
-  final String description;
+  final String? description;
   final bool loading;
   final List<Widget> fields;
   final List<Widget> actions;
@@ -122,8 +122,11 @@ class AuthScaffold extends StatelessWidget {
                       const SizedBox(height: TRLayoutGap.section),
                     ],
                     if (loading) const LoadingLine(.42) else AppText.pageTitle(title),
-                    const SizedBox(height: TRLayoutGap.heading),
-                    if (loading) const LoadingLine(.78) else AppText.secondary(description),
+                    if (loading || description != null) const SizedBox(height: TRLayoutGap.heading),
+                    if (loading)
+                      const LoadingLine(.78)
+                    else if (description case final text?)
+                      AppText.secondary(text),
                     const SizedBox(height: TRLayoutGap.feature),
                     TRFlowColumn.fields(children: fields),
                     if (actions.isNotEmpty) ...[

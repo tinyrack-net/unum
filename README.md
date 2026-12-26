@@ -305,23 +305,28 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   skip to the latest picture. Take control ends observation and opens a private handoff
   request. Closing that viewer keeps the agent locked out of this tab; hand
   back explicitly. Dismissing the request discards the tab. Protected documents
-  do not produce previews. `browser_screenshot` with `model:true` requires
-  approval and shares a capture through Files; private input and common
+  do not produce previews. `browser_screenshot` with `model:true` follows
+  the `browser_share` permission and shares a capture through Files; private input and common
   sensitive widgets block capture, but arbitrary rendered pixels may still
   contain personal information. `browser_upload` accepts a published Files ID;
   `browser_download` publishes a same-origin HTTP(S) link to agent-readable
-  Files using the current tab's browser-managed authentication. Both require
-  confirmation each time and use the Files limit (32 MiB). Transfers use an
+  Files using the current tab's browser-managed authentication. Both follow
+  their own permissions and use the Files limit (32 MiB). Transfers use an
   isolated script world, bounded chunks and no host paths. Downloads reject
   redirects and check the decoded size even without a Content-Length. Browser
   Hub rejects literal echoes of known sign-in values and applicable cookies;
   this can reject legitimate files and cannot detect transformed secrets or
   arbitrary private content. Only approve files you trust and intend to share.
-  `browser_popup` opens queued links after confirmation, without opener state.
-  Sensitive URL detection is heuristic. Site grants are per task, profile and
-  origin, not permission to execute actions. Clicks (including links), typing,
-  keys and Back require separate one-use approvals, as do direct opens of
-  recognized action URLs. Browser Hub checks the
+  `browser_popup` opens queued links without opener state.
+  Sensitive URL detection is heuristic. **Allow all**
+  runs every browser operation without confirmation, including ones that may
+  send data or pay. Settings → Permissions can set each to allow, ask or deny:
+  clicks (including links), typing, keys, Back, popups, uploads, downloads,
+  model screenshots (`browser_share`), sensitive sites (`browser_site`),
+  recognized action URLs (`browser_action_url`) and first use of a Vault login
+  in a profile (`browser_link`). Other modes ask unless a rule allows it.
+  Approvals are single-use, except site grants, which last for one task,
+  profile and origin and never cover actions. Browser Hub checks the
   document, control, declared destination and keyboard focus as applicable;
   intercepted document requests outside the operation's origins or to an
   unapproved sensitive URL are blocked. Intercepted document POSTs require a
@@ -532,7 +537,7 @@ To build from source instead:
 2. Open `http://<host>:7000` in a browser. core serves the Flutter web
    client. Enter the setup code from the logs and create an admin email and password.
    Connect a model now or choose **Set up later**. To start chatting, add
-   your first provider under **Settings → Language model**. It becomes the default.
+   your first provider under **Settings → Language model** and choose its default model.
 
 3. Install the mobile or desktop app (the same Flutter app), enter the same
    server address on first launch and sign in with your email and password. Each
@@ -582,20 +587,42 @@ cancelled. Inspect side effects before resubmitting; no action is replayed.
 
 ## Language models
 
-Choose a preset in setup or **Settings → Language model → Add provider**.
-A preset fills in the URL, protocol, authentication and public headers. For
-other vendors choose Custom and select Chat Completions, Responses, Messages
-or Gemini independently of authentication (none, Bearer or a named API key header).
+Choose a provider in setup or **Settings → Language model → Add provider**:
+an account sign-in, an API key, a local or self-hosted server, or Custom.
+Connecting authenticates and lists the models before anything is saved; no
+model ID is needed. The first connection asks for a default model. The server
+owns the endpoint, protocol and authentication of a preset, so only local
+presets take an address. For other vendors or changed settings use Custom and select
+Chat Completions, Responses, Messages or Gemini independently of authentication
+(none, Bearer or a named API key header).
 Use a URL reachable from the server, not the address of
 an app on the phone. For local servers, localhost refers to the container.
 
 | Preset | Protocol | Key field |
 | --- | --- | --- |
-| OpenAI · Responses | Responses | Bearer |
-| Anthropic Claude | Messages | x-api-key |
+| OpenAI | Responses | Bearer |
+| Anthropic | Messages | x-api-key |
 | Google Gemini | generateContent | x-goog-api-key |
-| OpenCode Go | Chat Completions models only | Bearer; session header automatic |
-| OpenAI · Chat Completions, OpenRouter, Bifrost and OpenAI compatible | Chat Completions | Bearer |
+| OpenCode Go | Chat Completions | Bearer; session header automatic |
+| OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama, LM Studio, Bifrost | Chat Completions | Bearer |
+
+OpenCode [translates](https://opencode.ai/docs/console/harnesses/#base-urls) Chat
+Completions for every text model it serves. Its embedding, decision and media
+models are left out of the model list.
+
+A checked connection is a draft: bound to the session (or setup attempt) that
+made it, usable once and discarded after ten minutes. Its credential is sealed
+in Vault but not listed there until the connection is saved; a restart removes
+leftovers. A rejected key, an unreachable server and an endpoint without a model
+list are reported separately, and a failed check or save never changes the
+existing connection. If an account signed in but its models could not be read,
+the draft can be checked again without another sign-in.
+
+Settings saved before this format are converted once at startup, for all
+accounts or none. Connections whose values match a preset become that preset;
+others, including OpenAI over Chat Completions, become Custom with the same
+behavior. Unrecognized data stops startup and is left unchanged. Older server
+versions cannot read the converted settings.
 
 API keys and secret header values go to Vault and are never interpolated.
 Public headers and extra JSON are visible in settings. Never put credentials
@@ -606,9 +633,11 @@ For example, OpenCode Go supplies `x-opencode-session: $SESSION_ID`. Discovery
 outside a conversation uses temporary IDs. Extra JSON adds top-level inference
 options only; Unum owns messages, tools, model selection and streaming.
 
-Choose None for unauthenticated servers. Editing the name or model keeps credentials;
-replacing credentials replaces the entire set. The server preset can use the
-environment key at setup only for the configured endpoint. Bifrost requests an
+Choose None for unauthenticated servers. Editing the name or per-model settings needs
+no check. Changing the endpoint can keep the saved credentials only if the address and
+authentication stay the same; replacing credentials replaces the entire set. The
+server default is offered during setup only and sends the environment key only to the
+configured endpoint. Bifrost requests an
 empty gateway MCP selection so Unum owns its tools.
 
 For normal responses Unum omits optional output limits. Anthropic Messages
@@ -651,14 +680,14 @@ filesystem sandbox: also restrict shell and other write-capable tools.
 The chat header's model select lists every provider's models by raw model ID with
 the provider name and searches both. The next message saves the choice.
 Changing providers sends the existing conversation history, including tool
-results, to the new provider. A provider whose endpoint cannot list models
-offers the model ID configured for it.
+results, to the new provider. If a provider's endpoint cannot list models,
+enter a model ID.
 
-Prefer provider API keys. **Settings → Language model → Account sign-in**
-offers experimental, unofficial Codex and Claude connections. Use only when
+Prefer provider API keys. **Settings → Language model → Add provider**
+also offers experimental, unofficial Codex and Claude connections. Use only when
 permitted by the provider. Anthropic prohibits third-party Claude.ai login.
 For local or remote servers, open the vendor page and paste the complete
-sign-in result into the masked field in that same editor, never in chat.
+sign-in result into the masked field in that same form, never in chat.
 For Codex use the localhost redirect URL even if no page loads. No inbound
 port or tunnel is required. The server exchanges the result in Vault. Use
 Sign in again if refresh fails. Removing a connection deletes its local
@@ -1256,7 +1285,7 @@ scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
 scripts/test ui-mcp 'ui-requests*2'  # native server, mock envd for approval contracts
 scripts/test --quick flutter:chat_reconnect --tag chat_goal
 scripts/test --plan --observe-impact  # optional analyzer estimate; never drops tests
-scripts/test-migrations              # legacy conversation upgrade on disposable Postgres (Docker)
+scripts/test-migrations              # conversation, provider and Vault upgrades on disposable Postgres (Docker)
 scripts/test --profile external      # disposable Postgres restore and Moto S3
 scripts/test --full --with-docker    # legacy scripts/test.sh, including native suites
 scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)

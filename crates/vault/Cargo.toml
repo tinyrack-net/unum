@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Test only: sends built-in account traffic to a loopback fixture.
+mock = []
+
 [dependencies]
 unum-proto.workspace = true
 reqwest.workspace = true

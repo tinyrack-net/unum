@@ -60,8 +60,13 @@ class AppEditor extends StatelessWidget {
     this.fields = const {},
     this.changed = false,
     this.busy = false,
+    this.onBack,
     super.key,
   });
+
+  /// Returns to an earlier step of the same editor instead of closing it.
+  /// System back, the header and the secondary button share this path.
+  final VoidCallback? onBack;
   final Widget title, content, primaryAction;
   final Map<TextEditingController, String> fields;
   final bool changed, busy;
@@ -78,8 +83,14 @@ class AppEditor extends StatelessWidget {
         ),
         primaryAction: primaryAction,
         busy: busy,
-        cancelLabel: context.l10n.commonCancel,
-        confirmDiscard: dirty ? () => confirmDiscard(context) : null,
+        cancelLabel: onBack == null ? context.l10n.commonCancel : context.l10n.commonBack,
+        confirmDiscard: switch (onBack) {
+          final back? => () async {
+            if (!dirty || await confirmDiscard(context)) back();
+            return false;
+          },
+          null => dirty ? () => confirmDiscard(context) : null,
+        },
       );
     },
   );

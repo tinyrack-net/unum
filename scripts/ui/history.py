@@ -15,6 +15,7 @@ from playwright.async_api import async_playwright
 import websockets
 
 from mock_fixture import require_mock_url
+from setup_fixture import setup
 
 BASE, CODE, DEST = sys.argv[1:4]
 OUT = Path(DEST)
@@ -264,9 +265,7 @@ async def retry_failed_turn(browser, token, device, width, height):
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     require_mock_url(url)
-    token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
-        'device_name': 'history-test', 'use_server_key': True, 'provider': {'name': 'Server',
-        'preset': 'bifrost', 'base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
+    token = setup(BASE, CODE, device='history-test')
     cid = await seed(token)
     mobile = httpx.post(BASE + f'/api/conversations/{cid}/branch', headers={'Authorization': 'Bearer ' + token},
                         json={'turn': 101, 'regenerate': False}).raise_for_status().json()['id']

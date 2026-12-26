@@ -56,13 +56,18 @@ class CoreConfig {
 }
 
 class ApiException implements Exception {
-  const ApiException(this.status, this.message, {this.expired = false});
+  const ApiException(this.status, this.message, {this.expired = false, this.code});
   final bool expired;
-  bool get connectionFailure => status == 0 || status == 408 || status >= 500 || unauthorized;
+
+  /// Stable reason from the server. A coded failure concerns the request (for
+  /// example a model provider refusing a key), never this session or server.
+  final String? code;
+  bool get connectionFailure =>
+      code == null && (status == 0 || status == 408 || status >= 500 || unauthorized);
   final int status;
   final String message;
 
-  bool get unauthorized => status == 401;
+  bool get unauthorized => status == 401 && code == null;
 
   @override
   String toString() => message;
@@ -110,19 +115,37 @@ class ServerStatus {
   final LlmDefaults llmDefaults;
 }
 
+/// A model of one connection, shown and sent by its raw ID.
+typedef ModelChoice = ({String provider, String model});
+
+ModelChoice? _modelChoice(Map<String, dynamic>? j) =>
+    j == null ? null : (provider: j['provider'] as String, model: j['model'] as String);
+
+/// How a connection is set up, and the label it carries in lists.
+enum ConnectionKind {
+  account('account'),
+  apiKey('api_key'),
+  local('local'),
+  custom('custom');
+
+  const ConnectionKind(this.wire);
+  final String wire;
+  static ConnectionKind parse(Object? value) => values.firstWhere((k) => k.wire == value);
+}
+
 class LlmPreset {
   LlmPreset.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
       name = j['name'] as String,
-      protocol = j['protocol'] as String? ?? 'chat',
-      auth = j['auth'] as String? ?? 'bearer',
-      authHeader = j['auth_header'] as String? ?? '',
-      headerTemplates = (j['header_templates'] as Map? ?? const {}).cast<String, String>(),
-      extraBody = j['extra_body'] as Map<String, dynamic>? ?? const {},
+      kind = ConnectionKind.parse(j['kind']),
+      protocol = j['protocol'] as String,
+      auth = j['auth'] as String,
+      authHeader = j['auth_header'] as String,
+      headerTemplates = (j['header_templates'] as Map).cast<String, String>(),
       baseUrl = j['base_url'] as String;
+  final ConnectionKind kind;
   final String protocol, auth, authHeader;
   final Map<String, String> headerTemplates;
-  final Map<String, dynamic> extraBody;
   final String id, name, baseUrl;
 }
 
@@ -145,92 +168,149 @@ class ModelOptions {
   final String? defaultEffort;
 }
 
+/// Transport fields are the effective values, resolved by the server.
 class LlmProviderView {
   LlmProviderView.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
       name = j['name'] as String,
-      preset = j['preset'] as String,
-      protocol = j['protocol'] as String? ?? 'chat',
-      auth = j['auth'] as String? ?? 'bearer',
-      authHeader = j['auth_header'] as String? ?? '',
-      headerTemplates = (j['header_templates'] as Map? ?? const {}).cast<String, String>(),
-      extraBody = j['extra_body'] as Map<String, dynamic>? ?? const {},
+      kind = ConnectionKind.parse(j['kind']),
+      preset = j['preset'] as String?,
+      protocol = j['protocol'] as String,
+      auth = j['auth'] as String,
+      authHeader = j['auth_header'] as String,
+      headerTemplates = (j['header_templates'] as Map).cast<String, String>(),
+      extraBody = j['extra_body'] as Map<String, dynamic>,
       baseUrl = j['base_url'] as String,
-      model = j['model'] as String,
       keySource = j['key_source'] as String,
       headerNames = (j['header_names'] as List).cast<String>(),
-      modelOverrides = (j['model_overrides'] as Map<String, dynamic>? ?? const {}).map(
+      modelOverrides = (j['model_overrides'] as Map<String, dynamic>).map(
         (id, value) => MapEntry(id, value['context_window'] as int),
       ),
-      modelEfforts = (j['model_efforts'] as Map<String, dynamic>? ?? const {}).cast<String, String>(),
-      automaticWindows = (j['automatic_windows'] as Map<String, dynamic>? ?? const {}).map(
+      modelEfforts = (j['model_efforts'] as Map<String, dynamic>).cast<String, String>(),
+      automaticWindows = (j['automatic_windows'] as Map<String, dynamic>).map(
         (id, value) => MapEntry(id, AutomaticWindow.fromJson(value as Map<String, dynamic>)),
       );
+  final ConnectionKind kind;
+
+  /// The preset, or the vendor of an account. Null for custom connections.
+  final String? preset;
   final String protocol, auth, authHeader;
   final Map<String, String> headerTemplates;
   final Map<String, dynamic> extraBody;
   final Map<String, int> modelOverrides;
   final Map<String, String> modelEfforts;
   final Map<String, AutomaticWindow> automaticWindows;
-  final String id, name, preset, baseUrl, model, keySource;
+  final String id, name, baseUrl, keySource;
   final List<String> headerNames;
 }
 
 class LlmProviders {
   LlmProviders.fromJson(Map<String, dynamic> j)
-    : defaultId = j['default_id'] as String?,
+    : defaultModel = _modelChoice(j['default_model'] as Map<String, dynamic>?),
       presets = (j['presets'] as List).map((e) => LlmPreset.fromJson(e as Map<String, dynamic>)).toList(),
       providers = (j['providers'] as List)
           .map((e) => LlmProviderView.fromJson(e as Map<String, dynamic>))
           .toList();
-  final String? defaultId;
+
+  /// Connections can exist before a default model is chosen.
+  final ModelChoice? defaultModel;
   final List<LlmPreset> presets;
   final List<LlmProviderView> providers;
 }
 
-class PutLlmProvider {
-  const PutLlmProvider({
-    required this.name,
-    required this.preset,
-    this.keepCredentials = false,
-    required this.model,
-    this.baseUrl,
-    this.apiKey,
-    this.headers = const {},
-    this.protocol,
-    this.auth,
-    this.authHeader,
-    this.headerTemplates,
-    this.extraBody,
-    this.modelOverrides,
-    this.modelEfforts,
-  });
-  final Map<String, String>? modelEfforts;
-  final Map<String, int>? modelOverrides;
-  final String? protocol, auth, authHeader;
-  final Map<String, String>? headerTemplates;
-  final Map<String, dynamic>? extraBody;
-  final String name, preset, model;
-  final bool keepCredentials;
-  final String? baseUrl, apiKey;
-  final Map<String, String> headers;
+/// What to connect to. Holds write-only secrets: build it for one request and
+/// never store, log or describe it.
+sealed class LlmConnection {
+  const LlmConnection();
+  Map<String, dynamic> toJson();
+}
+
+final class PresetConnection extends LlmConnection {
+  const PresetConnection(this.preset, {this.baseUrl, this.apiKey});
+  final String preset;
+
+  /// Only local presets have an editable address.
+  final String? baseUrl;
+  final String? apiKey;
+  @override
   Map<String, dynamic> toJson() => {
-    'name': name,
+    'kind': 'preset',
     'preset': preset,
-    'keep_credentials': keepCredentials,
-    'model': model,
     'base_url': ?baseUrl,
     'api_key': ?apiKey,
-    'headers': headers,
-    'protocol': ?protocol,
-    'auth': ?auth,
-    'auth_header': ?authHeader,
-    'header_templates': ?headerTemplates,
-    'extra_body': ?extraBody,
-    'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
-    'model_efforts': ?modelEfforts,
   };
 }
+
+final class AccountConnection extends LlmConnection {
+  const AccountConnection(this.vendor, this.callback);
+  final String vendor, callback;
+  @override
+  Map<String, dynamic> toJson() => {'kind': 'account', 'vendor': vendor, 'callback': callback};
+}
+
+final class CustomConnection extends LlmConnection {
+  const CustomConnection({
+    required this.baseUrl,
+    required this.protocol,
+    required this.auth,
+    required this.authHeader,
+    required this.headerTemplates,
+    required this.extraBody,
+    required this.headers,
+    this.apiKey,
+  });
+  final String baseUrl, protocol, auth, authHeader;
+  final Map<String, String> headerTemplates, headers;
+  final Map<String, dynamic> extraBody;
+  final String? apiKey;
+  @override
+  Map<String, dynamic> toJson() => {
+    'kind': 'custom',
+    'base_url': baseUrl,
+    'protocol': protocol,
+    'auth': auth,
+    'auth_header': authHeader,
+    'header_templates': headerTemplates,
+    'extra_body': extraBody,
+    'api_key': ?apiKey,
+    'headers': headers,
+  };
+}
+
+/// The endpoint and key from the server environment. First-run setup only.
+final class ServerConnection extends LlmConnection {
+  const ServerConnection();
+  @override
+  Map<String, dynamic> toJson() => {'kind': 'server'};
+}
+
+/// Asks an existing draft for its models again, without a new sign-in.
+final class DraftConnection extends LlmConnection {
+  const DraftConnection(this.draftId);
+  final String draftId;
+  @override
+  Map<String, dynamic> toJson() => {'kind': 'draft', 'draft_id': draftId};
+}
+
+/// A verified connection waiting to be saved. Single use, short-lived.
+class ConnectionDraft {
+  ConnectionDraft.fromJson(Map<String, dynamic> j)
+    : id = j['draft_id'] as String,
+      models = {...(j['models'] as List).cast<String>()}.toList(),
+      listing = switch (j['listing']) {
+        'ok' => ModelListing.ok,
+        'unreachable' => ModelListing.unreachable,
+        _ => ModelListing.unsupported,
+      };
+  final String id;
+  final List<String> models;
+
+  final ModelListing listing;
+}
+
+/// After an account signs in, a temporarily [unreachable] list can be retried
+/// with the same draft. [unsupported] means there is no list to ask for.
+enum ModelListing { ok, unsupported, unreachable }
 
 /// Dedicated capsule captures on /devices/ws, not agent-facing device tools.
 abstract final class DeviceCaptureWire {
@@ -992,26 +1072,6 @@ class CoreApi {
     return result as Map<String, dynamic>? ?? {};
   }
 
-  Future<List<String>> models({
-    String? setupCode,
-    required PutLlmProvider provider,
-    required bool useServerKey,
-  }) async {
-    final body = await _json(
-      _http.post(
-        config.http('/api/llm/models'),
-        headers: _headers,
-        body: jsonEncode({
-          'provider': provider.toJson(),
-          'use_server_key': useServerKey,
-          'setup_code': ?setupCode,
-          'setup_ticket': ?setupTicket,
-        }),
-      ),
-    );
-    return (body as List).cast<String>();
-  }
-
   Future<void> checkSetup(String code) async {
     await _json(
       _http.post(
@@ -1028,8 +1088,7 @@ class CoreApi {
     required String setupCode,
     required String email,
     required String password,
-    PutLlmProvider? provider,
-    required bool useServerKey,
+    ({String draftId, String? name, String defaultModel})? connection,
     required String deviceName,
   }) async {
     final body = await _json(
@@ -1042,8 +1101,12 @@ class CoreApi {
           'permission_mode': permissionMode,
           'setup_ticket': ?setupTicket,
           'password': password,
-          'provider': ?provider?.toJson(),
-          'use_server_key': useServerKey,
+          if (connection != null)
+            'connection': {
+              'draft_id': connection.draftId,
+              'name': ?connection.name,
+              'default_model': connection.defaultModel,
+            },
           'device_name': deviceName,
         }),
       ),
@@ -1591,9 +1654,17 @@ class CoreApi {
 
   // Settings -------------------------------------------------------------------
 
-  Future<Uri> startProviderAccount(String vendor) async {
+  /// Setup codes authorize these calls only until the server is configured.
+  Map<String, dynamic>? _setup(String? code) =>
+      code == null ? null : {'setup_code': code, 'setup_ticket': ?setupTicket};
+
+  Future<Uri> startAccount(String vendor, {String? setupCode}) async {
     final body = await _json(
-      _http.post(config.http('/api/settings/providers/accounts/$vendor/start'), headers: _headers),
+      _http.post(
+        config.http('/api/llm/connections/account/$vendor/start'),
+        headers: _headers,
+        body: jsonEncode({'setup': ?_setup(setupCode)}),
+      ),
     ) as Map<String, dynamic>;
     final url = Uri.parse(body['url'] as String);
     if (url.scheme != 'https' ||
@@ -1607,18 +1678,25 @@ class CoreApi {
     return url;
   }
 
-  Future<LlmProviders> saveProviderAccount(
-    String vendor, {
-    String? id,
-    required String name,
-    required String model,
-    String? callback,
-  }) async => LlmProviders.fromJson(
+  /// Authenticates and lists models without saving anything. [replace] names
+  /// the saved connection the draft is for; [keepCredentials] reuses its
+  /// secrets while its endpoint and authentication stay the same.
+  Future<ConnectionDraft> checkConnection(
+    LlmConnection connection, {
+    String? setupCode,
+    String? replace,
+    bool keepCredentials = false,
+  }) async => ConnectionDraft.fromJson(
     await _json(
       _http.post(
-        config.http('/api/settings/providers/accounts/$vendor/save'),
+        config.http('/api/llm/connections/check'),
         headers: _headers,
-        body: jsonEncode({'id': id, 'name': name, 'model': model, 'callback': callback}),
+        body: jsonEncode({
+          'setup': ?_setup(setupCode),
+          'replace': ?replace,
+          if (keepCredentials) 'keep_credentials': true,
+          'connection': connection.toJson(),
+        }),
       ),
     ) as Map<String, dynamic>,
   );
@@ -1627,17 +1705,38 @@ class CoreApi {
   Future<LlmProviders> providers() async =>
       LlmProviders.fromJson(await _json(_metadata(_providers())) as Map<String, dynamic>);
 
-  /// PUT replaces credentials unless keepCredentials is set.
-  Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) async {
-    final body = jsonEncode(provider.toJson());
-    return LlmProviders.fromJson(
-      await _json(
-        id == null
-            ? _http.post(_providers(), headers: _headers, body: body)
-            : _http.put(_providers('/$id'), headers: _headers, body: body),
-      ) as Map<String, dynamic>,
-    );
-  }
+  Future<LlmProviders> saveConnection(String draftId, {String? name, String? defaultModel}) async =>
+      LlmProviders.fromJson(
+        await _json(
+          _http.post(
+            _providers(),
+            headers: _headers,
+            body: jsonEncode({'draft_id': draftId, 'name': ?name, 'default_model': ?defaultModel}),
+          ),
+        ) as Map<String, dynamic>,
+      );
+
+  /// Omitted values stay as they are; an empty map clears it.
+  Future<LlmProviders> updateProvider(
+    String id, {
+    String? name,
+    Map<String, int>? modelOverrides,
+    Map<String, String>? modelEfforts,
+    String? draftId,
+  }) async => LlmProviders.fromJson(
+    await _json(
+      _http.patch(
+        _providers('/$id'),
+        headers: _headers,
+        body: jsonEncode({
+          'name': ?name,
+          'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
+          'model_efforts': ?modelEfforts,
+          'draft_id': ?draftId,
+        }),
+      ),
+    ) as Map<String, dynamic>,
+  );
 
   Future<LlmProviders> deleteProvider(String id) async => LlmProviders.fromJson(
     await _json(_http.delete(_providers('/$id'), headers: _headers)) as Map<String, dynamic>,
@@ -1646,8 +1745,13 @@ class CoreApi {
   /// The model new chats start with, and the one a chat moves to when its
   /// provider is removed.
   Future<LlmProviders> setDefaultModel(String id, String model) async => LlmProviders.fromJson(
-    await _json(_http.post(_providers('/$id/default'), headers: _headers, body: jsonEncode({'model': model})))
-        as Map<String, dynamic>,
+    await _json(
+      _http.put(
+        _providers('/default'),
+        headers: _headers,
+        body: jsonEncode({'provider': id, 'model': model}),
+      ),
+    ) as Map<String, dynamic>,
   );
   Future<List<String>> providerModels(String id) async =>
       (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
@@ -2260,13 +2364,17 @@ class CoreApi {
     }
     if (resp.statusCode >= 400) {
       var message = 'HTTP ${resp.statusCode}';
+      String? code;
       try {
-        message = (jsonDecode(resp.body) as Map<String, dynamic>)['error'] as String;
+        final body = jsonDecode(resp.body) as Map<String, dynamic>;
+        message = body['error'] as String;
+        code = body['code'] as String?;
       } catch (_) {}
       throw ApiException(
         resp.statusCode,
         currentMessages.serverError(message),
         expired: resp.statusCode == 401 && message == 'session expired; sign in again',
+        code: code,
       );
     }
     final sent = resp.request;

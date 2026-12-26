@@ -1,5 +1,8 @@
 //! Endpoint-bound transport shared by model discovery and inference.
-use crate::{Vault, store::Provider};
+use crate::{
+    Vault,
+    store::{Endpoint, Provider},
+};
 use reqwest::{Client, RequestBuilder, header::HeaderMap, redirect::Policy};
 use std::time::Duration;
 use unum_proto::vault::ProxyRequest;
@@ -11,7 +14,6 @@ pub(super) struct Transport {
     base_url: String,
     headers: HeaderMap,
     bearer: Option<String>,
-    key_header: Option<String>,
     pub(super) context: super::templates::Context,
     templates: std::collections::BTreeMap<String, String>,
     extra: serde_json::Map<String, serde_json::Value>,
@@ -40,7 +42,6 @@ impl Transport {
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
             headers,
             proxy: None,
-            key_header: None,
             context: super::templates::Context::new(uuid::Uuid::new_v4(), String::new()),
             templates: Default::default(),
             extra: Default::default(),
@@ -48,23 +49,27 @@ impl Transport {
         }
     }
 
-    pub(super) fn provider(p: &Provider, vault: &Vault, session: uuid::Uuid) -> Self {
-        let mut t = if p.preset == "bifrost" {
-            Self::bifrost(p.base_url.clone(), None)
+    pub(super) fn provider(
+        p: &Provider,
+        endpoint: Endpoint,
+        vault: &Vault,
+        session: uuid::Uuid,
+        model: String,
+    ) -> Self {
+        let mut t = if endpoint.bifrost {
+            Self::bifrost(endpoint.base_url, None)
         } else {
-            Self::new(p.base_url.clone(), HeaderMap::new(), None)
+            Self::new(endpoint.base_url, HeaderMap::new(), None)
         };
-        t.key_header = (p.auth == "header").then(|| p.auth_header.clone());
-        t.templates.clone_from(&p.header_templates);
-        t.context = super::templates::Context::new(session, p.model.clone());
-        t.extra.clone_from(&p.extra_body);
+        t.templates = endpoint.header_templates;
+        t.context = super::templates::Context::new(session, model);
+        t.extra = endpoint.extra_body;
         if let Some(id) = p.credential {
             let mut templates = std::collections::BTreeMap::new();
-            if p.bearer {
-                match t.key_header.as_deref() {
-                    Some(name) => templates.insert(name.into(), "{token}".into()),
-                    None => templates.insert("authorization".into(), "Bearer {token}".into()),
-                };
+            if p.bearer && endpoint.auth == "header" {
+                templates.insert(endpoint.auth_header, "{token}".into());
+            } else if p.bearer {
+                templates.insert("authorization".into(), "Bearer {token}".into());
             }
             for name in &p.header_names {
                 templates.insert(name.clone(), format!("{{{name}}}"));
@@ -72,27 +77,6 @@ impl Transport {
             t.proxy = Some((vault.clone(), id, templates));
         }
         t
-    }
-
-    // Unsaved setup credentials exist only for this request. No temporary Vault records.
-    pub(super) fn preview(mut self, secret: Option<unum_proto::vault::PutSecret>) -> anyhow::Result<Self> {
-        if let Some(secret) = secret {
-            for (name, value) in secret.fields {
-                if name == "token" && self.key_header.is_none() {
-                    self.bearer = Some(value);
-                } else {
-                    let name = if name == "token" {
-                        self.key_header.clone().expect("header authentication")
-                    } else {
-                        name
-                    };
-                    let mut header = reqwest::header::HeaderValue::from_str(&value)?;
-                    header.set_sensitive(true);
-                    self.headers.insert(reqwest::header::HeaderName::try_from(name)?, header);
-                }
-            }
-        }
-        Ok(self)
     }
 
     pub(super) async fn send(&self, builder: RequestBuilder) -> anyhow::Result<reqwest::Response> {
@@ -160,8 +144,16 @@ impl Transport {
         }
     }
 
+    pub(super) fn opencode(&self) -> bool {
+        self.base_url.starts_with("https://opencode.ai/inference/")
+    }
+
     pub(super) fn get(&self, path: &str) -> RequestBuilder {
         self.request(reqwest::Method::GET, path)
+    }
+
+    pub(super) fn has_extra(&self, key: &str) -> bool {
+        self.extra.contains_key(key)
     }
 
     pub(super) fn inference_request(

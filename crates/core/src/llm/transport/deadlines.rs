@@ -28,27 +28,19 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
             })
             .await
             .unwrap();
-        Transport::provider(
-            &Provider {
-                id: uuid::Uuid::new_v4(),
-                name: "mock".into(),
-                preset: "bifrost".into(),
-                protocol: "chat".into(),
-                auth: "bearer".into(),
-                auth_header: String::new(),
-                header_templates: Default::default(),
-                extra_body: Default::default(),
-                base_url: origin,
-                model: "mock".into(),
-                model_overrides: Default::default(),
-                model_efforts: Default::default(),
-                credential: Some(key.id),
-                bearer: true,
-                header_names: vec![],
-            },
-            &vault,
-            uuid::Uuid::new_v4(),
-        )
+        let config = crate::store::Config::Preset { preset: "bifrost".into(), base_url: Some(origin) };
+        let provider = Provider {
+            id: uuid::Uuid::new_v4(),
+            name: "mock".into(),
+            config,
+            model_overrides: Default::default(),
+            model_efforts: Default::default(),
+            credential: Some(key.id),
+            bearer: true,
+            header_names: vec![],
+            binding_key: None,
+        };
+        Transport::provider(&provider, provider.endpoint(), &vault, uuid::Uuid::new_v4(), "mock".into())
     } else {
         Transport::bifrost(origin, None)
     };

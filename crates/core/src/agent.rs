@@ -920,6 +920,8 @@ async fn authorize(
     match decision {
         Decision::Deny => bail!("the user's policy does not allow {name}"),
         Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
+        // The browser asks with the actual page and control instead.
+        Decision::Ask if worker.is_none() && crate::browser::confirms(name) => {}
         Decision::Ask => {
             let action = mcp.local.get(name).map(|r| r.label()).or_else(|| {
                 mcp.routes.get(name).map(|(s, t)| format!("{} · {}", s.title, t.replace('_', " ")))
@@ -1134,9 +1136,7 @@ async fn dispatch(
         n if crate::devices::Devices::is_device_tool(n) => {
             turn.devices.call(n, args, &turn.current_policy().await?).await
         }
-        n if crate::browser::is_browser_tool(n) => {
-            crate::browser::call(turn.browsers, turn.vault, turn.conv, n, args).await
-        }
+        n if crate::browser::is_browser_tool(n) => crate::browser::call(turn, n, args).await,
         n if skill_tools::is_skill_tool(n) => {
             let policy = turn.current_policy().await?;
             skill_tools::Permissions::new(&policy, turn.store.skill_access().await)

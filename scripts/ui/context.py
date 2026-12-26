@@ -13,6 +13,7 @@ import sys
 import httpx
 import websockets
 from playwright.async_api import async_playwright
+from setup_fixture import setup
 
 BASE, CODE, OUT = sys.argv[1:4]
 
@@ -164,7 +165,7 @@ async def exercise(token):
 
         await ws.send('{"type":"open"}')
         assert json.loads(await ws.recv())['type'] == 'opened'
-        provider = httpx.get(BASE + '/api/settings/providers', headers={'Authorization':'Bearer '+token}).raise_for_status().json()['default_id']
+        provider = httpx.get(BASE + '/api/settings/providers', headers={'Authorization':'Bearer '+token}).raise_for_status().json()['default_model']['provider']
         # A new chat already has a meter: system prompt and tools only.
         fresh = await usage(request_id=1)
         assert fresh['history'] == 0 and fresh['fixed'] > 0 and not fresh['measured'], fresh
@@ -324,7 +325,7 @@ async def attachments(token):
     headers = {'Authorization': 'Bearer ' + token}
     async with httpx.AsyncClient(base_url=BASE, headers=headers) as client, websockets.connect(
             BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as ws:
-        provider = (await client.get('/api/settings/providers')).json()['default_id']
+        provider = (await client.get('/api/settings/providers')).json()['default_model']['provider']
         async def upload(name, data):
             r = await client.post('/api/attachments', params={'name': name}, content=data)
             return r.raise_for_status().json()['id']
@@ -501,9 +502,7 @@ async def reattach(browser, token, size, width, height, cid, files):
 
 
 async def main():
-    url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
-    token = httpx.post(BASE + '/api/setup', json={'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': '00000000',
-        'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
+    token = setup(BASE, CODE, device='context-test')
     env_fixture.pair(BASE, token)
     compact_id = await exercise(token)
     cid, data, chats = await attachments(token)

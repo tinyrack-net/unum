@@ -6,6 +6,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/agent_permissions.dart';
 import 'package:unum_app/src/pages/policy_page.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/session.dart';
@@ -34,6 +35,12 @@ class _Api implements CoreApi {
 
   @override
   Future<String> skillAccess() async => 'read_write';
+
+  @override
+  Future<List<McpServerInfo>> mcpServers() async => [];
+
+  @override
+  Future<List<PodSummary>> toolCapsules() async => [];
 
   @override
   Future<List<SkillSummary>> skills() async => [
@@ -100,6 +107,35 @@ void main() {
     });
     expect(permissionControl(t, 'skill:user').value, 'auto');
     expect(find.text('Apply (2)'), findsNothing);
+  });
+
+  testWidgets('every browser confirmation has its own permission', (t) async {
+    final session = _Session();
+    session.api.current = ToolPolicy(mode: 'auto', rules: {}, revision: 3);
+    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpAndSettle();
+    await pressPermission(t, 'Browser');
+    for (final key in [
+      'browser_click',
+      'browser_type',
+      'browser_press',
+      'browser_back',
+      'browser_popup',
+      'browser_upload',
+      'browser_download',
+      'browser_share',
+      'browser_site',
+      'browser_action_url',
+      'browser_link',
+    ]) {
+      expect(permissionControl(t, key).items.map((i) => i.value), ['inherit', 'auto', 'ask', 'deny']);
+    }
+    await setPermission(t, 'browser_action_url', 'ask');
+    await setPermission(t, 'browser_upload', 'deny');
+    await reviewPermissions(t, 2);
+    await pressPermission(t, 'Apply');
+    expect(session.api.writes.single.rules, {'browser_action_url': 'ask', 'browser_upload': 'deny'});
+    expect(session.api.writes.single.mode, 'auto');
   });
 
   for (final fails in [false, true]) {

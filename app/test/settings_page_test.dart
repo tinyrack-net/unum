@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'permission_test_helpers.dart';
+import 'support/providers.dart';
 
 class _Session implements AppSession {
   @override
@@ -58,52 +59,18 @@ class _Api implements CoreApi {
   Completer<void>? saving;
   int writesToInstructions = 0;
   @override
-  Future<LlmProviders> providers() async => LlmProviders.fromJson({
-    'default_id': 'initial',
-    'presets': [
-      if (includeCustom) {'id': 'custom', 'name': 'Custom', 'base_url': ''},
-      {'id': 'go', 'name': 'Go', 'base_url': 'https://go.test'},
-    ],
-    'providers': [
-      {
-        'id': 'initial',
-        'name': 'Initial connection',
-        'preset': 'custom',
-        'base_url': 'https://example.test',
-        'model': 'test',
-        'key_source': 'vault',
-        'header_names': [],
-      },
-    ],
-  });
-  final previews = <PutLlmProvider>[];
-  final result = Completer<List<String>>();
-  @override
-  Future<List<String>> models({
-    String? setupCode,
-    required PutLlmProvider provider,
-    required bool useServerKey,
-  }) {
-    expect(useServerKey, isFalse);
-    expect(provider.keepCredentials, isFalse);
-    previews.add(provider);
-    return result.future;
-  }
-
-  bool includeCustom = true;
+  Future<LlmProviders> providers() async => LlmProviders.fromJson(
+    providersJson(
+      [providerJson('initial', name: 'Initial connection', key: 'vault')],
+      model: ('initial', 'test'),
+    ),
+  );
   String? defaultModel;
   @override
   Future<List<String>> providerModels(String id) async => ['test', 'vendor/other-1'];
   @override
   Future<LlmProviders> setDefaultModel(String id, String model) async {
     defaultModel = '$id:$model';
-    return providers();
-  }
-
-  PutLlmProvider? submitted;
-  @override
-  Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) async {
-    submitted = provider;
     return providers();
   }
 
@@ -423,8 +390,7 @@ void main() {
     tester.view.physicalSize = const Size(320, 720);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    // Older servers may omit the custom preset from the catalog.
-    final session = _Session()..api.includeCustom = false;
+    final session = _Session();
     addTearDown(session.queries.dispose);
     await tester.pumpWidget(
       MaterialApp(
@@ -445,20 +411,12 @@ void main() {
     await tester.tap(add);
     await tester.pumpAndSettle();
     expect(find.byType(TRDialog), findsNothing);
-    expect(find.byType(TREditor), findsOneWidget);
-    await tester.enterText(find.byType(EditableText).first, 'Local');
-    await tester.pump();
+    // The picker is a page here, with nothing to discard.
+    expect(find.text('No provider matches'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Discard changes?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(find.text('Local'), findsOneWidget);
-    await tester.enterText(find.byType(EditableText).first, '');
-    await tester.pump();
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.byType(TREditor), findsNothing);
+    expect(find.text('No provider matches'), findsNothing);
+    expect(find.text('Language model'), findsOneWidget);
   });
   testWidgets('the first provider uses the standard settings list', (tester) async {
     await tester.pumpWidget(
@@ -476,44 +434,6 @@ void main() {
     expect(find.text('Use'), findsNothing);
     expect(find.byType(EditableText), findsNothing);
   });
-  testWidgets('provider row edits directly and only replaces a saved key on input', (tester) async {
-    final session = _Session();
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(body: ModelSettings(session: session)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(TRMenu), findsNothing);
-    for (final value in ['', '   ', ' replacement ']) {
-      await tester.tap(find.text('Initial connection').last);
-      await tester.pumpAndSettle();
-      expect(find.text('Edit provider'), findsOneWidget);
-      expect(find.text('Remove'), findsNothing);
-      expect(find.textContaining('Leave blank'), findsOneWidget);
-      final fields = find.byType(EditableText);
-      final key = fields.at(2);
-      expect(tester.widget<EditableText>(key).controller.text, isEmpty);
-      expect(tester.widget<EditableText>(key).obscureText, isTrue);
-      if (value.isNotEmpty) await tester.enterText(key, value);
-      await tester.tap(find.text('Save changes'));
-      await tester.pumpAndSettle();
-      final body = session.api.submitted!.toJson();
-      expect(body['keep_credentials'], value.trim().isEmpty);
-      expect(body.containsKey('api_key'), value.trim().isNotEmpty);
-      if (value.trim().isNotEmpty) expect(body['api_key'], 'replacement');
-      session.api.submitted = null;
-    }
-    await tester.tap(find.text('Initial connection').last);
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(EditableText).at(1), 'https://changed.test');
-    await tester.tap(find.text('Save changes'));
-    await tester.pumpAndSettle();
-    expect(session.api.submitted, isNull);
-    expect(find.text(currentMessages.providerCredentialsRequired), findsOneWidget);
-  });
   testWidgets('the default model is one select over the providers\' raw model IDs', (tester) async {
     final session = _Session();
     await tester.pumpWidget(
@@ -527,100 +447,12 @@ void main() {
     final select = tester.widget<TRSelect<({String provider, String model})>>(
       find.byType(TRSelect<({String provider, String model})>),
     );
-    expect(select.items.map((i) => i.label), ['test', 'vendor/other-1']);
+    expect(select.items.map((i) => i.label), ['test', 'vendor/other-1', 'Enter a model not in the list']);
     expect(select.items.every((i) => i.description == null), isTrue);
     expect(select.filter!(select.items.first, 'Initial connection'), isTrue);
     select.onValueChange!((provider: 'initial', model: 'vendor/other-1'));
     await tester.pumpAndSettle();
     expect(session.api.defaultModel, 'initial:vendor/other-1');
-  });
-  for (final scenario in ['select', 'stale', 'empty', 'failed']) {
-    testWidgets('new provider preview: $scenario', (t) async {
-      final session = _Session();
-      await t.pumpWidget(
-        MaterialApp(
-          localizationsDelegates: appDelegates,
-          theme: TinyrackTheme.light(),
-          home: Scaffold(body: ModelSettings(session: session)),
-        ),
-      );
-      await t.pumpAndSettle();
-      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider'));
-      await t.pumpAndSettle();
-      final selects = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRSelect<String>));
-      final fields = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
-      t.widget<TRSelect<String>>(selects.first).onValueChange!('go');
-      await t.pumpAndSettle();
-      await t.enterText(fields.at(2), 'test-only');
-      expect(session.api.previews, isEmpty);
-      expect(fields, findsNWidgets(3));
-      await t.ensureVisible(find.text('Load models'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Load models'));
-      await t.pump();
-      expect(session.api.previews.single.baseUrl, 'https://go.test');
-      expect(session.api.previews.single.apiKey, 'test-only');
-      if (scenario == 'stale') await t.enterText(fields.at(1), 'https://other.test');
-      if (scenario == 'failed') {
-        session.api.result.completeError(ApiException(502, 'mock'));
-      } else {
-        session.api.result.complete(scenario == 'empty' ? [] : ['one', 'two', 'one']);
-      }
-      await t.pumpAndSettle();
-      expect(session.api.submitted, isNull);
-      if (scenario == 'select') {
-        final list = t.widget<TRSelect<String>>(selects.last);
-        expect(list.items.map((i) => i.value), ['one', 'two']);
-        expect(list.value, isNull);
-        expect(list.searchPlaceholder, 'Search models');
-        expect(list.noResultsText, 'No model matches');
-        list.onValueChange!('two');
-        await t.pumpAndSettle();
-        await t.tap(find.text('Add'));
-        await t.pumpAndSettle();
-        expect(session.api.submitted?.model, 'two');
-      } else {
-        expect(selects, findsNWidgets(3));
-        if (scenario == 'stale') {
-          expect(t.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
-        } else {
-          expect(find.text('Model ID'), findsOneWidget);
-        }
-      }
-    });
-  }
-  testWidgets('changing presets clears credentials and fills the new URL', (tester) async {
-    final session = _Session();
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(body: ModelSettings(session: session)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider'));
-    await tester.pumpAndSettle();
-    final fields = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
-    await tester.enterText(fields.at(2), 'first-key');
-    await tester.enterText(fields.at(1), 'https://other.test');
-    await tester.pumpAndSettle();
-    expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
-    await tester.enterText(fields.at(2), 'previous-key');
-    final preset = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRSelect<String>));
-    tester.widget<TRSelect<String>>(preset.first).onValueChange!('go');
-    await tester.pumpAndSettle();
-    expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
-    await tester.ensureVisible(find.text('Enter model ID'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Enter model ID'));
-    await tester.pumpAndSettle();
-    await tester.enterText(fields.last, 'model-one');
-    await tester.tap(find.text('Add'));
-    await tester.pumpAndSettle();
-    expect(session.api.submitted?.baseUrl, 'https://go.test');
-    expect(session.api.submitted?.apiKey, isNull);
-    expect(session.api.submitted?.model, 'model-one');
   });
   testWidgets('choosing a mode keeps exceptions, including existing denies', (tester) async {
     final session = _Session();

@@ -180,16 +180,26 @@ cat >/dev/null
       headers: {'authorization': 'Bearer $token'},
     );
     expect(jsonDecode(empty.body)['providers'], isEmpty);
-    expect(jsonDecode(empty.body)['default_id'], isNull);
-    final saved = await post('settings/providers', {
-      'name': 'Mock',
-      'preset': 'custom',
-      'model': 'test',
-      'base_url': 'http://127.0.0.1:1/v1',
+    expect(jsonDecode(empty.body), isNot(contains('default_model')));
+    final listing = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(listing.close);
+    listing.listen((request) {
+      request.response
+        ..statusCode = 404
+        ..close();
+    });
+    final checked = await post('llm/connections/check', {
+      'connection': {'kind': 'preset', 'preset': 'ollama', 'base_url': 'http://127.0.0.1:${listing.port}/v1'},
     }, token);
-    expect(saved.statusCode, 200);
+    expect(checked.statusCode, 200, reason: checked.body);
+    expect(jsonDecode(checked.body)['listing'], 'unsupported');
+    final saved = await post('settings/providers', {
+      'draft_id': jsonDecode(checked.body)['draft_id'],
+      'default_model': 'test',
+    }, token);
+    expect(saved.statusCode, 200, reason: saved.body);
     final data = jsonDecode(saved.body);
-    expect(data['default_id'], data['providers'].single['id']);
+    expect(data['default_model'], {'provider': data['providers'].single['id'], 'model': 'test'});
   }, skip: exe == null);
 
   test('desktop child owns its port, storage and setup; EOF stops it', () async {
@@ -221,12 +231,6 @@ cat >/dev/null
         'email': 'demo@example.test',
         'password': 'test-only-password',
         'device_name': 'test',
-        'provider': {
-          'name': 'Mock',
-          'preset': 'custom',
-          'model': 'test',
-          'base_url': 'http://127.0.0.1:1/v1',
-        },
       }),
     );
     expect(result.statusCode, 200);

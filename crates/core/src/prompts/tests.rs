@@ -42,6 +42,7 @@ impl Fixture {
         let app = Arc::new(crate::App {
             accounts: crate::Accounts::load(&store, &auth).await?,
             diagnostics: Default::default(),
+            drafts: Default::default(),
             auth: Arc::new(auth),
             models: crate::llm::catalog::Catalog::load(db.clone()).await?,
             hub: env_hub::Environments::open(data.join("environments"), None).await?,

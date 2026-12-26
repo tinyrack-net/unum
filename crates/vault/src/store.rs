@@ -124,7 +124,7 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<SecretInfo>> {
         let rows = sqlx::query(
-            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE owner_id = $1 AND kind <> 'browser_state' ORDER BY name",
+            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE owner_id = $1 AND kind <> 'browser_state' AND draft = 0 ORDER BY name",
         )
             .bind(self.owner.to_string())
             .fetch_all(&self.pool)
@@ -173,12 +173,81 @@ impl Store {
         origin: &str,
         fields: &BTreeMap<String, String>,
     ) -> Result<SecretInfo> {
+        self.insert(kind, name, origin, fields, false).await
+    }
+
+    /// Stored like any other secret, but unlisted until [`Self::promote`].
+    pub async fn create_draft(
+        &self,
+        kind: SecretKind,
+        name: &str,
+        origin: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<Uuid> {
+        Ok(self.insert(kind, name, origin, fields, true).await?.id)
+    }
+
+    /// Turns a draft into a regular secret. False when `id` is not a draft.
+    pub async fn promote(&self, id: Uuid, name: &str) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE secrets SET draft = 0, name = $3 WHERE id = $1 AND owner_id = $2 AND draft <> 0",
+        )
+        .bind(id.to_string())
+        .bind(self.owner.to_string())
+        .bind(name)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if n > 0 {
+            self.changed();
+        }
+        Ok(n > 0)
+    }
+
+    /// Deletes `id` only while it is still a draft.
+    pub async fn discard_draft(&self, id: Uuid) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let n = sqlx::query("DELETE FROM secrets WHERE id = $1 AND owner_id = $2 AND draft <> 0")
+            .bind(id.to_string())
+            .bind(self.owner.to_string())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if n > 0 {
+            sqlx::query("DELETE FROM secret_uses WHERE secret_id = $1 AND owner_id = $2")
+                .bind(id.to_string())
+                .bind(self.owner.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(n > 0)
+    }
+
+    /// Drafts of every owner.
+    pub async fn drafts(&self) -> Result<Vec<(Uuid, Uuid)>> {
+        sqlx::query("SELECT owner_id, id FROM secrets WHERE draft <> 0")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|r| Ok((r.get::<String, _>("owner_id").parse()?, r.get::<String, _>("id").parse()?)))
+            .collect()
+    }
+
+    async fn insert(
+        &self,
+        kind: SecretKind,
+        name: &str,
+        origin: &str,
+        fields: &BTreeMap<String, String>,
+        draft: bool,
+    ) -> Result<SecretInfo> {
         let id = Uuid::new_v4();
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
         let now = now() as i64;
         sqlx::query(
-            "INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at, owner_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)",
+            "INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at, owner_id, draft) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
         )
         .bind(id.to_string())
         .bind(kind_str(kind))
@@ -188,9 +257,10 @@ impl Store {
         .bind(sealed)
         .bind(now)
         .bind(self.owner.to_string())
+        .bind(i64::from(draft))
         .execute(&self.pool)
         .await?;
-        if kind != SecretKind::BrowserState {
+        if kind != SecretKind::BrowserState && !draft {
             self.changed();
         }
         Ok(self.info(id).await?.expect("just inserted"))
@@ -389,6 +459,49 @@ async fn notify_only_committed_secret_changes() -> Result<()> {
     assert_eq!(events.try_recv()?, PRIMARY);
     assert!(!store.delete(info.id).await?);
     assert!(events.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn drafts_are_unlisted_and_only_drafts_can_be_discarded() -> Result<()> {
+    exercise_drafts("sqlite::memory:").await
+}
+
+#[tokio::test]
+#[ignore = "requires an empty disposable UNUM_TEST_POSTGRES_URL"]
+async fn drafts_postgres() -> Result<()> {
+    exercise_drafts(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
+}
+
+#[cfg(test)]
+async fn exercise_drafts(url: &str) -> Result<()> {
+    let store = Store::connect(url, Sealer::new([1; 32])).await?;
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    assert!(store.on_change.set(Box::new(move |owner| tx.send(owner).unwrap())).is_ok());
+    let member = store.scoped(Uuid::new_v4());
+    let fields = BTreeMap::from([("token".to_owned(), "fixture".to_owned())]);
+    let origin = "https://example.org";
+    let saved = store.create(SecretKind::ApiToken, "saved", origin, &fields).await?.id;
+    assert_eq!(events.try_recv()?, PRIMARY);
+    let draft = store.create_draft(SecretKind::ApiToken, "draft", origin, &fields).await?;
+    let other = member.create_draft(SecretKind::ApiToken, "draft", origin, &fields).await?;
+    assert!(events.is_empty());
+    assert_eq!(store.list().await?.iter().map(|s| s.id).collect::<Vec<_>>(), [saved]);
+    assert_eq!(store.open(draft).await?.unwrap().fields, fields);
+    let mut all = store.drafts().await?;
+    all.sort();
+    let mut expected = vec![(PRIMARY, draft), (member.owner, other)];
+    expected.sort();
+    assert_eq!(all, expected);
+    assert!(!store.discard_draft(saved).await? && !store.discard_draft(other).await?);
+    assert!(!store.promote(other, "x").await? && !store.promote(saved, "x").await?);
+    assert!(store.promote(draft, "named").await?);
+    assert_eq!(events.try_recv()?, PRIMARY);
+    assert_eq!(store.info(draft).await?.unwrap().name, "named");
+    assert_eq!(store.open(draft).await?.unwrap().fields, fields);
+    assert!(!store.discard_draft(draft).await?);
+    assert!(member.discard_draft(other).await?);
+    assert!(store.drafts().await?.is_empty() && events.is_empty());
     Ok(())
 }
 

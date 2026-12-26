@@ -2,7 +2,7 @@
 mod account;
 mod requests;
 mod stream;
-use super::{LlmClient, Message, Protocol, ToolSpec, Usage};
+use super::{ListError, LlmClient, Message, Protocol, ToolSpec, Usage};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -98,7 +98,18 @@ impl LlmClient {
         stream::decode(self, resp, on_text, on_progress, on_summary).await
     }
 
-    pub async fn models(&self) -> Result<Vec<super::Discovered>> {
+    /// One page of a model list.
+    pub(super) async fn list_page(&self, req: reqwest::RequestBuilder) -> Result<Value, ListError> {
+        let response = self.transport.send(req).await.map_err(|e| ListError::transport(&e))?;
+        let status = response.status();
+        let body = response.bytes().await.map_err(|_| ListError::Unreachable)?;
+        if !status.is_success() {
+            return Err(ListError::status(status.as_u16(), &body));
+        }
+        serde_json::from_slice(&body).map_err(|_| ListError::Unsupported)
+    }
+
+    pub async fn models(&self) -> Result<Vec<super::Discovered>, ListError> {
         if self.account.as_deref() == Some("codex") {
             return self.codex_models().await;
         }
@@ -106,7 +117,7 @@ impl LlmClient {
             return self.chat_models().await;
         }
         let mut ids = Vec::new();
-        let mut cursor = None;
+        let mut cursor: Option<String> = None;
         let gemini = self.protocol == Protocol::Gemini;
         for _ in 0..32 {
             let mut req = self
@@ -115,11 +126,9 @@ impl LlmClient {
             if let Some(page) = &cursor {
                 req = req.query(&[(if gemini { "pageToken" } else { "after_id" }, page)]);
             }
-            let response = self.transport.send(req).await?;
-            ensure!(response.status().is_success(), "Model discovery returned {}", response.status());
-            let data: Value = response.json().await?;
+            let data = self.list_page(req).await?;
             let entries =
-                data[if gemini { "models" } else { "data" }].as_array().context("missing model list")?;
+                data[if gemini { "models" } else { "data" }].as_array().ok_or(ListError::Unsupported)?;
             for item in entries {
                 if gemini
                     && item["supportedGenerationMethods"]
@@ -144,8 +153,8 @@ impl LlmClient {
             } else {
                 None
             };
-            let Some(next) = next.filter(|s| !s.is_empty()) else { break };
-            ensure!(cursor.as_deref() != Some(next), "repeated model cursor");
+            // A repeated cursor would only return the same page again.
+            let Some(next) = next.filter(|s| !s.is_empty() && cursor.as_deref() != Some(s)) else { break };
             cursor = Some(next.to_owned());
         }
         ids.sort_by(|a: &super::Discovered, b| a.id.cmp(&b.id));

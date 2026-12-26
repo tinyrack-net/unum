@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn preview_and_vault_send_identical_settings_without_expanding_secrets() -> anyhow::Result<()> {
+async fn vault_requests_apply_settings_without_expanding_secrets() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let app = Router::new()
@@ -25,18 +25,18 @@ async fn preview_and_vault_send_identical_settings_without_expanding_secrets() -
         kind: unum_proto::vault::SecretKind::ApiToken,
         fields: [("token".into(), "fixture".into()), ("x-static".into(), "$SESSION_ID".into())].into(),
     };
-    let mut p: Provider = serde_json::from_value(json!({
-        "id":Uuid::new_v4(),"name":"mock","preset":"custom","base_url":base,"model":"default",
-        "auth":"header","auth_header":"x-test-key","header_names":["x-static"],"bearer":true,
-        "header_templates":{"x-session":"$SESSION_ID","x-req":"$REQUEST_ID","x-req-copy":"$REQUEST_ID","x-model":"$MODEL_ID"},
-        "extra_body":{"temperature":0.45,"stream":false}
+    let credential = vault.create(&secret).await.unwrap().id;
+    let p: Provider = serde_json::from_value(json!({
+        "id":Uuid::new_v4(),"name":"mock","credential":credential,"bearer":true,"header_names":["x-static"],
+        "model_overrides":{},"model_efforts":{},
+        "config":{"kind":"custom","base_url":base,"protocol":"chat","auth":"header","auth_header":"x-test-key",
+            "header_templates":{"x-session":"$SESSION_ID","x-req":"$REQUEST_ID","x-req-copy":"$REQUEST_ID","x-model":"$MODEL_ID"},
+            "extra_body":{"temperature":0.45,"stream":false}}
     }))?;
     let session = Uuid::new_v4();
-    let preview = Transport::provider(&p, &vault, session).preview(Some(secret.clone()))?;
-    p.credential = Some(vault.create(&secret).await.unwrap().id);
-    let saved = Transport::provider(&p, &vault, session);
     let mut requests = std::collections::HashSet::new();
-    for mut t in [preview, saved] {
+    for _ in 0..2 {
+        let mut t = Transport::provider(&p, p.endpoint(), &vault, session, "default".into());
         let models = t.send(t.get("models")).await?.json::<Value>().await?;
         assert!(models["body"].is_null());
         assert_eq!(models["model"], "default");

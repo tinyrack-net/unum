@@ -1,4 +1,5 @@
 use super::*;
+use crate::policy::{Decision, Policy};
 use unum_proto::browser::{BrowserTab, ProfileLogin, Profiles};
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -190,13 +191,13 @@ impl Browsers {
     }
     pub(super) async fn link(
         &self,
-        conv: &Conversation,
-        vault: &Vault,
+        turn: &Turn<'_>,
         session: &Session,
         secret: Uuid,
         origin: &str,
     ) -> Result<()> {
-        let info = vault.info(secret).await?;
+        let conv = turn.conv;
+        let info = turn.vault.info(secret).await?;
         anyhow::ensure!(
             info.kind == SecretKind::Login && info.origin == origin,
             "login does not match this site"
@@ -205,7 +206,8 @@ impl Browsers {
             return Ok(());
         }
         confirm(
-            conv,
+            turn,
+            "browser_link",
             "browser_fill_secret",
             format!(
                 "Connect Vault login ‘{}’ to browser profile ‘{}’ for {origin}?",
@@ -229,12 +231,19 @@ fn approved_once(answer: Option<Answer>, task: Option<Uuid>, current: Option<Uui
     matches!(answer, Some(Answer::Approved)) && task == current && !stopped
 }
 
+/// `key` is the permission that governs this effect; `tool` names the card.
 pub(super) async fn confirm(
-    conv: &Conversation,
+    turn: &Turn<'_>,
+    key: &str,
     tool: &str,
     summary: String,
     arguments: Value,
 ) -> Result<()> {
+    let policy = turn.current_policy().await?;
+    if !needs_answer(&policy, key)? {
+        return Ok(());
+    }
+    let conv = turn.conv;
     let task = conv.browser_turn();
     let answer = conv
         .ask(RequestKind::Approval {
@@ -250,10 +259,22 @@ pub(super) async fn confirm(
         approved_once(answer, task, conv.browser_turn(), *conv.stop_signal().borrow()),
         "browser action not approved"
     );
+    anyhow::ensure!(
+        turn.current_policy().await? == policy,
+        "Permissions changed during approval; request the tool again"
+    );
     Ok(())
 }
+
+fn needs_answer(policy: &Policy, key: &str) -> Result<bool> {
+    match crate::policy::browser_consent(policy, key) {
+        Decision::Auto => Ok(false),
+        Decision::Ask => Ok(true),
+        Decision::Deny => bail!("the user's policy does not allow {key}"),
+    }
+}
 impl Browsers {
-    pub(super) async fn access(&self, conv: &Conversation, url: &str) -> Result<()> {
+    pub(super) async fn access(&self, turn: &Turn<'_>, url: &str) -> Result<()> {
         let parsed = reqwest::Url::parse(url)?;
         anyhow::ensure!(
             matches!(parsed.scheme(), "http" | "https")
@@ -264,20 +285,26 @@ impl Browsers {
         if !browser_hub::sensitive(url) {
             return Ok(());
         }
+        // Checked before an earlier grant, so a new block applies at once.
+        if !needs_answer(&turn.current_policy().await?, "browser_site")? {
+            return Ok(());
+        }
+        let conv = turn.conv;
         let origin = parsed.origin().ascii_serialization();
-        let turn = conv.browser_turn();
-        let key = format!("browser-access:{turn:?}:{}:{origin}", self.profile);
-        if turn.is_some() && conv.granted(0, &key) {
+        let task = conv.browser_turn();
+        let key = format!("browser-access:{task:?}:{}:{origin}", self.profile);
+        if task.is_some() && conv.granted(0, &key) {
             return Ok(());
         }
         confirm(
-            conv,
+            turn,
+            "browser_site",
             "browser_open",
             format!("Allow sensitive site {origin} for this task?"),
             json!({"origin":origin,"profile":self.profile,"scope":"task"}),
         )
         .await?;
-        if turn.is_some() && turn == conv.browser_turn() {
+        if task.is_some() && task == conv.browser_turn() {
             conv.grant(0, key);
         }
         Ok(())
@@ -299,9 +326,9 @@ impl Browsers {
         let r = if visual { None } else { Some(serde_json::from_value::<u32>(args["ref"].clone())?) };
         let target = session.target(r).await?;
         let origin = target.origin()?;
-        selected.access(turn.conv, target.url()).await?;
+        selected.access(turn, target.url()).await?;
         if name == "browser_download" {
-            selected.access(turn.conv, target.download_url()?).await?;
+            selected.access(turn, target.download_url()?).await?;
         }
         let mut details = json!({"origin":origin,"profile":selected.profile,"tab":selected.tab,"control":target.description(),"model":visual,"ref":r,"scope":"once"});
         use unum_proto::client::MAX_FILE_BYTES;
@@ -312,7 +339,7 @@ impl Browsers {
             details["file"] = json!(file.name);
             details["size"] = json!(file.size);
             details["id"] = json!(file.id);
-            confirm(turn.conv, name, format!("Upload to {origin}?"), details).await?;
+            confirm(turn, name, name, format!("Upload to {origin}?"), details).await?;
             let _permit = TRANSFERS.acquire().await?;
             let current = files.published(file.id).await?;
             anyhow::ensure!(
@@ -342,7 +369,7 @@ impl Browsers {
                 json!(format!("{} · signed-in browser → Files (agent readable)", target.description()));
             format!("Download from {origin} using this tab’s sign-in and publish to Files?")
         };
-        confirm(turn.conv, name, summary, details).await?;
+        confirm(turn, if visual { "browser_share" } else { name }, name, summary, details).await?;
         let _permit = TRANSFERS.acquire().await?;
         anyhow::ensure!(
             active() && selected.existing(turn.conv.id).await?.id == session.id,

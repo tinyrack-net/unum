@@ -12,7 +12,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use unum_proto::client::{ChatSettings, ChatSettingsPatch, TurnModel};
+use unum_proto::client::{ChatSettings, ChatSettingsPatch};
 use uuid::Uuid;
 
 use crate::db::Db;
@@ -29,31 +29,7 @@ const SKILL_ACCESS: &str = "skill_access";
 const MCP_ACCESS: &str = "mcp_access";
 
 mod providers;
-pub(crate) use providers::{Provider, presets};
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Connections {
-    pub providers: Vec<Provider>,
-    pub default_id: Option<Uuid>,
-}
-
-impl Connections {
-    pub fn selected(&self) -> Option<&Provider> {
-        self.providers.iter().find(|p| Some(p.id) == self.default_id)
-    }
-
-    /// Where a conversation's next turn goes: its saved model while that
-    /// provider exists, otherwise the default model.
-    pub fn route(&self, saved: Option<&TurnModel>) -> Option<(&Provider, String, Option<usize>)> {
-        if let Some(saved) = saved
-            && let Some(p) = self.providers.iter().find(|p| p.id == saved.provider)
-        {
-            return Some((p, saved.model.clone(), saved.context_window));
-        }
-        self.selected().map(|p| (p, p.model.clone(), None))
-    }
-}
+pub(crate) use providers::{Config, Connections, Endpoint, Provider, preset, presets, valid_model};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -202,16 +178,45 @@ impl Store {
     }
 
     pub async fn llm(&self) -> Result<Connections> {
-        let settings = self.get::<Connections>(LLM).await?.unwrap_or_default();
-        anyhow::ensure!(
-            (settings.providers.is_empty() && settings.default_id.is_none()) || settings.selected().is_some(),
-            "missing default provider"
-        );
-        Ok(settings)
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE owner_id=$1 AND key=$2")
+                .bind(self.db.owner.to_string())
+                .bind(LLM)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        raw.map_or_else(|| Ok(Connections::default()), |raw| Connections::parse(&raw))
     }
 
     pub async fn set_llm(&self, llm: &Connections) -> Result<()> {
+        llm.validate()?;
         self.put(LLM, llm).await
+    }
+
+    /// Converts every account's LLM settings to the current version, or none
+    /// of them. Run before serving requests.
+    pub async fn migrate_llm(&self) -> Result<()> {
+        let mut tx = self.db.pool.begin().await?;
+        let rows = sqlx::query("SELECT owner_id, value FROM settings WHERE key=$1 ORDER BY owner_id")
+            .bind(LLM)
+            .fetch_all(&mut *tx)
+            .await?;
+        for row in rows {
+            let (owner, old): (String, String) = (row.try_get("owner_id")?, row.try_get("value")?);
+            let Some(new) = Connections::migrate(&old).with_context(|| format!("account {owner}"))? else {
+                continue;
+            };
+            let updated =
+                sqlx::query("UPDATE settings SET value=$1 WHERE owner_id=$2 AND key=$3 AND value=$4")
+                    .bind(serde_json::to_string(&new)?)
+                    .bind(&owner)
+                    .bind(LLM)
+                    .bind(old)
+                    .execute(&mut *tx)
+                    .await?;
+            anyhow::ensure!(updated.rows_affected() == 1, "LLM settings changed during migration");
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn policy(&self) -> Result<crate::policy::Policy> {
@@ -265,6 +270,7 @@ impl Store {
         mode: Option<crate::policy::Mode>,
     ) -> Result<()> {
         anyhow::ensure!(self.db.owner == crate::PRIMARY, "only the primary account can run setup");
+        llm.validate()?;
         let hash = password.map(hash_password).transpose()?;
         let mut tx = self.db.pool.begin().await?;
         sqlx::query("UPDATE accounts SET email=$1 WHERE id=$2 AND is_primary=1")

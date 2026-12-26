@@ -120,6 +120,7 @@ pub struct UserScope {
     pub(crate) auth: Arc<api::oidc::Auth>,
     pub(crate) args: Arc<crate::Args>,
     pub(crate) setup_code: Arc<str>,
+    pub(crate) drafts: Arc<api::connections::Drafts>,
     pub store: Store,
     pub models: crate::llm::catalog::Catalog,
     pub conversations: crate::chat::Conversations,
@@ -172,6 +173,7 @@ impl App {
             auth: self.auth.clone(),
             args: self.args.clone(),
             setup_code: self.setup_code.clone(),
+            drafts: self.drafts.clone(),
             store,
             conversations,
             projects,
@@ -187,6 +189,7 @@ impl App {
         })
     }
     async fn clean(&self) -> Result<()> {
+        self.drafts.expire(&self.store, &self.vault).await;
         let owners:Vec<String>=sqlx::query_scalar("SELECT DISTINCT owner_id FROM conversations WHERE archived_at IS NOT NULL UNION SELECT DISTINCT owner_id FROM attachments").fetch_all(&self.store.db.pool).await?;
         for id in owners {
             let owner = id.parse()?;

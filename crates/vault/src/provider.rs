@@ -12,6 +12,11 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// The token endpoint could not answer; the grant itself may still be valid.
+#[derive(Debug, thiserror::Error)]
+#[error("provider unavailable")]
+pub(super) struct Unavailable;
+
 type Fields = BTreeMap<String, String>;
 pub(super) const MARKER: &str = "builtin_provider";
 
@@ -65,11 +70,18 @@ struct Flow {
 #[derive(Default)]
 pub(super) struct Flows {
     pending: Mutex<HashMap<String, Flow>>,
-    #[cfg(test)]
-    mock_endpoint: Option<String>,
+    /// Base URL replacing every vendor; `/token` exchanges codes.
+    #[cfg(any(test, feature = "mock"))]
+    pub(super) mock: std::sync::OnceLock<String>,
 }
 
 impl Vault {
+    /// Never contact a real vendor from a test.
+    #[cfg(any(test, feature = "mock"))]
+    pub fn mock_accounts(&self, base: String) {
+        self.0.providers.mock.set(base).expect("one mock per vault");
+    }
+
     pub fn provider_start(&self, name: &str, owner: Uuid) -> Result<String> {
         let v = vendor(name)?;
         let state = oauth::random_token(32);
@@ -104,6 +116,7 @@ impl Vault {
         Ok(url.into())
     }
 
+    /// The result is a draft credential until the connection is saved.
     pub async fn provider_finish(&self, name: &str, owner: Uuid, callback: &str) -> Result<Uuid> {
         let v = vendor(name)?;
         let (code, state) = v.callback(callback).context("invalid sign-in response")?;
@@ -135,7 +148,7 @@ impl Vault {
             fields: Fields::from([(MARKER.into(), v.name.into()), ("resource".into(), v.resource.into())]),
         };
         v.exchange(&self.0, params, &mut secret.fields).await?;
-        Ok(self.0.store.create(secret.kind, v.name, v.origin, &secret.fields).await?.id)
+        self.0.store.create_draft(secret.kind, v.name, v.origin, &secret.fields).await
     }
 
     // Reconnection always creates a new id. Neither manual edits nor MCP reauth
@@ -211,14 +224,15 @@ impl Vendor {
             expires_in: u64,
             id_token: Option<String>,
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "mock")))]
         let endpoint = self.endpoint;
-        #[cfg(test)]
-        let endpoint = app.providers.mock_endpoint.as_deref().context("mock required")?;
+        #[cfg(any(test, feature = "mock"))]
+        let endpoint = &app.providers.mock.get().map_or(self.endpoint.into(), |base| format!("{base}/token"));
         let post = app.http.post(endpoint).header("accept", "application/json");
         let post = if self == &CODEX { post.form(&params) } else { post.json(&params) };
         // Never propagate a response body, deserialization detail or request error.
-        let resp = post.send().await.ok().context("provider unavailable")?;
+        let resp = post.send().await.map_err(|_| Unavailable)?;
+        ensure!(!(resp.status().is_server_error() || resp.status().as_u16() == 429), Unavailable);
         ensure!(resp.status().is_success(), "provider refused token request ({})", resp.status().as_u16());
         let t: Tokens = resp.json().await.ok().context("invalid provider response")?;
         ensure!(
@@ -362,8 +376,13 @@ mod tests {
             };
             let refresh = p["grant_type"] == "refresh_token";
             let reject = p.get("code").is_some_and(|c| c == "reject");
+            let outage = p.get("refresh_token").is_some_and(|t| t == "outage");
+            let revoked = p.get("refresh_token").is_some_and(|t| t == "revoked");
             tx.send(p).unwrap();
-            if reject {
+            if outage {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"private fixture"})));
+            }
+            if reject || revoked {
                 return (StatusCode::BAD_REQUEST, Json(json!({"error":"private fixture"})));
             }
             let payload = URL_SAFE_NO_PAD
@@ -379,7 +398,7 @@ mod tests {
         };
         let router = Router::new().route("/token", post(token));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}/token", listener.local_addr()?);
+        let base = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http =
             reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
@@ -388,9 +407,10 @@ mod tests {
             http: http.clone(),
             llm: http,
             flows: Default::default(),
-            providers: Arc::new(Flows { mock_endpoint: Some(endpoint), ..Default::default() }),
+            providers: Default::default(),
             refreshing: Default::default(),
         }));
+        vault.mock_accounts(base);
         Ok((vault, rx))
     }
 
@@ -461,6 +481,14 @@ mod tests {
             assert!(oauth::needs_refresh(&secret.fields));
             v.refresh(&vault.0, &mut secret.fields).await?;
             assert_eq!(rx.try_recv()?["refresh_token"], "initial");
+            // Only a refused grant needs a new sign-in.
+            for (token, unavailable) in [("outage", true), ("revoked", false)] {
+                let mut fields = secret.fields.clone();
+                fields.insert("refresh_token".into(), token.into());
+                let error = v.refresh(&vault.0, &mut fields).await.unwrap_err();
+                assert_eq!(error.is::<Unavailable>(), unavailable, "{token}");
+                assert_eq!(rx.try_recv()?["refresh_token"], token);
+            }
             assert_eq!(secret.fields["refresh_token"], "rotated");
             assert!(!oauth::needs_refresh(&secret.fields));
             let request = validate(&secret, &req)?.unwrap().request(&vault.0.http, &req, &secret.fields)?;

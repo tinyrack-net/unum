@@ -49,12 +49,15 @@ class _ThoughtItem extends _Item {
 }
 
 class _SummaryItem extends _Item {
-  _SummaryItem(this.id, this.text, {this.checkpoint});
+  _SummaryItem(this.id, String initial, {this.checkpoint}) : live = ValueNotifier(initial);
   final Checkpoint? checkpoint;
   factory _SummaryItem.compacted(Checkpoint cp) =>
       _SummaryItem('compact-${cp.coveredUntil}', cp.summary, checkpoint: cp);
   final String id;
-  String text;
+  // Reasoning can stream for minutes. Update only an open row, not the page.
+  final ValueNotifier<String> live;
+  String get text => live.value;
+  set text(String value) => live.value = value;
   bool open = false;
 }
 

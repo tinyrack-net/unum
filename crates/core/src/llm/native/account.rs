@@ -31,18 +31,16 @@ impl LlmClient {
         })
     }
 
-    pub(super) async fn codex_models(&self) -> Result<Vec<Discovered>> {
+    pub(super) async fn codex_models(&self) -> Result<Vec<Discovered>, ListError> {
         let req =
             self.account_headers(self.transport.get("models")).query(&[("client_version", CODEX_VERSION)]);
-        let response = self.transport.send(req).await?;
-        ensure!(response.status().is_success(), "Model discovery returned {}", response.status());
-        catalog(&response.json().await?)
+        catalog(&self.list_page(req).await?)
     }
 }
 
-fn catalog(data: &Value) -> Result<Vec<Discovered>> {
+fn catalog(data: &Value) -> Result<Vec<Discovered>, ListError> {
     let mut models = Vec::new();
-    for item in data["models"].as_array().context("missing Codex model list")? {
+    for item in data["models"].as_array().ok_or(ListError::Unsupported)? {
         if item["visibility"] == "hide" {
             continue;
         }

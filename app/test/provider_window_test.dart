@@ -1,131 +1,79 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/core_client.dart';
-import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
-import 'package:unum_app/src/pages/provider_dialog.dart';
-import 'package:unum_app/src/session.dart';
+
+import 'support/connections.dart';
+
+const _check = 'POST /api/llm/connections/check';
+const _patch = 'PATCH /api/settings/providers/p';
 
 void main() {
-  final provider = LlmProviderView.fromJson({
-    'id': 'demo',
-    'name': 'Demo',
-    'preset': 'custom',
-    'base_url': 'https://example.com',
-    'key_source': 'none',
-    'header_names': [],
-    'model': 'demo-model',
-    'model_overrides': {
-      'demo-model': {'context_window': 128000},
-    },
-    'automatic_windows': {
-      'demo-model': {'window': 200000, 'window_source': 'known'},
-    },
-  });
-  test('omitting, clearing and replacing provider limits are distinct', () {
-    Map<String, dynamic> body([Map<String, int>? values]) =>
-        PutLlmProvider(name: 'Demo', preset: 'custom', model: 'demo-model', modelOverrides: values).toJson();
-    expect(body(), isNot(contains('model_overrides')));
-    expect(body({})['model_overrides'], isEmpty);
-    expect(body(provider.modelOverrides)['model_overrides'], {
-      'demo-model': {'context_window': 128000},
-    });
-  });
-  testWidgets('provider limits stay local until the provider is saved', (tester) async {
-    final session = DemoSession('model.edit', '/', AppStage.ready);
-    addTearDown(session.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TRButton(
-              onPressed: () => showTREditor<LlmProviders>(
-                context: context,
-                builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
-              ),
-              child: const Text('Open'),
-            ),
-          ),
-        ),
+  final l = lookupAppLocalizations(const Locale('en'));
+
+  testWidgets('model settings are chosen from the list and saved with the provider', (t) async {
+    final server = await openProvider(
+      t,
+      presetProvider(
+        extra: {
+          'model_efforts': {'beta': 'low'},
+          'automatic_windows': {
+            'alpha': {'window': 200000, 'window_source': 'known'},
+          },
+        },
       ),
     );
-    await tester.pumpAndSettle();
-    Future<void> press(String text) async {
-      final target = find.text(text, findRichText: true).last;
-      await tester.ensureVisible(target);
-      await tester.pumpAndSettle();
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-    }
-
-    await press('Open');
-    expect(find.text('Add model limit'), findsNothing);
-    await press('Model context windows');
-    await press('128,000 tokens');
-    expect(find.textContaining('Automatic: 200,000 tokens', findRichText: true), findsOneWidget);
-    await tester.enterText(find.byKey(const ValueKey('provider-window-tokens')), '1023');
-    await press('Apply');
-    expect(find.textContaining('100,000,000', findRichText: true), findsOneWidget);
-    await press('1M');
-    await press('Apply');
-    await press('1,000,000 tokens');
-    await press('Reset to automatic');
-    expect(find.text('1,000,000 tokens'), findsNothing);
-    await press('Add model limit');
-    await press('200K');
-    await press('Apply');
-    expect(find.text('200,000 tokens', findRichText: true), findsOneWidget);
-    expect(provider.modelOverrides, {'demo-model': 128000});
+    await t.tap(find.byKey(const ValueKey('provider-add-model')));
+    await t.pumpAndSettle();
+    TRButton apply() => t.widget<TRButton>(find.widgetWithText(TRButton, 'Apply'));
+    final models = t.widget<TRSelect<String>>(modelSelect);
+    expect(models.items.map((i) => i.label), ['alpha', 'Enter a model not in the list']);
+    expect(apply().onPressed, isNull);
+    models.onValueChange!('alpha');
+    await t.pumpAndSettle();
+    expect(find.textContaining('Automatic: 200,000 tokens'), findsOneWidget);
+    await press(t, l.providerWindowTokens);
+    await press(t, l.providerWindowCustom);
+    final tokens = find.byKey(const ValueKey('provider-window-tokens'));
+    await type(t, tokens, '1023');
+    await press(t, 'Apply');
+    expect(errorOf(t, tokens), l.providerWindowRange);
+    await type(t, tokens, '64000');
+    await press(t, l.modelEffort);
+    await press(t, 'High');
+    await press(t, 'Apply');
+    expect(find.text('Thinking level: High · 64,000 tokens'), findsOneWidget);
+    await press(t, 'beta');
+    await press(t, l.modelEffort);
+    await press(t, 'Auto');
+    await press(t, 'Apply');
+    expect(find.text('beta'), findsNothing);
+    expect(server.sent(_patch), isEmpty);
+    await press(t, 'Save changes');
+    expect(server.sent(_check), isEmpty);
+    expect(server.sent(_patch), [
+      {
+        'model_overrides': {
+          'alpha': {'context_window': 64000},
+        },
+        'model_efforts': {'alpha': 'high'},
+      },
+    ]);
   });
 
-  testWidgets('a model thinking level can be added, changed and cleared before saving', (tester) async {
-    final session = DemoSession('model.edit', '/', AppStage.ready);
-    session.backend.resources['/api/settings/providers/demo/options'] = {
-      'efforts': ['low', 'high'],
-      'default_effort': null,
-    };
-    addTearDown(session.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TRButton(
-              onPressed: () => showTREditor<LlmProviders>(
-                context: context,
-                builder: (_) => ProviderDialog(session: session, presets: const [], provider: provider),
-              ),
-              child: const Text('Open'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    Future<void> press(String text) async {
-      final target = find.text(text, findRichText: true).last;
-      await tester.ensureVisible(target);
-      await tester.pumpAndSettle();
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-    }
-
-    await press('Open');
-    await press('Thinking level by model');
-    await press('Add thinking level');
-    await press('Auto');
-    await press('High');
-    await press('Apply');
-    expect(find.text('High', findRichText: true), findsOneWidget);
-    await press('High');
-    await press('High');
-    await press('Auto');
-    await press('Apply');
-    expect(find.text('High', findRichText: true), findsNothing);
-    expect(provider.modelEfforts, isEmpty);
+  testWidgets('a provider without a listing takes typed model settings', (t) async {
+    final server = await openProvider(t, presetProvider());
+    server.models = <String>[];
+    // The default model field already cached a list for this connection.
+    await t.tap(find.byKey(const ValueKey('provider-add-model')));
+    await t.pumpAndSettle();
+    await t.tap(modelSelect);
+    await t.pumpAndSettle();
+    await press(t, 'Enter a model not in the list');
+    await type(t, modelId, 'typed');
+    await press(t, l.modelEffort);
+    await press(t, 'High');
+    await press(t, 'Apply');
+    expect(find.text('typed'), findsOneWidget);
   });
 }

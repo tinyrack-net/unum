@@ -10,7 +10,6 @@ import 'package:http/testing.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/capsules_page.dart';
@@ -20,6 +19,8 @@ import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/settings_framework.dart';
 import 'package:unum_app/src/widgets.dart';
+
+import 'support/providers.dart';
 
 const skill = {
   'id': 's',
@@ -95,21 +96,10 @@ class _Session extends AppSession {
             },
           ],
         },
-        '/api/settings/providers' => {
-          'default_id': 'initial',
-          'providers': [
-            {
-              'id': 'initial',
-              'name': 'Example',
-              'preset': 'custom',
-              'base_url': 'https://example.test',
-              'model': 'test',
-              'key_source': 'none',
-              'header_names': [],
-            },
-          ],
-          'presets': [],
-        },
+        '/api/settings/providers' => providersJson(
+          [providerJson('initial', name: 'Example')],
+          model: ('initial', 'test'),
+        ),
         '/api/agents' => const AgentProfiles(
           revision: 1,
           defaultId: 'a',

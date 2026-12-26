@@ -157,7 +157,10 @@ void main() {
         ),
       );
       expect(card.title, contains(scope == 'task' ? 'this task' : 'Allow this action'));
-      expect(card.description, contains(scope == 'task' ? 'Actions still need approval' : 'payment'));
+      expect(
+        card.description,
+        contains(scope == 'task' ? 'Actions follow their own permissions' : 'payment'),
+      );
       expect(find.byType(TRMenu), findsNothing);
     }
   });

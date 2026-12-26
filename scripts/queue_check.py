@@ -548,12 +548,14 @@ async def goals(token):
 async def main():
     async with httpx.AsyncClient(base_url=BASE) as client:
         defaults = (await client.get('/api/status')).raise_for_status().json()['llm_defaults']
-        mock = require_mock_url(defaults['base_url'])
+        require_mock_url(defaults['base_url'])
         if defaults['model'] != 'mock-model':
             raise RuntimeError('queue tests require the isolated mock LLM fixture')
+        checked = await client.post('/api/llm/connections/check', json={
+            'setup': {'setup_code': CODE}, 'connection': {'kind': 'server'}})
         setup = await client.post('/api/setup', json={
-            'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': PASSWORD, 'device_name': 'queue', 'use_server_key': True,
-            'provider': dict(name='Mock', preset='bifrost', base_url=mock, model='mock-model'),
+            'email': 'admin@localhost.invalid', 'setup_code': CODE, 'password': PASSWORD, 'device_name': 'queue',
+            'connection': dict(draft_id=checked.raise_for_status().json()['draft_id'], default_model='mock-model'),
         })
         token = setup.raise_for_status().json()['token']
         upload = await client.post('/api/attachments?name=queued.txt', content=b'queue fixture',

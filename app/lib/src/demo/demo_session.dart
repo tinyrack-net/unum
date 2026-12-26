@@ -139,12 +139,153 @@ class DemoBackend implements LocalBackend {
   @override
   ChatConnection chat(CoreConfig config, void Function()? onReceive) => _DemoChat(config, onReceive, this);
 
-  static const preset = {'id': 'demo', 'name': 'Unum Demo', 'base_url': demoOrigin};
-  static const presets = [
-    preset,
-    {'id': 'custom', 'name': 'Custom', 'base_url': demoOrigin},
+  static final presets = [
+    for (final (id, name, kind, url) in const [
+      ('codex', 'OpenAI Codex', 'account', 'https://chatgpt.com/backend-api/codex'),
+      ('claude', 'Claude', 'account', 'https://api.anthropic.com/v1'),
+      ('openai', 'OpenAI', 'api_key', 'https://api.openai.com/v1'),
+      ('anthropic', 'Anthropic', 'api_key', 'https://api.anthropic.com/v1'),
+      ('gemini', 'Google Gemini', 'api_key', 'https://generativelanguage.googleapis.com/v1beta'),
+      ('opencode-go', 'OpenCode Go', 'api_key', 'https://opencode.ai/inference/go/openai/v1'),
+      ('openrouter', 'OpenRouter', 'api_key', 'https://openrouter.ai/api/v1'),
+      ('deepseek', 'DeepSeek', 'api_key', 'https://api.deepseek.com/v1'),
+      ('groq', 'Groq', 'api_key', 'https://api.groq.com/openai/v1'),
+      ('mistral', 'Mistral', 'api_key', 'https://api.mistral.ai/v1'),
+      ('xai', 'xAI', 'api_key', 'https://api.x.ai/v1'),
+      ('ollama', 'Ollama', 'local', 'http://localhost:11434/v1'),
+      ('lmstudio', 'LM Studio', 'local', 'http://localhost:1234/v1'),
+      ('bifrost', 'Bifrost', 'local', ''),
+      ('custom', 'Custom', 'custom', ''),
+    ])
+      <String, dynamic>{
+        'id': id,
+        'name': name,
+        'kind': kind,
+        'base_url': url,
+        'protocol': id == 'openai' ? 'responses' : 'chat',
+        'auth': 'bearer',
+        'auth_header': '',
+        'header_templates': <String, String>{},
+      },
   ];
-  final status = <String, dynamic>{
+  static Map<String, dynamic> provider(
+    String id,
+    String name,
+    Map<String, dynamic> preset, {
+    String key = 'vault',
+  }) => {
+    ...preset,
+    'id': id,
+    'name': name,
+    if (preset['kind'] != 'custom') 'preset': preset['id'],
+    'extra_body': <String, dynamic>{},
+    'model_overrides': <String, dynamic>{},
+    'model_efforts': <String, dynamic>{},
+    'automatic_windows': <String, dynamic>{},
+    'key_source': key,
+    'header_names': <String>[],
+  };
+  static _Json _preset(String id) => presets.firstWhere((p) => p['id'] == id);
+  static const _models = ['deepseek-v4.1-flash', 'example-model-a', 'example-model-b'];
+  final _drafts = <String, _Json>{};
+
+  /// A stateful stand-in for the connection API. Any key works except in the
+  /// scenarios that show a failure.
+  http.Response _connections(
+    String method,
+    List<String> path,
+    _Json input,
+    http.Response Function(Object data, [int status]) reply,
+  ) {
+    final data = resources['/api/settings/providers'] as _Json;
+    final list = data['providers'] as List<_Json>;
+    if (path.contains('account')) {
+      return reply({
+        'url': path.contains('claude') ? 'https://claude.ai/oauth' : 'https://auth.openai.com/oauth',
+      });
+    }
+    if (path.last == 'check') {
+      if (scenario == 'model.create.rejected') {
+        return reply({'error': 'key rejected', 'code': 'key_rejected'}, 400);
+      }
+      if (scenario == 'model.create.unreachable') {
+        return reply({'error': 'unreachable', 'code': 'unreachable'}, 502);
+      }
+      final connection = input['connection'] as _Json;
+      final preset = _preset('${connection['preset'] ?? connection['vendor'] ?? 'custom'}');
+      final id = 'draft-${++nextId}';
+      _drafts[id] = {
+        ...provider('', preset['name'] as String, preset),
+        for (final field in ['base_url', 'protocol', 'auth', 'auth_header', 'header_templates', 'extra_body'])
+          field: ?connection[field],
+      };
+      if (scenario == 'model.account.retry') {
+        return reply({'draft_id': id, 'models': <String>[], 'listing': 'unreachable'});
+      }
+      final listed = scenario != 'model.create.manual';
+      return reply({
+        'draft_id': id,
+        'models': listed ? _models : <String>[],
+        'listing': listed ? 'ok' : 'unsupported',
+      });
+    }
+    if (method == 'POST' && path.length == 3) {
+      final draft = _drafts.remove(input['draft_id']);
+      if (draft == null) return reply({'error': 'expired', 'code': 'draft_expired'}, 410);
+      final base = '${input['name'] ?? draft['name']}';
+      var name = base;
+      for (var i = 2; list.any((p) => p['name'] == name); i++) {
+        name = '$base $i';
+      }
+      final id = 'connection-${++nextId}';
+      list.add({...draft, 'id': id, 'name': name});
+      resources['/api/settings/providers/$id/models'] = _models;
+      if (input['default_model'] != null) {
+        data['default_model'] = {'provider': id, 'model': input['default_model']};
+      }
+      return reply(data);
+    }
+    if (method == 'PUT' && path.last == 'default') {
+      data['default_model'] = input;
+      return reply(data);
+    }
+    final row = list.where((p) => p['id'] == path[3]).firstOrNull;
+    if (row == null) return reply({'error': 'unknown provider', 'code': 'invalid'}, 404);
+    if (path.last == 'options') {
+      return reply({
+        'efforts': ['low', 'medium', 'high'],
+        'default_effort': null,
+      });
+    }
+    if (method == 'DELETE') {
+      if ((data['default_model'] as Map?)?['provider'] == row['id']) {
+        if (list.length > 1) return reply({'error': 'default provider', 'code': 'invalid'}, 409);
+        data.remove('default_model');
+      }
+      list.remove(row);
+    } else {
+      final draft = _drafts.remove(input['draft_id']);
+      if (draft != null) row.addAll({...draft, 'id': row['id'], 'name': row['name']});
+      if (draft?['kind'] == 'custom') row.remove('preset');
+      row.addAll({
+        for (final field in ['name', 'model_overrides', 'model_efforts']) field: ?input[field],
+      });
+    }
+    return reply(data);
+  }
+
+  /// Settings scenes show one connection of every kind.
+  bool get _allKinds => scenario.startsWith('settings.model') || scenario.startsWith('model.');
+  bool get _noConnections => const {
+    'settings.model.empty',
+    'model.create.default',
+    'model.create.manual',
+    'model.account.retry',
+  }.contains(scenario);
+  bool get _noDefault =>
+      _noConnections || scenario == 'settings.model.no-default' || scenario == 'chat.no-default';
+
+  late final status = <String, dynamic>{
     'name': 'Unum Demo',
     'version': '1.0.0',
     'configured': true,
@@ -265,6 +406,14 @@ class DemoBackend implements LocalBackend {
                   flags.contains(DemoFlag.tools))
                 ...toolBatch,
               if (scenario == 'chat.agents') ...agentBatch(),
+              if (scenario == 'chat.thinking') ...const [
+                SummaryItem(
+                  'thinking',
+                  '**Checking the release**\n\nThe build is complete, so the remaining risk is the translations. '
+                      'I should compare each platform before I answer.\n\n- Web is ready\n- Mobile still needs a review',
+                ),
+                ThoughtItem(12),
+              ],
               if (scenario == 'chat.attachments')
                 const AssistantAttachmentItem(
                   ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
@@ -544,18 +693,25 @@ class DemoBackend implements LocalBackend {
     '/api/envs': envs,
     '/api/projects': projects,
     '/api/conversations': summaries,
-    '/api/settings/providers': {
-      if (scenario != 'settings.model.empty') 'default_id': 'demo',
+    '/api/settings/providers': <String, dynamic>{
+      if (!_noDefault)
+        'default_model': _allKinds
+            ? {'provider': 'go', 'model': _models.first}
+            : {'provider': 'demo', 'model': _setup ? 'claude-opus-5-5' : 'demo'},
       'presets': presets,
-      'providers': [
-        if (scenario != 'settings.model.empty')
-          {
-            ...preset,
-            'preset': 'demo',
-            'model': _setup ? 'claude-opus-5-5' : 'demo',
-            'key_source': 'server',
-            'header_names': [],
-          },
+      'providers': <_Json>[
+        if (_allKinds && !_noConnections) ...[
+          provider('go', 'OpenCode Go', _preset('opencode-go'))
+            ..['model_efforts'] = {_models.first: 'high'}
+            ..['automatic_windows'] = {
+              _models.first: {'window': 200000, 'window_source': 'known'},
+            },
+          provider('codex', 'OpenAI Codex', _preset('codex')),
+          provider('ollama', 'Ollama', _preset('ollama'), key: 'none'),
+        ],
+        if (!_noConnections)
+          provider('demo', 'Unum Demo', {..._preset('custom'), 'base_url': demoOrigin}, key: 'server')
+            ..['model_efforts'] = {if (_allKinds) 'demo-fast': 'low'},
       ],
     },
     '/api/settings/chat': <String, dynamic>{
@@ -613,6 +769,7 @@ class DemoBackend implements LocalBackend {
         for (final (i, name) in fixtures.capsules.indexed) _dashboard(i, name),
     ],
     '/api/capsules': fixtures.capsules,
+    for (final id in ['go', 'codex', 'ollama']) '/api/settings/providers/$id/models': _models,
     '/api/settings/providers/demo/models': _setup
         ? ['claude-opus-5-5', 'claude-haiku-4-5', 'gpt-6.2-sol', 'local/qwen']
         : ['demo', 'demo-fast'],
@@ -1042,6 +1199,10 @@ class DemoBackend implements LocalBackend {
         'default_effort': null,
       });
     }
+    if ((method != 'GET' || (path.endsWith('/options') && !resources.containsKey(path))) &&
+        (path.startsWith('/api/settings/providers') || path.startsWith('/api/llm/connections'))) {
+      return _connections(method, request.url.pathSegments, request.body.isEmpty ? const {} : body(), reply);
+    }
     if (method == 'GET' && path == '/api/schedules') {
       final params = request.url.queryParameters;
       final start = int.parse(params['cursor'] ?? '0');
@@ -1145,8 +1306,6 @@ class DemoBackend implements LocalBackend {
           return reply({'token': 'demo'});
         case '/api/setup/check':
           return reply({});
-        case '/api/llm/models':
-          return reply(['demo']);
         case '/api/notes/search':
           final input = body();
           final query = (input['query'] as String).toLowerCase();

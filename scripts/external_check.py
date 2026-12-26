@@ -316,10 +316,12 @@ def scenario(stack, client, mock_port):
     stack.call('up', '-d', '--wait', '--no-deps', '--no-build', 'postgres')
     victim = stack.start(client)
     admin, member = API(stack, client), API(stack, client)
+    draft = admin.post('llm/connections/check', setup=dict(setup_code='TEST-ONLY'), connection=dict(
+        kind='custom', base_url=f'http://host.docker.internal:{mock_port}/v1', protocol='chat',
+        auth='none')).json()['draft_id']
     admin.token = admin.post('setup', email='admin@localhost.invalid', setup_code='TEST-ONLY',
-                             password='00000000', device_name='test', provider=dict(
-                                 name='Test', preset='custom', model='test',
-                                 base_url=f'http://host.docker.internal:{mock_port}/v1')).json()['token']
+                             password='00000000', device_name='test',
+                             connection=dict(draft_id=draft, default_model='test')).json()['token']
     baseline = stack.resources()
     obj = accounts(admin, member)
     require(stack.resources() == baseline, 'Schemas changed after account growth')

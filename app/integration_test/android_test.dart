@@ -13,11 +13,11 @@ import 'package:unum_app/main.dart';
 import 'package:unum_app/src/collection_viewport.dart';
 import 'package:unum_app/src/demo/demo_panel.dart' show Scenario;
 import 'package:unum_app/src/demo/options.dart' show DemoFlag;
-import 'package:unum_app/src/core_client.dart' show CoreApi, CoreConfig, ChatSetting, SendMode;
+import 'package:unum_app/src/core_client.dart'
+    show CoreApi, CoreConfig, ChatSetting, SendMode, ServerConnection;
 import 'package:unum_app/src/device/feature.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:flutter/widgets.dart'
     show EditableText, Navigator, Offset, Scrollable, SizedBox, ValueKey, debugPrint;
@@ -105,26 +105,16 @@ void main() {
 
   testWidgets('location: on in This device, the assistant gets the fix', (t) async {
     expect(base, isNotEmpty);
-    final status = jsonDecode((await http.get(Uri.parse('$base/api/status'))).body) as Map<String, dynamic>;
-    final defaults = status['llm_defaults'] as Map<String, dynamic>;
-    final setup = await http.post(
-      Uri.parse('$base/api/setup'),
-      headers: {'content-type': 'application/json'},
-      body: jsonEncode({
-        'email': 'admin@example.test',
-        'setup_code': 'DEV-SETUP',
-        'password': '00000000',
-        'device_name': 'Test Phone',
-        'use_server_key': true,
-        'provider': {
-          'name': 'Server',
-          'preset': 'bifrost',
-          'base_url': defaults['base_url'],
-          'model': defaults['model'],
-        },
-      }),
+    final setup = CoreApi(CoreConfig(baseUrl: base));
+    final model = (await setup.status()).llmDefaults.model;
+    final draft = await setup.checkConnection(const ServerConnection(), setupCode: 'DEV-SETUP');
+    final token = await setup.setup(
+      email: 'admin@example.test',
+      setupCode: 'DEV-SETUP',
+      password: '00000000',
+      deviceName: 'Test Phone',
+      connection: (draftId: draft.id, name: 'Server', defaultModel: model),
     );
-    final token = (jsonDecode(setup.body) as Map<String, dynamic>)['token'] as String;
     // This fixture exercises the follow-up queue, not the default steer action.
     // Seed only the disposable test account before the first composer opens.
     final api = CoreApi(CoreConfig(baseUrl: base, token: token));

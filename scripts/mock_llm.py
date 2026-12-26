@@ -192,7 +192,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if not self.provider_headers_ok():
             return self.send_json(403, {"error": "unexpected provider headers"})
-        if self.path.rstrip("/").endswith("/models"):
+        if self.path.rstrip("/").endswith("/models") and not self.path.startswith("/unlisted/"):
             return self.send_json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]})
         if self.path == "/healthz":
             return self.send_json(200, {"ok": True})
@@ -254,9 +254,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 fn = deltas[0]["tool_calls"][0]["function"]
                 args = fn["arguments"]
                 fn["arguments"] = args[:1]
-                chunks = [(0, {"reasoning_content": "PRIVATE_TRACE"}),
-                          (0, {"reasoning_summary": "Check the "}),
-                          (0, {"reasoning_summary": "workspace first."}),
+                chunks = [(0, {"reasoning_content": "Check "}),
+                          (0, {"reasoning_summary": "the "}),
+                          (0, {"reasoning": "workspace first."}),
                           (0, deltas[0]),
                           (0.6, {"tool_calls": [{"index": 0, "function": {"arguments": args[1:]}}]})]
         elif verb == "document":

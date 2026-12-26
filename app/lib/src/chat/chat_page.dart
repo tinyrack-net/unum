@@ -620,9 +620,39 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
-  /// No provider is configured yet: the chat offers model setup instead of
-  /// the composer.
-  bool _needsModel = false;
+  bool _noProviders = false, _noDefault = false;
+  Set<String> _providerIds = const {};
+
+  /// Nothing can answer yet: the chat offers model setup instead of the
+  /// composer. Without a default, a model pinned here or by the agent works.
+  bool get _needsModel {
+    if (_noProviders || !_noDefault) return _noProviders;
+    final current = _currentModel;
+    bool usable(ModelSelection? s) => s?.provider != null && _providerIds.contains(s!.provider);
+    if (current?.provider != null) return !usable(current);
+    final agents = _profiles?.agents ?? const <AgentProfile>[];
+    final agent =
+        agents.where((a) => a.id == current?.agentId).firstOrNull ??
+        agents.where((a) => a.id == _profiles?.defaultId).firstOrNull;
+    return !usable(agent?.model);
+  }
+
+  Widget _modelPrompt() => Column(
+    mainAxisSize: MainAxisSize.min,
+    spacing: TRLayoutGap.group,
+    children: [
+      TRText(
+        _noProviders ? context.l10n.setupChatHint : context.l10n.chatDefaultHint,
+        align: TRTextAlign.center,
+      ),
+      TRButton(
+        intent: AppAction.commit,
+        onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.model)),
+        child: Text(_noProviders ? context.l10n.setupModel : context.l10n.modelChoose),
+      ),
+    ],
+  );
+
   // Settings no longer remounts the chat when a provider changes.
   late final _providerRevision = widget.session.queries.providerRevision;
 
@@ -643,7 +673,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       final data = await widget.session.queries.fetch(Queries.providers);
       if (!mounted || revision != _providerRevision.value) return;
       setState(() {
-        _needsModel = data.providers.isEmpty;
+        _noProviders = data.providers.isEmpty;
+        _noDefault = data.defaultModel == null;
+        _providerIds = {for (final p in data.providers) p.id};
         if (_pendingModel?.provider != null && !data.providers.any((p) => p.id == _pendingModel!.provider)) {
           final id = _pendingModel!.agentId;
           _pendingModel = id == null ? null : ModelSelection.agent(id);
@@ -1102,7 +1134,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _activity = e;
       return;
     }
-    if (e is SummaryDelta && last is _SummaryItem && last.id == e.id && !last.open) {
+    if (e is SummaryDelta && last is _SummaryItem && last.id == e.id) {
       last.text += e.text;
       return;
     }
@@ -1712,7 +1744,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             agents: profiles,
             agent: agent,
             selection: current,
-            enabled: !_needsModel && !queueing && !_loading && !secureEntry,
+            enabled: !_noProviders && !queueing && !_loading && !secureEntry,
             onChanged: _chooseModel,
           ),
           !widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
@@ -1755,21 +1787,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                     )
                   : empty
                   ? _needsModel
-                        ? Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              spacing: TRLayoutGap.group,
-                              children: [
-                                TRText(context.l10n.setupChatHint),
-                                TRButton(
-                                  intent: AppAction.commit,
-                                  onPressed: () =>
-                                      context.go(Routes.settingsCategory(SettingsCategory.model)),
-                                  child: Text(context.l10n.setupModel),
-                                ),
-                              ],
-                            ),
-                          )
+                        ? Center(child: _modelPrompt())
                         : _EmptyState(project: project)
                   : // Evicting a focused SelectionArea must not restore focus to the composer.
                     NotificationListener<ScrollMetricsNotification>(
@@ -1824,7 +1842,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 ),
               ),
               composer: _needsModel
-                  ? null
+                  ? empty
+                        ? null
+                        : _centered(
+                            Padding(
+                              padding: TRChatComposer.dockInsets(
+                                mobile: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width),
+                              ),
+                              child: _modelPrompt(),
+                            ),
+                          )
                   : _centered(
                       Padding(
                         padding: TRChatComposer.dockInsets(

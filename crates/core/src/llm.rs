@@ -170,13 +170,55 @@ fn window_key(provider: uuid::Uuid, binding: &str, model: &str) -> String {
     format!("{provider}:{binding}:{model}")
 }
 
+/// Why a model list could not be read. Carries no response text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListError {
+    KeyRejected,
+    /// An account's tokens can no longer be refreshed.
+    SignIn,
+    /// Worth retrying: network errors, timeouts, rate limits and outages.
+    Unreachable,
+    /// The endpoint has no model list.
+    Unsupported,
+    Refused(u16),
+}
+impl std::fmt::Display for ListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Model discovery failed: {self:?}")
+    }
+}
+impl std::error::Error for ListError {}
+
+impl ListError {
+    fn transport(error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<vault::ApiError>().map(|e| e.0.as_u16()) {
+            Some(401) => Self::SignIn,
+            // The saved credential was deleted from the Vault.
+            Some(404) => Self::KeyRejected,
+            Some(status @ (400 | 403)) => Self::Refused(status),
+            _ => Self::Unreachable,
+        }
+    }
+    fn status(status: u16, body: &[u8]) -> Self {
+        // Gemini and xAI answer 400 for a bad key.
+        let bad_key = || {
+            let body = String::from_utf8_lossy(body).to_ascii_lowercase();
+            ["api_key_invalid", "api key not valid", "incorrect api key"].iter().any(|s| body.contains(s))
+        };
+        match status {
+            401 | 403 => Self::KeyRejected,
+            400 if bad_key() => Self::KeyRejected,
+            404 | 405 | 501 => Self::Unsupported,
+            408 | 425 | 429 | 500.. => Self::Unreachable,
+            _ => Self::Refused(status),
+        }
+    }
+}
+
 impl crate::store::Provider {
+    // Never replay protocol-specific continuation parts after switching formats.
     fn llm_binding(&self) -> String {
-        // Never replay protocol-specific continuation parts after switching formats.
-        let unchanged =
-            crate::store::presets().iter().any(|p| p.id == self.preset && p.protocol == self.protocol);
-        let key = if unchanged { self.preset.clone() } else { format!("{}:{}", self.preset, self.protocol) };
-        binding(&self.base_url, &key, self.credential)
+        binding(&self.endpoint().base_url, &self.binding_key(), self.credential)
     }
     pub fn window_key(&self, model: &str) -> String {
         window_key(self.id, &self.llm_binding(), model)
@@ -232,22 +274,20 @@ impl LlmClient {
     }
     /// Discovery only; inference uses `for_model` to resolve the active model's limits.
     pub fn provider(p: &crate::store::Provider, vault: &vault::Vault, session: uuid::Uuid) -> Self {
+        let endpoint = p.endpoint();
+        let model = "discovery".to_owned();
         Self {
-            transport: Transport::provider(p, vault, session),
-            account: (p.auth == "account").then(|| p.preset.clone()),
+            account: p.config.account().map(str::to_owned),
             effort: None,
-            model: p.model.clone(),
             messages_output: Default::default(),
-            window: default_window(&p.model),
-            window_source: default_source(&p.model),
-            protocol: Protocol::from_protocol(&p.protocol),
+            window: default_window(&model),
+            window_source: default_source(&model),
+            protocol: Protocol::from_protocol(&endpoint.protocol),
             provider_id: p.id,
             binding: p.llm_binding(),
+            transport: Transport::provider(p, endpoint, vault, session, model.clone()),
+            model,
         }
-    }
-    pub fn preview(mut self, secret: Option<unum_proto::vault::PutSecret>) -> anyhow::Result<Self> {
-        self.transport = self.transport.preview(secret)?;
-        Ok(self)
     }
     #[cfg(test)]
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {

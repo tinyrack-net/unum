@@ -158,6 +158,13 @@ def run(exe, data, mock, site, screenshot):
         ready = line.get(timeout=30).decode().strip()
         assert ready.startswith("UNUM_READY ")
         api = http.client.HTTPConnection(address, timeout=15)
+        headers = {"Content-Type": "application/json"}
+        setup = dict(setup_code=ready.split()[1])
+        body = dict(setup=setup, connection=dict(kind="server"))
+        api.request("POST", "/api/llm/connections/check", json.dumps(body), headers)
+        response = api.getresponse()
+        assert response.status == 200, response.status
+        draft = json.loads(response.read())["draft_id"]
         api.request(
             "POST",
             "/api/setup",
@@ -167,13 +174,10 @@ def run(exe, data, mock, site, screenshot):
                     password=secrets.token_urlsafe(24),
                     device_name="test",
                     permission_mode="smart",
-                    use_server_key=True,
-                    provider=dict(
-                        name="Lab", preset="bifrost", base_url=url, model="mock-model"
-                    ),
+                    connection=dict(draft_id=draft, default_model="mock-model"),
                 )
             ),
-            {"Content-Type": "application/json"},
+            headers,
         )
         response = api.getresponse()
         assert response.status == 200, response.status

@@ -1,143 +1,320 @@
-//! A preset is a starting configuration, not a transport selector. Resolve it
-//! only for new connections and fields missing from legacy settings.
+//! Saved LLM connections. A preset or account stores only its identity; its
+//! transport is resolved when it is used, so a changed preset applies to every
+//! connection. Only a custom connection owns its transport settings.
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
-use unum_proto::client::{LlmModelOverride, LlmPreset};
+use std::collections::{BTreeMap, HashSet};
+use unum_proto::client::{DefaultModel, LlmKind, LlmModelOverride, LlmPreset, TurnModel};
 use uuid::Uuid;
 
+mod legacy;
+
+const VERSION: u32 = 2;
+
 pub(crate) fn presets() -> Vec<LlmPreset> {
-    fn preset(
-        id: &str,
-        name: &str,
-        base_url: &str,
-        protocol: &str,
-        key: &str,
-        header: Option<(&str, &str)>,
-    ) -> LlmPreset {
+    fn preset(id: &str, name: &str, kind: LlmKind, base_url: &str, protocol: &str) -> LlmPreset {
         LlmPreset {
             id: id.into(),
             name: name.into(),
+            kind,
             base_url: base_url.into(),
             protocol: protocol.into(),
-            auth: if key.is_empty() { "bearer" } else { "header" }.into(),
-            auth_header: key.into(),
-            header_templates: header.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            auth: if kind == LlmKind::Account { "account" } else { "bearer" }.into(),
+            auth_header: String::new(),
+            header_templates: BTreeMap::new(),
         }
     }
-    let chat = |id, name, url| preset(id, name, url, "chat", "", None);
+    fn header(mut preset: LlmPreset, name: &str) -> LlmPreset {
+        preset.auth = "header".into();
+        preset.auth_header = name.into();
+        preset
+    }
+    fn template(mut preset: LlmPreset, name: &str, value: &str) -> LlmPreset {
+        preset.header_templates.insert(name.into(), value.into());
+        preset
+    }
+    use LlmKind::{Account, ApiKey, Custom, Local};
+    let chat = |id, name, url| preset(id, name, ApiKey, url, "chat");
+    let local = |id, name, url| preset(id, name, Local, url, "chat");
     vec![
-        preset("openai-responses", "OpenAI · Responses", "https://api.openai.com/v1", "responses", "", None),
-        chat("openai", "OpenAI · Chat Completions", "https://api.openai.com/v1"),
-        preset(
-            "anthropic",
-            "Anthropic Claude",
-            "https://api.anthropic.com/v1",
-            "messages",
-            "x-api-key",
-            Some(("anthropic-version", "2023-06-01")),
+        preset("codex", "OpenAI Codex", Account, "https://chatgpt.com/backend-api/codex", "responses"),
+        preset("claude", "Claude", Account, "https://api.anthropic.com/v1", "messages"),
+        preset("openai", "OpenAI", ApiKey, "https://api.openai.com/v1", "responses"),
+        template(
+            header(
+                preset("anthropic", "Anthropic", ApiKey, "https://api.anthropic.com/v1", "messages"),
+                "x-api-key",
+            ),
+            "anthropic-version",
+            "2023-06-01",
         ),
-        preset(
-            "gemini",
-            "Google Gemini",
-            "https://generativelanguage.googleapis.com/v1beta",
-            "gemini",
+        header(
+            preset(
+                "gemini",
+                "Google Gemini",
+                ApiKey,
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini",
+            ),
             "x-goog-api-key",
-            None,
         ),
-        preset(
-            "opencode-go",
-            "OpenCode Go (Chat Completions)",
-            "https://opencode.ai/inference/go/openai/v1",
-            "chat",
-            "",
-            Some(("x-opencode-session", "$SESSION_ID")),
+        // Go serves every text model through Chat Completions, translating
+        // where the model speaks another API.
+        template(
+            chat("opencode-go", "OpenCode Go", "https://opencode.ai/inference/go/openai/v1"),
+            "x-opencode-session",
+            "$SESSION_ID",
         ),
         chat("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
         chat("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
         chat("groq", "Groq", "https://api.groq.com/openai/v1"),
         chat("mistral", "Mistral", "https://api.mistral.ai/v1"),
         chat("xai", "xAI", "https://api.x.ai/v1"),
-        chat("ollama", "Ollama", "http://localhost:11434/v1"),
-        chat("lmstudio", "LM Studio", "http://localhost:1234/v1"),
-        chat("bifrost", "Bifrost", ""),
-        chat("custom", "OpenAI compatible", ""),
+        local("ollama", "Ollama", "http://localhost:11434/v1"),
+        local("lmstudio", "LM Studio", "http://localhost:1234/v1"),
+        local("bifrost", "Bifrost", ""),
+        preset("custom", "Custom", Custom, "", "chat"),
     ]
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(from = "SavedProvider")]
-pub struct Provider {
-    pub id: Uuid,
-    pub name: String,
-    pub preset: String,
+pub(crate) fn preset(id: &str) -> Option<LlmPreset> {
+    presets().into_iter().find(|p| p.id == id)
+}
+
+/// A model ID as sent to a provider.
+pub(crate) fn valid_model(id: &str) -> bool {
+    !id.is_empty() && id == id.trim() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+/// Everything a request needs apart from the credential.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
     pub base_url: String,
     pub protocol: String,
     pub auth: String,
     pub auth_header: String,
     pub header_templates: BTreeMap<String, String>,
     pub extra_body: Map<String, Value>,
-    pub model: String,
-    pub model_overrides: BTreeMap<String, LlmModelOverride>,
-    pub model_efforts: BTreeMap<String, String>,
+    /// A Bifrost gateway: requests opt out of its MCP tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bifrost: bool,
+}
+
+impl Endpoint {
+    fn preset(preset: LlmPreset, base_url: Option<String>) -> Self {
+        Self {
+            bifrost: preset.id == "bifrost",
+            base_url: base_url.unwrap_or(preset.base_url),
+            protocol: preset.protocol,
+            auth: preset.auth,
+            auth_header: preset.auth_header,
+            header_templates: preset.header_templates,
+            extra_body: Map::new(),
+        }
+    }
+
+    /// Whether a stored credential may be used here as well as at `other`.
+    pub fn accepts_credentials_of(&self, other: &Self) -> bool {
+        (&self.base_url, &self.auth, &self.auth_header) == (&other.base_url, &other.auth, &other.auth_header)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Config {
+    Preset {
+        preset: String,
+        /// Only for local presets, which have no fixed address.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+    },
+    Account {
+        vendor: String,
+    },
+    Custom(Endpoint),
+}
+
+impl Config {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Preset { preset: id, base_url } => {
+                match (preset(id).context("unknown preset")?.kind, base_url.as_deref()) {
+                    (LlmKind::ApiKey, None) => {}
+                    (LlmKind::Local, Some(url)) if !url.is_empty() => {}
+                    _ => anyhow::bail!("invalid preset address"),
+                }
+            }
+            Self::Account { vendor } => {
+                ensure!(preset(vendor).is_some_and(|p| p.kind == LlmKind::Account), "unknown account vendor")
+            }
+            Self::Custom(e) => {
+                ensure!(!e.base_url.is_empty(), "missing address");
+                ensure!(
+                    matches!(e.protocol.as_str(), "chat" | "responses" | "messages" | "gemini"),
+                    "unknown protocol"
+                );
+                ensure!(
+                    matches!(
+                        (e.auth.as_str(), e.auth_header.is_empty()),
+                        ("header", false) | ("bearer" | "none", true)
+                    ),
+                    "invalid authentication"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn endpoint(&self) -> Endpoint {
+        // Both the parser and every write validate the preset id.
+        let known = |id: &str| preset(id).expect("validated preset");
+        match self {
+            Self::Preset { preset, base_url } => Endpoint::preset(known(preset), base_url.clone()),
+            Self::Account { vendor } => Endpoint::preset(known(vendor), None),
+            Self::Custom(endpoint) => endpoint.clone(),
+        }
+    }
+
+    /// The preset or account vendor.
+    pub fn preset_id(&self) -> Option<&str> {
+        match self {
+            Self::Preset { preset, .. } => Some(preset),
+            Self::Account { vendor } => Some(vendor),
+            Self::Custom(_) => None,
+        }
+    }
+
+    pub fn kind(&self) -> LlmKind {
+        self.preset_id().and_then(preset).map_or(LlmKind::Custom, |p| p.kind)
+    }
+
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Account { vendor } => Some(vendor),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub id: Uuid,
+    pub name: String,
+    pub config: Config,
     pub credential: Option<Uuid>,
     /// Historical field name: Vault has an API key (also for header auth).
     pub bearer: bool,
     pub header_names: Vec<String>,
+    pub model_overrides: BTreeMap<String, LlmModelOverride>,
+    pub model_efforts: BTreeMap<String, String>,
+    /// Keeps the catalog rows and continuation parts written under an earlier
+    /// identity of the same endpoint, protocol and credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_key: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct SavedProvider {
-    id: Uuid,
-    name: String,
-    preset: String,
-    base_url: String,
-    protocol: Option<String>,
-    auth: Option<String>,
-    auth_header: Option<String>,
-    header_templates: Option<BTreeMap<String, String>>,
-    #[serde(default)]
-    extra_body: Map<String, Value>,
-    model: String,
-    #[serde(default)]
-    model_overrides: BTreeMap<String, LlmModelOverride>,
-    #[serde(default)]
-    model_efforts: BTreeMap<String, String>,
-    credential: Option<Uuid>,
-    bearer: bool,
-    header_names: Vec<String>,
-}
+impl Provider {
+    pub fn endpoint(&self) -> Endpoint {
+        self.config.endpoint()
+    }
 
-impl From<SavedProvider> for Provider {
-    fn from(p: SavedProvider) -> Self {
-        let defaults = std::cell::LazyCell::new(|| presets().into_iter().find(|d| d.id == p.preset));
-        let protocol = p
-            .protocol
-            .unwrap_or_else(|| defaults.as_ref().map_or_else(|| "chat".into(), |d| d.protocol.clone()));
-        let auth =
-            p.auth.unwrap_or_else(|| defaults.as_ref().map_or_else(|| "bearer".into(), |d| d.auth.clone()));
-        let auth_header = p.auth_header.unwrap_or_else(|| {
-            defaults.as_ref().filter(|_| auth == "header").map(|d| d.auth_header.clone()).unwrap_or_default()
-        });
-        let header_templates = p
-            .header_templates
-            .unwrap_or_else(|| defaults.as_ref().map(|d| d.header_templates.clone()).unwrap_or_default());
-        Self {
-            id: p.id,
-            name: p.name,
-            preset: p.preset,
-            base_url: p.base_url,
-            protocol,
-            auth,
-            auth_header,
-            header_templates,
-            extra_body: p.extra_body,
-            model: p.model,
-            model_overrides: p.model_overrides,
-            model_efforts: p.model_efforts,
-            credential: p.credential,
-            bearer: p.bearer,
-            header_names: p.header_names,
-        }
+    /// Always names the protocol. Keys written before version 2 may omit it,
+    /// so a new key can never match continuation parts of another protocol.
+    fn natural_key(&self) -> String {
+        format!("{}:{}", self.config.preset_id().unwrap_or("custom"), self.endpoint().protocol)
+    }
+
+    pub fn binding_key(&self) -> String {
+        self.binding_key.clone().unwrap_or_else(|| self.natural_key())
+    }
+
+    /// Continue under `key` instead of the natural one.
+    pub fn bind(&mut self, key: String) {
+        self.binding_key = (key != self.natural_key()).then_some(key);
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connections {
+    version: u32,
+    pub providers: Vec<Provider>,
+    pub default_model: Option<DefaultModel>,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self { version: VERSION, providers: vec![], default_model: None }
+    }
+}
+
+impl Connections {
+    pub(super) fn parse(raw: &str) -> Result<Self> {
+        // A parser message can quote the stored text, so only report where it failed.
+        let parsed: Self = serde_json::from_str(raw)
+            .map_err(|e| anyhow::anyhow!("invalid LLM settings at column {}", e.column()))?;
+        parsed.validate()?;
+        Ok(parsed)
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(self.version == VERSION, "unsupported LLM settings version");
+        let mut ids = HashSet::new();
+        for p in &self.providers {
+            ensure!(ids.insert(p.id), "duplicate LLM provider");
+            p.config.validate().with_context(|| format!("LLM provider {}", p.id))?;
+            ensure!(
+                p.config.account().is_none() || p.credential.is_some(),
+                "LLM provider {}: missing account credential",
+                p.id
+            );
+        }
+        if let Some(default) = &self.default_model {
+            ensure!(ids.contains(&default.provider), "missing default provider");
+            ensure!(valid_model(&default.model), "invalid default model");
+        }
+        Ok(())
+    }
+
+    /// `raw` converted to the current version; None when it already is.
+    pub(super) fn migrate(raw: &str) -> Result<Option<Self>> {
+        let value: Value = serde_json::from_str(raw).ok().context("LLM settings are not valid JSON")?;
+        if value.get("version").is_some() {
+            Self::parse(raw)?;
+            return Ok(None);
+        }
+        let migrated = legacy::convert(raw)?;
+        migrated.validate()?;
+        Ok(Some(migrated))
+    }
+
+    pub fn find(&self, id: Uuid) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub fn uses(&self, credential: Uuid) -> bool {
+        self.providers.iter().any(|p| p.credential == Some(credential))
+    }
+
+    pub fn selected(&self) -> Option<(&Provider, &str)> {
+        let default = self.default_model.as_ref()?;
+        Some((self.find(default.provider)?, &default.model))
+    }
+
+    /// Where a conversation's next turn goes: its saved model while that
+    /// provider exists, otherwise the default model.
+    pub fn route(&self, saved: Option<&TurnModel>) -> Option<(&Provider, String, Option<usize>)> {
+        if let Some(saved) = saved
+            && let Some(p) = self.find(saved.provider)
+        {
+            return Some((p, saved.model.clone(), saved.context_window));
+        }
+        self.selected().map(|(p, model)| (p, model.to_owned(), None))
+    }
+}
+
+#[cfg(test)]
+mod tests;

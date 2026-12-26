@@ -10,6 +10,8 @@ import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/settings_framework.dart';
 
+import 'support/providers.dart';
+
 class _Session implements AppSession {
   @override
   final activity = ActivityStore();
@@ -30,21 +32,12 @@ class _Api implements CoreApi {
   @override
   Future<LlmProviders> providers() async {
     if (offline) throw const ApiException(503, 'Providers unavailable');
-    return LlmProviders.fromJson({
-      'default_id': 'demo',
-      'presets': [],
-      'providers': [
-        {
-          'id': 'demo',
-          'name': 'Demo provider',
-          'preset': 'openai',
-          'base_url': 'https://example.test',
-          'model': model,
-          'key_source': 'none',
-          'header_names': [],
-        },
-      ],
-    });
+    return LlmProviders.fromJson(
+      providersJson(
+        [providerJson('demo', name: 'Demo provider', kind: 'local', preset: 'ollama')],
+        model: ('demo', model),
+      ),
+    );
   }
 
   @override
@@ -73,8 +66,8 @@ void main() {
     await t.pumpWidget(_app(session));
     await t.pumpAndSettle();
     final select = t.widget<TRSelect<ModelChoice>>(find.byType(TRSelect<ModelChoice>));
-    expect(select.items.map((item) => item.label), ['first', 'second']);
-    for (final item in select.items) {
+    expect(select.items.map((item) => item.label), ['first', 'second', 'Enter a model not in the list']);
+    for (final item in select.items.take(2)) {
       expect(item.description, isNull);
       expect(item.leading, isNull);
       expect(select.filter!(item, 'DEMO PROVIDER'), isTrue);
@@ -89,7 +82,9 @@ void main() {
     await tester.pumpAndSettle();
     ModelSelect select() => tester.widget<ModelSelect>(find.byType(ModelSelect));
     expect(select().value, (provider: 'demo', model: 'first'));
-    expect(find.textContaining('https://example.test'), findsOneWidget);
+    // The kind identifies a connection, not its address.
+    expect(find.text('Local'), findsOneWidget);
+    expect(find.textContaining('https://example.test'), findsNothing);
     expect(find.text('Providers unavailable'), findsOneWidget);
 
     session.api.offline = false;

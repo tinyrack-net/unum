@@ -250,8 +250,14 @@ class _PermissionPageState extends State<PermissionPage> {
 }
 
 List<PermissionGroup> _tools(AppLocalizations l, List<McpServerInfo> servers, List<PodSummary> pods) {
-  PermissionGroup group(String key, String label, Map<String, String> data) =>
-      PermissionGroup(key, label, [for (final e in data.entries) PermissionItem(e.key, e.value)]);
+  PermissionGroup group(
+    String key,
+    String label,
+    Map<String, String> data, {
+    Map<String, String> help = const {},
+  }) => PermissionGroup(key, label, [
+    for (final e in data.entries) PermissionItem(e.key, e.value, description: help[e.key]),
+  ]);
   return [
     group('env_*', l.settingsEnvironments, {
       'env_exec': l.policyRunCommands,
@@ -267,20 +273,36 @@ List<PermissionGroup> _tools(AppLocalizations l, List<McpServerInfo> servers, Li
       'file_send': l.activitySaveASharedFile,
       'file_copy': l.filesCopy,
     }),
-    group('browser_*', l.settingsBrowser, {
-      'browser_open': l.activityOpenAWebsite,
-      'browser_snapshot': l.activityReadThePage,
-      'browser_click': l.activitySelectAnItemOnThePage,
-      'browser_type': l.activityEnterInformationOnThePage,
-      'browser_press': l.activityPressAKey,
-      'browser_fill_secret': l.activitySignInToTheWebsite,
-      'browser_enter_code': l.activityEnterAVerificationCode,
-      'browser_request_help': l.activityAskForHelpInTheBrowser,
-      'browser_scroll': l.activityScrollThroughThePage,
-      'browser_back': l.activityReturnToThePreviousPage,
-      'browser_screenshot': l.activityCaptureThePage,
-      'browser_close': l.activityCloseTheBrowser,
-    }),
+    group(
+      'browser_*',
+      l.settingsBrowser,
+      {
+        'browser_open': l.activityOpenAWebsite,
+        'browser_snapshot': l.activityReadThePage,
+        'browser_click': l.activitySelectAnItemOnThePage,
+        'browser_type': l.activityEnterInformationOnThePage,
+        'browser_press': l.activityPressAKey,
+        'browser_fill_secret': l.activitySignInToTheWebsite,
+        'browser_enter_code': l.activityEnterAVerificationCode,
+        'browser_request_help': l.activityAskForHelpInTheBrowser,
+        'browser_scroll': l.activityScrollThroughThePage,
+        'browser_back': l.activityReturnToThePreviousPage,
+        'browser_popup': l.browserPopupLabel,
+        'browser_upload': l.permBrowserUpload,
+        'browser_download': l.permBrowserDownload,
+        'browser_screenshot': l.activityCaptureThePage,
+        'browser_share': l.permBrowserShare,
+        'browser_site': l.browserSiteLabel,
+        'browser_action_url': l.permBrowserActionUrl,
+        'browser_link': l.browserLinkLabel,
+        'browser_close': l.activityCloseTheBrowser,
+      },
+      help: {
+        'browser_site': l.permBrowserSiteHelp,
+        'browser_action_url': l.permBrowserActionUrlHelp,
+        'browser_link': l.permBrowserLinkHelp,
+      },
+    ),
     group('device_*', l.settingsDevices, {
       'device_list': l.approvalDevices,
       'device_location': l.activityCheckYourLocation,

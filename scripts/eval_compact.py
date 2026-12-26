@@ -63,18 +63,19 @@ async def evaluate(base, code, model, args):
     async with httpx.AsyncClient(base_url=base + '/api/', trust_env=False) as c:
         for _ in range(100):
             try:
-                defaults = (await c.get('status')).raise_for_status().json()['llm_defaults']
+                (await c.get('status')).raise_for_status()
                 break
             except httpx.ConnectError:
                 await asyncio.sleep(.1)
         else:
             raise RuntimeError('local server did not start')
+        checked = await c.post('llm/connections/check', json=dict(setup=dict(setup_code=code),
+                                                                  connection=dict(kind='server')))
         data = dict(email='admin@localhost.invalid', setup_code=code, password=secrets.token_hex(), device_name='compact-eval',
-                    use_server_key=True, provider=dict(name='Bifrost', preset='bifrost',
-                    base_url=defaults['base_url'], model=model))
+                    connection=dict(draft_id=checked.raise_for_status().json()['draft_id'], default_model=model))
         token = (await c.post('setup', json=data)).raise_for_status().json()['token']
         c.headers['Authorization'] = 'Bearer ' + token
-        provider = (await c.get('settings/providers')).raise_for_status().json()['default_id']
+        provider = (await c.get('settings/providers')).raise_for_status().json()['default_model']['provider']
         policy = (await c.get('settings/policy')).raise_for_status().json()
         policy['rules'] = {'*': 'deny'}
         if args.scenario == 'tools':

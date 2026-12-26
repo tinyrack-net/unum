@@ -405,7 +405,7 @@ mod tests {
             email: "  ADMIN@LOCALHOST.invalid ".into(),
             ..admin.clone()
         };
-        assert!(matches!(validate(&db, &mut other).await, Err(ApiError(StatusCode::CONFLICT, _))));
+        assert!(matches!(validate(&db, &mut other).await, Err(ApiError(StatusCode::CONFLICT, ..))));
         other.email = " Other@Example.org ".into();
         assert!(validate(&db, &mut other).await.is_ok());
         insert(&db, admin.id, &other, "test credential").await?;

@@ -33,13 +33,7 @@ void main() {
       }),
     );
     expect(
-      await api.setup(
-        email: email,
-        setupCode: 'demo',
-        password: 'test-only',
-        useServerKey: false,
-        deviceName: 'demo',
-      ),
+      await api.setup(email: email, setupCode: 'demo', password: 'test-only', deviceName: 'demo'),
       'test',
     );
     expect(await api.login(email: email, password: 'test-only', deviceName: 'demo'), 'test');

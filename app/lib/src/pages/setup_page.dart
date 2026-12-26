@@ -6,11 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart';
 import '../settings.dart';
 import '../text_roles.dart';
 import '../widgets.dart';
 import '../chat/chat_markdown.dart';
-import 'llm_fields.dart';
+import 'provider_flow.dart';
 
 /// First-run setup: proof of ownership, local credentials only without OIDC, and optional model.
 class SetupPage extends StatefulWidget {
@@ -54,11 +55,22 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
   // Preserve local preview links for the server's bootstrap account only.
   late final _email = TextEditingController(text: _password.text.isEmpty ? '' : 'admin@localhost.invalid');
   late final _confirm = TextEditingController(text: _password.text);
-  late final _llm = LlmFieldsController(
-    baseUrl: widget.status.llmDefaults.baseUrl,
-    model: widget.status.llmDefaults.model,
-    serverHasKey: widget.status.llmDefaults.hasKey,
+  late final _flow = ConnectionFlow(
+    api: _api,
+    needsModel: true,
+    setupCode: () => _code.text,
+    unauthorized: () async {},
+    save: (draft, name, model) => _submit((draftId: draft.id, name: name, defaultModel: model!)),
   );
+
+  /// The model of the server environment. Without a key, the built-in default
+  /// endpoint is not a configuration worth offering.
+  String? get _serverModel {
+    final defaults = widget.status.llmDefaults;
+    final builtIn = defaults.presets.any((p) => p.id == 'openai' && p.baseUrl == defaults.baseUrl);
+    return defaults.hasKey || (defaults.baseUrl.isNotEmpty && !builtIn) ? defaults.model : null;
+  }
+
   String? _error;
 
   late final CoreApi _api = CoreApi(widget.config, setupTicket: widget.setupTicket);
@@ -79,14 +91,14 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     _email.dispose();
     _password.dispose();
     _confirm.dispose();
-    _llm.dispose();
+    _flow.dispose();
     super.dispose();
   }
 
   bool get _validEmail => RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_email.text.trim());
 
   Future<void> _next() async {
-    if (commandBusy || _llm.loading) return;
+    if (commandBusy) return;
     setState(() => _error = null);
     switch (_step) {
       case 0:
@@ -119,32 +131,24 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
           return;
         }
         setState(() => _step = 2);
-      case 2:
-        if (_llm.baseUrl.text.trim().isEmpty) {
-          setState(() => _error = context.l10n.setupNoUrl);
-          return;
-        }
-        if (_llm.model.text.trim().isEmpty) {
-          setState(() => _error = context.l10n.setupNoModel);
-          return;
-        }
-        await _finish();
     }
   }
 
-  Future<void> _finish({bool skip = false}) async {
-    if (commandBusy) return;
+  Future<void> _submit([({String draftId, String? name, String defaultModel})? connection]) async {
+    final token = await _api.setup(
+      setupCode: _code.text,
+      email: _oidc ? '' : _email.text.trim(),
+      password: _oidc ? '' : _password.text,
+      deviceName: defaultDeviceName(context.l10n),
+      connection: connection,
+    );
+    if (mounted) widget.onDone(token);
+  }
+
+  Future<void> _skip() async {
     await runCommand(() async {
       try {
-        final token = await _api.setup(
-          setupCode: _code.text,
-          email: _oidc ? '' : _email.text.trim(),
-          password: _oidc ? '' : _password.text,
-          useServerKey: !skip && _llm.useServerKey,
-          deviceName: defaultDeviceName(context.l10n),
-          provider: skip ? null : _llm.provider,
-        );
-        if (mounted) widget.onDone(token);
+        await _submit();
       } on ApiException catch (e) {
         if (mounted) setState(() => _error = e.message);
       }
@@ -152,56 +156,77 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _step == 2
+      ? ListenableBuilder(listenable: _flow, builder: (context, _) => _page(context))
+      : _page(context);
+
+  Widget _page(BuildContext context) {
+    final l = context.l10n;
+    final connecting = _step == 2 && _flow.stage != ConnectionStage.pick;
+    final busy = commandBusy || (_step == 2 && _flow.saving);
+    final checking = _step == 2 && _flow.checking;
     return PopScope<void>(
-      canPop: _step == _steps.first && !commandBusy,
+      canPop: _step == _steps.first && !connecting && !busy && !checking,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !commandBusy && _step != _steps.first) _back();
+        if (!didPop) _back();
       },
       child: AuthScaffold(
+        // Each step starts at the top with its own focus.
+        key: ValueKey((_step, connecting ? (_flow.stage, _flow.form) : null)),
         step: (_steps.indexOf(_step), _steps.length),
-        title: _titles[_step],
-        description: _descriptions[_step],
+        title: connecting ? connectionTitle(l, _flow) : _titles[_step],
+        description: connecting ? null : _descriptions[_step],
         fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
         actions: [
-          if (_step == _steps.first && widget.onChangeServer != null)
+          if (_step == _steps.first && !connecting && widget.onChangeServer != null)
             TRButton(
               appearance: AppAction.auxiliary,
-              onPressed: commandBusy ? null : widget.onChangeServer,
-              child: Text(context.l10n.authChangeServer),
+              onPressed: busy ? null : widget.onChangeServer,
+              child: Text(l.authChangeServer),
             ),
-          if (_step != _steps.first)
+          if (_step != _steps.first || connecting)
             TRButton(
               appearance: AppAction.auxiliary,
-              onPressed: commandBusy ? null : _back,
-              child: Text(context.l10n.commonBack),
+              onPressed: busy ? null : _back,
+              child: Text(checking ? l.commonCancel : l.commonBack),
             ),
-          if (_step == 2)
+          if (_step == 2 && !connecting)
             TRButton(
-              appearance: AppAction.auxiliary,
-              onPressed: commandBusy ? null : () => _finish(skip: true),
-              child: Text(context.l10n.setupLater),
-            ),
-          ListenableBuilder(
-            listenable: _llm,
-            builder: (context, _) => TRButton(
+              appearance: AppAction.alternative,
+              loading: commandBusy,
+              onPressed: busy || checking ? null : _skip,
+              child: Text(l.setupLater),
+            )
+          else if (connecting)
+            connectionAction(l, _flow, finish: l.setupFinish)
+          else
+            TRButton(
               intent: AppAction.commit,
               loading: commandBusy,
-              onPressed: commandBusy || _llm.loading ? null : _next,
-              child: Text(
-                _step == _titles.length - 1 ? context.l10n.setupFinish : context.l10n.commonContinue,
-              ),
+              onPressed: commandBusy ? null : _next,
+              child: Text(l.commonContinue),
             ),
-          ),
         ],
       ),
     );
   }
 
-  void _back() => setState(() {
-    _error = null;
-    _step = _steps[_steps.indexOf(_step) - 1];
-  });
+  Future<void> _back() async {
+    if (commandBusy) return;
+    if (_step == 2) {
+      if (_flow.checking) return _flow.back();
+      if (_flow.stage != ConnectionStage.pick) {
+        if (!_flow.dirty || await confirmDiscard(context)) _flow.back();
+        return;
+      }
+      _flow.changed();
+    }
+    if (_step == _steps.first) return;
+    setState(() {
+      _error = null;
+      _step = _steps[_steps.indexOf(_step) - 1];
+    });
+  }
 
   List<String> get _descriptions => [
     context.l10n.setupWelcomeHint,
@@ -263,36 +288,10 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
       ),
     ],
     _ => [
-      LlmFields(
-        controller: _llm,
-        api: _api,
-        setupCode: _code.text,
-        onChanged: () => _clearError(''),
-        providerSelect: widget.status.llmDefaults.presets.isEmpty
-            ? null
-            : TRSelect<String>.controlled(
-                presentation: TRSelectPresentation.adaptive(context),
-                label: context.l10n.modelProvider,
-                inlineValue: true,
-                width: double.infinity,
-                value: _llm.preset?.id ?? 'server',
-                items: [
-                  TRSelectItem(value: 'server', label: context.l10n.setupDefaults),
-                  for (final p in widget.status.llmDefaults.presets)
-                    TRSelectItem(value: p.id, label: p.id == 'custom' ? context.l10n.providerCustom : p.name),
-                ],
-                onValueChange: (id) {
-                  if (id == null || id == (_llm.preset?.id ?? 'server')) return;
-                  setState(() {
-                    _error = null;
-                    _llm.select(
-                      widget.status.llmDefaults.presets.where((p) => p.id == id).firstOrNull,
-                      widget.status.llmDefaults,
-                    );
-                  });
-                },
-              ),
-      ),
+      if (_flow.stage == ConnectionStage.pick)
+        ConnectionPicker(flow: _flow, presets: widget.status.llmDefaults.presets, serverModel: _serverModel)
+      else
+        ConnectionStep(flow: _flow),
     ],
   };
 }
