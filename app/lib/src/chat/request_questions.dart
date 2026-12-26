@@ -190,7 +190,7 @@ class _QuestionsCardState extends State<_QuestionsCard> {
       secondaryActions: [
         if (step > 0)
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: _sent
                 ? null
                 : () {
@@ -202,7 +202,7 @@ class _QuestionsCardState extends State<_QuestionsCard> {
         else if (!last || widget.legacy)
           TRButton(
             key: ValueKey('skip-$step'),
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: _sent ? null : () => _advance(step, skip: true),
             child: Text(l.requestSkip),
           ),

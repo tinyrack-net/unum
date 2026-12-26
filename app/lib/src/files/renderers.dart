@@ -326,7 +326,7 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
               alignment: WrapAlignment.end,
               children: [
                 TRButton(
-                  appearance: AppAction.alternative,
+                  appearance: AppAction.cancel,
                   onPressed: () => setState(() => confirming = false),
                   child: Text(l.commonCancel),
                 ),

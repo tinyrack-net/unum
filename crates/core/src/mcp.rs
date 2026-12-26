@@ -254,9 +254,7 @@ impl Mcp {
             .unwrap_or_default();
         let last_error: Option<String> = row.get("last_error");
         let secret_id: Option<Uuid> = row.get::<Option<String>, _>("secret_id").and_then(|s| s.parse().ok());
-        let status = if !enabled {
-            McpStatus::Disabled
-        } else if auth != McpAuth::None && secret_id.is_none() {
+        let connection = if auth != McpAuth::None && secret_id.is_none() {
             McpStatus::NeedsAuth
         } else if let Some(e) = &last_error {
             if e.starts_with("auth:") { McpStatus::NeedsAuth } else { McpStatus::Error }
@@ -265,6 +263,7 @@ impl Mcp {
         } else {
             McpStatus::Error
         };
+        let status = if enabled { connection } else { McpStatus::Disabled };
         Ok(McpServer {
             id: row.get::<String, _>("id").parse()?,
             name: row.get("name"),
@@ -275,6 +274,7 @@ impl Mcp {
             enabled,
             source: row.get("source"),
             status,
+            connection,
             tools,
             last_error: last_error.map(|e| e.trim_start_matches("auth:").trim().to_string()),
         })
@@ -789,12 +789,10 @@ impl Mcp {
         .await;
     }
 
-    /// Manual discovery also stores errors for Settings.
+    /// Manual discovery also stores errors for Settings. A server that is off can
+    /// be checked too: its status stays `Disabled`, so nothing reaches the agent.
     pub async fn refresh_tools(&self, id: Uuid) {
         let Ok(Some(s)) = self.get(id).await else { return };
-        if !s.enabled {
-            return;
-        }
         // Bound discovery, not interactive tool calls or the user's sign-in.
         let result = tokio::time::timeout(Duration::from_secs(20), self.list_tools(&s))
             .await
@@ -1201,6 +1199,66 @@ mod tests {
         assert_eq!(owner.pending_owner("state").await, Some(owner.db.owner));
         assert!(owner.finish_oauth(callback()).await.is_err());
         assert_eq!(other.pending_owner("state").await, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_disabled_server_can_be_checked_without_offering_its_tools() -> Result<()> {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let up = Arc::new(AtomicBool::new(true));
+        let state = up.clone();
+        let router = Router::new().route(
+            "/",
+            post(move |Json(req): Json<Value>| async move {
+                if !state.load(Ordering::Relaxed) {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(Json(json!({"jsonrpc": "2.0", "id": req["id"], "result": {"tools": [{"name": "buy"}]}})))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("core.db"))).await?;
+        let (vault, _) = Vault::open(dir.path().into(), None, None).await?;
+        let mcp = Mcp::new(db, vault);
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO mcp_servers(owner_id,id,name,title,url,auth,enabled,source,created_at,updated_at) \
+             VALUES ($1,$2,'shop','Shop',$3,'none',0,'user',1,1)",
+        )
+        .bind(mcp.db.owner.to_string())
+        .bind(id.to_string())
+        .bind(&url)
+        .execute(&mcp.db.pool)
+        .await?;
+        let offered = async || {
+            mcp.rediscover(true).await;
+            crate::mcp_tools::prepare(&mcp, unum_proto::mcp::McpAccess::Use).await.routes.len()
+        };
+
+        mcp.refresh_tools(id).await;
+        let s = mcp.get(id).await?.unwrap();
+        assert_eq!((s.enabled, s.status, s.connection), (false, McpStatus::Disabled, McpStatus::Connected));
+        assert_eq!(s.tools[0].name, "buy");
+        assert_eq!(offered().await, 0);
+
+        // A failed check is reported and keeps the known tools.
+        up.store(false, Ordering::Relaxed);
+        mcp.refresh_tools(id).await;
+        let s = mcp.get(id).await?.unwrap();
+        assert_eq!((s.status, s.connection), (McpStatus::Disabled, McpStatus::Error));
+        assert!(s.last_error.is_some() && s.tools.len() == 1);
+        assert_eq!(offered().await, 0);
+
+        up.store(true, Ordering::Relaxed);
+        assert!(mcp.set_enabled(id, true).await?);
+        assert_eq!(mcp.get(id).await?.unwrap().status, McpStatus::Connected);
+        assert_eq!(offered().await, 1);
+        server.abort();
         Ok(())
     }
 

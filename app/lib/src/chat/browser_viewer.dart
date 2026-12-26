@@ -610,7 +610,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
               ?button,
               if (_link == BrowserLink.live && _refused)
                 TRButton(
-                  appearance: AppAction.alternative,
+                  appearance: AppAction.cancel,
                   onPressed: () => setState(() => _refused = false),
                   child: Text(l.requestDismiss),
                 ),

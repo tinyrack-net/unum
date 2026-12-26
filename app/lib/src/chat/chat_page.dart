@@ -1442,7 +1442,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         content: Text(context.l10n.goalReplaceDetails(goal.objective, objective)),
         actions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => Navigator.pop(context, false),
             child: Text(context.l10n.commonCancel),
           ),
@@ -2131,7 +2131,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           description: Text(context.l10n.chatRepeatWarning),
           actions: [
             TRButton(
-              appearance: AppAction.alternative,
+              appearance: AppAction.cancel,
               onPressed: () => Navigator.pop(context, false),
               child: Text(context.l10n.commonCancel),
             ),

@@ -540,7 +540,7 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
         alignment: WrapAlignment.end,
         children: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => Navigator.pop(context),
             child: Text(l.windowClose),
           ),

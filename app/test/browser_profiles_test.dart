@@ -137,7 +137,7 @@ void main() {
       BrowserProfile('Work', [ProfileLogin('1', 'Private login', 'https://example.org')]),
     ]);
     await t.pumpAndSettle();
-    expect(find.text(l.browserLoginCount(0)), findsOneWidget);
+    expect(find.text('${l.commonDefault} · ${l.browserLoginCount(0)}'), findsOneWidget);
     expect(find.text(l.browserLoginCount(1)), findsOneWidget);
     expect(find.text('Private login'), findsNothing);
     expect(find.text(l.browserClearAction), findsNothing);
@@ -162,7 +162,8 @@ void main() {
     final l = t.element(find.byType(BrowserSettings)).l10n;
     expect(find.text(l.browserProfileLimit), findsOneWidget);
     expect(find.text('Work-31'), findsOneWidget);
-    expect(find.text(l.browserLoginCount(0)), findsNWidgets(32));
+    expect(find.text('${l.commonDefault} · ${l.browserLoginCount(0)}'), findsOneWidget);
+    expect(find.text(l.browserLoginCount(0)), findsNWidgets(31));
     expect(find.text(l.browserResetAction), findsNothing);
     expect(find.byType(EditableText), findsNothing);
     await t.pumpWidget(

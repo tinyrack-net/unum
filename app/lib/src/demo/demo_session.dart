@@ -532,6 +532,8 @@ class DemoBackend implements LocalBackend {
     'studio-1/github': 'Command or folder not found: github-mcp-server',
   };
 
+  final _checked = <String>{};
+
   List<_Json> _localStatus(String env) => [
     for (final MapEntry(key: name, value: raw) in (localMcp[env] ?? {}).entries)
       {
@@ -546,6 +548,7 @@ class DemoBackend implements LocalBackend {
             ? 0
             : _localTools(name).length,
         'error': ?_localErrors['$env/$name'],
+        if (raw['enabled'] == false && _checked.contains('$env/$name')) 'tool_names': _localTools(name),
       },
   ];
   final _counters = <String, ({int count, int generation})>{};
@@ -634,7 +637,7 @@ class DemoBackend implements LocalBackend {
     final errors = <String, String>{};
     for (final MapEntry(key: server, value: raw) in set.entries) {
       final command = (raw as Map)['command'] as String?;
-      if (raw['enabled'] != false && (command?.startsWith('missing') ?? false)) {
+      if (command?.startsWith('missing') ?? false) {
         errors[server] = 'Command or folder not found: $command';
       }
     }
@@ -651,6 +654,7 @@ class DemoBackend implements LocalBackend {
     }
     for (final server in (input['refresh'] as List? ?? const [])) {
       if (server == 'github') _localErrors.remove('$name/$server');
+      _checked.add('$name/$server');
     }
     for (final e in errors.entries) {
       _localErrors['$name/${e.key}'] = e.value;
@@ -1413,9 +1417,10 @@ class DemoBackend implements LocalBackend {
           if (method == 'GET') return reply(row);
           if (method == 'PUT' && parts.last == 'enabled') {
             row['enabled'] = body()['enabled'];
-            if (parts[1] == 'mcp') row['status'] = row['enabled'] ? 'connected' : 'disabled';
+            if (parts[1] == 'mcp') row['status'] = row['enabled'] ? row['connection'] : 'disabled';
             return reply(row);
           }
+          if (method == 'POST' && parts[1] == 'mcp' && parts.last == 'refresh') return reply(row);
           if (method == 'PUT' && parts[1] == 'vault') return reply({});
         }
       }

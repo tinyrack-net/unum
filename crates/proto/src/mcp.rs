@@ -50,6 +50,9 @@ pub struct McpServer {
     /// `user` or `agent`.
     pub source: String,
     pub status: McpStatus,
+    /// The last connection result whether or not the server is on. Settings can
+    /// check a server that is off; only `status` offers its tools to the agent.
+    pub connection: McpStatus,
     pub tools: Vec<McpTool>,
     pub last_error: Option<String>,
 }

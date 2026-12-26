@@ -254,8 +254,12 @@ class _BrowserSettingsState extends State<BrowserSettings>
                 for (final p in profiles)
                   TRNavigationRow(
                     label: Text(p.name),
-                    description: Text(l.browserLoginCount(p.logins.length)),
-                    trailing: p.name == 'default' ? TRBadge(child: Text(l.commonDefault)) : null,
+                    description: Text(
+                      [
+                        if (p.name == 'default') l.commonDefault,
+                        l.browserLoginCount(p.logins.length),
+                      ].join(' · '),
+                    ),
                     onPressed: () => context.go(Routes.browserProfile(p.name)),
                   ),
               ],

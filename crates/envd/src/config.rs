@@ -6,6 +6,7 @@
 //! so hand edits trigger discovery instead of advertising stale tools.
 use crate::mcp::{self, Entry, Manager};
 use anyhow::{Context, Result, bail, ensure};
+use futures::{StreamExt, stream};
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeMap,
@@ -32,6 +33,19 @@ pub struct Local {
 struct Snapshot {
     servers: Map<String, Value>,
     manager: Arc<Manager>,
+    /// Results for servers that are off: shown in settings, never offered.
+    checks: Checks,
+}
+
+type Checks = BTreeMap<String, Result<Vec<String>, String>>;
+
+/// How a server starts, whether or not it is on.
+fn connection(raw: &Value) -> Value {
+    let mut raw = raw.clone();
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("enabled");
+    }
+    raw
 }
 
 /// Stable across Rust releases, unlike `DefaultHasher`. Not a security boundary.
@@ -110,7 +124,7 @@ impl Local {
         Ok(Self {
             path,
             wsl,
-            state: RwLock::new(Snapshot { servers, manager: Arc::new(manager) }),
+            state: RwLock::new(Snapshot { servers, manager: Arc::new(manager), checks: Checks::new() }),
             updating: Mutex::new(()),
         })
     }
@@ -143,7 +157,8 @@ impl Local {
     }
 
     /// Apply atomically. Changed servers must start and list tools unless
-    /// `allow_errors` is set. Refresh failures are reported, not fatal.
+    /// `allow_errors` is set. Refresh failures are reported, not fatal. Servers
+    /// that are off are tested the same way, then stopped.
     pub async fn update(&self, change: LocalMcpUpdate) -> Result<LocalMcpConfig> {
         let path = self.path.clone().context(
             "This environment reads its MCP settings from standard input; edit them where envd is started",
@@ -191,10 +206,15 @@ impl Local {
                 *slot = entry.clone();
             }
         }
+        let checks = self.check_disabled(&servers, &old, &change.refresh).await;
+        let failed = checks.iter().filter_map(|(name, r)| Some((name, r.as_ref().err()?)));
         if !change.allow_errors
             && let Some((name, error)) = manager
                 .errors
                 .iter()
+                .chain(failed.filter(|(name, _)| {
+                    old.servers.get(*name).map(connection) != servers.get(*name).map(connection)
+                }))
                 .find(|(name, _)| change.set.contains_key(*name) && !change.refresh.contains(name))
         {
             let message = format!("{name}: {error}");
@@ -206,10 +226,53 @@ impl Local {
             return Err(e);
         }
         let manager = Arc::new(manager);
-        *self.state.write().unwrap() = Snapshot { servers, manager: manager.clone() };
+        *self.state.write().unwrap() = Snapshot { servers, manager: manager.clone(), checks };
         close_new(&old.manager, &manager).await;
         Ok(self.config())
     }
+
+    /// Test servers that are off when asked to or when they start differently.
+    /// The others keep what is known, including from before they were turned off.
+    async fn check_disabled(
+        &self,
+        servers: &Map<String, Value>,
+        old: &Snapshot,
+        refresh: &[String],
+    ) -> Checks {
+        let mut checks = Checks::new();
+        let mut jobs = Vec::new();
+        for (name, raw) in servers.iter().filter(|(_, raw)| !mcp::enabled(raw)) {
+            let changed = old.servers.get(name).map(connection) != Some(connection(raw));
+            if changed || refresh.contains(name) {
+                jobs.push(check(name.clone(), raw.clone(), self.wsl));
+            } else if let Some(known) = old.checks.get(name) {
+                checks.insert(name.clone(), known.clone());
+            } else if let Some(e) = old.manager.errors.get(name) {
+                checks.insert(name.clone(), Err(e.clone()));
+            } else if old.manager.entries.contains_key(name) {
+                let tools = old.manager.tools.iter().filter(|t| &t.server == name);
+                checks.insert(name.clone(), Ok(tools.map(|t| t.name.clone()).collect()));
+            }
+        }
+        checks.extend(stream::iter(jobs).buffered(4).collect::<Vec<_>>().await);
+        checks
+    }
+}
+
+/// Start a server once, list its tools and stop it again.
+async fn check(name: String, raw: Value, wsl: Option<Uuid>) -> (String, Result<Vec<String>, String>) {
+    let result = match mcp::parse(&name, &raw, wsl) {
+        Ok(config) => mcp::probe(&name, &config, wsl).await,
+        Err(e) => Err(format!("{e:#}")),
+    };
+    let result = match result {
+        Ok((client, tools)) => {
+            mcp::stop(client).await;
+            Ok(tools.into_iter().map(|t| t.name).collect())
+        }
+        Err(e) => Err(e),
+    };
+    (name, result)
 }
 
 /// Close sessions of `from` that `keep` no longer uses.
@@ -223,11 +286,15 @@ async fn close_new(from: &Manager, keep: &Manager) {
 
 fn status(snap: &Snapshot) -> Vec<LocalServer> {
     let m = &snap.manager;
+    // The hub limits this message. Beyond the budget only the count is sent.
+    let mut budget = 512 << 10;
     snap.servers
         .iter()
         .map(|(name, raw)| {
+            let check = snap.checks.get(name).filter(|_| !mcp::enabled(raw));
+            let found = check.and_then(|r| r.as_ref().ok());
             let (state, error) = if !mcp::enabled(raw) {
-                (LocalServerState::Off, None)
+                (LocalServerState::Off, check.and_then(|r| r.clone().err()))
             } else if let Some(e) = m.errors.get(name) {
                 (LocalServerState::Error, Some(e.clone()))
             } else if m.entries.contains_key(name) {
@@ -239,8 +306,16 @@ fn status(snap: &Snapshot) -> Vec<LocalServer> {
                 name: name.clone(),
                 transport: mcp::transport(raw).into(),
                 state,
-                tools: m.tools.iter().filter(|t| &t.server == name).count(),
+                tools: found.map_or_else(|| m.tools.iter().filter(|t| &t.server == name).count(), Vec::len),
                 error,
+                tool_names: found.map(|names| {
+                    let size: usize = names.iter().map(|n| n.len() * 2 + 8).sum();
+                    if size > budget {
+                        return vec![];
+                    }
+                    budget -= size;
+                    names.clone()
+                }),
             }
         })
         .collect()

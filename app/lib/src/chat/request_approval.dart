@@ -539,7 +539,7 @@ class _ApprovalCard extends StatelessWidget {
             ),
       secondaryActions: [
         TRButton(
-          appearance: AppAction.alternative,
+          appearance: AppAction.cancel,
           onPressed: () => responder.deny(id),
           child: Text(l.requestDeny),
         ),

@@ -104,17 +104,6 @@ void main() {
     expect(tester.widget<TRTextField>(token).controller!.text, isEmpty);
   });
 
-  testWidgets('editing names the environment without numbered steps', (tester) async {
-    await open(tester, 'mcp.edit');
-    expect(find.text(l.mcpEditRunsOn('Studio 1')), findsOneWidget);
-    expect(find.byType(TRStepsRoot), findsNothing);
-    expect(find.text(l.mcpConnection), findsOneWidget);
-    // Headings and hints stay separate instead of naming the whole form.
-    final handle = tester.ensureSemantics();
-    expect(tester.getSemantics(find.text(l.mcpEditRunsOn('Studio 1'))).label, l.mcpEditRunsOn('Studio 1'));
-    handle.dispose();
-  });
-
   testWidgets('list rows keep the status by the name and one detail line', (tester) async {
     await open(tester, 'settings.mcp');
     expect(find.textContaining(' 1 tools'), findsNothing);
@@ -200,7 +189,6 @@ void main() {
     'mcp.detail',
     'mcp.detail.local',
     'mcp.detail.error',
-    'mcp.edit',
   ]) {
     for (final size in const [Size(1280, 800), Size(390, 844), Size(320, 640)]) {
       testWidgets('$scenario lays out at ${size.width.toInt()}px', (tester) async {

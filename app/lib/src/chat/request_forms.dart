@@ -100,7 +100,7 @@ class _VerificationCardState extends State<_VerificationCard> {
         ),
         secondaryActions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: _sent
                 ? null
                 : () {
@@ -254,7 +254,7 @@ class _CredentialCardState extends State<_CredentialCard> {
         ),
         secondaryActions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
             child: Text(context.l10n.requestNotNow),
           ),
@@ -318,10 +318,10 @@ class _McpConnectCardState extends State<_McpConnectCard> {
           connected = true;
         case 'token':
           final s = await api.setMcpToken(r.server, _token.text.trim());
-          connected = s.status == 'connected';
+          connected = s.connection == 'connected';
         default:
           final s = await api.refreshMcp(r.server);
-          connected = s.status == 'connected';
+          connected = s.connection == 'connected';
       }
     } on Exception {
       connected = false;
@@ -371,7 +371,7 @@ class _McpConnectCardState extends State<_McpConnectCard> {
           : null,
       secondaryActions: [
         TRButton(
-          appearance: AppAction.alternative,
+          appearance: AppAction.cancel,
           onPressed: _busy ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestNotNow),
         ),
@@ -550,7 +550,7 @@ class _McpFormCardState extends State<_McpFormCard> {
       body: TRSettingsForm(children: [for (final f in r.fields) _field(f)]),
       secondaryActions: [
         TRButton(
-          appearance: AppAction.alternative,
+          appearance: AppAction.cancel,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestDecline),
         ),

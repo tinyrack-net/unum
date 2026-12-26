@@ -82,10 +82,11 @@ void main() {
     expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isTrue);
     final decline = find.widgetWithText(TRButton, 'Decline');
     final send = find.widgetWithText(TRButton, 'Send');
-    expect(t.widget<TRButton>(decline).appearance, TRAppearance.outline);
+    expect(t.widget<TRButton>(decline).appearance, TRAppearance.ghost);
     expect(t.widget<TRButton>(send).appearance, TRAppearance.solid);
     expect(t.getRect(decline).center.dy, t.getRect(send).center.dy);
-    expect(t.getRect(decline).left, title.left);
+    // A ghost action aligns its label, not its transparent edge, with the text.
+    expect(t.getRect(find.text('Decline')).left, moreOrLessEquals(title.left, epsilon: .5));
   });
 
   const link = McpLinkRequest(

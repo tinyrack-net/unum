@@ -551,7 +551,7 @@ class _AddConnectionState extends State<_AddConnection> {
           title: Text(title),
           content: picker,
           actions: TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => Navigator.maybePop(context),
             child: Text(l.commonCancel),
           ),

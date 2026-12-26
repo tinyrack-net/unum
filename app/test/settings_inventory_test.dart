@@ -216,7 +216,7 @@ void main() {
     expect(find.byType(TRAlertDialog, skipOffstage: false), findsOneWidget);
     final cancel = find.widgetWithText(TRButton, 'Cancel');
     final commit = find.widgetWithText(TRButton, 'Remove');
-    expect(t.widget<TRButton>(cancel).appearance, TRAppearance.outline);
+    expect(t.widget<TRButton>(cancel).appearance, TRAppearance.ghost);
     expect(t.getRect(cancel).height, t.getRect(commit).height);
     expect(t.getCenter(cancel).dy, t.getCenter(commit).dy);
     final approve = t.widget<TRButton>(commit).onPressed!;
@@ -518,7 +518,7 @@ void main() {
         session.developer = developer;
         await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
         expect(find.byType(TRSettingsSection), findsNWidgets(5));
-        expect(find.byType(TRSettingsGroup), findsNWidgets(compact ? 5 : 0));
+        expect(find.byType(TRSettingsGroup), findsNWidgets(5));
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [
           for (final category in _destinations.keys)
@@ -535,8 +535,16 @@ void main() {
         for (final row in rows) {
           expect(row.description, isNull);
           expect(row.disclosure, compact);
+          expect(row.selected, isFalse);
         }
       }
+      await tester.pumpWidget(
+        _app(SettingsCategoryList(session: session, compact: compact, selected: SettingsCategory.vault)),
+      );
+      final selected = tester
+          .widgetList<TRNavigationRow>(find.byType(TRNavigationRow))
+          .where((row) => row.selected);
+      expect((selected.single.label as Text).data, SettingsCategory.vault.label(l));
     });
   }
 
