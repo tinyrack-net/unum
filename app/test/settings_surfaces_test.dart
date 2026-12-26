@@ -86,6 +86,11 @@ void main() {
           ':unknown',
           'instructions',
           'agents/:id',
+          'developer/prompts',
+          'developer/prompts/system',
+          'developer/prompts/system/:id',
+          'developer/prompts/:group',
+          'developer/prompts/:group/:id',
           'browser/new',
           'browser/profiles/:name',
           'skills/:id',
@@ -190,6 +195,7 @@ void main() {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
       'instructions_page': 'Danger',
+      'system_prompts_page': 'Danger Danger Danger',
       'permission_editor': 'Select Menu Menu',
       'chat_settings_page': 'Select',
       'local_server_settings': 'Select',
@@ -199,7 +205,7 @@ void main() {
       'capsules_page': 'Zone',
       'capsule_create': 'Dialog',
       'command_center': 'Dialog Menu',
-      'developer_page': 'Viewer Select',
+      'developer_page': 'Viewer Danger Select',
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Editor Viewer Editor Danger Danger',
       'files_page': 'Drawer Popover Menu Danger Menu RetentionChoice',

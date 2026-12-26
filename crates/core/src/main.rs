@@ -25,6 +25,7 @@ mod mcp_tools;
 mod media;
 mod policy;
 mod projects;
+mod prompts;
 mod runtime;
 mod scheduler;
 mod skill_tools;

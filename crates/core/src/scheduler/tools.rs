@@ -19,14 +19,11 @@ const WRITE: [&str; 6] = [
 fn allowed(access: Access, name: &str) -> bool {
     (READ.contains(&name) && access != Access::Off) || (WRITE.contains(&name) && access == Access::ReadWrite)
 }
-pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<String> {
+pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<()> {
     if turn.conv.unattended() {
-        return Ok(
-            "\nThis is a scheduled run. Do not create schedules. Report the outcome directly.\n".into()
-        );
+        return Ok(());
     }
     let access = settings(&turn.store.db).await?.access;
-    let before = specs.len();
     for name in READ.into_iter().chain(WRITE) {
         if !allowed(access, name)
             || policy::decide(&turn.policy, name, None, false, &Value::Null) == Decision::Deny
@@ -173,11 +170,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
             function: FunctionSpec { name: name.into(), description: description.into(), parameters },
         });
     }
-    Ok(if specs.len() > before {
-        "\nConfirm ambiguous time zones. Scheduled agents start without chat history. Never include credentials in schedules. Mutations require a confirmation card.\n".into()
-    } else {
-        String::new()
-    })
+    Ok(())
 }
 pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     let db = &turn.store.db;

@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/chat/chat_markdown.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/chat_settings_page.dart';
@@ -80,15 +79,11 @@ class _Api implements CoreApi {
     BrowserProfile('Studio'),
   ];
 
-  int previews = 0;
+  @override
+  Future<PromptBlocks> prompts() async => const PromptBlocks(revision: 0, blocks: []);
+
   Completer<AgentProfiles>? pending;
   String content = 'initial';
-
-  @override
-  Future<String> previewPrompt() async {
-    if (++previews == 1) throw const ApiException(503, 'Unavailable');
-    return 'preview $previews';
-  }
 
   @override
   Future<AgentProfiles> agents() async {
@@ -218,39 +213,15 @@ void main() {
     expect(find.text('lab-server'), findsOneWidget);
   });
 
-  testWidgets('prompt preview retries errors and coalesces repeated changes without a refresh button', (
-    t,
-  ) async {
-    final s = await _mount(t, (s) => DeveloperPage(session: s));
-    expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
-    await t.ensureVisible(find.text('Retry'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Retry'));
-    await t.pumpAndSettle();
-    expect(t.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data, 'preview 2');
-    s.emit(1);
-    s.emit(1);
-    await t.pump(const Duration(seconds: 2));
-    await t.pumpAndSettle();
-    expect(t.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data, 'preview 3');
-    expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
-  });
-
-  testWidgets('developer toggle failure does not replace the preview retry or replay the toggle', (t) async {
+  testWidgets('developer options keep browser control and report a failed toggle once', (t) async {
     final s = await _mount(t, (s) => DeveloperPage(session: s));
     final l = t.element(find.byType(DeveloperPage)).l10n;
+    expect(find.text(l.directBrowserOpen), findsOneWidget);
     await t.tap(find.text(l.developerHint));
     await t.pumpAndSettle();
     expect(find.text('Disable failed'), findsOneWidget);
-    expect(find.text('Unavailable'), findsOneWidget);
-    await t.ensureVisible(find.text('Retry'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Retry'));
-    await t.pumpAndSettle();
-    expect(s.api.previews, 2);
-    expect(s.disableCalls, 1);
-    expect(find.text('Disable failed'), findsOneWidget);
     expect(find.text('Retry'), findsNothing);
+    expect(s.disableCalls, 1);
   });
 
   testWidgets('instructions refresh clean text but not a draft begun during a read', (t) async {

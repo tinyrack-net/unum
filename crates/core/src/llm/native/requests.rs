@@ -197,6 +197,11 @@ impl LlmClient {
             }
             Protocol::Chat => unreachable!(),
         };
+        if system.is_empty() && self.protocol != Protocol::Responses {
+            let fields = body.as_object_mut().context("invalid request body")?;
+            fields.remove("system");
+            fields.remove("systemInstruction");
+        }
         if self.protocol == Protocol::Responses
             && ["gpt-5", "o3", "o4-mini"].iter().any(|prefix| self.model.starts_with(prefix))
             && !self.model.contains("chat")

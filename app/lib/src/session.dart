@@ -26,7 +26,7 @@ import 'settings.dart';
 enum AppStage { loading, connect, unreachable, setup, login, ready }
 
 /// One guard per nested settings editor, not one shared flag across routes.
-enum SettingsDraft { browserProfile, skill, note, schedule, instructions, server, mcp }
+enum SettingsDraft { browserProfile, skill, note, schedule, instructions, prompt, server, mcp }
 
 class SettingsExits {
   final _guards = <SettingsDraft, Future<bool> Function()>{};
@@ -96,30 +96,24 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     }
   }
 
-  static final _preview = Query((api) => api.previewPrompt());
-  String? get cachedPrompt => developer ? queries.peek(_preview) : null;
   bool _disablingDeveloper = false;
-  bool get canPreviewPrompt => developer && !_disablingDeveloper;
+  bool get developerActive => developer && !_disablingDeveloper;
   Future<void>? _restoringDiagnostics;
 
-  Future<String> previewPrompt() async {
-    final current = queries;
-    bool active() => canPreviewPrompt && identical(current, _queries);
-    if (!active()) throw StateError('Developer options disabled');
+  /// A server restart clears its in-memory diagnostics grant, not the login.
+  /// Renew it right before opening a tool that needs it. Returns false when
+  /// developer options were turned off meanwhile.
+  Future<bool> renewDiagnostics() async {
+    final current = config;
+    bool active() => developerActive && identical(current, config);
+    if (!active()) return false;
+    final restore = _restoringDiagnostics ??= api.diagnostics(true);
     try {
-      return await current.fetch(_preview);
-    } on ApiException catch (e) {
-      // A server restart clears its in-memory diagnostics grant, not the login.
-      if (e.status != 403 || e.message != 'Diagnostics disabled' || !active()) rethrow;
-      final restore = _restoringDiagnostics ??= current.api.diagnostics(true);
-      try {
-        await restore;
-      } finally {
-        if (identical(restore, _restoringDiagnostics)) _restoringDiagnostics = null;
-      }
-      if (!active()) rethrow;
-      return current.fetch(_preview);
+      await restore;
+    } finally {
+      if (identical(restore, _restoringDiagnostics)) _restoringDiagnostics = null;
     }
+    return active();
   }
 
   Future<void> setDeveloper(bool enabled) async {

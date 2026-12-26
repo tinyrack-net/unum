@@ -331,6 +331,32 @@ void main() {
     }
   });
 
+  test('prompt searches lead to developer options only while they are on', () {
+    final session = _Session();
+    addTearDown(session.dispose);
+    expect(SettingsCategory.destinations.map((c) => c.slug), isNot(contains('prompts')));
+    for (final locale in AppLocalizations.supportedLocales) {
+      final l = lookupAppLocalizations(locale);
+      for (final query in [
+        l.settingsPrompts,
+        l.promptSystem,
+        l.promptReferenceGroup('compaction'),
+        'system prompt',
+        'compaction',
+      ]) {
+        for (final on in [true, false]) {
+          session.developer = on;
+          final list = SettingsCategoryList(session: session, query: query);
+          expect(
+            SettingsCategory.values.where((c) => list.matches(c, l)),
+            on ? [SettingsCategory.developer] : isEmpty,
+            reason: '$locale $query',
+          );
+        }
+      }
+    }
+  });
+
   test('capsules are absent from settings and settings search', () {
     final session = _Session();
     addTearDown(session.dispose);

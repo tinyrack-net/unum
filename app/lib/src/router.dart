@@ -25,6 +25,8 @@ import 'pages/mcp_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
 import 'pages/instructions_page.dart';
+import 'pages/prompts_page.dart';
+import 'pages/system_prompts_page.dart';
 import 'session.dart';
 import 'settings_framework.dart';
 import 'shell_layout.dart';
@@ -228,6 +230,12 @@ abstract final class Routes {
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static String detail(SettingsCategory category, String id) =>
       '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
+  static String get prompts => detail(SettingsCategory.developer, 'prompts');
+  static String get systemPrompts => '$prompts/system';
+  static String systemPrompt(String id) => '$systemPrompts/${Uri.encodeComponent(id)}';
+  static String promptGroup(String group) => '$prompts/${Uri.encodeComponent(group)}';
+  static String promptReference(String group, String id) =>
+      '${promptGroup(group)}/${Uri.encodeComponent(id)}';
   static String get browserNew => detail(SettingsCategory.browser, 'new');
   static String browserProfile(String name) =>
       '${settingsCategory(SettingsCategory.browser)}/profiles/${Uri.encodeComponent(name)}';
@@ -399,6 +407,54 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     ),
     routes: switch (category) {
       SettingsCategory.agents => [_agentEditor(session, '')],
+      SettingsCategory.developer => [
+        _detail(
+          session,
+          'prompts',
+          (_) => PromptsPage(session: session, leading: const SettingsUp()),
+          routes: [
+            // Before the group parameter, which would match it as well.
+            _detail(
+              session,
+              'system',
+              (_) => SystemPromptsPage(session: session, leading: const SettingsUp()),
+              routes: [
+                _detail(
+                  session,
+                  ':id',
+                  (s) => PromptEditor(
+                    session: session,
+                    id: s.pathParameters['id']!,
+                    leading: const SettingsUp(),
+                  ),
+                  draft: SettingsDraft.prompt,
+                ),
+              ],
+            ),
+            _detail(
+              session,
+              ':group',
+              (s) => PromptGroupPage(
+                session: session,
+                id: s.pathParameters['group']!,
+                leading: const SettingsUp(),
+              ),
+              routes: [
+                _detail(
+                  session,
+                  ':id',
+                  (s) => PromptReferencePage(
+                    session: session,
+                    group: s.pathParameters['group']!,
+                    id: s.pathParameters['id']!,
+                    leading: const SettingsUp(),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
       SettingsCategory.browser => [
         _detail(
           session,
@@ -509,9 +565,9 @@ GoRouter buildRouter(AppSession session) {
             )
             .toString();
       }
-      if ((path == Routes.settingsCategory(SettingsCategory.developer) ||
-              path == '${Routes.search}${Routes.settingsCategory(SettingsCategory.developer)}') &&
-          !session.developer) {
+      final developer = Routes.settingsCategory(SettingsCategory.developer);
+      if (!session.developer &&
+          [developer, '${Routes.search}$developer'].any((p) => path == p || path.startsWith('$p/'))) {
         return Routes.settings;
       }
       // Signed in: the one-time setup parameters have done their job; drop

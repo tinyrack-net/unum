@@ -1,12 +1,18 @@
 use super::*;
 use unum_proto::agents::AgentProfiles;
-use unum_proto::instructions::{Diagnostics, Instructions, Prompt};
+use unum_proto::instructions::Diagnostics;
 
 pub(super) fn routes() -> Router {
     Router::new()
         .route("/agents", get(read).put(save))
         .route("/diagnostics", axum::routing::put(enable))
-        .route("/diagnostics/prompt", get(preview))
+        .route(
+            "/prompts",
+            get(prompts::read)
+                .put(prompts::save)
+                .delete(prompts::reset)
+                .layer(axum::extract::DefaultBodyLimit::max(prompts::MAX_BODY)),
+        )
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             response
                 .headers_mut()
@@ -41,25 +47,6 @@ async fn enable(
     app.diagnostics.set(s.id, d.enabled);
     StatusCode::NO_CONTENT
 }
-async fn preview(Extension(app): Extension<AppState>, Authed(s): Authed) -> ApiResult<Prompt> {
-    let check = || {
-        if app.diagnostics.enabled(s.id) {
-            Ok(())
-        } else {
-            Err(ApiError::new(StatusCode::FORBIDDEN, "Diagnostics disabled"))
-        }
-    };
-    check()?;
-    // As with new-chat token estimation, this draft is never registered or persisted.
-    let draft = app.conversations.draft(None);
-    let llm = LlmClient::new(String::new(), None, String::new());
-    let mut deps = turn_deps(&app, &draft, llm, None).await?;
-    deps.instructions = Instructions::default();
-    let text = crate::agent::preview(&deps.turn(&draft)).await?;
-    check()?;
-    Ok(Json(Prompt { text }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

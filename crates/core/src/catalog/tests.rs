@@ -354,7 +354,7 @@ fn hidden_prerequisites_and_partial_browser_prompt() {
     tools.push(spec(capsule, "read", json!({})));
     let (c, _) = Catalog::for_agent(tools, &empty_mcp(), &p);
     assert!(!c.contains(capsule) && !c.contains("capsule_capture"));
-    let prompt = crate::browser::prompt(&c);
+    let prompt = crate::prompts::default_for(c.names());
     assert!(prompt.contains("browser_click"));
     assert!(!prompt.contains("browser_snapshot") && !prompt.contains("browser_type"));
 }

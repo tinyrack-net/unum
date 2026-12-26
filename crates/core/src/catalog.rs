@@ -140,8 +140,8 @@ impl Catalog {
         self.entries.contains_key(name)
     }
 
-    pub fn has_browser(&self) -> bool {
-        self.entries.values().any(|e| e.namespace == "browser")
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
     }
 
     /// Resolve before transcript, approval, grant, cancellation and worker handling.

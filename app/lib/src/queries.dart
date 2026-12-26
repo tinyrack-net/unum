@@ -32,6 +32,7 @@ abstract final class Queries {
   static final notes = Query((a) => a.searchNotes(null, '', 0));
   static final chatSettings = Query((a) => a.chatSettings());
   static final agents = Query((a) => a.agents());
+  static final prompts = Query((a) => a.prompts());
 }
 
 class _Entry {
@@ -53,6 +54,7 @@ class SessionQueries {
   static const _retention = Duration(minutes: 15);
   final chatSettingsRevision = ValueNotifier(0);
   final agentRevision = ValueNotifier(0);
+  final promptRevision = ValueNotifier(0);
   final providerRevision = ValueNotifier(0);
   bool _closed = false;
 
@@ -197,6 +199,24 @@ class SessionQueries {
     return saved;
   }
 
+  PromptBlocks? get currentPrompts =>
+      _entries[Queries.prompts]?.stale == false ? peek(Queries.prompts) : null;
+
+  Future<PromptBlocks> savePrompts(PromptBlocks value) async => _keepPrompts(await api.savePrompts(value));
+
+  Future<PromptBlocks> resetPrompts() async => _keepPrompts(await api.resetPrompts());
+
+  PromptBlocks _keepPrompts(PromptBlocks saved) {
+    if (!_closed) {
+      _entries[Queries.prompts] = _Entry()
+        ..stale = false
+        ..data = saved
+        ..touched = _clock.elapsed;
+      promptRevision.value++;
+    }
+    return saved;
+  }
+
   void mutation(Uri uri) {
     final path = uri.pathSegments;
     final index = path.lastIndexOf('api');
@@ -257,6 +277,9 @@ class SessionQueries {
       case 'agents':
         invalidate([Queries.agents]);
         agentRevision.value++;
+      case 'prompts':
+        invalidate([Queries.prompts]);
+        promptRevision.value++;
     }
   }
 
@@ -265,6 +288,7 @@ class SessionQueries {
     _closed = true;
     chatSettingsRevision.dispose();
     agentRevision.dispose();
+    promptRevision.dispose();
     providerRevision.dispose();
     _entries.clear();
     _keys.clear();

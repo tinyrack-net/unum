@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -33,6 +34,13 @@ const skill = {
 const note = {'id': 'n', 'title': 'Example note', 'content': 'Body', 'revision': 1};
 
 class _Session extends AppSession {
+  // The real toggle needs a server; routing only observes its result.
+  @override
+  Future<void> setDeveloper(bool enabled) async {
+    developer = enabled;
+    notifyListeners();
+  }
+
   bool rejectNoteSave = false;
   final savedNotes = <Map<String, dynamic>>[];
   @override
@@ -64,7 +72,29 @@ class _Session extends AppSession {
         '/api/conversations/archived/count' => 0,
         '/api/conversations/archived' => {'days': 0, 'conversations': []},
         '/api/files' => {'days': 0, 'count': 0, 'bytes': 0, 'transfers': []},
-        '/api/diagnostics/prompt' => {'text': 'New chat preview'},
+        '/api/prompts' => {
+          'revision': 1,
+          'references': [
+            {
+              'id': 'compaction',
+              'prompts': [
+                {'id': 'main', 'content': 'Summarize'},
+              ],
+            },
+          ],
+          'blocks': [
+            {
+              'id': 'base',
+              'kind': 'fixed',
+              'name': null,
+              'enabled': true,
+              'content': 'Base',
+              'default_content': 'Base',
+              'default_changed': false,
+              'variables': [],
+            },
+          ],
+        },
         '/api/settings/providers' => {
           'default_id': 'initial',
           'providers': [
@@ -551,6 +581,134 @@ void main() {
       await newGeneralChat();
     });
 
+    group('prompts live in developer options at $width', () {
+      const list = '/settings/developer/prompts';
+      const pages = [
+        list,
+        '$list/system',
+        '$list/system/base',
+        '$list/system/new',
+        '$list/compaction',
+        '$list/compaction/main',
+      ];
+      Future<(_Session, GoRouter)> open(WidgetTester t, String path, {bool developer = true}) async {
+        t.view.devicePixelRatio = 1;
+        // Tall enough for the lazy desktop sidebar to build its last group.
+        t.view.physicalSize = Size(width, width < 600 ? 844 : 1400);
+        addTearDown(t.view.reset);
+        final session = _Session()
+          ..stage = AppStage.ready
+          ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+          ..developer = developer
+          ..projects = []
+          ..conversations = []
+          ..initialRoute = path;
+        final router = buildRouter(session);
+        addTearDown(router.dispose);
+        await t.pumpWidget(
+          MaterialApp.router(
+            builder: (_, child) => AppDensity(child: child!),
+            routerConfig: router,
+            localizationsDelegates: appDelegates,
+            theme: TinyrackTheme.light(),
+          ),
+        );
+        await t.pumpAndSettle();
+        return (session, router);
+      }
+
+      Future<void> back(WidgetTester t) async {
+        final button = find.byWidgetPredicate((w) => w is TRIconButton && w.label.startsWith('Back')).last;
+        await t.tap(button);
+        await t.pumpAndSettle();
+      }
+
+      testWidgets('the row opens them and Back returns step by step', (t) async {
+        final (_, router) = await open(t, '/settings/developer');
+        await t.tap(find.text('Prompts'));
+        await t.pumpAndSettle();
+        expect(router.state.uri.path, list);
+        if (width >= 600) {
+          final rows = t.widgetList<TRNavigationRow>(
+            find.descendant(of: find.byType(SettingsCategoryList), matching: find.byType(TRNavigationRow)),
+          );
+          expect(rows.where((r) => r.selected).map((r) => (r.label as Text).data), ['Developer options']);
+          expect(rows.map((r) => (r.label as Text).data), isNot(contains('Prompts')));
+        }
+        for (final (group, name, prompt, id) in [
+          ('system', 'System prompts', 'Core principles', 'base'),
+          ('compaction', 'Compaction prompts', 'Summary rules', 'main'),
+        ]) {
+          await t.tap(find.text(name));
+          await t.pumpAndSettle();
+          expect(router.state.uri.path, '$list/$group');
+          await t.tap(find.text(prompt));
+          await t.pumpAndSettle();
+          expect(router.state.uri.path, '$list/$group/$id');
+          await back(t);
+          expect(router.state.uri.path, '$list/$group');
+          await back(t);
+          expect(router.state.uri.path, list);
+        }
+        await back(t);
+        expect(router.state.uri.path, '/settings/developer');
+      });
+
+      for (final path in pages) {
+        testWidgets('cold $path keeps its parents', (t) async {
+          final (_, router) = await open(t, path);
+          expect(router.state.uri.path, path);
+          expect(t.takeException(), isNull);
+          for (var at = path; at != '/settings/developer';) {
+            at = at.substring(0, at.lastIndexOf('/'));
+            await back(t);
+            expect(router.state.uri.path, at);
+          }
+        });
+      }
+
+      testWidgets('every address is closed while developer options are off', (t) async {
+        final (session, router) = await open(t, list, developer: false);
+        expect(router.state.uri.path, '/settings');
+        for (final path in [
+          ...pages,
+          '/settings/developer',
+          '/search/settings/developer',
+          for (final page in pages) '/search$page',
+        ]) {
+          router.go('/settings/about');
+          await t.pumpAndSettle();
+          router.go(path);
+          await t.pumpAndSettle();
+          expect(router.state.uri.path, '/settings', reason: path);
+        }
+        await session.setDeveloper(true);
+        router.go(list);
+        await t.pumpAndSettle();
+        expect(router.state.uri.path, list);
+        await session.setDeveloper(false);
+        await t.pumpAndSettle();
+        expect(router.state.uri.path, '/settings');
+      });
+
+      testWidgets('turning developer options off keeps an unsaved draft until it is discarded', (t) async {
+        final (session, router) = await open(t, '$list/system/base');
+        await t.enterText(find.byType(EditableText).last, 'unsaved draft');
+        await t.pumpAndSettle();
+        await session.setDeveloper(false);
+        await t.pumpAndSettle();
+        expect(find.text('Discard changes?'), findsOneWidget);
+        await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
+        await t.pumpAndSettle();
+        expect(find.text('unsaved draft'), findsOneWidget);
+        router.go('/settings/about');
+        await t.pumpAndSettle();
+        await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Discard')));
+        await t.pumpAndSettle();
+        expect(router.state.uri.path, '/settings/about');
+      });
+    });
+
     testWidgets('production router: every category and detail at $width', (t) async {
       // Match MediaQuery and layout constraints. setSurfaceSize alone leaves
       // the desktop sidebar active inside a phone-sized render surface.
@@ -726,6 +884,9 @@ void main() {
         }
       }
       for (final suffix in [
+        'developer/prompts/system/base',
+        'developer/prompts/system/new',
+        'developer/prompts/compaction/main',
         'skills/s',
         'skills/new',
         'notes/n',
@@ -742,7 +903,8 @@ void main() {
           router.go(url);
           await check(url);
           checkHeaderActions(url);
-          final expected = suffix == 'scheduled-tasks/t' ? Detail : Editing;
+          final reference = suffix == 'developer/prompts/compaction/main';
+          final expected = reference || suffix == 'scheduled-tasks/t' ? Detail : Editing;
           expect(
             t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType,
             expected,
@@ -752,6 +914,8 @@ void main() {
         }
       }
       for (final suffix in [
+        'developer/prompts/system/base',
+        'developer/prompts/system/new',
         'agents/a',
         'notes/new',
         'notes/n',

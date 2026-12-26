@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright", "httpx", "websockets"]
 # ///
-"""Fresh isolated mock stack: instruction lifecycle and session-private inspection."""
+"""Fresh isolated mock stack: instruction and system prompt lifecycles, session-private developer grants."""
 import asyncio
 import json
 import pathlib
@@ -11,6 +11,7 @@ import sys
 import uuid
 
 import httpx
+import websockets
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -18,6 +19,91 @@ from mock_fixture import require_mock_url
 import e2e
 
 BASE, CODE, OUT = sys.argv[1:4]
+
+
+async def prompt_checks(c, token, cid, second, baseline):
+    """Texts shared by every agent: saved over HTTP, observed by the mock model."""
+    marker = 'TEST-INSTRUCTION-842'
+    assert (await c.get('prompts', headers={'authorization': ''})).status_code == 401
+    response = (await c.get('prompts')).raise_for_status()
+    assert response.headers['cache-control'] == 'no-store'
+    initial = response.json()
+    assert initial['revision'] == 0 and all(b['content'] == b['default_content'] for b in initial['blocks'])
+    assert baseline.startswith(initial['blocks'][0]['content'])
+    # Other model-facing texts are visible, never editable.
+    references = {g['id']: {p['id']: p['content'] for p in g['prompts']} for g in initial['references']}
+    assert {group: list(prompts) for group, prompts in references.items()} == {
+        'compaction': ['main', 'fragment', 'create', 'update', 'current_task', 'preferences', 'limit', 'prior', 'handoff'],
+        'goal': ['continue', 'objective'],
+        'continuation': ['resume'],
+        'background': ['reports', 'parent_messages', 'prior_status'],
+        'attachments': ['files', 'media', 'capture', 'audio_omitted', 'file_unavailable', 'images_omitted'],
+    }
+    assert all(text.strip() for prompts in references.values() for text in prompts.values())
+    assert references['compaction']['handoff'].endswith('{{summary}}')
+
+    def body(current, *extra, **changes):
+        blocks = [dict(dict(id=b['id'], enabled=b['enabled'], name=b['name'],
+                            content=b['content'] if b['kind'] == 'custom' else None), **changes.get(b['id'], {}))
+                  for b in current['blocks']]
+        return {'revision': current['revision'], 'blocks': [*extra, *blocks]}
+
+    async def system():
+        return e2e.answer((await e2e.chat(token, '@say {{system}}', cid))[1])
+
+    custom = {'id': str(uuid.uuid4()), 'enabled': True, 'name': 'Marker', 'content': marker + ' {{literal}}'}
+    changed = body(initial, custom, tools={'content': '{{#if env_exec}}\nShell: {{env_exec}}{{/if}}'},
+                   chats={'enabled': False})
+    saved = (await c.put('prompts', json=changed)).raise_for_status().json()
+    assert saved['revision'] == 1 and saved['blocks'][0]['kind'] == 'custom'
+    assert saved['references'] == initial['references']
+    assert (await c.put('prompts', json={**body(saved), 'references': saved['references']})).status_code == 400
+    assert (await c.get('prompts', headers=second)).json() == saved
+    assert (await c.put('prompts', headers=second, json=changed)).status_code == 409
+    for invalid in (body(saved, tools={'content': '{{unknown}}'}), body(saved, tools={'content': '{{#if env_exec}}'}),
+                    body(saved, base={'id': 'missing'}), body(saved, custom)):
+        assert (await c.put('prompts', json=invalid)).status_code == 400
+    text = await system()
+    assert text.startswith(marker + ' {{literal}}\n') and '\nShell: env_exec\n' in text
+    assert 'Past chats' not in text and 'Code mode (runtime_run)' not in text
+    # Removing a text never removes the tools it describes.
+    _, reply = await e2e.chat(token, e2e.script(e2e.execute('chats_search', {'query': 'nothing'}), '@say ok'), cid)
+    assert all(e['ok'] for e in reply if e['type'] == 'tool_result'), reply
+
+    # Delegated and scheduled runs share the same configuration.
+    task = {'title': 'check', 'task': '@say CHECK_INSTRUCTIONS'}
+    _, reply = await e2e.chat(token, e2e.script(e2e.call('subagent_run', {'tasks': [task]}), '@say ok'), cid,
+                              on_request=lambda _: {'type': 'approve'})
+    assert [r['summary'] for r in json.loads(e2e.outputs(reply))['results']] == ['present'], reply
+    trigger = dict(frequency='weekly', weekdays=[1], date='2026-01-01', time='09:00', timezone='UTC')
+    schedule = (await c.post('schedules', json=dict(name='check', trigger=trigger, notify='never',
+        action=dict(type='agent', prompt='@say CHECK_INSTRUCTIONS')))).raise_for_status().json()
+    (await c.post(f'schedules/{schedule}', json=dict(operation='run', revision=1))).raise_for_status()
+    for _ in range(100):
+        runs = (await c.get(f'schedules/{schedule}')).raise_for_status().json()
+        if runs and runs[0]['state'] not in ('queued', 'running'):
+            break
+        await asyncio.sleep(.1)
+    assert (runs[0]['state'], runs[0]['result']) == ('succeeded', 'present'), runs
+    (await c.post(f'schedules/{schedule}', json=dict(operation='delete', revision=1))).raise_for_status()
+
+    # A turn keeps the texts it started with, also across a permission change.
+    policy = (await c.get('settings/policy')).json()
+
+    def reset(_):
+        with httpx.Client(base_url=c.base_url, headers=c.headers) as http:
+            restored = {'revision': saved['revision'], 'blocks': body(initial)['blocks']}
+            http.put('prompts', json=restored).raise_for_status()
+            http.put('settings/policy', json={**policy, 'rules': {**policy['rules'], 'time_now': 'deny'}}).raise_for_status()
+        return {'type': 'dismiss'}
+    ask = e2e.call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']})
+    _, reply = await e2e.chat(token, e2e.script(ask, '@say CHECK_INSTRUCTIONS'), cid,
+                              on_request=reset)
+    assert e2e.answer(reply) == 'present', reply
+    current = (await c.get('settings/policy')).json()
+    (await c.put('settings/policy', json={**current, 'rules': policy['rules']})).raise_for_status()
+    assert await system() == baseline
+    print('ok   system prompts: order, templates, delegation, schedules and turn snapshots', flush=True)
 
 
 async def main():
@@ -58,31 +144,40 @@ async def main():
             assert (await c.put(key, json={**limit, 'agents': invalid})).status_code == 400
         assert await profiles() == limit
         await save(default)
-        path = 'diagnostics/prompt'
-        assert (await c.get(path)).status_code == 403
+
+        async def granted(token):
+            """The direct browser is the only consumer of the per-login grant."""
+            url = BASE.replace('http', 'ws', 1) + '/ws/direct-browser/default?token=' + token
+            try:
+                async with websockets.connect(url):
+                    return True
+            except websockets.InvalidStatus as e:
+                # Past the grant, this stack has no browser to open.
+                assert e.response.status_code in (403, 503), e.response.status_code
+                return e.response.status_code == 503
+
+        assert (await c.get('diagnostics/prompt')).status_code == 404
+        assert not await granted(token)
         assert (await c.put('diagnostics', headers={'authorization': ''}, json={'enabled': True})).status_code == 401
         await c.put('diagnostics', json={'enabled': True})
-        assert (await c.get(path, headers=second)).status_code == 403
-        before = (await c.get('conversations')).json()
-        assert not before
-        result = (await c.get(path)).raise_for_status()
-        assert result.headers['cache-control'] == 'no-store'
-        baseline = result.json()['text']
-        assert baseline
+        assert await granted(token) and not await granted(other)
+        _, reply = await e2e.chat(token, '@say {{system}}')
+        baseline = e2e.answer(reply)
+        assert baseline.startswith('You are Unum') and 'Custom instructions' not in baseline
         value = {**default, 'instructions': 'Answer concisely.\n한글 日本語'}
         saved = await save(value)
         assert await profiles(second) == saved
-        assert (await c.get(path)).json()['text'] == baseline
-        assert value['instructions'] not in baseline
-        assert before == (await c.get('conversations')).json()
         cid, reply = await e2e.chat(token, '@say {{system}}')
-        assert value['instructions'] in e2e.answer(reply)
+        # The agent's own instructions follow everything Unum inserts.
+        assert e2e.answer(reply).startswith(baseline)
+        assert e2e.answer(reply).rstrip().endswith(value['instructions'])
         await save({**value, 'enabled': False})
         assert (await profiles())['agents'][0]['instructions'] == value['instructions']
         _, reply = await e2e.chat(token, '@say {{system}}', cid)
         assert e2e.answer(reply) == baseline
+        await prompt_checks(c, token, cid, second, baseline)
         await c.post('auth/logout', headers=second)
-        assert (await c.get(path, headers=second)).status_code == 401
+        assert (await c.get('prompts', headers=second)).status_code == 401
         # A turn keeps the instructions it started with; a change applies from the next turn.
         await save({**default, 'instructions': 'TEST-INSTRUCTION-842'})
         async with e2e.Chat(token) as chat:
@@ -156,14 +251,7 @@ async def main():
                         await page.screenshot(path=pathlib.Path(OUT) / f'{name}-{width}-{scheme}.png')
                 await page.set_viewport_size({'width': 1280, 'height': 800})
 
-            try:
-                await visit('/settings/agents')
-                await host.get_by_role('button', name='New agent').first.wait_for()
-                await host.get_by_role('button', name=re.compile(r'^Unum\b')).last.click()
-                await page.wait_for_url('**/settings/agents/' + default['id'])
-                await host.get_by_role('switch', name='Use custom instructions').wait_for()
-                await capture('instructions')
-                assert await host.get_by_role('button', name='Unum version').count() == 0
+            async def enable_developer():
                 await visit('/settings/about')
                 version = host.get_by_role('button', name='Unum version')
                 for _ in range(3):
@@ -175,18 +263,103 @@ async def main():
                 await host.get_by_role('button', name='Developer options').first.wait_for()
                 await host.get_by_role('button', name='Developer options').first.click()
                 await page.wait_for_url('**/settings/developer')
-                await host.get_by_role('button', name='Copy', exact=True).first.wait_for()
-                assert await host.get_by_role('button', name='Refresh preview').count() == 0
-                # Simulate loss of the per-login diagnostics grant on server restart.
-                (await c.put('diagnostics', json={'enabled': False})).raise_for_status()
-                assert (await c.get(path)).status_code == 403
-                async with page.expect_response(lambda r: r.url.endswith('/api/' + path) and r.ok) as response:
-                    await save(default)
-                assert (await response.value).ok
-                await capture('preview')
+
+            async def disable_developer():
+                await visit('/settings/developer')
                 await host.get_by_role('switch', name='Developer options').click()
                 await page.wait_for_url('**/settings')
-                assert (await c.get(path)).status_code == 403
+
+            try:
+                await visit('/settings/agents')
+                await host.get_by_role('button', name='New agent').first.wait_for()
+                await host.get_by_role('button', name=re.compile(r'^Unum\b')).last.click()
+                await page.wait_for_url('**/settings/agents/' + default['id'])
+                await host.get_by_role('switch', name='Use custom instructions').wait_for()
+                await capture('instructions')
+                assert await host.get_by_role('button', name='Unum version').count() == 0
+                await enable_developer()
+                open_tab = host.get_by_role('button', name='Open new tab', exact=True).first
+                await open_tab.wait_for()
+                await capture('developer')
+                # Simulate loss of the per-login diagnostics grant on server restart.
+                (await c.put('diagnostics', json={'enabled': False})).raise_for_status()
+                assert not await granted(token)
+                async with page.expect_response(lambda r: r.url.endswith('/api/diagnostics') and r.ok):
+                    await open_tab.click()
+                assert await granted(token)
+                await disable_developer()
+                assert not await granted(token)
+                await save(default)
+                # The prompts page is part of developer options.
+                await visit('/settings/developer/prompts')
+                await page.wait_for_url('**/settings')
+                await enable_developer()
+                await host.get_by_role('button', name=re.compile('^Prompts')).first.click()
+                await page.wait_for_url('**/settings/developer/prompts')
+                await host.get_by_role('button', name=re.compile('^Compaction prompts')).first.click()
+                await page.wait_for_url('**/settings/developer/prompts/compaction')
+                await host.get_by_role('button', name=re.compile('^Summary rules')).first.click()
+                await page.wait_for_url('**/settings/developer/prompts/compaction/main')
+                await visit('/settings/developer/prompts')
+                await host.get_by_role('button', name=re.compile('^System prompts')).first.click()
+                await page.wait_for_url('**/settings/developer/prompts/system')
+                await host.get_by_role('button', name=re.compile('Core principles')).first.wait_for()
+                await capture('prompts')
+                prompts = (await c.get('prompts')).raise_for_status().json()
+                blocks = [dict(id=b['id'], enabled=b['enabled'], name=None, content=None) for b in prompts['blocks']]
+                blocks.insert(0, dict(id=str(uuid.uuid4()), enabled=True, name='Remote prompt', content='From another device'))
+                (await c.put('prompts', json={'revision': prompts['revision'], 'blocks': blocks})).raise_for_status()
+                await host.get_by_role('button', name=re.compile('Remote prompt')).first.wait_for()
+                print('ok   developer grant renewal and live system prompts', flush=True)
+                # Edit through the real client, then observe the text at the model.
+                await host.get_by_role('button', name=re.compile('Remote prompt')).first.click()
+                await page.wait_for_url('**/settings/developer/prompts/system/' + blocks[0]['id'])
+                await host.get_by_role('textbox', name=re.compile('^Text')).last.click()
+                await page.wait_for_timeout(200)  # Flutter attaches its text input after focus.
+                await page.keyboard.press('Control+A')
+                await page.keyboard.type('EDITED-IN-APP-731')
+                async with page.expect_response(lambda r: r.url.endswith('/api/prompts') and r.request.method == 'PUT') as put:
+                    await host.get_by_role('button', name='Save', exact=True).last.click()
+                assert (await put.value).status == 200
+                assert e2e.answer((await e2e.chat(token, '@say {{system}}'))[1]).startswith('EDITED-IN-APP-731\n')
+                # The list switch saves immediately and applies from the next message.
+                await visit('/settings/developer/prompts/system')
+                toggle = host.get_by_role('switch', name='Use Remote prompt')
+                for text in (baseline, None):
+                    async with page.expect_response(lambda r: r.url.endswith('/api/prompts') and r.request.method == 'PUT') as put:
+                        await toggle.click()
+                    assert (await put.value).status == 200
+                    seen = e2e.answer((await e2e.chat(token, '@say {{system}}'))[1])
+                    assert seen == text if text else seen.startswith('EDITED-IN-APP-731\n')
+                print('ok   prompt edited and disabled in the app reaches the model', flush=True)
+                edited = (await c.get('prompts')).raise_for_status().json()
+                # Ending a login is not the switch: it never resets the account.
+                third = (await c.post('auth/login', json=auth)).raise_for_status().json()['token']
+                (await c.post('auth/logout', headers={'authorization': 'Bearer ' + third})).raise_for_status()
+                assert (await c.get('prompts')).json() == edited
+                await visit('/settings/developer')
+                developer = host.get_by_role('switch', name='Developer options')
+                await developer.click()
+                await host.get_by_role('button', name='Cancel', exact=True).last.click()
+                await host.get_by_role('button', name='Reset and turn off', exact=True).wait_for(state='detached')
+                assert await developer.get_attribute('aria-checked') == 'true'
+                assert (await c.get('prompts')).json() == edited and await granted(token)
+                await developer.click()
+                confirm = host.get_by_role('button', name='Reset and turn off', exact=True).last
+                await confirm.wait_for()
+                await capture('developer-off')
+                async with page.expect_response(lambda r: r.url.endswith('/api/prompts') and r.request.method == 'DELETE') as deleted:
+                    await confirm.click()
+                assert (await deleted.value).status == 200
+                await page.wait_for_url('**/settings')
+                assert not await granted(token)
+                current = (await c.get('prompts')).raise_for_status().json()
+                assert current == {**prompts, 'revision': edited['revision'] + 1}
+                assert all(b['kind'] != 'custom' and b['enabled'] and b['content'] == b['default_content'] for b in current['blocks'])
+                assert (await c.put('prompts', json={'revision': edited['revision'], 'blocks': blocks})).status_code == 409
+                assert e2e.answer((await e2e.chat(token, '@say {{system}}'))[1]) == baseline
+                assert (await c.delete('prompts')).raise_for_status().json() == current
+                print('ok   switching developer options off resets prompts after consent', flush=True)
                 await visit('/settings/notes/browse')
                 await host.get_by_role('button', name='New note').first.wait_for()
                 note = (await c.post('notes', json={'title': 'Remote note', 'content': 'From another device'})).raise_for_status().json()

@@ -46,6 +46,7 @@ mod browser_watch;
 mod direct_browser;
 mod instructions;
 pub(crate) mod oidc;
+mod prompts;
 mod provider_accounts;
 mod providers;
 type AppState = Arc<UserScope>;
@@ -190,6 +191,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
                                     | "capsules"
                                     | "files"
                                     | "projects"
+                                    | "prompts"
                             )
                         );
                     let response = next.run(req).await;
@@ -802,6 +804,7 @@ pub(crate) async fn turn_deps(
         agent_id: profile.id,
         session: None,
         instructions,
+        prompts: app.store.prompts().await?,
         server: app.clone(),
         hub: app.hub.clone(),
         llm,

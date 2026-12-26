@@ -630,6 +630,93 @@ class AgentProfiles {
   };
 }
 
+/// One text Unum inserts into the system prompt of every agent. The server owns
+/// built-in blocks and their defaults; newer servers may add ids and kinds.
+class PromptBlock {
+  const PromptBlock({
+    required this.id,
+    required this.kind,
+    this.name,
+    this.enabled = true,
+    this.content = '',
+    this.defaultContent,
+    this.defaultChanged = false,
+    this.variables = const [],
+  });
+  static const contentLimit = 32768, nameLimit = 128, customLimit = 64;
+
+  PromptBlock.fromJson(Map j)
+    : id = j['id'] as String,
+      kind = j['kind'] as String,
+      name = j['name'] as String?,
+      enabled = j['enabled'] as bool,
+      content = j['content'] as String,
+      defaultContent = j['default_content'] as String?,
+      defaultChanged = j['default_changed'] as bool? ?? false,
+      variables = List<String>.from(j['variables'] as List? ?? const []);
+
+  final String id, kind, content;
+  final String? name, defaultContent;
+  final bool enabled, defaultChanged;
+  final List<String> variables;
+
+  bool get custom => kind == 'custom';
+  bool get edited => !custom && content != defaultContent;
+
+  PromptBlock change({String? name, bool? enabled, String? content}) => PromptBlock(
+    id: id,
+    kind: kind,
+    name: name ?? this.name,
+    enabled: enabled ?? this.enabled,
+    content: content ?? this.content,
+    defaultContent: defaultContent,
+    defaultChanged: defaultChanged,
+    variables: variables,
+  );
+
+  PromptBlock get restored => custom ? this : change(enabled: true, content: defaultContent);
+
+  /// Null keeps following the built-in default as it changes between releases.
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'enabled': enabled,
+    'name': custom ? name : null,
+    'content': custom || edited ? content : null,
+  };
+}
+
+/// A text Unum sends in one situation. Read-only: a PUT never contains it.
+class PromptReference {
+  PromptReference.fromJson(Map j) : id = j['id'] as String, content = j['content'] as String;
+  final String id, content;
+}
+
+class PromptReferenceGroup {
+  PromptReferenceGroup.fromJson(Map j)
+    : id = j['id'] as String,
+      prompts = [for (final p in j['prompts'] as List) PromptReference.fromJson(p as Map)];
+  final String id;
+  final List<PromptReference> prompts;
+}
+
+/// Array order is insertion order for blocks and display order for references.
+class PromptBlocks {
+  const PromptBlocks({required this.revision, required this.blocks, this.references = const []});
+  PromptBlocks.fromJson(Map j)
+    : revision = j['revision'] as int,
+      blocks = [for (final b in j['blocks'] as List) PromptBlock.fromJson(b as Map)],
+      references = [
+        for (final g in j['references'] as List? ?? const []) PromptReferenceGroup.fromJson(g as Map),
+      ];
+  final int revision;
+  final List<PromptBlock> blocks;
+  final List<PromptReferenceGroup> references;
+  Map<String, dynamic> toJson() => {
+    'revision': revision,
+    'blocks': [for (final b in blocks) b.toJson()],
+  };
+}
+
 class PodVersion {
   const PodVersion(this.revision, this.title);
   final int revision;
@@ -1115,10 +1202,18 @@ class CoreApi {
   Future<void> diagnostics(bool enabled) => _json(
     _http.put(config.http('/api/diagnostics'), headers: _headers, body: jsonEncode({'enabled': enabled})),
   );
-  Future<String> previewPrompt() async {
-    final response = await _json(_metadata(config.http('/api/diagnostics/prompt'))) as Map;
-    return response['text'] as String;
-  }
+
+  Future<PromptBlocks> prompts() async =>
+      PromptBlocks.fromJson(await _json(_metadata(config.http('/api/prompts'))) as Map);
+
+  /// Discards every edit and custom prompt of the account.
+  Future<PromptBlocks> resetPrompts() async =>
+      PromptBlocks.fromJson(await _json(_http.delete(config.http('/api/prompts'), headers: _headers)) as Map);
+
+  Future<PromptBlocks> savePrompts(PromptBlocks value) async => PromptBlocks.fromJson(
+    await _json(_http.put(config.http('/api/prompts'), headers: _headers, body: jsonEncode(value.toJson())))
+        as Map,
+  );
 
   Future<List<ConversationSummary>> conversations() async {
     final body = await _json(

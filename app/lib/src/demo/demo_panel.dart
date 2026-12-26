@@ -18,6 +18,7 @@ import 'demo_session.dart';
 import 'controls.dart';
 import 'options.dart';
 import 'presets.dart';
+import 'prompts.dart';
 import 'requests.dart';
 
 class Scenario {
@@ -72,6 +73,35 @@ class Scenario {
     Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
     Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
+    Scenario('prompts', Routes.prompts, (l) => l.settingsPrompts),
+    Scenario('prompts.system', Routes.systemPrompts, (l) => '${l.settingsPrompts} · ${l.promptSystem}'),
+    Scenario(
+      'prompts.compaction',
+      Routes.promptGroup('compaction'),
+      (l) => '${l.settingsPrompts} · ${l.promptReferenceGroup('compaction')}',
+    ),
+    for (final (name, id) in [
+      ('base', 'base'),
+      ('project', 'project'),
+      ('skills', 'skills'),
+      ('custom', demoCustomPrompt),
+      ('new', 'new'),
+    ])
+      Scenario(
+        'prompts.$name',
+        Routes.systemPrompt(id),
+        (l) => '${l.settingsPrompts} · ${name == 'new' ? l.promptAdd : l.promptBlockName(name)}',
+      ),
+    for (final (name, group, id) in [
+      ('compaction.main', 'compaction', 'main'),
+      ('resume', 'continuation', 'resume'),
+      ('reports', 'background', 'reports'),
+    ])
+      Scenario(
+        'prompts.$name',
+        Routes.promptReference(group, id),
+        (l) => '${l.settingsPrompts} · ${l.promptReferenceName('${group}_$id', id)}',
+      ),
     Scenario('model.account', '/settings/model', (l) => l.accountProviderTitle),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),

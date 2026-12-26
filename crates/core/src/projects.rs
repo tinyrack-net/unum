@@ -362,33 +362,20 @@ impl ProjectContext {
         ctx
     }
 
-    /// The system prompt block of a project conversation.
-    pub fn prompt(&self, project: &Project) -> String {
-        let mut s = format!(
-            "\n\nProject: {} — folder {} in environment {}. Default to this environment for shell and file operations. \
-             On that environment resolve relative paths and cwd in the project folder. Use any other connected environment by specifying env; its paths and cwd are independent. \
-             Global tools work even if the project environment is offline. Instructions in the project (AGENTS.md) take precedence over your \
-             general habits. Follow nested AGENTS.md files too. Shell output includes them for \
-             directories down to the specified cwd, not paths inside the shell command.\n",
-            project.name, project.path, project.env
-        );
-        if let Some((path, text)) = &self.instructions {
-            let text = if text.len() > MAX_INSTRUCTIONS {
-                &text[..text.floor_char_boundary(MAX_INSTRUCTIONS)]
-            } else {
-                text
-            };
-            s += &format!(
-                "\nProject instructions ({path}):\n<project_instructions>\n{text}\n</project_instructions>\n"
-            );
-        }
-        if !self.skills.is_empty() {
-            s += "\nProject skills:\n";
-            for k in &self.skills {
-                s += &format!("- {}: {} ({})\n", k.name, k.description, join(&k.dir, "SKILL.md"));
-            }
-        }
-        s
+    pub fn instructions_path(&self) -> &str {
+        self.instructions.as_ref().map_or("", |(path, _)| path)
+    }
+
+    /// The instructions file, cut to its limit in the system prompt.
+    pub fn instructions_text(&self) -> &str {
+        let text = self.instructions.as_ref().map_or("", |(_, text)| text);
+        &text[..text.floor_char_boundary(MAX_INSTRUCTIONS)]
+    }
+
+    pub fn skill_list(&self) -> String {
+        let line =
+            |k: &FolderSkill| format!("- {}: {} ({})", k.name, k.description, join(&k.dir, "SKILL.md"));
+        self.skills.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 }
 

@@ -22,27 +22,32 @@ fn access<'a>(
     super::Access { settings, policy, instructions, unattended: false }
 }
 
+fn prompt(prepared: &Prepared) -> String {
+    let specs: Vec<_> = prepared.specs().collect();
+    crate::prompts::default_for(specs.iter().map(|s| s.function.name.as_str()))
+}
+
 #[test]
 fn prompt_follows_policy() {
     let settings = FeatureSettings { notes: Access::ReadWrite };
     let mut p = Policy::default();
     let i = Instructions::default();
-    let writable = Prepared::prepare(&access(&settings, &p, &i)).instructions();
-    assert!(writable.contains("Never store secrets"));
+    let writable = prompt(&Prepared::prepare(&access(&settings, &p, &i)));
+    assert!(writable.contains("Never store secrets or copies"));
     assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&access(&settings, &p, &i));
     let notes = |t: &Prepared| t.specs().filter(|s| s.function.name.starts_with("notes_")).count();
     assert_eq!(notes(&turn), 2);
-    assert!(!turn.instructions().contains("Never store secrets"));
+    assert!(!prompt(&turn).contains("Never store secrets or copies"));
     p.rules.insert("notes_*".into(), Decision::Deny);
     let turn = Prepared::prepare(&access(&settings, &p, &i));
     assert_eq!(notes(&turn), 0);
-    assert!(!turn.instructions().contains("Persistent notes"));
+    assert!(!prompt(&turn).contains("Persistent notes"));
     p.rules.insert("chats_*".into(), Decision::Deny);
     let turn = Prepared::prepare(&access(&settings, &p, &i));
     assert_eq!(turn.specs().count(), 0);
-    assert!(turn.instructions().is_empty());
+    assert_eq!(prompt(&turn), crate::prompts::default_for([]));
 }
 
 #[test]
@@ -52,7 +57,7 @@ fn prompt_does_not_advertise_denied_siblings() {
     p.rules.insert("chats_search".into(), Decision::Auto);
     p.rules.insert("instructions_write".into(), Decision::Ask);
     let i = Instructions { enabled: true, agent_edit: true, ..Default::default() };
-    let prompt = Prepared::prepare(&access(&FeatureSettings::default(), &p, &i)).instructions();
+    let prompt = prompt(&Prepared::prepare(&access(&FeatureSettings::default(), &p, &i)));
     assert!(prompt.contains("chats_search") && prompt.contains("instructions_write"));
     assert!(!prompt.contains("chats_read") && !prompt.contains("instructions_read"));
 }
@@ -68,10 +73,10 @@ fn instruction_tools_need_enabled_instructions_and_agent_edit() {
     // Off by default: no tool and a byte-identical prompt.
     let off = Instructions { content: "Be brief.".into(), ..Default::default() };
     assert!(names(&access(&settings, &p, &off)).is_empty());
-    assert!(Prepared::prepare(&access(&settings, &p, &off)).instructions().is_empty());
+    assert_eq!(prompt(&Prepared::prepare(&access(&settings, &p, &off))), crate::prompts::default_for([]));
     let on = Instructions { agent_edit: true, ..off.clone() };
     assert_eq!(names(&access(&settings, &p, &on)), ["instructions_read", "instructions_write"]);
-    assert!(Prepared::prepare(&access(&settings, &p, &on)).instructions().contains("explicitly asks"));
+    assert!(prompt(&Prepared::prepare(&access(&settings, &p, &on))).contains("explicitly asks"));
     // Disabled instructions hide the tools even with editing allowed.
     let disabled = Instructions { enabled: false, ..on.clone() };
     assert!(names(&access(&settings, &p, &disabled)).is_empty());
@@ -81,7 +86,7 @@ fn instruction_tools_need_enabled_instructions_and_agent_edit() {
     p.rules.insert("instructions_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&access(&settings, &p, &on));
     assert_eq!(turn.specs().map(|s| s.function.name).collect::<Vec<_>>(), ["instructions_read"]);
-    assert!(!turn.instructions().contains("instructions_write"));
+    assert!(!prompt(&turn).contains("instructions_write"));
     // Smart mode reads freely and asks before writing.
     let p = Policy { mode: crate::policy::Mode::Smart, ..Default::default() };
     let decide = |name| crate::policy::decide(&p, name, None, false, &Value::Null);

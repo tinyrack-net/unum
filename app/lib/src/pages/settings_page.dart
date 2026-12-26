@@ -316,7 +316,21 @@ class SettingsCategoryList extends StatelessWidget {
       ],
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
       SettingsCategory.capsules => <String>[],
-      SettingsCategory.developer => [l.promptInspector, l.demoTitle, l.directBrowser],
+      SettingsCategory.developer => [
+        l.demoTitle,
+        l.directBrowser,
+        l.settingsPrompts,
+        l.promptSystem,
+        for (final group in const ['compaction', 'goal', 'continuation', 'background', 'attachments'])
+          l.promptReferenceGroup(group),
+        'compaction',
+        'compact',
+        l.promptAdd,
+        l.promptVariables,
+        l.promptResetAll,
+        'system prompt',
+        'prompt',
+      ],
       SettingsCategory.chat => [
         l.chatSteer,
         l.chatQueueTitle,

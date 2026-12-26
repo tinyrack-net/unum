@@ -33,6 +33,7 @@ impl Sidebar {
                     "policy",
                     "vault",
                     "instructions",
+                    "prompts",
                     "settings",
                     "chat_settings",
                 ]
@@ -268,7 +269,7 @@ mod tests {
             json!({"instance_id":resources.instance_id,"projects":0,"conversations":0}),
         )?;
         assert!(legacy.collections.is_empty());
-        assert_eq!(resources.collections.len(), 14);
+        assert_eq!(resources.collections.len(), 15);
         assert!(resources.collections.values().all(|v| *v == 0));
         let (session, token) = store.create_session("client", None).await?;
         for _ in 0..2 {

@@ -432,21 +432,6 @@ pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
-pub fn prompt(catalog: &crate::catalog::Catalog) -> String {
-    let mut text = String::from("\n\nBrowser: use numbered refs.");
-    for (name, hint) in [
-        ("browser_click", " browser_click({ref})."),
-        ("browser_type", " browser_type({ref,text}). Filling a field may advance the page."),
-        ("browser_snapshot", " For missing or ambiguous targets use browser_snapshot({format:'dom'})."),
-    ] {
-        if catalog.contains(name) {
-            text.push_str(hint);
-        }
-    }
-    text.push_str(" The user chooses between alternative sign-in methods.\n");
-    text
-}
-
 // Parent ref rather than indentation keeps the output linear even on deep pages.
 fn render_outline(rows: &Value) -> Result<String> {
     use std::fmt::Write;
