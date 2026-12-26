@@ -407,6 +407,7 @@ class DemoBackend implements LocalBackend {
                   flags.contains(DemoFlag.tools))
                 ...toolBatch,
               if (scenario == 'chat.agents') ...agentBatch(),
+              if (scenario.startsWith('chat.work')) ...workBatch(running: scenario == 'chat.work.running'),
               if (scenario == 'chat.thinking') ...const [
                 SummaryItem(
                   'thinking',
@@ -441,7 +442,7 @@ class DemoBackend implements LocalBackend {
                 const ErrorItem('429 · Too many requests')
               else if (scenario == 'chat.streaming' || scenario == 'chat.queue' || scenario == 'chat.goal')
                 const AssistantItem('Checking **release notes**…')
-              else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
+              else if (!const {'chat.waiting', 'chat.running', 'chat.work.running'}.contains(scenario))
                 const AssistantItem(
                   '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
                 ),
@@ -481,6 +482,7 @@ class DemoBackend implements LocalBackend {
         'chat.streaming',
         'chat.approval',
         'chat.agents',
+        'chat.work.running',
       }.contains(scenario) ||
       scenario.startsWith('chat.request.');
   late final envs = <_Json>[

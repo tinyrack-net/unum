@@ -1240,7 +1240,10 @@ void main() {
     final rows = find.byType(TRChatToolDisclosure);
     final group = find.byKey(const ValueKey('agent-history-batch-a'));
     TRChatToolDisclosure header() => t.widget<TRChatToolDisclosure>(group);
-    expect(rows, findsNWidgets(4));
+    expect(rows, findsNWidgets(2));
+    await t.tap(find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work'));
+    await t.pumpAndSettle();
+    expect(rows, findsNWidgets(5));
     expect(find.byKey(const ValueKey('agent-history-batch-b')), findsNothing);
     expect(
       t.widget<TRChatToolDisclosure>(find.byKey(const ValueKey('agent-history-batch-c'))).label,
@@ -2075,9 +2078,9 @@ void main() {
     final group = t.widget<TRChatToolDisclosure>(rows);
     expect(group.label, '4 actions');
     expect(group.status, TRChatToolStatus.failed);
-    expect(group.secondaryLabel, contains('1 failed'));
-    expect(group.secondaryLabel, contains('1 denied'));
-    expect(group.secondaryLabel, contains('1 cancelled'));
+    expect(group.issueLabel, contains('1 failed'));
+    expect(group.issueLabel, contains('1 denied'));
+    expect(group.issueLabel, contains('1 cancelled'));
     await t.tap(rows);
     await t.pumpAndSettle();
     expect(t.widgetList<TRChatToolDisclosure>(rows).skip(1).map((row) => row.status), [

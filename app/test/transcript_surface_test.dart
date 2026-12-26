@@ -131,9 +131,10 @@ void main() {
       final footer = find.descendant(of: reply, matching: find.byType(CopyIconButton));
       expect(glyph(footer).left, rect(text('Title')).left);
       expect(rect(copy).height, TRControlMetrics.heightOf(UnumSize.secondary(t.element(copy))));
-      expect(rect(tools.first).top - rect(copy).bottom, ChatLayout.withinTurnGap);
+      // Compact rows carry their own clearance inside the touch target.
+      expect(rect(tools.first).top, rect(copy).bottom);
       expect(rect(tools.last).top, rect(tools.first).bottom);
-      expect(rect(reply).top - rect(tools.last).bottom, ChatLayout.withinTurnGap);
+      expect(rect(reply).top, rect(tools.last).bottom);
       expect(rect(text('Title')).left, rect(tools.first).left);
       expect(rect(text('Title')).top, rect(reply).top);
       expect(rect(text('Next')).top - rect(text('Body')).bottom, TRChatTypography.blockSpacing);

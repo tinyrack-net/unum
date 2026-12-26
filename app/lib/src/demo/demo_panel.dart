@@ -67,6 +67,8 @@ class Scenario {
     Scenario('chat.capsule', '/c/demo', (l) => l.settingsCapsules),
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
     Scenario('chat.agents', '/c/demo', (l) => l.subagentTitle),
+    Scenario('chat.work', '/c/demo', (l) => '${l.demoTools} · ${l.subagentTitle}'),
+    Scenario('chat.work.running', '/c/demo', (l) => '${l.demoTools} · ${l.subagentTitle} · ${l.chatRunning}'),
     Scenario('chat.context', '/c/demo', (l) => l.chatContext),
     Scenario('chat.setup', '/c/demo', (l) => l.chatSetup),
     Scenario('chat.setup.custom', '/c/demo', (l) => '${l.chatSetup} · ${l.setupChosen}'),

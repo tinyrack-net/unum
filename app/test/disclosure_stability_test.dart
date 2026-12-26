@@ -216,7 +216,10 @@ void main() {
       target: [SummaryItem('s', 'Considered options. ' * 60), ...agentBatch()],
     );
     final agents = find.byKey(const ValueKey('agent-history-release'));
-    await h.place(agents);
+    final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work');
+    await h.place(work);
+    await h.tap(work);
+    expect(await h.watch(work, top: 260, each: h.delta), lessThan(1));
     final summary = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Thought process');
     for (final f in [agents, summary]) {
       final top = h.y(f), height = t.getSize(f).height;

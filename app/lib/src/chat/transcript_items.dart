@@ -67,6 +67,13 @@ class _RunItem extends _Item {
   bool open = false;
 }
 
+/// Presentation only: the steps of a finished reply behind one line. Never
+/// part of the stored rows, so cursors and turn counts do not see it.
+class _WorkItem extends _Item {
+  List<_Item> steps = const [];
+  bool open = false;
+}
+
 class _ToolDisclosure {
   bool? groupOpen;
   bool? detailsOpen;

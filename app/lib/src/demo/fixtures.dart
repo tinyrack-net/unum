@@ -48,6 +48,25 @@ const toolBatch = [
   ToolItem('logs', 'read', {'path': 'out/test.log'}, ok: true, output: 'Expected: 3\nActual: 2'),
 ];
 
+/// Prose, tools and subagents interleaved, as in a long delegated reply.
+List<TranscriptItem> workBatch({required bool running}) {
+  ToolItem call(String id, String name, Map<String, Object?> args, {bool ok = true}) =>
+      ToolItem(id, name, args, ok: ok, output: ok ? 'ok' : 'exit 1');
+  return [
+    const AssistantItem('I’ll check the release notes and the current build first.'),
+    call('w1', 'read', {'path': 'README.md'}),
+    call('w2', 'shell', {'command': 'flutter test'}, ok: false),
+    call('w3', 'read', {'path': 'out/test.log'}),
+    for (final item in agentBatch())
+      if (item is SubagentItem && !item.run.active) item,
+    call('w4', 'read', {'path': 'docs/mobile.md'}),
+    call('w5', 'shell', {'command': 'flutter analyze'}),
+    const AssistantItem('The failing test is outdated. I’ll check the fix on each platform.'),
+    call('w6', 'shell', {'command': 'flutter test'}),
+    if (running) const ToolItem('w7', 'shell', {'command': 'flutter build web'}),
+  ];
+}
+
 class Fixtures {
   Fixtures(this.count, this.longNames);
   final int count;

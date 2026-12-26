@@ -206,6 +206,8 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
+    await t.tap(find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work'));
+    await t.pumpAndSettle();
     expect(t.widget<TRChatToolDisclosure>(history).status, TRChatToolStatus.succeeded);
     expect(
       t

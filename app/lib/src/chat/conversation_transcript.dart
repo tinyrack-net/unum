@@ -155,6 +155,171 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   var _heights = Expando<TranscriptExtent>();
   (double, double, bool)? _layout;
 
+  // Keyed by the last call, which survives older pages and new snapshots.
+  final _works = <String, _WorkItem>{};
+
+  /// Calls of replies that ended while the reader was elsewhere or inspecting.
+  final _unfolded = <String>{};
+
+  static String? _callId(_Item item) => switch (item) {
+    _ToolItem(:final id) => id,
+    _RunItem(:final run) => run.id,
+    _ => null,
+  };
+
+  /// Interim prose this long is likely a report, not a progress note.
+  static const _longProse = 600;
+
+  static bool _compact(_Item? item) =>
+      item is _ToolItem || item is _RunItem || item is _SummaryItem || item is _WorkItem;
+
+  @override
+  void didUpdateWidget(_ConversationTranscript oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.running || widget.running) return;
+    // Folding moves everything below it. Only do so for a reader at the tail
+    // who has not opened any of these steps.
+    final turn = widget.items.skip(widget.items.lastIndexWhere((item) => item is _UserItem) + 1);
+    final inspecting = turn.any(
+      (item) => switch (item) {
+        _ToolItem(:final disclosure) => disclosure.expanded,
+        _SummaryItem(:final open) || _RunItem(:final open) => open,
+        _ => false,
+      },
+    );
+    final reading = turn.map(_callId).nonNulls.any((id) => _works[id]?.open ?? false);
+    if (widget.following.value && !inspecting && !reading) return;
+    // Steps folded before a background report continued the reply stay folded.
+    final steps = turn.toList();
+    final folded = steps.lastIndexWhere((item) => _works.containsKey(_callId(item)));
+    _unfolded.addAll(steps.skip(folded + 1).map(_callId).nonNulls);
+  }
+
+  /// A background report can continue a finished reply without a new prompt.
+  /// Keep what was already folded behind its line while the rest is live.
+  _WorkItem? _continued(List<_Item> turn) {
+    final last = turn.lastIndexWhere((item) => _works.containsKey(_callId(item)));
+    if (last < 0) return null;
+    final answer = turn.indexWhere((item) => item is _AssistantItem, last);
+    return answer < 0 ? null : _workOf(turn.sublist(0, answer + 1));
+  }
+
+  /// The steps to fold in one finished turn, or null to leave it as is.
+  _WorkItem? _workOf(List<_Item> turn) {
+    if (turn.any(
+      (item) =>
+          identical(item, widget.match) || item is _NoticeItem || item is _ErrorItem || item is _TaskItem,
+    )) {
+      return null;
+    }
+    bool step(_Item item) =>
+        item is _AssistantItem ||
+        item is _ToolItem ||
+        item is _RunItem ||
+        item is _ThoughtItem ||
+        (item is _SummaryItem && item.checkpoint == null);
+    final answer = turn.where(step).lastOrNull;
+    // Without a closing answer the steps are all there is to read.
+    if (answer is! _AssistantItem || answer.report != null) return null;
+    final steps = [
+      for (final item in turn)
+        if (step(item) &&
+            !identical(item, answer) &&
+            !(item is _AssistantItem && item.text.length > _longProse))
+          item,
+    ];
+    final calls = steps.map(_callId).nonNulls;
+    if (calls.isEmpty || calls.any(_unfolded.contains)) return null;
+    var rows = 0;
+    for (var i = 0; i < steps.length; i++) {
+      if (i == 0 || steps[i] is! _ToolItem || steps[i - 1] is! _ToolItem) rows++;
+    }
+    if (rows < 2) return null;
+    return (_works[calls.last] ??= _WorkItem())..steps = steps;
+  }
+
+  Widget _work(_WorkItem work, Map<_RunItem, List<_RunItem>> agents, Map<_SummaryItem, int> durations) {
+    final l = context.l10n;
+    // Runs split by the layout seam are one batch again inside the fold.
+    final runs = [for (final item in work.steps) ...?agents[item]];
+    final steps = [
+      for (final item in work.steps)
+        if (item is! _RunItem || identical(item, runs.first)) item,
+    ];
+    final tools = work.steps.whereType<_ToolItem>();
+    final failed =
+        tools.where((s) => s.status == TRChatToolStatus.failed).length +
+        runs.where((r) => r.run.status == 'failed').length;
+    final status = runs.any((r) => r.run.active)
+        ? TRChatToolStatus.running
+        : failed > 0
+        ? TRChatToolStatus.failed
+        : TRChatToolStatus.succeeded;
+    Widget details() {
+      final rows = <Widget>[];
+      for (var i = 0; i < steps.length; i++) {
+        final item = steps[i];
+        final before = i > 0 && _compact(steps[i - 1]);
+        if (i > 0 && !_compact(item) && !before) rows.add(const SizedBox(height: ChatLayout.withinTurnGap));
+        if (item is _ToolItem) {
+          final group = [item];
+          while (i + 1 < steps.length && steps[i + 1] is _ToolItem) {
+            group.add(steps[++i] as _ToolItem);
+          }
+          rows.add(
+            _Activity(
+              key: ObjectKey(item),
+              steps: group,
+              liveTail: false,
+              joinBefore: before,
+              joinAfter: _compact(steps.elementAtOrNull(i + 1)),
+              onInspect: (open) => _inspectActivity(work, open),
+            ),
+          );
+          continue;
+        }
+        final after = _compact(steps.elementAtOrNull(i + 1));
+        rows.add(switch (item) {
+          _RunItem() => _agentActivity(runs, host: work, joinBefore: before, joinAfter: after),
+          _AssistantItem(:final text) => _selectable(ChatMarkdown(text, transcript: true, muted: true)),
+          _ => _buildItem(
+            item,
+            host: work,
+            joinBefore: before,
+            joinAfter: after,
+            seconds: durations[item],
+            endsTurn: false,
+            latest: false,
+            streaming: false,
+          ),
+        });
+      }
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows);
+    }
+
+    return TRChatToolDisclosure(
+      key: ObjectKey(work),
+      compact: true,
+      compactSuccess: true,
+      icon: LucideIcons.layers,
+      label: l.chatWork,
+      secondaryLabel: '· ${l.chatActionCount('${tools.length + runs.length}')}',
+      issueLabel: failed > 0 ? l.chatFailedCount('$failed') : null,
+      status: status,
+      statusLabel: switch (status) {
+        TRChatToolStatus.running => l.chatRunning,
+        TRChatToolStatus.failed => l.chatIncomplete,
+        _ => l.chatDone,
+      },
+      open: work.open,
+      onOpenChange: (open) {
+        _inspectActivity(work, open);
+        setState(() => work.open = open);
+      },
+      details: Builder(builder: (_) => details()),
+    );
+  }
+
   CoreApi get api => widget.session.api;
   Widget _actions(int turn, String text, {required bool latest}) =>
       widget.actions?.call(turn, text, latest: latest) ??
@@ -271,7 +436,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     WidgetsBinding.instance.addPostFrameCallback(afterLayout);
   }
 
-  Widget _agentActivity(List<_RunItem> children) {
+  Widget _agentActivity(
+    List<_RunItem> children, {
+    _Item? host,
+    bool joinBefore = false,
+    bool joinAfter = false,
+  }) {
     final runs = children.map((child) => child.run).toList();
     final active = runs.where((r) => r.active).length;
     final status = active > 0
@@ -296,6 +466,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         key: key,
         compact: true,
         compactSuccess: true,
+        joinBefore: joinBefore,
+        joinAfter: joinAfter,
         icon: LucideIcons.bot,
         label: runs.single.title,
         status: status,
@@ -307,6 +479,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       key: key,
       compact: true,
       compactSuccess: true,
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
       icon: LucideIcons.bot,
       label: l.agentsSummary('${runs.length - active}/${runs.length}'),
       status: status,
@@ -318,7 +492,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       },
       open: children.any((child) => child.open),
       onOpenChange: (open) {
-        _inspectActivity(children.first, open);
+        _inspectActivity(host ?? children.first, open);
         setState(() {
           for (final child in children) {
             child.open = open;
@@ -378,7 +552,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
     // The center is a raw cursor, not necessarily a visible item. Map it
     // before filtering and never merge rows across it, even after prepends.
-    final items = <_Item>[];
+    var items = <_Item>[];
     final durations = <_SummaryItem, int>{};
     var boundary = 0;
     var newestUser = -1;
@@ -418,13 +592,44 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             (items.last is _SummaryItem && (items.last as _SummaryItem).checkpoint == null))) {
       items.add(_NoticeItem(context.l10n.chatEmptyAnswer));
     }
+    if (grouped) {
+      final folded = <_Item>[];
+      var center = -1, user = -1;
+      for (var start = 0; start < items.length;) {
+        var end = start + 1;
+        while (end < items.length && items[end] is! _UserItem) {
+          end++;
+        }
+        final live = widget.running && end == items.length;
+        final turn = items.sublist(start, end);
+        final work = (live ? null : _workOf(turn)) ?? _continued(turn);
+        final steps = Set<_Item>.identity()..addAll(work?.steps ?? const []);
+        for (var i = start; i < end; i++) {
+          if (i == boundary) center = folded.length;
+          if (i == newestUser) user = folded.length;
+          if (!steps.contains(items[i])) {
+            folded.add(items[i]);
+          } else if (identical(items[i], work!.steps.last)) {
+            folded.add(work);
+          }
+        }
+        start = end;
+      }
+      boundary = center < 0 ? folded.length : center;
+      newestUser = user;
+      items = folded;
+    }
     final pending = widget.pendingRequests.where((r) => r.state is RequestPending);
     final live = widget.running && widget.online && !waiting && pending.isEmpty;
     // Progress is the future tool row, not part of the preceding markdown.
     // Keep the same list index, gap and trailing actions before the first call.
     // Streaming reasoning is its own live row.
     final progress = live && items.lastOrNull is! _ToolItem && !_thinking(items.lastOrNull)
-        ? _TurnProgress(widget.activity, responding: items.lastOrNull is _AssistantItem)
+        ? _TurnProgress(
+            widget.activity,
+            responding: items.lastOrNull is _AssistantItem,
+            joinBefore: _compact(items.lastOrNull),
+          )
         : null;
     final padding = ChatLayout.transcriptInsets(
       top: TRFloatingPane.topInsetOf(context),
@@ -460,7 +665,13 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (item case _ToolItem(savedPod: final PodSummary saved)) {
         savedPods[saved.id] = saved;
       }
+      if (item is _WorkItem) {
+        for (final step in item.steps.whereType<_ToolItem>()) {
+          if (step.savedPod case final saved?) savedPods[saved.id] = saved;
+        }
+      }
       final prev = i > 0 ? items[i - 1] : null;
+      final joinBefore = _compact(prev);
       final anchored = item is _UserItem && turn == pages?.last;
       if (prev != null) {
         // The floating header is transparent. Keep the previous turn outside
@@ -485,9 +696,13 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
 
       late final Widget Function() build;
-      if (item is _RunItem) {
+      if (item is _WorkItem) {
+        build = () => _work(item, agents, durations);
+      } else if (item is _RunItem) {
         final runs = agents[item]!;
-        build = () => _agentActivity(runs);
+        final joinAfter =
+            _compact(items.elementAtOrNull(i + 1)) || (i + 1 == items.length && progress != null);
+        build = () => _agentActivity(runs, joinBefore: joinBefore, joinAfter: joinAfter);
       } else if (item is _AttachmentItem) {
         final files = [item.file];
         while (i + 1 < items.length && i + 1 != boundary && items[i + 1] is _AttachmentItem) {
@@ -502,8 +717,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           if (step.savedPod case final saved?) savedPods[saved.id] = saved;
         }
         final tail = live && i == items.length - 1;
-        build = () =>
-            _Activity(steps: steps, liveTail: tail, onInspect: (open) => _inspectActivity(item, open));
+        final joinAfter = _compact(items.elementAtOrNull(i + 1));
+        build = () => _Activity(
+          steps: steps,
+          liveTail: tail,
+          joinBefore: joinBefore,
+          joinAfter: joinAfter,
+          onInspect: (open) => _inspectActivity(item, open),
+        );
       } else {
         final next = items.elementAtOrNull(i + 1);
         final endsTurn = item is _AssistantItem && item.report != null
@@ -512,8 +733,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ? !widget.running
             : next is _UserItem;
         final retry = i == newestUser && unanswered;
+        final joinAfter = _compact(next) || (next == null && progress != null);
         build = () => _buildItem(
           item,
+          joinBefore: joinBefore,
+          joinAfter: joinAfter,
           seconds: durations[item],
           userActions: item is _UserItem ? widget.userActions?.call(number, item, retry) : null,
           endsTurn: endsTurn,
@@ -598,7 +822,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
       if (insetRows.contains(index)) return _centered(_selectable(child));
-      final plain = child is _Activity || child is _TurnProgress || child is SizedBox;
+      final plain =
+          sources[index] is _WorkItem || child is _Activity || child is _TurnProgress || child is SizedBox;
       return _centered(TRChatInset(child: plain ? child : _selectable(child)));
     }
 
@@ -735,9 +960,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   double _gap(_Item previous, _Item? next) {
     if (next is _TaskItem || previous is _TaskItem) return ChatLayout.taskOrRequestGap;
     if (next is _UserItem) return ChatLayout.betweenTurnsGap;
-    if (previous is _UserItem) return ChatLayout.withinTurnGap;
     if (previous is _RequestItem || next is _RequestItem) return ChatLayout.taskOrRequestGap;
-    if ((previous is _ToolItem || previous is _RunItem) && (next is _ToolItem || next is _RunItem)) return 0;
+    // Compact rows own their clearance. So do the progress row (null) and the
+    // notice that replaces it, which must not move the messages above.
+    if (_compact(previous) || _compact(next) || next == null || next is _NoticeItem) return 0;
+    if (previous is _UserItem) return ChatLayout.withinTurnGap;
     return ChatLayout.withinTurnGap;
   }
 
@@ -749,6 +976,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     required bool endsTurn,
     required bool latest,
     required bool streaming,
+    _Item? host,
+    bool joinBefore = false,
+    bool joinAfter = false,
     int? seconds,
     Widget? actions,
     Widget? userActions,
@@ -783,6 +1013,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     ),
     final _SummaryItem summary => TRChatToolDisclosure(
       compact: true,
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
       icon: summary.checkpoint == null ? LucideIcons.brain : LucideIcons.bookOpenText,
       label: streaming && _thinking(summary)
           ? context.l10n.chatThinking
@@ -804,7 +1036,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       compactSuccess: true,
       open: summary.open,
       onOpenChange: (open) {
-        _inspectActivity(summary, open);
+        _inspectActivity(host ?? summary, open);
         setState(() => summary.open = open);
       },
       details: summary.checkpoint != null
@@ -839,9 +1071,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       description: Text(context.l10n.serverError(message)),
     ),
     final _RunItem child => _agentActivity([child]),
+    _WorkItem() => const SizedBox.shrink(),
     final _ToolItem tool => _Activity(
       steps: [tool],
       liveTail: streaming,
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
       onInspect: (open) => _inspectActivity(tool, open),
     ),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
@@ -944,7 +1179,8 @@ class _TickerState extends State<_Ticker> {
 }
 
 class _TurnProgress extends StatelessWidget {
-  const _TurnProgress(this.activity, {required this.responding});
+  const _TurnProgress(this.activity, {required this.responding, this.joinBefore = false});
+  final bool joinBefore;
   final TurnActivity? activity;
   final bool responding;
 
@@ -955,7 +1191,7 @@ class _TurnProgress extends StatelessWidget {
       final label = responding && activity == null
           ? l.activityWritingAReply
           : progressLabel(activity, now, messages: l);
-      return TRChatStatusRow.preparing(label: label, statusLabel: l.chatRunning);
+      return TRChatStatusRow.preparing(label: label, statusLabel: l.chatRunning, joinBefore: joinBefore);
     },
   );
 }
@@ -964,7 +1200,15 @@ class _TurnProgress extends StatelessWidget {
 /// stay in transcript order and are never hidden inside a disclosure.
 class _Activity extends StatefulWidget {
   final bool liveTail;
-  const _Activity({required this.liveTail, required this.steps, required this.onInspect});
+  const _Activity({
+    super.key,
+    required this.liveTail,
+    required this.steps,
+    required this.onInspect,
+    this.joinBefore = false,
+    this.joinAfter = false,
+  });
+  final bool joinBefore, joinAfter;
   final ValueChanged<bool> onInspect;
   final List<_ToolItem> steps;
 
@@ -994,6 +1238,8 @@ class _ActivityState extends State<_Activity> {
       item: step,
       duration: duration,
       inGroup: steps.length > 1 || widget.liveTail,
+      joinBefore: widget.joinBefore,
+      joinAfter: widget.joinAfter,
       onChanged: (open) => setState(() {
         widget.onInspect(open);
         first.disclosure.groupOpen = steps.length > 1 || widget.liveTail ? true : null;
@@ -1028,9 +1274,11 @@ class _ActivityState extends State<_Activity> {
     return TRChatToolDisclosure(
       compact: true,
       compactSuccess: true,
+      joinBefore: widget.joinBefore,
+      joinAfter: widget.joinAfter,
       icon: LucideIcons.layers,
       label: !running ? count : '$completed/${steps.length} · ${title(current)}',
-      secondaryLabel: issues.isEmpty ? null : '· ${issues.join(' · ')}',
+      issueLabel: issues.isEmpty ? null : issues.join(' · '),
       status: status,
       statusLabel: running
           ? context.l10n.chatRunning
@@ -1054,8 +1302,10 @@ class _ToolCall extends StatelessWidget {
     required this.onChanged,
     required this.duration,
     required this.inGroup,
+    required this.joinBefore,
+    required this.joinAfter,
   });
-  final bool inGroup;
+  final bool inGroup, joinBefore, joinAfter;
   final String duration;
 
   final ValueChanged<bool> onChanged;
@@ -1088,6 +1338,9 @@ class _ToolCall extends StatelessWidget {
     return TRChatToolDisclosure(
       compact: true,
       compactSuccess: true,
+      nested: inGroup,
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
       open: inGroup ? item.disclosure.detailsOpen ?? false : item.disclosure.standaloneOpen,
       onOpenChange: onChanged,
       icon: d.icon,
