@@ -125,7 +125,7 @@ impl<'a> CodeHost<'a> {
                     self.stack.is_empty() && r.worker.is_none() && !conv.unattended(),
                     "browser.document requires interactive inline code"
                 );
-                r.turn.browsers.document(conv).await?
+                r.turn.browsers.document(r.turn).await?
             } else {
                 self.dispatch(name, &args).await?
             };
@@ -150,7 +150,7 @@ impl<'a> CodeHost<'a> {
                 self.stack.is_empty() && r.worker.is_none() && !r.turn.conv.unattended(),
                 "DOM inspection requires an interactive owner session"
             );
-            return r.turn.browsers.select(args).await?.outline(r.turn.conv).await;
+            return r.turn.browsers.select(args).await?.outline(r.turn).await;
         }
         let visible;
         let turn = if let Some(w) = r.worker {

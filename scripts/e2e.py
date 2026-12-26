@@ -1657,6 +1657,31 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
           "viewer requires a signed-in device and a live request")
 
 
+async def browser_permission_checks(c: httpx.AsyncClient, token: str, h: dict):
+    # Changes the shared policy, so never run it alongside other sections.
+    policy_url = f'{BASE}/api/settings/policy'
+    async def browser_policy(mode, rules):
+        saved = (await c.get(policy_url, headers=h)).raise_for_status().json()
+        (await c.put(policy_url, headers=h, json={**saved, 'mode': mode, 'rules': rules})).raise_for_status()
+        return saved
+    prompts = lambda events: [e['request'].get('tool') for e in events if e['type'] == 'request']
+    original = await browser_policy('auto', {})
+    steps = script(call('browser_open', {'url': f'{SITE}/workspace'}), call('browser_download', {'ref': 1}),
+        call('browser_screenshot', {'model': True}), call('browser_click', {'ref': 2}),
+        call('browser_popup', {'destination': 'popup'}), call('browser_open', {'url': f'{SITE}/checkout'}), '@say {{last}}')
+    _, ev = await chat(token, steps)
+    results = [e['ok'] for e in ev if e['type'] == 'tool_result']
+    check(not prompts(ev) and results == [True] * 6, f'Allow all runs every browser operation without a prompt ({results})')
+    await browser_policy('auto', {'browser_click': 'ask', 'browser_download': 'deny'})
+    _, ev = await chat(token, steps, on_request=lambda _: {'type': 'approve'})
+    check(prompts(ev) == ['browser_click'], 'one browser rule asks exactly once and leaves the others alone')
+    check(not any(e['type'] == 'assistant_attachment' and e['file']['name'] == 'download.bin' for e in ev), 'a blocked browser operation never runs')
+    await browser_policy('auto', {'browser_site': 'deny'})
+    _, ev = await chat(token, script(call('browser_open', {'url': f'{SITE}/checkout'}), '@say {{last}}'))
+    check(not prompts(ev) and 'does not allow browser_site' in answer(ev), 'sensitive sites can be blocked on their own')
+    await browser_policy(original['mode'], original['rules'])
+
+
 async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
     """A device offers a capability over its own socket; the agent sees it
     only while the device is online and the tool is on."""
@@ -2544,6 +2569,7 @@ async def main():
         for res in [*await independent, *await dependent]:
             if isinstance(res, BaseException):
                 check(False, f"section crashed: {type(res).__name__}: {res}")
+        await browser_permission_checks(c, token, h)
         await deny_list_checks(c, token, h)
         await permission_checks(c, token, h)
         url = f"{BASE}/api/envs/{ENV}"

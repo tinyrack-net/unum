@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     Vault,
+    agent::Turn,
     chat::{Answer, Conversation},
     llm::{FunctionSpec, ToolSpec},
 };
@@ -224,26 +225,29 @@ impl Browsers {
         }
         Ok((session, replaced))
     }
-    pub(crate) async fn outline(&self, conv: &Conversation) -> Result<String> {
+    pub(crate) async fn outline(&self, turn: &Turn<'_>) -> Result<String> {
+        let conv = turn.conv;
         let session = self.existing(conv.id).await?;
         let page = session.target(None).await?;
-        self.access(conv, page.url()).await?;
+        self.access(turn, page.url()).await?;
         let rows = session.document().await?;
         session.validate_page(&page).await?;
         render_outline(&rows)
     }
-    pub(crate) async fn document(&self, conv: &Conversation) -> Result<String> {
+    pub(crate) async fn document(&self, turn: &Turn<'_>) -> Result<String> {
+        let conv = turn.conv;
         let session = self.existing(conv.id).await?;
         let page = session.target(None).await?;
-        self.access(conv, page.url()).await?;
+        self.access(turn, page.url()).await?;
         let rows = session.document().await?;
         session.validate_page(&page).await?;
         Ok(rows.to_string())
     }
-    async fn help(&self, conv: &Conversation) -> Result<String> {
+    async fn help(&self, turn: &Turn<'_>) -> Result<String> {
+        let conv = turn.conv;
         let session = self.existing(conv.id).await.context("open a website first")?;
         let h = session.handoff().await?;
-        let result = self.run_handoff(conv, &session, h).await;
+        let result = self.run_handoff(turn, &session, h).await;
         if result.is_err() {
             // The idle reaper may already have removed or replaced this session.
             let key = self.key(conv.id);
@@ -265,10 +269,11 @@ impl Browsers {
 
     async fn run_handoff(
         &self,
-        conv: &Conversation,
+        turn: &Turn<'_>,
         session: &Arc<Session>,
         h: unum_proto::browser::Handoff,
     ) -> Result<String> {
+        let conv = turn.conv;
         let request =
             RequestKind::BrowserHelp { conversation: conv.id, origin: h.origin, public_key: h.public_key };
         // Expires after inactivity, not while the user is still working.
@@ -287,7 +292,7 @@ impl Browsers {
         let current = self.existing(conv.id).await?;
         anyhow::ensure!(Arc::ptr_eq(session, &current), "browser closed");
         let page = session.target(None).await?;
-        self.access(conv, page.url()).await?;
+        self.access(turn, page.url()).await?;
         let v = session.perform(Action::Snapshot, None, page).await?;
         Ok(format!("Control returned. Verify the outcome before continuing.\n{}", render(&v, false)))
     }
@@ -342,17 +347,17 @@ pub fn specs() -> Vec<ToolSpec> {
     let mut tools = vec![
         spec(
             "browser_popup",
-            "Open the next queued window.open or target=_blank link in a new named tab after approval. Pass tab for the source and destination for the new tab.",
+            "Open the next queued window.open or target=_blank link in a new named tab, subject to the user's permissions. Pass tab for the source and destination for the new tab.",
             json!({"type":"object","properties":{"destination":{"type":"string"}},"required":["destination"]}),
         ),
         spec(
             "browser_upload",
-            "Attach a published Files id to a file input after confirmation (32 MiB maximum).",
+            "Attach a published Files id to a file input, subject to the user's permissions (32 MiB maximum).",
             json!({"type":"object","properties":{"ref":r,"id":{"type":"string"}},"required":["ref","id"]}),
         ),
         spec(
             "browser_download",
-            "Publish a same-origin HTTP(S) link to Files using the current tab’s sign-in after confirmation (32 MiB maximum; redirects blocked).",
+            "Publish a same-origin HTTP(S) link to Files using the current tab’s sign-in, subject to the user's permissions (32 MiB maximum; redirects blocked).",
             json!({"type":"object","properties":{"ref":r},"required":["ref"]}),
         ),
         spec(
@@ -395,7 +400,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_screenshot",
-            "Show a screenshot to the user. model:true asks to also share a non-private page image with the model.",
+            "Show a screenshot to the user. model:true also shares a non-private page image with the model, subject to the user's permissions.",
             json!({"type": "object", "properties": {"model":{"type":"boolean"}}}),
         ),
         spec(
@@ -491,13 +496,23 @@ fn render(v: &PageView, reopened: bool) -> String {
     out
 }
 
-pub async fn call(
-    browsers: &Browsers,
-    vault: &Vault,
-    conv: &Conversation,
-    name: &str,
-    args: &Value,
-) -> Result<String> {
+/// Tools that always reach `confirm` under their own name. Its card names the
+/// page and control, so the generic one would only ask the same thing twice.
+pub(crate) fn confirms(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_click"
+            | "browser_type"
+            | "browser_press"
+            | "browser_back"
+            | "browser_popup"
+            | "browser_upload"
+            | "browser_download"
+    )
+}
+
+pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
+    let (browsers, conv) = (turn.browsers, turn.conv);
     if !browsers.configured() {
         bail!("no browser service is configured on this server");
     }
@@ -510,19 +525,20 @@ pub async fn call(
     let browsers = &browsers.select(args).await?;
     if !matches!(name, "browser_open" | "browser_close") {
         let active = browsers.existing(conv.id).await?;
-        browsers.access(conv, &active.agent_url().await?).await?;
+        browsers.access(turn, &active.agent_url().await?).await?;
     }
     if name == "browser_popup" {
         let dest = browsers.select(&json!({"profile":browsers.profile,"tab":args["destination"]})).await?;
         anyhow::ensure!(dest.existing(conv.id).await.is_err(), "destination already open");
         let source = browsers.existing(conv.id).await?;
         let page = source.target(None).await?;
-        browsers.access(conv, page.url()).await?;
+        browsers.access(turn, page.url()).await?;
         let url = source.popup().await?;
-        dest.access(conv, &url).await?;
+        dest.access(turn, &url).await?;
         let origin = reqwest::Url::parse(&url)?.origin().ascii_serialization();
         confirm(
-            conv,
+            turn,
+            name,
             name,
             format!("Open popup at {origin}?"),
             json!({"profile":dest.profile,"origin":origin,"tab":dest.tab,"source":page.origin()?,"source_tab":browsers.tab,"scope":"once"}),
@@ -558,7 +574,7 @@ pub async fn call(
         "browser_screenshot" => {
             let session = browsers.existing(conv.id).await?;
             let page = session.target(None).await?;
-            browsers.access(conv, page.url()).await?;
+            browsers.access(turn, page.url()).await?;
             let shot = session.screenshot().await?;
             session.validate_page(&page).await?;
             conv.show_image("image/jpeg", &shot.jpeg_base64).await;
@@ -568,8 +584,8 @@ pub async fn call(
             browsers.close_tab(conv.id).await?;
             return Ok("Closed the browser.".into());
         }
-        "browser_request_help" => return browsers.help(conv).await,
-        "browser_fill_secret" => return fill_secret(browsers, vault, conv, args).await,
+        "browser_request_help" => return browsers.help(turn).await,
+        "browser_fill_secret" => return fill_secret(browsers, turn, args).await,
         "browser_enter_code" => {
             let refs: Vec<u32> = serde_json::from_value(args["refs"].clone())?;
             let session = browsers.existing(conv.id).await?;
@@ -594,11 +610,12 @@ pub async fn call(
             Ok(s) => Some(s.target(None).await?),
             Err(_) => None,
         };
-        browsers.access(conv, url).await?;
+        browsers.access(turn, url).await?;
         if browser_hub::action_url(url) {
             let origin = reqwest::Url::parse(url)?.origin().ascii_serialization();
             confirm(
-                conv,
+                turn,
+                "browser_action_url",
                 "browser_open",
                 format!("Open a potentially consequential URL on {origin} once?"),
                 json!({
@@ -630,12 +647,12 @@ pub async fn call(
             _ => session.target(reference).await?,
         };
         let origin = target.origin()?;
-        browsers.access(conv, target.url()).await?;
+        browsers.access(turn, target.url()).await?;
         if matches!(action, Action::Type { .. }) {
             anyhow::ensure!(target.plain_input(), "invalid password or code field; use secure input");
         }
         if let Some(url) = target.destination() {
-            browsers.access(conv, url).await?;
+            browsers.access(turn, url).await?;
         }
         if requires_execution_approval(&action) {
             let destination = target
@@ -654,7 +671,8 @@ pub async fn call(
                 control.push_str(&format!(" → {dest}"));
             }
             confirm(
-                conv,
+                turn,
+                name,
                 name,
                 format!("Confirm one action on {origin}"),
                 json!({
@@ -677,12 +695,8 @@ fn requires_execution_approval(action: &Action) -> bool {
     matches!(action, Action::Click { .. } | Action::Type { .. } | Action::Press { .. } | Action::Back)
 }
 
-async fn fill_secret(
-    browsers: &Browsers,
-    vault: &Vault,
-    conv: &Conversation,
-    args: &Value,
-) -> Result<String> {
+async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<String> {
+    let (vault, conv) = (turn.vault, turn.conv);
     #[derive(Deserialize)]
     struct A {
         secret: Option<Uuid>,
@@ -693,7 +707,7 @@ async fn fill_secret(
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
     let session = browsers.existing(conv.id).await?;
     let target = session.target(Some(a.r#ref)).await?;
-    browsers.access(conv, target.url()).await?;
+    browsers.access(turn, target.url()).await?;
     let origin = target.origin()?;
     let secret = match a.secret {
         Some(id) => id,
@@ -754,7 +768,7 @@ async fn fill_secret(
             }
         }
     };
-    browsers.link(conv, vault, &session, secret, &origin).await?;
+    browsers.link(turn, &session, secret, &origin).await?;
     anyhow::ensure!(session.target(Some(a.r#ref)).await? == target, "login target changed");
     let view = session.fill_secret(a.r#ref, secret, a.field).await?;
     Ok(format!("Filled from secret {secret}.\n{}", render(&view, false)))

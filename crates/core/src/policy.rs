@@ -113,6 +113,18 @@ pub(crate) fn script_consent(p: &Policy, args: &Value) -> ScriptConsent {
     }
 }
 
+/// Whether a browser effect needs its own confirmation. Only the owner's Allow
+/// all mode or an allowing rule is standing consent; other modes keep asking,
+/// even where they let the tool itself start. Agent profiles can only tighten.
+pub(crate) fn browser_consent(p: &Policy, key: &str) -> Decision {
+    match decide(p, key, None, false, &Value::Null) {
+        Decision::Auto if override_for(p, key, None) != Some(Decision::Auto) && p.mode != Mode::Auto => {
+            Decision::Ask
+        }
+        decision => decision,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptConsent {
     Allowed,
@@ -304,6 +316,48 @@ mod tests {
             }
         }
         assert_eq!(consent(Mode::Ask, &[], &[("*", Decision::Auto)]), OncePerChat);
+    }
+
+    #[test]
+    fn browser_effects_follow_mode_rules_and_ceilings() {
+        use Decision::*;
+        for key in [
+            "browser_click",
+            "browser_type",
+            "browser_press",
+            "browser_back",
+            "browser_popup",
+            "browser_upload",
+            "browser_download",
+            "browser_site",
+            "browser_action_url",
+            "browser_share",
+            "browser_link",
+        ] {
+            for (mode, expected) in [(Mode::Auto, Auto), (Mode::Smart, Ask), (Mode::Ask, Ask)] {
+                let mut p = Policy { mode, ..Default::default() };
+                assert_eq!(browser_consent(&p, key), expected);
+                for wildcard in ["*", "browser_*"] {
+                    for rule in [Auto, Ask, Deny] {
+                        p.rules = BTreeMap::from([(wildcard.into(), rule)]);
+                        assert_eq!(browser_consent(&p, key), rule);
+                    }
+                }
+                // An exact choice wins over its group, in both directions.
+                for (group, exact) in [(Deny, Auto), (Auto, Ask), (Auto, Deny)] {
+                    p.rules = BTreeMap::from([("browser_*".into(), group), (key.into(), exact)]);
+                    assert_eq!(browser_consent(&p, key), exact);
+                }
+                p.rules = BTreeMap::from([(key.into(), Auto)]);
+                restrict(&mut p, &BTreeMap::from([(key.into(), Ask)]));
+                assert_eq!(browser_consent(&p, key), Ask);
+                restrict(&mut p, &BTreeMap::from([("browser_*".into(), Deny)]));
+                assert_eq!(browser_consent(&p, key), Deny);
+            }
+        }
+        let mut p = Policy { mode: Mode::Smart, ..Default::default() };
+        restrict(&mut p, &BTreeMap::from([("browser_click".into(), Auto)]));
+        assert_eq!(browser_consent(&p, "browser_click"), Ask, "a profile never grants");
     }
 
     #[test]

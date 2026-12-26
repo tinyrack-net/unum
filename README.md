@@ -305,23 +305,28 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   skip to the latest picture. Take control ends observation and opens a private handoff
   request. Closing that viewer keeps the agent locked out of this tab; hand
   back explicitly. Dismissing the request discards the tab. Protected documents
-  do not produce previews. `browser_screenshot` with `model:true` requires
-  approval and shares a capture through Files; private input and common
+  do not produce previews. `browser_screenshot` with `model:true` follows
+  the `browser_share` permission and shares a capture through Files; private input and common
   sensitive widgets block capture, but arbitrary rendered pixels may still
   contain personal information. `browser_upload` accepts a published Files ID;
   `browser_download` publishes a same-origin HTTP(S) link to agent-readable
-  Files using the current tab's browser-managed authentication. Both require
-  confirmation each time and use the Files limit (32 MiB). Transfers use an
+  Files using the current tab's browser-managed authentication. Both follow
+  their own permissions and use the Files limit (32 MiB). Transfers use an
   isolated script world, bounded chunks and no host paths. Downloads reject
   redirects and check the decoded size even without a Content-Length. Browser
   Hub rejects literal echoes of known sign-in values and applicable cookies;
   this can reject legitimate files and cannot detect transformed secrets or
   arbitrary private content. Only approve files you trust and intend to share.
-  `browser_popup` opens queued links after confirmation, without opener state.
-  Sensitive URL detection is heuristic. Site grants are per task, profile and
-  origin, not permission to execute actions. Clicks (including links), typing,
-  keys and Back require separate one-use approvals, as do direct opens of
-  recognized action URLs. Browser Hub checks the
+  `browser_popup` opens queued links without opener state.
+  Sensitive URL detection is heuristic. **Allow all**
+  runs every browser operation without confirmation, including ones that may
+  send data or pay. Settings → Permissions can set each to allow, ask or deny:
+  clicks (including links), typing, keys, Back, popups, uploads, downloads,
+  model screenshots (`browser_share`), sensitive sites (`browser_site`),
+  recognized action URLs (`browser_action_url`) and first use of a Vault login
+  in a profile (`browser_link`). Other modes ask unless a rule allows it.
+  Approvals are single-use, except site grants, which last for one task,
+  profile and origin and never cover actions. Browser Hub checks the
   document, control, declared destination and keyboard focus as applicable;
   intercepted document requests outside the operation's origins or to an
   unapproved sensitive URL are blocked. Intercepted document POSTs require a
