@@ -87,21 +87,6 @@ class _Api implements CoreApi {
     return current = ToolPolicy(mode: next.mode, rules: next.rules, revision: next.revision + 1);
   }
 
-  AgentProfiles profiles = const AgentProfiles(revision: 1, defaultId: 'a', agents: []);
-  final agentWrites = <AgentProfiles>[];
-  @override
-  Future<AgentProfiles> agents() async => profiles;
-  @override
-  Future<AgentProfiles> saveAgents(AgentProfiles value) async {
-    agentWrites.add(value);
-    if (value.revision != profiles.revision) throw const ApiException(409, 'Changed');
-    return profiles = AgentProfiles(
-      revision: value.revision + 1,
-      defaultId: value.defaultId,
-      agents: value.agents,
-    );
-  }
-
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }
@@ -123,11 +108,19 @@ McpServerInfo _server({bool readOnly = true}) => McpServerInfo.fromJson({
 final _list = serviceToolKey('service:demo:', 'list');
 final _buy = serviceToolKey('service:demo:', 'buy');
 
-AgentProfile _agent(_Session session, [Map<String, String> rules = const {}]) {
-  final agent = AgentProfile(id: 'a', name: 'Reviewer', permissions: rules);
-  session.api.profiles = AgentProfiles(revision: 3, defaultId: 'a', agents: [agent]);
-  return agent;
-}
+PermissionPage _profile(
+  _Session session,
+  Map<String, String> rules, {
+  bool skills = false,
+  ValueChanged<Map<String, String>>? onDraft,
+}) => PermissionPage(
+  session: session,
+  skills: skills,
+  profile: true,
+  agentName: 'Reviewer',
+  policy: ToolPolicy(mode: 'auto', rules: rules),
+  onDraft: onDraft ?? (_) {},
+);
 
 Widget _app(Widget body) => MaterialApp(
   supportedLocales: AppLocalizations.supportedLocales,
@@ -223,38 +216,24 @@ void main() {
     );
   }
 
-  for (final service in [false, true]) {
-    testWidgets(
-      '${service ? 'Service' : 'Global'} permissions show refresh errors alongside cached values and retry reads',
-      (tester) async {
-        final session = _Session();
-        await session.queries.fetch(Queries.policy);
-        session.api.offline = true;
-        final editor = service
-            ? ServicePermissionLink(session: session, server: _server())
-            : PolicySettings(session: session);
-        await tester.pumpWidget(_app(editor));
-        await tester.pumpAndSettle();
-        String? value() => service
-            ? (tester.widget<TRNavigationRow>(find.byType(TRNavigationRow)).trailing! as Text).data
-            : tester.widget<PermissionModePicker>(find.byType(PermissionModePicker)).value;
-        expect(value(), service ? 'Use default' : 'ask');
-        expect(find.byType(SettingsErrorState), findsOneWidget);
-        expect(find.text('Policy unavailable'), findsOneWidget);
-        session.api.offline = false;
-        session.api.current = ToolPolicy(mode: 'smart', rules: {'service:demo:*': 'deny'}, revision: 8);
-        await tester.tap(find.text('Retry'));
-        await tester.pumpAndSettle();
-        expect(find.byType(SettingsErrorState), findsNothing);
-        expect(value(), service ? 'Deny' : 'smart');
-        if (service) {
-          await pressPermission(tester, 'Permissions');
-          expect(permissionControl(tester, 'service:demo:*').value, 'deny');
-        }
-        expect(session.api.writes, isEmpty);
-      },
-    );
-  }
+  testWidgets('permissions show refresh errors alongside cached values and retry reads', (tester) async {
+    final session = _Session();
+    await session.queries.fetch(Queries.policy);
+    session.api.offline = true;
+    await tester.pumpWidget(_app(PolicySettings(session: session)));
+    await tester.pumpAndSettle();
+    String? value() => tester.widget<PermissionModePicker>(find.byType(PermissionModePicker)).value;
+    expect(value(), 'ask');
+    expect(find.byType(SettingsErrorState), findsOneWidget);
+    expect(find.text('Policy unavailable'), findsOneWidget);
+    session.api.offline = false;
+    session.api.current = ToolPolicy(mode: 'smart', rules: {}, revision: 8);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsErrorState), findsNothing);
+    expect(value(), 'smart');
+    expect(session.api.writes, isEmpty);
+  });
 
   testWidgets('an unknown server tool appears under its key, a new group too', (t) async {
     final session = _Session();
@@ -297,8 +276,8 @@ void main() {
   testWidgets('an agent profile counts global limits but keeps its own draft', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'auto', rules: {'env_exec': 'deny', 'env_list': 'ask'});
-    final agent = _agent(session, {'env_exec': 'auto'});
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false, agent: agent)));
+    Map<String, String>? draft;
+    await t.pumpWidget(_app(_profile(session, {'env_exec': 'auto'}, onDraft: (v) => draft = v)));
     await t.pumpAndSettle();
     expect(find.text('Deny 1 · Ask first 1', findRichText: true), findsOneWidget);
     await pressPermission(t, 'Environments');
@@ -314,11 +293,8 @@ void main() {
     await setPermission(t, 'env_exec', 'auto');
     await filterPermissions(t, 'Denied', count: 2);
     expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
-    await savePermissions(t);
-    expect(session.api.agentWrites.single.agents.single.permissions, {
-      'env_exec': 'auto',
-      'env_list': 'deny',
-    });
+    expect(permissionSave(), findsNothing);
+    expect(draft, {'env_exec': 'auto', 'env_list': 'deny'});
     expect(session.api.writes, isEmpty);
   });
 
@@ -328,7 +304,7 @@ void main() {
       mode: 'auto',
       rules: {'skill:*': 'deny', 'skill:user:*': 'ask', 'skill:system': 'auto'},
     );
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: true, agent: _agent(session))));
+    await t.pumpWidget(_app(_profile(session, {}, skills: true)));
     await t.pumpAndSettle();
     await searchPermissions(t, 'review');
     expect(permissionControl(t, 'skill:user').helperText, 'Global limit · Read only');
@@ -338,7 +314,7 @@ void main() {
 
   testWidgets('an agent profile shows retry instead of counts without global data', (t) async {
     final session = _Session()..api.catalogOffline = true;
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false, agent: _agent(session))));
+    await t.pumpWidget(_app(_profile(session, {})));
     await t.pumpAndSettle();
     expect(find.text('Could not load permissions'), findsOneWidget);
     expect(find.byType(TRSelect<String>), findsNothing);
@@ -365,7 +341,18 @@ void main() {
       rules: {...outside, _buy: 'ask', 'read:$_list': 'auto', 'service:demo:676f6e65': 'deny'},
       revision: 12,
     );
-    await t.pumpWidget(_app(ServicePermissionLink(session: session, server: _server())));
+    Map<String, String>? draft;
+    await t.pumpWidget(
+      _app(
+        PermissionLinks(
+          session: session,
+          service: _server(),
+          policy: session.api.current,
+          disabled: false,
+          onDraft: (v) => draft = v,
+        ),
+      ),
+    );
     await t.pumpAndSettle();
     expect(find.text('3 exceptions'), findsOneWidget);
     await pressPermission(t, 'Permissions');
@@ -379,18 +366,13 @@ void main() {
     expect(find.text('3 exceptions'), findsOneWidget);
     await pressPermission(t, 'Clear all exceptions');
     await setPermission(t, 'service:demo:*', 'deny');
-    expect(session.api.writes, isEmpty);
-    await savePermissions(t);
-    expect(session.api.writes.single.toJson(), {
-      'mode': 'smart',
-      'rules': {...outside, 'service:demo:*': 'deny'},
-      'revision': 12,
-    });
+    expect(permissionSave(), findsNothing);
+    expect(draft, {...outside, 'service:demo:*': 'deny'});
     await setPermission(t, _buy, 'auto');
     await pressPermission(t, 'Clear all exceptions');
     expect(permissionControl(t, _buy).value, 'inherit');
     expect(permissionControl(t, 'service:demo:*').value, 'deny');
-    expect(canSavePermissions(t), isFalse);
+    expect(session.api.writes, isEmpty);
     expect(find.text('Clear all exceptions'), findsNothing);
   });
 
@@ -486,28 +468,6 @@ void main() {
       expect(session.api.writes.last.revision, 7);
       expect(session.api.current.rules, {'fetch': 'deny'});
     }
-  });
-
-  testWidgets('an agent permission conflict keeps the draft and writes nothing', (t) async {
-    final session = _Session();
-    await t.pumpWidget(
-      _app(PermissionPage(session: session, skills: false, agent: _agent(session, {'fetch': 'ask'}))),
-    );
-    await t.pumpAndSettle();
-    await setPermission(t, '*', 'deny');
-    session.api.profiles = AgentProfiles(
-      revision: 9,
-      defaultId: 'a',
-      agents: [
-        session.api.profiles.agents.single.withPermissions({'fetch': 'deny'}),
-      ],
-    );
-    await savePermissions(t);
-    expect(find.textContaining('Unum changed this item'), findsOneWidget);
-    expect(permissionControl(t, '*').value, 'deny');
-    expect(canSavePermissions(t), isTrue);
-    expect(session.api.agentWrites, isEmpty);
-    expect(session.api.profiles.agents.single.permissions, {'fetch': 'deny'});
   });
 
   for (final skills in [false, true]) {

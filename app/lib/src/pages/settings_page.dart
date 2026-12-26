@@ -372,9 +372,6 @@ class SettingsCategoryList extends StatelessWidget {
 
   final SettingsCategory? selected;
 
-  Widget _categoryGroup(List<TRNavigationRow> rows) =>
-      compact ? TRSettingsGroup(children: rows) : TRNavigationGroup(children: rows);
-
   /// Phone rows push the category instead of switching the adjacent pane.
   final bool compact;
 
@@ -389,24 +386,28 @@ class SettingsCategoryList extends StatelessWidget {
           if (SettingsCategory.destinations.any((c) => c._group == group && matches(c, context.l10n)))
             TRSettingsSection(
               title: group.label(context.l10n),
-              child: _categoryGroup([
-                for (final c in SettingsCategory.destinations.where(
-                  (c) => c._group == group && matches(c, context.l10n),
-                ))
-                  TRNavigationRow(
-                    leading: Icon(c.icon),
-                    label: Text(c.label(context.l10n)),
-                    description: query?.trim().isNotEmpty == true ? Text(c.description(context.l10n)) : null,
-                    // A chevron promises a deeper page: true on phones, where the
-                    // category is pushed; beside the content it switches in place.
-                    disclosure: compact,
-                    selected: c == selected,
-                    // `go`, not `push`: /settings/<category> is a child route, so the
-                    // router stacks it over the list (with the push transition) and the
-                    // address bar and browser history follow.
-                    onPressed: () => context.go(Routes.settingsCategory(c)),
-                  ),
-              ]),
+              child: TRSettingsGroup(
+                children: [
+                  for (final c in SettingsCategory.destinations.where(
+                    (c) => c._group == group && matches(c, context.l10n),
+                  ))
+                    TRNavigationRow(
+                      leading: Icon(c.icon),
+                      label: Text(c.label(context.l10n)),
+                      description: query?.trim().isNotEmpty == true
+                          ? Text(c.description(context.l10n))
+                          : null,
+                      // A chevron promises a deeper page: true on phones, where the
+                      // category is pushed; beside the content it switches in place.
+                      disclosure: compact,
+                      selected: c == selected,
+                      // `go`, not `push`: /settings/<category> is a child route, so the
+                      // router stacks it over the list (with the push transition) and the
+                      // address bar and browser history follow.
+                      onPressed: () => context.go(Routes.settingsCategory(c)),
+                    ),
+                ],
+              ),
             ),
       ];
       if (query != null) return TRFlowColumn.pageGroups(children: groups);

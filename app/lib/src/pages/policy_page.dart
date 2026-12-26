@@ -64,7 +64,7 @@ class PolicySettings extends StatefulWidget {
   State<PolicySettings> createState() => _PolicySettingsState();
 }
 
-// Both settings screens read the same versioned document. Never optimistically
+// The policy is one versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
 mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveResources<T> {
   AppSession get session;
@@ -194,34 +194,4 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
       ],
     );
   }
-}
-
-/// Opens the shared editor for one service's rules in the global policy.
-class ServicePermissionLink extends StatefulWidget {
-  const ServicePermissionLink({super.key, required this.session, required this.server});
-  final AppSession session;
-  final McpServerInfo server;
-  @override
-  State<ServicePermissionLink> createState() => _ServicePermissionLinkState();
-}
-
-class _ServicePermissionLinkState extends State<ServicePermissionLink>
-    with CommandLane, LiveResources, _PolicyEditor {
-  @override
-  AppSession get session => widget.session;
-
-  @override
-  Widget build(BuildContext context) => TRFlowColumn.group(
-    children: [
-      if (error != null) loadError,
-      if (policy != null || error == null)
-        PermissionLinks(
-          session: session,
-          service: widget.server,
-          policy: policy,
-          disabled: policy == null,
-          onSaved: accept,
-        ),
-    ],
-  );
 }

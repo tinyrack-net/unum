@@ -71,7 +71,7 @@ fn user_tools() -> Vec<ToolSpec> {
     vec![
         spec(
             "ask_user",
-            "Ask the user and wait for the answer. Use for decisions you should not make alone. Ask one question with question/options, or several related questions at once with questions; each can allow multiple choices or a typed answer.",
+            "Ask the user and wait for the answer. Use for decisions you should not make alone. Ask one question with question/options, or several related questions at once with questions; each can allow multiple choices. The user can always type their own answer instead, so do not add an option for it.",
             questions::schema(),
         ),
         spec(
@@ -776,16 +776,25 @@ impl Runner<'_> {
                 // Pause/clear may signal our own stop. Finish the serialized write
                 // outside select! so cancellation cannot interrupt it mid-commit.
                 let result = if let Some((action, expected)) = control {
-                    let result = match action {
-                        goal::Action::Resume => conv.resume_goal(&expected).await,
-                        _ => conv.stop_or_clear_goal(action == goal::Action::Clear, Some(&expected)).await,
+                    let result = match &action {
+                        goal::Action::Resume => conv.resume_goal(&expected).await.map(|()| true),
+                        goal::Action::Edit { objective, resume } => {
+                            conv.edit_goal(&expected, objective, *resume).await
+                        }
+                        _ => conv
+                            .stop_or_clear_goal(action == goal::Action::Clear, Some(&expected))
+                            .await
+                            .map(|()| false),
                     };
-                    Some(result.map(|()| {
-                        goal_mode = action == goal::Action::Resume;
-                        if goal_mode {
-                            "Goal resumed. Continue from saved progress."
-                        } else {
-                            "Goal control applied."
+                    Some(result.map(|active| {
+                        goal_mode = active;
+                        match (&action, active) {
+                            (goal::Action::Edit { .. }, true) => {
+                                "Goal updated and active. Continue toward the new objective."
+                            }
+                            (goal::Action::Edit { .. }, false) => "Goal updated. It is not running.",
+                            (_, true) => "Goal resumed. Continue from saved progress.",
+                            _ => "Goal control applied.",
                         }
                         .into()
                     }))
@@ -1252,6 +1261,10 @@ fn describe(name: &str, args: &Value) -> String {
         return match args["action"].as_str() {
             Some("pause") => "Pause this goal and stop the current turn.",
             Some("resume") => "Resume this goal and continue working automatically.",
+            Some("edit") if args["resume"] == true => {
+                "Replace this goal's objective and continue working automatically."
+            }
+            Some("edit") => "Replace this goal's objective.",
             _ => "Remove this goal and stop any active goal work.",
         }
         .into();

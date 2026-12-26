@@ -183,7 +183,7 @@ async def tool_boundary(client, token, modes):
         for key, value in modes.items():
             (await client.patch('/api/settings/chat', json={key: value})).raise_for_status()
         assert (await client.get('/api/settings/chat')).json() == modes
-        await chat.send('respond', request=event['id'], response={'type': 'choose', 'option': 0})
+        await chat.send('respond', request=event['id'], response={'type': 'answers', 'answers': [{'selected': [0]}]})
         expected = ['C' if modes['steeringMode'] == 'all' else 'ABC']
         expected += ['Y'] if modes['followUpMode'] == 'all' else ['X', 'Y']
         applied = []
@@ -455,6 +455,28 @@ async def goals(token):
         cleared = await collect(chat)
         assert changes(cleared) == [None] and answer(cleared) == 'null', cleared
         print('ok:   goal_get and automatic pause/resume/clear without approval; invalid resume rejected')
+
+    async with Socket(token) as chat:
+        await chat.open()
+        finish = '@call goal_update {"status":"completed","reason":"verified"} @say done'
+        await start(chat, '@call goal_control {"action":"edit","objective":"Second"} '
+                    '@call goal_control {"action":"pause"} @say should-not-run')
+        edited = await collect(chat)
+        assert [(g['objective'], g['status']) for g in changes(edited)][1:] == [
+            ('Second', 'active'), ('Second', 'paused')], edited
+        await chat.send('user_message', text='@call goal_control {"action":"edit","objective":"Third"} @say kept')
+        kept = await collect(chat)
+        assert [(g['objective'], g['status']) for g in changes(kept)] == [('Third', 'paused')], kept
+        assert answer(kept) == 'kept', kept
+        await chat.send('user_message', text='@call goal_control '
+                        '{"action":"edit","objective":"Fourth","resume":true} ' + finish)
+        resumed = await collect(chat)
+        assert [(g['objective'], g['status']) for g in changes(resumed)] == [
+            ('Fourth', 'active'), ('Fourth', 'completed')], resumed
+        await chat.send('user_message', text='@call goal_control {"action":"edit","objective":"Fifth"} @say rejected')
+        invalid = await collect(chat)
+        assert not changes(invalid) and [e['ok'] for e in invalid if e['type'] == 'tool_result'] == [False]
+        print('ok:   goal edits keep the turn running, resume only on request and reject completed goals')
 
     async with Socket(token) as chat:
         await chat.open()

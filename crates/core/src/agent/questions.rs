@@ -1,7 +1,7 @@
 //! `ask_user`: one or more questions, shown one at a time in a single card.
 //!
-//! A single question with options only is still sent as the original
-//! `Choice` request, so clients that predate `Questions` keep working.
+//! Every question also takes a typed answer. The agent has no say in that, so
+//! the user is never limited to the options it thought of.
 
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
@@ -18,12 +18,11 @@ pub(crate) fn schema() -> Value {
     let question = json!({"type": "object", "properties": {
         "question": {"type": "string"},
         "options": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_OPTIONS},
-        "multiple": {"type": "boolean", "description": "Allow selecting several options"},
-        "other": {"type": "boolean", "description": "Let the user type their own answer"}
+        "multiple": {"type": "boolean", "description": "Allow selecting several options"}
     }, "required": ["question"], "additionalProperties": false});
     json!({"type": "object", "properties": {
         "question": {"type": "string"},
-        "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": MAX_OPTIONS},
+        "options": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_OPTIONS},
         "questions": {
             "type": "array", "items": question, "minItems": 1, "maxItems": MAX_QUESTIONS,
             "description": "Several related questions in one card instead of question/options"
@@ -43,31 +42,19 @@ struct Args {
 /// The request to show for validated tool arguments.
 pub(crate) fn request(args: &Value) -> Result<RequestKind> {
     let a: Args = serde_json::from_value(args.clone()).map_err(|_| anyhow::anyhow!("invalid arguments"))?;
-    let questions = match (a.question, a.questions.is_empty()) {
+    let mut questions = match (a.question, a.questions.is_empty()) {
         (Some(_), false) => bail!("give either question/options or questions, not both"),
         (Some(question), true) => {
-            ensure!(a.options.len() >= 2, "give at least two options");
-            return Ok(RequestKind::Choice { question, options: a.options });
+            vec![Question { question, options: a.options, multiple: false, other: true }]
         }
         (None, true) => bail!("give a question"),
         (None, false) => a.questions,
     };
     ensure!(questions.len() <= MAX_QUESTIONS, "give at most {MAX_QUESTIONS} questions");
-    for q in &questions {
+    for q in &mut questions {
         ensure!(!q.question.trim().is_empty(), "every question needs text");
         ensure!(q.options.len() <= MAX_OPTIONS, "give at most {MAX_OPTIONS} options per question");
-        ensure!(
-            q.other || q.options.len() >= 2 || (q.multiple && !q.options.is_empty()),
-            "\"{}\" needs at least two options or other: true",
-            q.question
-        );
-    }
-    // One plain question: the original card, understood by every client.
-    if let [q] = questions.as_slice()
-        && !q.multiple
-        && !q.other
-    {
-        return Ok(RequestKind::Choice { question: q.question.clone(), options: q.options.clone() });
+        q.other = true;
     }
     Ok(RequestKind::Questions { questions })
 }
@@ -137,32 +124,31 @@ mod tests {
     }
 
     #[test]
-    fn a_single_plain_question_stays_a_choice() {
+    fn every_question_takes_a_typed_answer() {
         for args in [
             json!({"question": "Tea?", "options": ["Tea", "Coffee"]}),
+            json!({"question": "Name?"}),
             json!({"questions": [{"question": "Tea?", "options": ["Tea", "Coffee"]}]}),
+            json!({"questions": [{"question": "Tea?", "options": ["Tea", "Coffee"], "other": false}]}),
+            json!({"questions": [{"question": "Which?", "options": ["A"], "multiple": true}, {"question": "Name?"}]}),
         ] {
-            assert!(
-                matches!(request(&args).unwrap(), RequestKind::Choice { options, .. } if options.len() == 2)
-            );
+            let RequestKind::Questions { questions } = request(&args).unwrap() else { panic!("{args}") };
+            assert!(questions.iter().all(|q| q.other), "{args}");
         }
-        let multi = json!({"questions": [{"question": "Which?", "options": ["A", "B"], "multiple": true}]});
-        assert!(matches!(request(&multi).unwrap(), RequestKind::Questions { .. }));
+        assert!(!schema().to_string().contains("\"other\""), "the agent cannot turn it off");
     }
 
     #[test]
     fn invalid_requests_are_refused_before_showing() {
         for args in [
-            json!({"question": "Tea?", "options": ["Tea"]}),
-            json!({"question": "Tea?", "options": ["Tea", "Coffee"], "questions": [{"question": "x", "other": true}]}),
-            json!({"questions": [{"question": " ", "other": true}]}),
-            json!({"questions": [{"question": "Only one", "options": ["A"]}]}),
+            json!({"question": "Tea?", "options": ["Tea", "Coffee"], "questions": [{"question": "x"}]}),
+            json!({"question": " "}),
+            json!({"questions": [{"question": " "}]}),
+            json!({"question": "Many?", "options": vec!["x"; MAX_OPTIONS + 1]}),
             json!({}),
         ] {
             assert!(request(&args).is_err(), "{args}");
         }
-        let free = json!({"questions": [{"question": "Name?", "other": true}]});
-        assert!(matches!(request(&free).unwrap(), RequestKind::Questions { .. }));
     }
 
     #[test]

@@ -130,8 +130,21 @@ async def main():
         check(await wait(page, lambda: coffee.count()), "choice card shows the options")
         short = await shots(page, "02-choice", coffee.first)
         await coffee.first.click()
+        await sem(page).get_by_role("button", name="Send", exact=True).first.click(timeout=3000)
         check(await wait(page, lambda: resolved(page, "Coffee"), 30),
               "chosen card shows the answer")
+        await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
+
+        # The agent only gave options; the user can still type an answer.
+        await send(page, 'Ask again @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
+        check(await wait(page, lambda: coffee.count()), "second choice card shows the options")
+        await sem(page).get_by_role("textbox").first.click(timeout=3000)
+        await page.wait_for_timeout(200)
+        await page.keyboard.insert_text("Sparkling water")
+        await page.wait_for_timeout(300)
+        await shots(page, "02-typed")
+        await sem(page).get_by_role("button", name="Send", exact=True).first.click(timeout=3000)
+        check(await wait(page, lambda: resolved(page, "Sparkling water"), 30), "typed answer resolves the card")
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
 
         # Long, otherwise identical decisions must remain distinguishable on phones.
@@ -145,6 +158,7 @@ async def main():
         for viewport, height in long.items():
             check(height > short[viewport], f"wrapped choice grows at {viewport}")
         await choice.click(timeout=3000)
+        await sem(page).get_by_role("button", name="Send", exact=True).first.click(timeout=3000)
         check(await wait(page, lambda: resolved(page, options[1]), 5), "long choice resolves correctly")
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 5)
 

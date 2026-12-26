@@ -1,6 +1,7 @@
 import '../resource_actions.dart';
 import '../action_roles.dart';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,8 +22,9 @@ import '../demo/demo_session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart';
+import 'agent_permissions.dart';
 import 'mcp_editor.dart';
-import 'policy_page.dart';
+import 'permission_editor.dart' show permissionKey;
 import 'settings_page.dart' show SettingsCategory, SettingsUp;
 
 /// Shared reads and writes for the list and the detail page. Internet services
@@ -359,29 +361,93 @@ class McpDetail extends StatefulWidget {
   State<McpDetail> createState() => _McpDetailState();
 }
 
-class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions, LiveResources, _McpData {
+/// Everything saved with the service is one draft. Signing in, replacing the
+/// token, reloading tools and removing the service act at once.
+class _McpDetailState extends State<McpDetail>
+    with CommandLane, ResourceActions, LiveResources, _McpData, SettingsEditorController {
   @override
   AppSession get session => widget.session;
   LocalMcpConfig? _config;
+  ToolPolicy? _policy;
+
+  /// Unsaved choices; null follows the saved value.
+  bool? _enabled;
+  ({Map<String, String> base, Map<String, String> rules})? _rules;
+
+  /// The connection of an environment's service, and the entry it was read from.
+  final _draft = McpDraft();
+  Map<String, dynamic>? _source;
+  String _initial = '';
+  static final _saveKey = Object();
+  String? _saveError;
+
+  String? get _localName => McpEntry.parseId(widget.id)?.$2;
+  Map<String, dynamic>? get _raw => switch (_config?.servers[_localName]) {
+    final Map raw => Map<String, dynamic>.from(raw),
+    _ => null,
+  };
+  bool _savedEnabled(McpEntry e) => switch (_raw) {
+    final raw? => raw['enabled'] != false,
+    null => e.enabled,
+  };
+  bool get _connectionDirty => _source != null && _draft.snapshot != _initial;
+  bool _enabledDirty(McpEntry e) => _enabled != null && _enabled != _savedEnabled(e);
+
+  @override
+  bool get saving => commandActive(_saveKey);
+  @override
+  bool get dirty => switch (_entry) {
+    final e? => _enabledDirty(e) || _rules != null || _connectionDirty,
+    null => false,
+  };
 
   @override
   void initState() {
     super.initState();
+    protect(widget.session, SettingsDraft.mcp);
+    _policy = session.queries.peek(Queries.policy);
+    for (final c in _draft.controllers) {
+      c.addListener(_changed);
+    }
     startWatching();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _draft.dispose();
+    super.dispose();
+  }
+
+  /// Refreshes never touch fields that are being edited.
+  void _setConfig(LocalMcpConfig? config) {
+    _config = config;
+    final raw = _raw;
+    if (raw == null || _connectionDirty) return;
+    _source = raw;
+    _draft
+      ..name.text = _localName!
+      ..fill(raw);
+    _initial = _draft.snapshot;
   }
 
   @override
   Future<void> loadMore(int version) async {
     final local = McpEntry.parseId(widget.id);
-    if (local == null) return;
+    if (local == null) {
+      return readPart(version, () => session.queries.fetch(Queries.policy), (value) => _policy = value);
+    }
     try {
       final config = await api.envMcp(local.$1);
-      if (current(version)) setState(() => _config = config);
+      if (current(version)) setState(() => _setConfig(config));
     } on ApiException catch (e) {
       if (!current(version)) return;
       // Offline or older environments still show their last known state.
       if (e.unauthorized) await session.unauthorized();
-      if (current(version)) setState(() => _config = null);
+      if (current(version)) setState(() => _setConfig(null));
     }
   }
 
@@ -396,14 +462,171 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
       }
     });
     if (removed && mounted && widget.id == e.id && !readFailed) {
+      releaseDraft();
       context.go(Routes.settingsCategory(SettingsCategory.mcp));
+    }
+  }
+
+  String get _prefix => 'service:${widget.id}:';
+  Map<String, String> _scope(Map<String, String> rules) => {
+    for (final e in rules.entries)
+      if (permissionKey(e.key).startsWith(_prefix)) e.key: e.value,
+  };
+  Map<String, String> _withScope(Map<String, String> rules, Map<String, String> scope) => {
+    for (final e in rules.entries)
+      if (!permissionKey(e.key).startsWith(_prefix)) e.key: e.value,
+    ...scope,
+  };
+
+  /// [shown] are the rules the permission page started from.
+  void _editRules(Map<String, String> shown, Map<String, String> next) => setState(() {
+    final base = _rules?.base ?? _scope(shown);
+    final rules = _scope(next);
+    _rules = mapEquals(rules, base) ? null : (base: base, rules: rules);
+  });
+
+  /// Replaces only this service's rules in the latest policy. Rules changed
+  /// elsewhere since they were read are a conflict, not a merge.
+  Future<void> _saveRules() async {
+    final edit = _rules;
+    if (edit == null) return;
+    final conflict = context.l10n.draftConflict;
+    for (var attempt = 0; ; attempt++) {
+      var latest = await session.queries.fresh(Queries.policy);
+      final current = _scope(latest.rules);
+      // A lost response may have hidden an earlier success of the same save.
+      if (!mapEquals(current, edit.rules)) {
+        if (!mapEquals(current, edit.base)) throw ApiException(409, conflict);
+        try {
+          latest = await api.savePolicy(latest.change(rules: _withScope(latest.rules, edit.rules)));
+        } on ApiException catch (e) {
+          // A rejected revision is a plain 400: retry only if it did move.
+          if (attempt > 0 || e.status != 400) rethrow;
+          if ((await session.queries.fresh(Queries.policy)).revision == latest.revision) rethrow;
+          continue;
+        }
+        session.queries.invalidate([Queries.policy, Queries.policyTools]);
+      }
+      if (!mounted) return;
+      setState(() {
+        _policy = latest;
+        _rules = null;
+      });
+      return;
+    }
+  }
+
+  Future<void> _saveRemote(McpEntry e) async {
+    final on = _enabledDirty(e) ? _enabled : null;
+    Future<void> toggle() async {
+      final saved = await api.setMcpEnabled(e.id, on!);
+      session.queries.invalidate([Queries.mcpServers, Queries.policyTools]);
+      if (!mounted) return;
+      setState(() {
+        servers = [for (final s in servers!) s.id == saved.id ? saved : s];
+        _enabled = null;
+      });
+    }
+
+    // Two requests: a failure between them must not leave the service on
+    // with rules the user meant to replace.
+    if (on == false) await toggle();
+    if (!mounted) return;
+    await _saveRules();
+    if (!mounted) return;
+    if (on == true) await toggle();
+  }
+
+  /// Returns the name it is saved under.
+  Future<String> _saveLocal(McpEntry e, {required bool anyway}) async {
+    final l = context.l10n;
+    final env = e.env!.name;
+    final latest = await api.envMcp(env);
+    final raw = switch (latest.servers[e.name]) {
+      final Map raw => Map<String, dynamic>.from(raw),
+      _ => throw ApiException(404, l.mcpNotFound),
+    };
+    final edited = _connectionDirty;
+    final name = edited ? _draft.name.text.trim() : e.name;
+    if (name != e.name && latest.servers.containsKey(name)) throw ApiException(409, l.mcpNameTaken);
+    _draft.disabled = !(_enabledDirty(e) ? _enabled! : raw['enabled'] != false);
+    var next = {...raw}..remove('enabled');
+    if (_draft.disabled) next['enabled'] = false;
+    if (edited) {
+      next = _draft.config(raw);
+      if (!McpDraft.sameConnection(raw, _source!) && !McpDraft.sameConnection(raw, next)) {
+        throw ApiException(409, l.draftConflict);
+      }
+    }
+    final config = await api.updateEnvMcp(
+      env,
+      set: {name: next},
+      remove: [if (name != e.name) e.name],
+      // Only the switch changed: a failing server stays on with its error.
+      allowErrors: anyway || !edited,
+    );
+    session.queries.invalidate([Queries.envs]);
+    if (!mounted) return name;
+    setState(() {
+      _initial = _draft.snapshot;
+      _enabled = null;
+      if (name == e.name) _setConfig(config);
+    });
+    return name;
+  }
+
+  Future<void> _save({bool anyway = false}) async {
+    final e = _entry;
+    if (e == null || !dirty || commandBusy) return;
+    final l = context.l10n;
+    final owner = session;
+    var valid = true;
+    String? name;
+    await runCommand(
+      () async {
+        if (!valid) return;
+        try {
+          if (e.isLocal) {
+            name = await _saveLocal(e, anyway: anyway);
+          } else {
+            await _saveRemote(e);
+            name = e.name;
+          }
+          if (mounted && name == e.name) await load();
+        } on ApiException catch (error) {
+          if (error.unauthorized) {
+            await owner.unauthorized();
+          } else if (mounted) {
+            setState(() {
+              if (e.isLocal && _connectionDirty && error.status == 400) {
+                _draft.fail(l, error, test: true);
+              } else {
+                _saveError = error.message;
+              }
+            });
+          }
+        }
+      },
+      key: _saveKey,
+      onStart: () {
+        _saveError = null;
+        _draft.clearError();
+        valid = !_connectionDirty || _draft.validate(l);
+      },
+      onFinish: () => _draft.reveal(context),
+    );
+    if (!mounted || name == null) return;
+    TRToast.show(context, message: l.instructionsSaved, variant: TRStatusVariant.success);
+    if (name != e.name) {
+      releaseDraft();
+      context.go(Routes.detail(SettingsCategory.mcp, McpEntry.localId(e.env!.name, name!)));
     }
   }
 
   /// One sentence and at most one action for the current state.
   Widget? _status(McpEntry e) {
     final l = context.l10n;
-    final working = commandActive(e.id);
+    final working = commandBusy;
     TRButton action(String label, IconData icon, VoidCallback onPressed) => TRButton(
       appearance: AppAction.alternative,
       leading: Icon(icon),
@@ -411,7 +634,7 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
       onPressed: working ? null : onPressed,
       child: Text(label),
     );
-    switch (e.state) {
+    switch (e.connection) {
       case McpState.attention:
         final oauth = e.server?.auth == 'oauth';
         return TRAlert(
@@ -455,11 +678,35 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
     }
   }
 
+  /// Tests the saved connection. It never turns the service on.
+  Future<void> _check(McpEntry e) async {
+    await retry(e);
+    final now = _entry;
+    if (!mounted || now == null || error != null) return;
+    final l = context.l10n;
+    switch (now.connection) {
+      case McpState.connected:
+        TRToast.show(context, message: l.mcpFoundTools(now.toolCount), variant: TRStatusVariant.success);
+      case McpState.off when now.isLocal:
+        // An older envd skips services that are off.
+        TRToast.show(context, message: l.mcpCheckNeedsUpdate, variant: TRStatusVariant.warning);
+      default: // The page shows the problem.
+    }
+  }
+
+  TRNavigationRow _checkRow(McpEntry e) => TRNavigationRow(
+    label: Text(context.l10n.mcpCheck),
+    description: Text(context.l10n.mcpCheckHint),
+    disclosure: false,
+    // Save tests an edited connection itself.
+    onPressed: commandBusy || _connectionDirty ? null : () => _check(e),
+  );
+
   List<Widget> _connection(McpEntry e) {
     final l = context.l10n;
     Widget info(String label, String value) =>
         TRNavigationRow.staticContent(label: Text(label), description: AppText.selectableDetail(value));
-    final working = commandActive(e.id);
+    final working = commandBusy;
     if (e.server case final s?) {
       return [
         info(l.mcpWhere, l.mcpInternet),
@@ -469,37 +716,27 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
           'token' => l.mcpAuthKey,
           _ => l.mcpAuthNone,
         }),
-        if (s.auth == 'oauth' && s.status == 'connected')
+        if (s.auth == 'oauth' && s.connection == 'connected')
           TRNavigationRow(
             label: Text(l.mcpSignInAgain),
             disclosure: false,
             onPressed: working ? null : () => signIn(e),
           ),
-        if (s.auth == 'token' && s.status != 'needs_auth')
+        if (s.auth == 'token' && s.connection != 'needs_auth')
           TRNavigationRow(label: Text(l.mcpReplaceToken), onPressed: working ? null : () => replaceToken(e)),
-        if (s.status == 'connected')
-          TRNavigationRow(
-            label: Text(l.mcpReloadTools),
-            disclosure: false,
-            onPressed: working ? null : () => retry(e),
-          ),
+        if (s.connection != 'needs_auth') _checkRow(e),
       ];
     }
-    final raw = _config?.servers[e.name];
-    final args = raw is Map ? [for (final a in raw['args'] as List? ?? const []) '$a'] : const <String>[];
-    final variables = raw is Map ? (raw['env'] as Map? ?? const {}).keys.join(', ') : '';
+    final raw = _raw;
+    final args = [for (final a in raw?['args'] as List? ?? const []) '$a'];
+    final variables = (raw?['env'] as Map? ?? const {}).keys.join(', ');
     return [
       info(l.mcpWhere, e.env!.displayName),
-      if (raw is Map && raw['url'] is String) info(l.mcpServerURL, raw['url'] as String),
-      if (raw is Map && raw['command'] is String)
+      if (raw != null && raw['url'] is String) info(l.mcpServerURL, raw['url'] as String),
+      if (raw != null && raw['command'] is String)
         info(l.mcpCommand, [raw['command'] as String, ...args].map(_quote).join(' ')),
       if (variables.isNotEmpty) info(l.mcpVariables, variables),
-      if (raw is Map && raw['cwd'] is String) info(l.mcpFolder, raw['cwd'] as String),
-      if (e.manageable && _config?.writable == true && raw is Map)
-        TRNavigationRow(
-          label: Text(l.mcpEditSettings),
-          onPressed: () => context.go('${Routes.detail(SettingsCategory.mcp, e.id)}/edit'),
-        ),
+      if (raw != null && raw['cwd'] is String) info(l.mcpFolder, raw['cwd'] as String),
     ];
   }
 
@@ -546,7 +783,7 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
     if (e == null) {
       final loading = entries == null && error == null;
       return SettingsPage(
-        pattern: const Detail(),
+        pattern: loading ? Editing(label: l.commonSave, busy: false, save: null) : const Detail(),
         leading: widget.leading,
         heading: SettingsHeading.secondary(McpEntry.parseId(widget.id)?.$2 ?? l.settingsMcp),
         error: error,
@@ -571,12 +808,22 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
       );
     }
     final status = _status(e);
+    final working = commandBusy;
+    final writable = e.manageable && (_config?.writable ?? true);
+    final enabled = _enabled ?? _savedEnabled(e);
+    // Keep an unsaved connection on screen if its environment goes offline.
+    final editable = e.isLocal && (writable && _raw != null || _connectionDirty);
+    final policy = _policy;
+    final rules = policy == null ? null : _withScope(policy.rules, _rules?.rules ?? _scope(policy.rules));
     return SettingsPage(
-      pattern: const Detail(),
+      pattern: writable || dirty
+          ? Editing(label: l.commonSave, busy: saving, save: working || !dirty ? null : _save)
+          : const Detail(),
       leading: widget.leading,
       heading: SettingsHeading.secondary(e.title),
-      error: error,
-      retry: reload,
+      error: _saveError ?? error,
+      // A failed save is never replayed by a read.
+      retry: _saveError == null ? reload : null,
       children: [
         ?status,
         TRFlowColumn.group(
@@ -586,25 +833,55 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
               children: [
                 TRNavigationRow.toggle(
                   label: Text(l.mcpUseService),
-                  checked: e.enabled,
-                  onChanged: !e.manageable || commandActive(e.id) ? null : (v) => setEnabled(e, v),
+                  checked: enabled,
+                  onChanged: !writable || working
+                      ? null
+                      : (v) => setState(() => _enabled = v == _savedEnabled(e) ? null : v),
                 ),
               ],
             ),
           ],
         ),
         _tools(e),
-        if (e.server case final s? when s.tools.isNotEmpty)
+        if (e.server case final s? when s.tools.isNotEmpty && (policy != null || error == null))
           TRFlowColumn.group(
             children: [
               AppText.support(l.mcpPermissionsHint),
-              ServicePermissionLink(key: ValueKey(s.id), session: session, server: s),
+              PermissionLinks(
+                session: session,
+                service: s,
+                policy: policy?.change(rules: rules),
+                disabled: policy == null || working,
+                ownerDirty: () => dirty,
+                onDraft: (next) => _editRules(policy!.rules, next),
+              ),
             ],
           ),
-        Section.list(title: l.mcpConnection, children: _connection(e)),
+        if (editable) ...[
+          Section(
+            title: l.mcpConnection,
+            child: McpFields(
+              draft: _draft,
+              busy: working,
+              update: setState,
+              leading: TRNavigationRow.staticContent(
+                label: Text(l.mcpWhere),
+                description: AppText.selectableDetail(e.env!.displayName),
+              ),
+            ),
+          ),
+          McpSaveNotice(
+            draft: _draft,
+            hint: l.mcpStepTestHint,
+            busy: working,
+            saveAnyway: () => _save(anyway: true),
+          ),
+          if (writable && _raw != null) TRSettingsGroup(children: [_checkRow(e)]),
+        ] else
+          Section.list(title: l.mcpConnection, children: _connection(e)),
         if (e.manageable && (_config?.writable ?? true))
           SettingsDangerZone(
-            busy: commandActive(e.id),
+            busy: working || dirty,
             actions: [
               (
                 label: l.commonRemove,
@@ -650,7 +927,7 @@ class _TokenDialogState extends State<_TokenDialog> with CommandLane, EditorSubm
     final server = await widget.api.setMcpToken(widget.server.id, _token.text.trim());
     if (!mounted) return;
     _token.clear();
-    if (server.status != 'connected') {
+    if (server.connection != 'connected') {
       throw ApiException(0, server.lastError ?? currentMessages.requestTheTokenWasNotAccepted);
     }
   }

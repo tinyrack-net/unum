@@ -412,8 +412,12 @@ class LocalMcpServer {
       transport = j['transport'] as String? ?? 'stdio',
       state = j['state'] as String,
       tools = j['tools'] as int? ?? 0,
-      error = j['error'] as String?;
+      error = j['error'] as String?,
+      toolNames = (j['tool_names'] as List?)?.cast<String>();
   final String name;
+
+  /// Tools found while the server is off. Null when it was not checked.
+  final List<String>? toolNames;
 
   /// `stdio` or `http`.
   final String transport;
@@ -573,6 +577,7 @@ class McpServerInfo {
       enabled = j['enabled'] as bool,
       source = j['source'] as String,
       status = j['status'] as String,
+      connection = j['connection'] as String? ?? j['status'] as String,
       tools = [for (final t in j['tools'] as List) McpToolInfo.fromJson(t as Map<String, dynamic>)],
       lastError = j['last_error'] as String?;
 
@@ -588,6 +593,9 @@ class McpServerInfo {
 
   /// `connected`, `needs_auth`, `error` or `disabled`.
   final String status;
+
+  /// The last connection result, also for a service that is off.
+  final String connection;
   final List<McpToolInfo> tools;
   final String? lastError;
 }

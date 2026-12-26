@@ -146,13 +146,16 @@ mod tests {
         let mut envs: Vec<unum_proto::hub::EnvInfo> = serde_json::from_value(json!([{
             "name":"pc", "display_name":"pc", "description":"", "enabled":true, "state":"connected",
             "mcp_tools":{"s":["read","write"],"other":["unknown"]},
-            "mcp_servers":[{"name":"s","transport":"stdio","state":"ready","tools":2}]
+            "mcp_servers":[
+                {"name":"s","transport":"stdio","state":"ready","tools":2},
+                {"name":"hidden","transport":"stdio","state":"off","tools":1,"tool_names":["secret"]}
+            ]
         }]))
         .unwrap();
         turn.filter_inventory(&mut envs, &p, &p);
         assert_eq!(envs[0].mcp_tools["s"], ["read"]);
         assert_eq!(envs[0].mcp_tools.len(), 1);
-        assert_eq!(envs[0].mcp_servers[0].tools, 1);
+        assert_eq!((envs[0].mcp_servers.len(), envs[0].mcp_servers[0].tools), (1, 1));
         let mut current = p.clone();
         crate::policy::restrict(
             &mut current,

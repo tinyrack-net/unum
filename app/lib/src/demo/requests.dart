@@ -3,10 +3,13 @@ import 'ledger_request.dart';
 
 /// One pending request per scenario, so every card can be captured alone.
 const demoRequests = <String, AgentRequest>{
-  'choice': ChoiceRequest(
-    question: 'Which subscription emails should the weekly report include?',
-    options: ['Shopping and promotions', 'Newsletters and media', 'Social and community alerts'],
-  ),
+  'choice': QuestionsRequest([
+    Question(
+      question: 'Which subscription emails should the weekly report include?',
+      options: ['Shopping and promotions', 'Newsletters and media', 'Social and community alerts'],
+      other: true,
+    ),
+  ]),
   'questions': QuestionsRequest([
     Question(
       question: 'Which subscription emails should the weekly report include?',
@@ -14,7 +17,11 @@ const demoRequests = <String, AgentRequest>{
       multiple: true,
       other: true,
     ),
-    Question(question: 'How should the report reach you?', options: ['In this chat', 'By email']),
+    Question(
+      question: 'How should the report reach you?',
+      options: ['In this chat', 'By email'],
+      other: true,
+    ),
     Question(question: 'Anything to leave out?', other: true),
   ]),
   'subscriptions': QuestionsRequest([
@@ -24,7 +31,7 @@ const demoRequests = <String, AgentRequest>{
       multiple: true,
       other: true,
     ),
-    Question(question: '보고서를 어떻게 받아볼까요?', options: ['이 채팅에서 확인', '이메일로 받기']),
+    Question(question: '보고서를 어떻게 받아볼까요?', options: ['이 채팅에서 확인', '이메일로 받기'], other: true),
     Question(question: '제외할 발신자가 있나요?', other: true),
   ]),
   'ledger': ledgerRequest,
