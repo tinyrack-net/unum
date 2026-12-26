@@ -216,7 +216,7 @@ void main() {
     expect(find.byType(TRAlertDialog, skipOffstage: false), findsOneWidget);
     final cancel = find.widgetWithText(TRButton, 'Cancel');
     final commit = find.widgetWithText(TRButton, 'Remove');
-    expect(t.widget<TRButton>(cancel).appearance, TRAppearance.outline);
+    expect(t.widget<TRButton>(cancel).appearance, TRAppearance.ghost);
     expect(t.getRect(cancel).height, t.getRect(commit).height);
     expect(t.getCenter(cancel).dy, t.getCenter(commit).dy);
     final approve = t.widget<TRButton>(commit).onPressed!;

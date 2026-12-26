@@ -128,7 +128,7 @@ Future<bool> confirmDanger(
         description: description == null ? null : Text(description),
         actions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => answer(c, false),
             child: Text(c.l10n.commonCancel),
           ),

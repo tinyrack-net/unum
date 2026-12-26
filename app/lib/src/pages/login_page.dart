@@ -142,7 +142,13 @@ class _LoginPageState extends State<LoginPage> with CommandLane {
               ),
             ),
           ],
-          actions: [TRButton(onPressed: widget.onCancel, child: Text(context.l10n.commonCancel))],
+          actions: [
+            TRButton(
+              appearance: AppAction.cancel,
+              onPressed: widget.onCancel,
+              child: Text(context.l10n.commonCancel),
+            ),
+          ],
         ),
       );
     }

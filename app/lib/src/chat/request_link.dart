@@ -88,7 +88,7 @@ class _ExternalLinkCardState extends State<_ExternalLinkCard> {
           : AppText.support(l.requestLinkReview),
       secondaryActions: [
         TRButton(
-          appearance: AppAction.alternative,
+          appearance: AppAction.cancel,
           onPressed: _busy ? null : () => _reply(done: false),
           child: Text(l.requestDecline),
         ),

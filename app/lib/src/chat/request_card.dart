@@ -106,7 +106,7 @@ class RequestCard extends StatelessWidget {
         ),
         secondaryActions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.requestNotNow),
           ),
@@ -124,7 +124,7 @@ class RequestCard extends StatelessWidget {
             : context.l10n.chatCancelled,
         secondaryActions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.commonCancel),
           ),
@@ -163,7 +163,7 @@ class RequestCard extends StatelessWidget {
         resolvedLabel: pending ? null : _resolved(context.l10n, state),
         secondaryActions: [
           TRButton(
-            appearance: AppAction.alternative,
+            appearance: AppAction.cancel,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.requestDismiss),
           ),

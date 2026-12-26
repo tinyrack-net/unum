@@ -524,8 +524,14 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
           for (final t in tools)
             TRNavigationRow.staticContent(
               label: Text(t.name),
-              description: t.description.isEmpty ? null : Text(t.description),
-              trailing: t.readOnly ? TRBadge(child: Text(l.commonReadOnly)) : null,
+              description: t.description.isEmpty && !t.readOnly
+                  ? null
+                  : Text(
+                      [
+                        if (t.readOnly) l.commonReadOnly,
+                        if (t.description.isNotEmpty) t.description,
+                      ].join(' · '),
+                    ),
             )
         else
           for (final name in e.toolNames) TRNavigationRow.staticContent(label: Text(name)),

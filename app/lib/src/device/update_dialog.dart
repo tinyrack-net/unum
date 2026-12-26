@@ -25,7 +25,7 @@ class UpdatePrompt extends StatelessWidget {
       }),
       actions: [
         TRButton(
-          appearance: AppAction.alternative,
+          appearance: AppAction.cancel,
           onPressed: () => Navigator.pop(context, false),
           child: Text(l.updateLater),
         ),

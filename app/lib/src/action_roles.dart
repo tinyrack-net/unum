@@ -6,12 +6,12 @@ abstract final class AppAction {
   static const commit = TRIntent.primary;
   static const destructive = TRIntent.danger;
   static const auxiliary = TRAppearance.ghost;
-  static const alternative = TRAppearance.outline;
+  static const alternative = TRAppearance.solid;
   static const submit = TRAppearance.solid;
   static const cancel = TRAppearance.ghost;
-  static const retry = TRAppearance.outline;
+  static const retry = TRAppearance.solid;
   static const inlineRemoval = TRAppearance.ghost;
-  static const editorRemoval = TRAppearance.outline;
+  static const editorRemoval = TRAppearance.ghost;
 
   static TRIntent queueRemoval({required bool highlighted}) => highlighted ? destructive : TRIntent.neutral;
   static TRIntent panel({required bool open, required bool warning}) => warning
@@ -25,8 +25,10 @@ abstract final class AppAction {
       : sensitive
       ? TRIntent.warning
       : commit;
-  static TRAppearance tool(bool active) => active ? TRAppearance.outline : auxiliary;
+  static TRAppearance tool(bool active) => active ? TRAppearance.solid : auxiliary;
   static TRAppearance filter(bool active) => active ? TRAppearance.solid : auxiliary;
+
+  /// The only outlined role: an unselected option beside a filled one.
   static ({TRIntent intent, TRAppearance appearance}) choice(bool selected, {bool navigation = false}) => (
     intent: selected ? TRIntent.primary : TRIntent.neutral,
     appearance: selected

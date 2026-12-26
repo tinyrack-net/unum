@@ -910,7 +910,7 @@ class _UnreachableState extends State<_Unreachable> {
             fields: [TRText(address)],
             actions: [
               TRButton(
-                appearance: AppAction.alternative,
+                appearance: AppAction.cancel,
                 onPressed: () => setState(() => confirming = false),
                 child: Text(l.commonCancel),
               ),

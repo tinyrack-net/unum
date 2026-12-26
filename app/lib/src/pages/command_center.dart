@@ -663,7 +663,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
       e.icon,
       index,
       open,
-      trailing: e.binding == null || widget.mobile ? null : TRBadge(child: Text(e.binding!.label)),
+      trailing: e.binding == null || widget.mobile ? null : AppText.hintLabel(e.binding!.label),
     );
     TRNavigationRow hitRow(SearchHit h, int index, VoidCallback open) {
       final project = session.project(h.project)?.name;
