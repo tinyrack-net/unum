@@ -67,7 +67,8 @@ async fn execute(
     let deps = chat::TurnDeps {
         session: None,
         agent_id: profile.id,
-        instructions: profile.instructions(),
+        identity: crate::prompts::Identity::of(profile),
+        instructions: profiles.instructions(profile),
         prompts: app.store.prompts().await?,
         server: app.clone(),
         hub: app.hub.clone(),

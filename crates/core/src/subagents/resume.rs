@@ -124,7 +124,8 @@ pub(crate) async fn resume(parent: &agent::Runner<'_>, batch: Uuid, args: &Value
     let previous = Some(Previous::load(coordinator, turn.conv.id, &run)?);
     let llm = crate::api::profile_llm(turn.server, &profile, turn.conv.id).await?;
     let task = Task { agent: profile.name.clone(), title: run.task.title, task };
-    start_background(turn, batch, vec![(task, Target { profile, llm, previous })]).await
+    let instructions = profiles.instructions(&profile);
+    start_background(turn, batch, vec![(task, Target { profile, instructions, llm, previous })]).await
 }
 
 #[cfg(test)]

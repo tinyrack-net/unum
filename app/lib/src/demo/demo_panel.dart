@@ -74,6 +74,7 @@ class Scenario {
     Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
     Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
+    Scenario('agents.own', '/settings/agents/writer', (l) => l.instructionsUseOwn),
     Scenario(
       'agents.permissions',
       '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0',

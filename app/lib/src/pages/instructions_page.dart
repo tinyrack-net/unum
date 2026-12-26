@@ -50,6 +50,9 @@ class _InstructionsPageState extends State<InstructionsPage>
   ModelChoice? model;
   String? effort;
   bool useSystem = true;
+
+  /// Null when the server has no global instructions.
+  bool? inherit;
   Map<String, String> rules = {};
   bool writing = false;
   @override
@@ -63,6 +66,7 @@ class _InstructionsPageState extends State<InstructionsPage>
         instructions.text != a.instructions ||
         enabled != a.enabled ||
         agentEdit != a.agentEdit ||
+        inherit != a.inheritInstructions ||
         allowSubagent != a.allowSubagent ||
         makeDefault != (a.id == saved!.defaultId) ||
         !mapEquals(rules, a.permissions) ||
@@ -115,7 +119,13 @@ class _InstructionsPageState extends State<InstructionsPage>
     error = null;
     if (!editing) return;
     final source = data.agents.where((a) => a.id == (creating ? widget.copyId : widget.id)).firstOrNull;
-    original = creating && widget.copyId == null ? AgentProfile(id: newId, name: '') : source;
+    original = creating && widget.copyId == null
+        ? AgentProfile(
+            id: newId,
+            name: '',
+            inheritInstructions: data.globalInstructions == null ? null : true,
+          )
+        : source;
     final a = original;
     if (a == null) return;
     name.text = creating && source != null ? '${a.name} (2)' : a.name;
@@ -123,6 +133,7 @@ class _InstructionsPageState extends State<InstructionsPage>
     if (instructions.text != a.instructions) instructions.text = a.instructions;
     enabled = a.enabled;
     agentEdit = a.agentEdit;
+    inherit = a.inheritInstructions;
     allowSubagent = a.allowSubagent;
     makeDefault = !creating && a.id == data.defaultId;
     rules = {...a.permissions};
@@ -166,6 +177,12 @@ class _InstructionsPageState extends State<InstructionsPage>
       );
       merge(enabled, before.enabled, next.enabled, () => enabled = next.enabled);
       merge(agentEdit, before.agentEdit, next.agentEdit, () => agentEdit = next.agentEdit);
+      merge(
+        inherit,
+        before.inheritInstructions,
+        next.inheritInstructions,
+        () => inherit = next.inheritInstructions,
+      );
       merge(
         allowSubagent,
         before.allowSubagent,
@@ -223,12 +240,12 @@ class _InstructionsPageState extends State<InstructionsPage>
       instructions: instructions.text,
       enabled: enabled,
       agentEdit: agentEdit,
+      inheritInstructions: inherit,
       allowSubagent: allowSubagent,
       permissions: {...rules},
       model: remove || useSystem ? null : ModelSelection(model!.provider, model!.model, effort: effort),
     );
-    final value = AgentProfiles(
-      revision: data.revision,
+    final value = data.change(
       defaultId: !remove && makeDefault ? id : data.defaultId,
       agents: [
         for (final a in data.agents)
@@ -392,32 +409,63 @@ class _InstructionsPageState extends State<InstructionsPage>
           Section(
             title: l.customInstructions,
             child: form([
-              toggle(l.instructionsEnable, enabled, (v) => setState(() => enabled = v)),
               if (loading)
-                LoadingField.input(
-                  label: l.skillsInstructions,
-                  lines: instructionLines,
-                  helperText: '0 / ${AgentProfile.limit}',
+                TRSelect<bool>.loading(
+                  label: l.instructionsSource,
+                  inlineValue: true,
+                  loadingLabel: l.demoLoading,
                 )
-              else
-                TRTextField(
-                  label: l.skillsInstructions,
-                  controller: instructions,
-                  focusNode: inputFocus,
+              else if (inherit != null)
+                TRSelect<bool>.controlled(
+                  label: l.instructionsSource,
+                  inlineValue: true,
+                  presentation: TRSelectPresentation.adaptive(context),
+                  value: inherit,
                   enabled: !saving,
-                  placeholder: l.instructionsExample,
-                  minLines: instructionLines,
-                  maxLines: null,
-                  helperText: '$count / ${AgentProfile.limit}',
-                  errorText: count > AgentProfile.limit
-                      ? '${l.instructionsLimit} · $count / ${AgentProfile.limit}'
-                      : null,
-                  onChanged: (_) => setState(() {}),
+                  items: [
+                    TRSelectItem(
+                      value: true,
+                      label: l.instructionsUseGlobal,
+                      description: l.instructionsUseGlobalHint,
+                    ),
+                    TRSelectItem(
+                      value: false,
+                      label: l.instructionsUseOwn,
+                      description: l.instructionsUseOwnHint,
+                    ),
+                  ],
+                  onValueChange: (v) {
+                    if (v != null) setState(() => inherit = v);
+                  },
                 ),
+              if (inherit != true) ...[
+                toggle(l.instructionsEnable, enabled, (v) => setState(() => enabled = v)),
+                if (loading)
+                  LoadingField.input(
+                    label: l.skillsInstructions,
+                    lines: instructionLines,
+                    helperText: '0 / ${AgentProfile.limit}',
+                  )
+                else
+                  TRTextField(
+                    label: l.skillsInstructions,
+                    controller: instructions,
+                    focusNode: inputFocus,
+                    enabled: !saving,
+                    placeholder: l.instructionsExample,
+                    minLines: instructionLines,
+                    maxLines: null,
+                    helperText: '$count / ${AgentProfile.limit}',
+                    errorText: count > AgentProfile.limit
+                        ? '${l.instructionsLimit} · $count / ${AgentProfile.limit}'
+                        : null,
+                    onChanged: (_) => setState(() {}),
+                  ),
+              ],
               toggle(
-                l.instructionsAgentEdit,
-                enabled && agentEdit,
-                enabled ? (v) => setState(() => agentEdit = v) : null,
+                inherit == null && !loading ? l.instructionsAgentEdit : l.instructionsAgentEditOwn,
+                (inherit == true || enabled) && agentEdit,
+                inherit == true || enabled ? (v) => setState(() => agentEdit = v) : null,
               ),
             ]),
           ),

@@ -28,6 +28,9 @@ const GROUPS: [&str; 13] = [
 
 /// The most specific wildcard, as in the policy lookup.
 fn group(name: &str) -> &'static str {
+    if name == "agent_read" {
+        return "instructions_*";
+    }
     GROUPS
         .into_iter()
         .filter(|g| g.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix)))

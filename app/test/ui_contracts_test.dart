@@ -14,6 +14,7 @@ import 'capture_scene.dart';
 // the app actually renders the intended page (redirects, feature gates).
 const patterns = <SettingsCategory, Type>{
   SettingsCategory.model: Collection,
+  SettingsCategory.instructions: Editing,
   SettingsCategory.agents: Collection,
   SettingsCategory.chat: Preferences,
   SettingsCategory.skills: Collection,

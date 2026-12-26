@@ -196,7 +196,7 @@ impl Worker<'_> {
         // Delegated tasks never change the user's instructions; only the main agent may, with review.
         ensure!(
             (!is_tool(name) || (self.background && name == "subagent_notify"))
-                && name != "instructions_write",
+                && !matches!(name, "agent_read" | "instructions_write"),
             "Agent access revoked"
         );
         let p = turn.current_policy().await?;
@@ -335,6 +335,8 @@ fn select<'a>(profiles: &'a AgentProfiles, selector: Option<&str>) -> Result<&'a
 
 pub(crate) struct Target {
     pub(crate) profile: AgentProfile,
+    /// Resolved with the profile: global or the agent's own.
+    pub(crate) instructions: unum_proto::instructions::Instructions,
     pub(crate) llm: crate::llm::LlmClient,
     previous: Option<resume::Previous>,
 }
@@ -351,7 +353,8 @@ async fn plan(turn: &Turn<'_>, args: &Value) -> Result<Vec<(Task, Target)>> {
         let profile = select(&profiles, request.agent.as_deref())?.clone();
         let task = Task { agent: profile.name.clone(), title: request.title, task: request.task };
         let llm = crate::api::profile_llm(turn.server, &profile, turn.conv.id).await?;
-        jobs.push((task, Target { profile, llm, previous: None }));
+        let instructions = profiles.instructions(&profile);
+        jobs.push((task, Target { profile, instructions, llm, previous: None }));
     }
     Ok(jobs)
 }
@@ -666,6 +669,7 @@ mod tests {
             name: "reviewer".into(),
             description: "Review code".into(),
             instructions: "private".into(),
+            inherit_instructions: None,
             allow_subagent: true,
             enabled: false,
             agent_edit: false,
@@ -674,8 +678,12 @@ mod tests {
         };
         let hidden =
             AgentProfile { id: Uuid::new_v4(), name: "owner".into(), allow_subagent: false, ..a.clone() };
-        let mut profiles =
-            AgentProfiles { revision: 0, default_id: hidden.id, agents: vec![hidden, a.clone()] };
+        let mut profiles = AgentProfiles {
+            revision: 0,
+            default_id: hidden.id,
+            global_instructions: None,
+            agents: vec![hidden, a.clone()],
+        };
         assert_eq!(select(&profiles, Some("reviewer")).unwrap().id, id);
         assert_eq!(select(&profiles, Some(&id.to_string())).unwrap().id, id);
         assert!(select(&profiles, Some("owner")).is_err());

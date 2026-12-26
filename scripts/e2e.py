@@ -141,7 +141,7 @@ AGENTS = BASE + '/api/agents'
 
 def with_instructions(profiles, text):
     return {**profiles, 'agents': [
-        dict(a, enabled=True, instructions=text) if a['id'] == profiles['default_id'] else a
+        dict(a, enabled=True, inherit_instructions=False, instructions=text) if a['id'] == profiles['default_id'] else a
         for a in profiles['agents']]}
 
 

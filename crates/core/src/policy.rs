@@ -24,6 +24,10 @@ pub fn restrict(p: &mut Policy, permissions: &BTreeMap<String, Decision>) {
 }
 
 fn lookup(rules: &BTreeMap<String, Decision>, name: &str) -> Option<Decision> {
+    // It replaced instructions_read: saved rules for that tool or its group still hold.
+    if name == "agent_read" && !rules.contains_key(name) {
+        return lookup(rules, "instructions_read");
+    }
     rules.get(name).copied().or_else(|| {
         rules
             .iter()
@@ -194,7 +198,7 @@ pub(crate) fn global_decision(
                 | "file_send"
                 | "notes_search"
                 | "notes_read"
-                | "instructions_read"
+                | "agent_read"
                 | "capsule_preview"
                 | "chats_search"
                 | "chats_read"

@@ -129,6 +129,10 @@ async def main():
         assert default['id'] == initial['default_id'] and default['name'] == 'Unum'
         assert default['allow_subagent'] and default['description'].strip()
         assert default['enabled'] and not default['instructions'] and not default['agent_edit']
+        assert default['inherit_instructions'] is True
+        assert initial['global_instructions'] == {'enabled': True, 'content': '', 'agent_edit': False}
+        inheriting = default
+        default = {**default, 'inherit_instructions': False}
 
         async def save(agent):
             current = await profiles()
@@ -175,6 +179,27 @@ async def main():
         assert (await profiles())['agents'][0]['instructions'] == value['instructions']
         _, reply = await e2e.chat(token, '@say {{system}}', cid)
         assert e2e.answer(reply) == baseline
+        # Global text applies only while the agent inherits; the two are never combined.
+        async def save_global(**changes):
+            current = await profiles()
+            body = {**current, 'global_instructions': {**current['global_instructions'], **changes}}
+            return (await c.put(key, json=body)).raise_for_status().json()
+        await save_global(content='GLOBAL-RULE-551')
+        await save(value)
+        _, reply = await e2e.chat(token, '@say {{system}}', cid)
+        assert 'GLOBAL-RULE-551' not in e2e.answer(reply) and value['instructions'] in e2e.answer(reply)
+        await save({**value, 'inherit_instructions': True})
+        _, reply = await e2e.chat(token, '@say {{system}}', cid)
+        assert e2e.answer(reply).rstrip().endswith('GLOBAL-RULE-551')
+        assert value['instructions'] not in e2e.answer(reply)
+        # A client that predates the fields keeps them.
+        current = await profiles()
+        old = {k: v for k, v in current.items() if k != 'global_instructions'}
+        old['agents'] = [{k: v for k, v in a.items() if k != 'inherit_instructions'} for a in old['agents']]
+        kept = (await c.put(key, json=old)).raise_for_status().json()
+        assert kept == {**current, 'revision': current['revision'] + 1}
+        await save_global(content='')
+        await save({**value, 'enabled': False})
         await prompt_checks(c, token, cid, second, baseline)
         await c.post('auth/logout', headers=second)
         assert (await c.get('prompts', headers=second)).status_code == 401
@@ -198,33 +223,74 @@ async def main():
             assert any(event['type'] == 'request' for event in events)
             assert e2e.answer(events) == 'present'
             assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'absent'
-            # Agent editing: tools appear only with the toggle, writes ask by default
-            # and apply from the next turn without changing the running one.
-            assert 'instructions_' not in e2e.answer(await chat.turn('@say {{tools}} {{system}}'))
+            # The agent knows who it is and reads the rest; writes ask by default and
+            # apply from the next turn without changing the running one.
             await c.put('settings/policy', json={**(await c.get('settings/policy')).json(), 'mode': 'smart'})
+            reviewer = {**default, 'id': str(uuid.uuid4()), 'name': 'Reviewer', 'description': 'Reviews code',
+                        'instructions': 'Be strict.', 'agent_edit': True, 'permissions': {'env_exec': 'deny'}}
             await save({**default, 'instructions': 'Be brief.', 'agent_edit': True})
-            read = e2e.execute('instructions_read')
-            replaced = {'name': 'instructions_write', 'arguments': {
-                'revision': '', 'old': 'Be brief.', 'new': 'TEST-INSTRUCTION-842'}}
+            current = await profiles()
+            (await c.put(key, json={**current, 'agents': [*current['agents'], reviewer]})).raise_for_status()
             approvals = []
 
             def approve(event):
                 approvals.append(event['request'])
                 return {'type': 'approve'}
-            events = await chat.turn(e2e.script(read, '@say {{last}}'), approve)
-            revision = json.loads(e2e.answer(events))['revision']
-            replaced['arguments']['revision'] = revision
-            events = await chat.turn(e2e.script(e2e.call('tool_execute', replaced), '@say CHECK_INSTRUCTIONS'), approve)
+
+            async def read(**args):
+                events = await chat.turn(e2e.script(e2e.execute('agent_read', args), '@say {{last}}'), approve)
+                return json.loads(e2e.answer(events))
+
+            async def edit(revision, reply='@say ok', **args):
+                call = {'name': 'instructions_write', 'arguments': {'revision': revision, **args}}
+                return await chat.turn(e2e.script(e2e.call('tool_execute', call), reply), approve)
+            system = e2e.answer(await chat.turn('@say {{system}}'))
+            assert '## Current agent\nName: Unum\n' in system and 'Instruction source: own' in system
+            assert 'Reviewer' not in system
+            listing = await read()
+            assert [(a['name'], a['current'], a['instruction_source']) for a in listing['agents']] == [
+                ('Unum', True, 'own'), ('Reviewer', False, 'own')], listing
+            assert 'Be strict.' not in json.dumps(listing)
+            own = (await read(agent='Unum'))['own_instructions']
+            assert own['in_use'] and own['content'] == 'Be brief.' and not approvals
+            change = dict(scope='agent', agent='Unum', old='Be brief.', new='TEST-INSTRUCTION-842')
+            events = await edit(own['revision'], '@say CHECK_INSTRUCTIONS', **change)
             assert [r['tool'] for r in approvals] == ['instructions_write'], approvals
             assert 'next user message' in e2e.outputs(events)
             assert e2e.answer(events) == 'absent'
-            assert (await profiles())['agents'] == [{**default, 'instructions': 'TEST-INSTRUCTION-842', 'agent_edit': True}]
+            assert (await profiles())['agents'] == [{**default, 'instructions': 'TEST-INSTRUCTION-842', 'agent_edit': True}, reviewer]
             assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'present'
             # A stale revision never overwrites a concurrent edit.
-            events = await chat.turn(e2e.script(e2e.call('tool_execute', replaced), '@say {{last}}'), approve)
+            events = await edit(own['revision'], '@say {{last}}', **change)
             assert 'changed since' in e2e.answer(events), e2e.answer(events)
-            await c.put('settings/policy', json={**(await c.get('settings/policy')).json(), 'mode': 'auto'})
-            await save(value)
+            # Another agent's text is just as reachable, and the current one stays as it was.
+            other = await read(agent='reviewer')
+            assert other['permission_limits'] == {'env_exec': 'deny'}
+            await edit(other['own_instructions']['revision'], scope='agent', agent='Reviewer', content='Be lenient.')
+            assert [a['instructions'] for a in (await profiles())['agents']] == ['TEST-INSTRUCTION-842', 'Be lenient.']
+            # The global text reaches every inheriting agent.
+            await save({**inheriting, 'instructions': 'unused'})
+            shared = (await read())['global_instructions']
+            assert not shared['editable']
+            events = await edit(shared['revision'], '@say {{last}}', scope='global', content='TEST-INSTRUCTION-842')
+            assert 'not allowed agents to edit' in e2e.answer(events), e2e.answer(events)
+            await save_global(agent_edit=True)
+            await edit(shared['revision'], scope='global', content='TEST-INSTRUCTION-842')
+            shared = await profiles()
+            assert shared['global_instructions']['content'] == 'TEST-INSTRUCTION-842'
+            assert shared['agents'][0] == {**inheriting, 'instructions': 'unused'}
+            assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'present'
+            assert 'Instruction source: global' in e2e.answer(await chat.turn('@say {{system}}'))
+            # A block saved for the former read tool still holds.
+            policy = (await c.get('settings/policy')).json()
+            (await c.put('settings/policy', json={**policy, 'rules': {**policy['rules'], 'instructions_*': 'deny'}})).raise_for_status()
+            text = e2e.answer(await chat.turn('@say {{tools}} {{system}}'))
+            assert not re.search(r'\b(agent_read|instructions_write)\b', text)
+            current = (await c.get('settings/policy')).json()
+            (await c.put('settings/policy', json={**current, 'rules': policy['rules'], 'mode': 'auto'})).raise_for_status()
+            await save_global(content='', agent_edit=False)
+            current = await profiles()
+            (await c.put(key, json={**current, 'agents': [value]})).raise_for_status()
         await c.put('diagnostics', json={'enabled': False})
         print('API, isolation, limits and byte parity OK', flush=True)
         async with async_playwright() as pw:
@@ -276,6 +342,9 @@ async def main():
                 await page.wait_for_url('**/settings/agents/' + default['id'])
                 await host.get_by_role('switch', name='Use custom instructions').wait_for()
                 await capture('instructions')
+                await visit('/settings/instructions')
+                await host.get_by_role('switch', name='Let Unum edit global instructions').wait_for()
+                await capture('global-instructions')
                 assert await host.get_by_role('button', name='Unum version').count() == 0
                 await enable_developer()
                 open_tab = host.get_by_role('button', name='Open new tab', exact=True).first

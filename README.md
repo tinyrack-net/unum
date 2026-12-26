@@ -480,7 +480,15 @@ of the account on every device (`DELETE /api/prompts`). Signing out, an expired 
 a restart or changing servers keeps them.
 The other groups there show, read-only, the remaining texts Unum sends to models:
 compaction, goals, continuation, background work and attachments (`prompts/reference.rs`).
-An agent's custom instructions always come last. Editing a text never changes tools,
+Custom instructions always come last. Each agent uses either the account's global
+instructions or its own text, never both (`global_instructions` and each agent's
+`inherit_instructions` in `GET`/`PUT /api/agents`). The system prompt names
+the current agent, its role and its instruction source; `agent_read` reports all agents, and
+`instructions_write` edits the global text or any agent's own. Any agent may edit
+any text whose `agent_edit` switch is on, subject to tool permissions (`agent_read` follows
+rules saved for the former `instructions_read`). Scheduled and delegated runs never get
+these tools. The global text has no on/off switch: clear it, or let an agent use its own.
+Editing a text never changes tools,
 permissions or approvals, and a save applies from the next user message. The
 prompt and advertised tools stay fixed during a turn. Live namespaces, including
 MCP servers and capsule tools, are discoverable via `tool_search({})`, not

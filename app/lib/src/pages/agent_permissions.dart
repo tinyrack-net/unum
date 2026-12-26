@@ -262,9 +262,7 @@ class _PermissionPageState extends State<PermissionPage> {
     if (!mapEquals(current, next.rules)) {
       if (!mapEquals(current, policy.rules)) throw ApiException(409, context.l10n.draftConflict);
       data = await queries.saveAgents(
-        AgentProfiles(
-          revision: data.revision,
-          defaultId: data.defaultId,
+        data.change(
           agents: [
             for (final a in data.agents) a.id == widget.agent!.id ? a.withPermissions({...next.rules}) : a,
           ],
@@ -520,7 +518,7 @@ List<PermissionGroup> _tools(
       'notes_write': l.policyNotesWrite,
     }),
     group('instructions_*', l.customInstructions, {
-      'instructions_read': l.activityReadInstructions,
+      'agent_read': l.activityReadAgents,
       'instructions_write': l.activityEditInstructions,
     }),
     group('chats_*', l.searchChats, {

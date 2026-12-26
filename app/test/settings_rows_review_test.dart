@@ -169,9 +169,10 @@ void main() {
           l.commonName,
           l.profileRole,
           l.profileDelegate,
+          l.instructionsSource,
           l.instructionsEnable,
           l.skillsInstructions,
-          l.instructionsAgentEdit,
+          l.instructionsAgentEditOwn,
           l.profileSystem,
           l.profileDefault,
           l.permTools,
@@ -184,7 +185,8 @@ void main() {
         const AgentProfiles(
           revision: 1,
           defaultId: 'a',
-          agents: [AgentProfile(id: 'a', name: 'Test')],
+          globalInstructions: GlobalInstructions(),
+          agents: [AgentProfile(id: 'a', name: 'Test', inheritInstructions: false)],
         ),
       );
       await t.pumpAndSettle();

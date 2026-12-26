@@ -56,6 +56,23 @@ void main() {
       }
     });
 
+    testWidgets('instruction edits name the affected text ($tag)', (t) async {
+      final locale = Locale(tag);
+      final l = lookupAppLocalizations(locale);
+      for (final (args, target, description) in [
+        ({'scope': 'global'}, l.instructionsGlobal, l.approvalInstructionsGlobal),
+        ({'scope': 'agent', 'agent': 'Reviewer'}, 'Reviewer', l.approvalInstructionsOwn),
+      ]) {
+        final card = await _show(
+          t,
+          ApprovalRequest(tool: 'instructions_write', arguments: args, summary: ''),
+          locale: locale,
+        );
+        expect('${card.eyebrow} ${card.title} ${card.description}', contains(description));
+        expect(find.textContaining(target), findsWidgets);
+      }
+    });
+
     testWidgets('running a file asks once per chat and discloses the risk ($tag)', (t) async {
       final locale = Locale(tag);
       final l = lookupAppLocalizations(locale);

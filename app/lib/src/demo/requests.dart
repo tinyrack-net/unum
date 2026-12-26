@@ -65,6 +65,22 @@ const demoRequests = <String, AgentRequest>{
       ],
     },
   ),
+  'instructions': ApprovalRequest(
+    tool: 'instructions_write',
+    summary: '',
+    arguments: {
+      'scope': 'agent',
+      'agent': 'Reviewer',
+      'revision': '3f1c',
+      'old': 'List problems by severity.',
+      'new': 'List every problem by severity, including minor ones.',
+    },
+  ),
+  'instructions-global': ApprovalRequest(
+    tool: 'instructions_write',
+    summary: '',
+    arguments: {'scope': 'global', 'revision': '3f1c', 'content': 'Keep answers short.'},
+  ),
   'command': ApprovalRequest(
     tool: 'env_exec',
     arguments: {

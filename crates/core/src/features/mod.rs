@@ -7,13 +7,12 @@ pub mod notes;
 use crate::{agent::Turn, llm::ToolSpec, policy::Policy};
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
-use unum_proto::{features::FeatureSettings, instructions::Instructions};
+use unum_proto::features::FeatureSettings;
 
 /// Everything that decides whether a built-in is offered or may run.
 pub struct Access<'a> {
     pub settings: &'a FeatureSettings,
     pub policy: &'a Policy,
-    pub instructions: &'a Instructions,
     /// Scheduled runs have nobody to review a change.
     pub unattended: bool,
 }
@@ -55,7 +54,6 @@ macro_rules! registry {
                         let access = Access {
                             settings: &turn.store.features().await?,
                             policy: &turn.current_policy().await?,
-                            instructions: turn.instructions,
                             unattended: turn.conv.unattended(),
                         };
                         ensure!(tool.allowed(&access), "feature unavailable");

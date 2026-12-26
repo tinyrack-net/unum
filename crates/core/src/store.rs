@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::db::Db;
 
 mod agents;
-pub(crate) use agents::AgentRevisionConflict;
+pub(crate) use agents::{AgentRevisionConflict, named_agent};
 mod prompts;
 pub(crate) use prompts::PromptRevisionConflict;
 

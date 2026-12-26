@@ -312,9 +312,25 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
         l.notesTitle,
         target: tool == 'notes_write' ? _approvalTarget(a['title']) : null,
       );
+    case 'agent_read':
+      return _ApprovalDecision(label, l.profileAgents, target: _approvalTarget(a['agent']));
     case 'instructions_read':
     case 'instructions_write':
-      return _ApprovalDecision(label, l.customInstructions);
+      final scope = tool == 'instructions_write' ? a['scope'] : null;
+      return _ApprovalDecision(
+        label,
+        l.customInstructions,
+        target: switch (scope) {
+          'global' => l.instructionsGlobal,
+          'agent' => _approvalTarget(a['agent']),
+          _ => null,
+        },
+        description: switch (scope) {
+          'global' => l.approvalInstructionsGlobal,
+          'agent' => l.approvalInstructionsOwn,
+          _ => null,
+        },
+      );
   }
   final local = tool.startsWith('envmcp__');
   if (!local && !tool.startsWith('mcp__')) {

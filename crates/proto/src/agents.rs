@@ -9,6 +9,10 @@ use uuid::Uuid;
 pub struct AgentProfiles {
     pub revision: u64,
     pub default_id: Uuid,
+    /// Used by every agent that inherits. Always present in responses. Older
+    /// clients omit it, which keeps the stored value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_instructions: Option<Instructions>,
     pub agents: Vec<AgentProfile>,
 }
 
@@ -20,6 +24,15 @@ impl AgentProfiles {
             .or_else(|| self.agents.iter().find(|a| a.id == self.default_id))
             .expect("missing default agent")
     }
+
+    /// The one text that applies to this agent: global or its own, never both.
+    pub fn instructions(&self, agent: &AgentProfile) -> Instructions {
+        if agent.inherits() {
+            self.global_instructions.clone().unwrap_or_default()
+        } else {
+            agent.own_instructions()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,18 +41,29 @@ pub struct AgentProfile {
     pub id: Uuid,
     pub name: String,
     pub description: String,
+    /// The agent's own text. Kept, but unused, while it inherits.
     pub instructions: String,
+    /// Use the global instructions instead of the agent's own. Always present
+    /// in responses; older clients omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherit_instructions: Option<bool>,
     pub model: Option<AgentModel>,
     pub allow_subagent: bool,
     /// Additional restrictions only; never grants.
     pub permissions: BTreeMap<String, Decision>,
+    /// Whether agents may edit this agent's own text with tools.
+    #[serde(default)]
     pub agent_edit: bool,
     /// Controls instructions, not availability of the profile.
     pub enabled: bool,
 }
 
 impl AgentProfile {
-    pub fn instructions(&self) -> Instructions {
+    pub fn inherits(&self) -> bool {
+        self.inherit_instructions.unwrap_or(false)
+    }
+
+    pub fn own_instructions(&self) -> Instructions {
         Instructions {
             enabled: self.enabled,
             content: self.instructions.clone(),

@@ -23,6 +23,7 @@ import '../text_roles.dart';
 import '../widgets.dart';
 import 'environments_page.dart';
 import 'home_shell.dart';
+import 'global_instructions_page.dart';
 import 'instructions_page.dart';
 import 'chat_settings_page.dart';
 import 'developer_page.dart';
@@ -61,6 +62,7 @@ enum _SettingsGroup {
 
 enum SettingsCategory {
   model(_SettingsGroup.unum, LucideIcons.sparkles),
+  instructions(_SettingsGroup.unum, LucideIcons.scrollText),
   agents(_SettingsGroup.unum, LucideIcons.bot),
   chat(_SettingsGroup.unum, LucideIcons.messageSquare),
   skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
@@ -86,6 +88,7 @@ enum SettingsCategory {
   final _SettingsGroup _group;
   final IconData icon;
   String label(AppLocalizations l) => switch (this) {
+    SettingsCategory.instructions => l.instructionsGlobal,
     SettingsCategory.agents => l.profileAgents,
     SettingsCategory.chat => l.settingsChat,
     SettingsCategory.developer => l.developerOptions,
@@ -109,6 +112,7 @@ enum SettingsCategory {
   // Keep category descriptions for search only.
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.model => l.settingsModelDescription,
+    SettingsCategory.instructions => l.instructionsGlobalHint,
     SettingsCategory.agents => l.settingsInstructionsDescription,
     SettingsCategory.chat => l.settingsChatDescription,
     SettingsCategory.skills => l.settingsSkillsDescription,
@@ -343,13 +347,13 @@ class SettingsCategoryList extends StatelessWidget {
         'follow-up',
         'queue',
       ],
+      SettingsCategory.instructions => [l.customInstructions, l.instructionsAgentEditGlobal],
       SettingsCategory.agents => [
         l.profileDefault,
         l.profileDelegate,
         l.subagentTitle,
         l.customInstructions,
         l.instructionsEnable,
-        l.instructionsAgentEdit,
         l.permTools,
         l.permSkills,
       ],
@@ -479,6 +483,7 @@ class SettingsCategoryPage extends StatelessWidget {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
     final leading = compact ? SettingsUp(label: context.l10n.settingsBackToSettings) : null;
     return switch (category) {
+      SettingsCategory.instructions => GlobalInstructionsPage(session: session, leading: leading),
       SettingsCategory.agents => InstructionsPage(session: session, leading: leading),
       SettingsCategory.chat => ChatSettingsPage(session: session, leading: leading),
       SettingsCategory.developer => DeveloperPage(session: session, leading: leading),

@@ -84,7 +84,6 @@ void main() {
           'devices',
           'features',
           ':unknown',
-          'instructions',
           'agents/:id',
           'developer/prompts',
           'developer/prompts/system',
@@ -194,7 +193,7 @@ void main() {
   test('inventory adaptive overlay entry points, including shared editors', () {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
-      'instructions_page': 'Danger',
+      'instructions_page': 'Select Danger',
       'system_prompts_page': 'Danger Danger Danger',
       'permission_editor': 'Select Select',
       'chat_settings_page': 'Select',

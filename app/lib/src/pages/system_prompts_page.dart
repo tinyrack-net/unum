@@ -30,6 +30,7 @@ const _defaultOrder = [
   'delegated',
   'browser',
   'notes',
+  'agent',
   'instruction_editing',
   'chats',
   'schedules',

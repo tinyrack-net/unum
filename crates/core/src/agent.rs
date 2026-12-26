@@ -36,6 +36,8 @@ const CANCELLED: &str = "Cancelled by the user.";
 pub struct Turn<'a> {
     pub agent_id: Uuid,
     pub session: Option<Uuid>,
+    /// As the turn began, like the instructions.
+    pub identity: &'a crate::prompts::Identity,
     pub instructions: &'a unum_proto::instructions::Instructions,
     /// As the turn began; a save applies from the next one.
     pub prompts: &'a crate::prompts::Config,
@@ -127,7 +129,7 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
         {
             !unattended && !delegated
         }
-        "file_send" | "instructions_write" | "instructions_read" => !delegated,
+        "file_send" | "instructions_write" | "agent_read" => !delegated,
         "capsule_save" => !unattended && !delegated,
         "capsule_capture" => !unattended && !delegated && capture,
         _ => true,
@@ -270,7 +272,6 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     let features = crate::features::Prepared::prepare(&crate::features::Access {
         settings: &settings,
         policy: &turn.policy,
-        instructions: turn.instructions,
         unattended: turn.conv.unattended(),
     });
     if !delegated && !turn.conv.unattended() {
@@ -317,6 +318,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<(String, Registry)> {
         delegated: turn.policy.delegated_by.is_some(),
         skills: Some(&live.skills),
         project: turn.project.zip(folder.as_ref()),
+        agent: Some(turn.identity),
     };
     let system = turn.prompts.render(&scene, turn.instructions);
     Ok((system, live))
@@ -394,13 +396,12 @@ pub(crate) async fn run_child(
     let mut policy = parent.current_policy().await?;
     let conv = worker.conversation(target, &policy)?;
     policy.delegated_by = Some(parent.agent_id);
-    let mut instructions = target.profile.instructions();
-    // A worker cannot access or edit another profile's instructions via tools.
-    instructions.agent_edit = false;
+    let identity = crate::prompts::Identity::of(&target.profile);
     let mut turn = Turn {
         conv: &conv,
         agent_id: target.profile.id,
-        instructions: &instructions,
+        identity: &identity,
+        instructions: &target.instructions,
         llm: &target.llm,
         policy,
         ..*parent
@@ -885,7 +886,7 @@ pub(crate) fn builtin_read(name: &str) -> bool {
             | "skill_tree"
             | "notes_search"
             | "notes_read"
-            | "instructions_read"
+            | "agent_read"
             | "chats_search"
             | "chats_read"
     )

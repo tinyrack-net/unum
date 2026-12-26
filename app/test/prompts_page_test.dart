@@ -143,7 +143,7 @@ void main() {
   testWidgets('rows show order, kind, condition and state; the switch does not open the detail', (t) async {
     final s = await _open(t, '/settings/developer/prompts/system');
     expect(_names(t).take(4), ['Core principles', 'Tool guidance', 'Reply format', 'Background work']);
-    expect(_names(t), hasLength(13));
+    expect(_names(t), hasLength(14));
     expect(find.text(l.promptOrderHint), findsOneWidget);
     expect(find.text('Fixed · Always · Edited'), findsOneWidget);
     expect(find.text('Custom · Always'), findsOneWidget);
@@ -333,7 +333,7 @@ void main() {
     await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await t.pumpAndSettle();
     expect(s.api.writes.single.blocks.first.toJson()['content'], isNull);
-    expect(s.api.writes.single.blocks, hasLength(13));
+    expect(s.api.writes.single.blocks, hasLength(14));
     expect(_save(t), isNull);
     await _drainToasts(t);
   });
@@ -544,7 +544,7 @@ void main() {
     expect(labels(t), [l.promptSystem]);
     expect(find.text(l.commonReadOnly), findsNothing);
     await _tap(t, find.text(l.promptSystem));
-    expect(_names(t), hasLength(13));
+    expect(_names(t), hasLength(14));
     expect(find.text(l.promptResetAll), findsOneWidget);
   });
 

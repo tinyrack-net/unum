@@ -187,8 +187,9 @@ def _rules(files):
                 tasks.update(["flutter:mcp_first_use", "flutter:mcp_editor", "capture:mcp.create.command"])
             if p.name == "connect_page.dart":
                 tasks.add("flutter:first_connection")
-            if p.name == "instructions_page.dart":
-                tasks.update(["capture:agents.edit", "flutter:editor_surface", "flutter:agent_profiles"])
+            if p.name in ("instructions_page.dart", "global_instructions_page.dart"):
+                tasks.update(["capture:agents.edit", "capture:settings.instructions", "flutter:editor_surface",
+                              "flutter:agent_profiles", "flutter:global_instructions"])
             if p.name == "skills_page.dart":
                 tasks.update(["flutter:asset_documents", "ui-flows"])
             if p.name == "provider_dialog.dart":

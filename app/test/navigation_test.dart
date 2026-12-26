@@ -846,6 +846,7 @@ void main() {
           expect(t.widget<SettingsCategoryPage>(find.byType(SettingsCategoryPage)).category, c);
           checkHeaderActions(url);
           final expected = switch (c) {
+            SettingsCategory.instructions => Editing,
             SettingsCategory.agents => Collection,
             SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,

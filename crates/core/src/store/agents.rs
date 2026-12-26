@@ -20,6 +20,9 @@ impl std::error::Error for AgentRevisionConflict {}
 fn validate(value: &AgentProfiles) -> Result<()> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
+    if let Some(global) = &value.global_instructions {
+        ensure!(global.content.chars().count() <= MAX_CHARS, "Instructions exceed {MAX_CHARS} characters");
+    }
     for agent in &value.agents {
         ensure!(names.insert(agent.name.trim().to_lowercase()), "Duplicate agent name");
         ensure!(
@@ -61,6 +64,58 @@ fn validate(value: &AgentProfiles) -> Result<()> {
     Ok(())
 }
 
+fn same_text(a: &Instructions, b: &Instructions) -> bool {
+    (a.enabled, &a.content) == (b.enabled, &b.content)
+}
+
+/// Collections saved before global instructions existed: the default agent's
+/// text becomes the global one, and only agents with the same text and switch inherit
+/// it, so no agent's effective instructions change. This is deterministic and
+/// becomes durable with the next save.
+fn normalize(value: &mut AgentProfiles) {
+    let derived = value.global_instructions.is_none();
+    if derived {
+        let default = value.agents.iter().find(|a| a.id == value.default_id).map(|a| a.own_instructions());
+        // Switched-off text stays with its agent; sharing it would switch it on.
+        value.global_instructions = default.map(|text| {
+            if text.enabled {
+                text
+            } else {
+                Instructions { agent_edit: text.agent_edit, ..Default::default() }
+            }
+        });
+    }
+    always_on(value);
+    for agent in &mut value.agents {
+        let same = derived
+            && value.global_instructions.as_ref().is_some_and(|g| same_text(g, &agent.own_instructions()));
+        agent.inherit_instructions.get_or_insert(same);
+    }
+}
+
+/// The global text has no switch: clear it, or let agents use their own.
+fn always_on(value: &mut AgentProfiles) {
+    if let Some(global) = &mut value.global_instructions {
+        global.enabled = true;
+    }
+}
+
+/// An older client drops the fields it does not know. Keep what is stored,
+/// unless it edited the agent's own text, which then has to take effect.
+fn keep_omitted(value: &mut AgentProfiles, current: &AgentProfiles) {
+    if value.global_instructions.is_none() {
+        value.global_instructions.clone_from(&current.global_instructions);
+    }
+    for agent in &mut value.agents {
+        if agent.inherit_instructions.is_none() {
+            let stored = current.agents.iter().find(|a| a.id == agent.id);
+            agent.inherit_instructions = Some(stored.is_some_and(|a| {
+                a.inherits() && same_text(&a.own_instructions(), &agent.own_instructions())
+            }));
+        }
+    }
+}
+
 const DEFAULT_DESCRIPTION: &str = "General-purpose agent for everyday tasks.";
 
 fn initial_profiles(instructions: Instructions) -> AgentProfiles {
@@ -68,11 +123,13 @@ fn initial_profiles(instructions: Instructions) -> AgentProfiles {
     AgentProfiles {
         revision: 0,
         default_id: id,
+        global_instructions: None,
         agents: vec![AgentProfile {
             id,
             name: "Unum".into(),
             description: DEFAULT_DESCRIPTION.into(),
             instructions: instructions.content,
+            inherit_instructions: None,
             enabled: instructions.enabled,
             agent_edit: instructions.agent_edit,
             allow_subagent: true,
@@ -80,6 +137,16 @@ fn initial_profiles(instructions: Instructions) -> AgentProfiles {
             permissions: Default::default(),
         }],
     }
+}
+
+/// Agent names are unique regardless of case.
+pub(crate) fn named_agent<'a>(profiles: &'a AgentProfiles, name: &str) -> Result<&'a AgentProfile> {
+    let name = name.trim().to_lowercase();
+    profiles
+        .agents
+        .iter()
+        .find(|a| a.name.trim().to_lowercase() == name)
+        .context("Unknown agent; call agent_read for current names")
 }
 
 impl Store {
@@ -170,8 +237,9 @@ impl Store {
             Some(raw) => raw,
             None => self.initialize_agents().await?,
         };
-        let profiles = serde_json::from_str(&raw)?;
+        let mut profiles = serde_json::from_str(&raw)?;
         validate(&profiles)?;
+        normalize(&mut profiles);
         Ok((profiles, raw))
     }
 
@@ -183,6 +251,8 @@ impl Store {
         validate(&value)?;
         let (current, raw) = self.load_agents().await?;
         ensure!(value.revision == current.revision, AgentRevisionConflict);
+        keep_omitted(&mut value, &current);
+        always_on(&mut value);
         value.revision = current.revision.checked_add(1).context("Agent revision exhausted")?;
         // Compare the exact text read, not a reserialization. This is a CAS
         // even across independent Store handles on either database backend.
@@ -201,21 +271,20 @@ impl Store {
 
     #[cfg(test)]
     pub async fn instructions(&self) -> Result<Instructions> {
-        Ok(self.agent_profiles().await?.resolve(None).instructions())
+        let profiles = self.agent_profiles().await?;
+        Ok(profiles.instructions(profiles.resolve(None)))
     }
 
     #[cfg(test)]
     pub async fn set_instructions(&self, value: &Instructions) -> Result<()> {
         let mut profiles = self.agent_profiles().await?;
-        let agent = profiles
-            .agents
-            .iter_mut()
-            .find(|a| a.id == profiles.default_id)
-            .context("Missing default agent")?;
-        if agent.instructions != value.content
-            || agent.enabled != value.enabled
-            || agent.agent_edit != value.agent_edit
-        {
+        if profiles.instructions(profiles.resolve(None)) != *value {
+            let agent = profiles
+                .agents
+                .iter_mut()
+                .find(|a| a.id == profiles.default_id)
+                .context("Missing default agent")?;
+            agent.inherit_instructions = Some(false);
             agent.instructions.clone_from(&value.content);
             agent.enabled = value.enabled;
             agent.agent_edit = value.agent_edit;
@@ -230,24 +299,40 @@ impl Store {
         revision: &str,
         edit: impl FnOnce(&mut Instructions) -> Result<()>,
     ) -> Result<Instructions> {
-        self.edit_agent_instructions(self.agent_profiles().await?.default_id, revision, edit).await
+        let name = self.agent_profiles().await?.resolve(None).name.clone();
+        self.edit_agent_instructions(Some(&name), revision, edit).await
     }
+
+    /// Edits the global text, or the own text of the named agent, which then
+    /// stops inheriting and uses that text.
     pub async fn edit_agent_instructions(
         &self,
-        agent_id: Uuid,
+        agent: Option<&str>,
         revision: &str,
         edit: impl FnOnce(&mut Instructions) -> Result<()>,
     ) -> Result<Instructions> {
         let mut profiles = self.agent_profiles().await?;
-        let agent = profiles.agents.iter_mut().find(|a| a.id == agent_id).context("Agent removed")?;
-        ensure!(agent.enabled && agent.agent_edit, "Instruction editing disabled");
+        let target = agent.map(|name| named_agent(&profiles, name).cloned()).transpose()?;
+        let mut value = match &target {
+            Some(agent) => agent.own_instructions(),
+            None => profiles.global_instructions.clone().unwrap_or_default(),
+        };
+        ensure!(value.agent_edit, "The user has not allowed agents to edit these instructions");
         ensure!(
-            super::instructions_revision(&agent.instructions) == revision,
-            "Instructions changed since they were read; call instructions_read again"
+            super::instructions_revision(&value.content) == revision,
+            "Instructions changed since they were read; call agent_read again"
         );
-        let mut value = agent.instructions();
         edit(&mut value)?;
-        agent.instructions.clone_from(&value.content);
+        if let Some(target) = target {
+            // A text that was not in use must not stay switched off unnoticed.
+            value.enabled |= target.inherits();
+            let agent = profiles.agents.iter_mut().find(|a| a.id == target.id).context("Agent removed")?;
+            agent.instructions.clone_from(&value.content);
+            agent.enabled = value.enabled;
+            agent.inherit_instructions = Some(false);
+        } else {
+            profiles.global_instructions = Some(value.clone());
+        }
         self.set_agent_profiles(profiles).await?;
         Ok(value)
     }
@@ -358,17 +443,13 @@ mod tests {
             let (first, second) = tokio::try_join!(store.agent_profiles(), other.agent_profiles())?;
             assert_eq!(first, second);
             assert_eq!(first.agents.len(), 1);
-            let instructions = first.resolve(None).instructions();
+            let instructions = first.instructions(first.resolve(None));
+            assert!(!first.resolve(None).inherits());
+            assert_eq!(first.global_instructions.as_ref().unwrap().content, "");
             assert_eq!(instructions.content, "private");
             assert!(!instructions.enabled);
             assert_eq!(instructions.agent_edit, editable);
             assert!(store.get::<Instructions>("instructions").await?.is_none());
-            assert!(
-                store
-                    .edit_instructions(&crate::store::instructions_revision("private"), |_| Ok(()))
-                    .await
-                    .is_err()
-            );
             assert_eq!(store.agent_profiles().await?, first);
         }
         Ok(())
@@ -423,6 +504,107 @@ mod tests {
         Ok(())
     }
 
+    /// A collection as written before global instructions existed.
+    async fn put_legacy(store: &Store, value: &AgentProfiles) -> Result<()> {
+        let mut old = value.clone();
+        old.global_instructions = None;
+        old.agents.iter_mut().for_each(|a| a.inherit_instructions = None);
+        store.put("agent_profiles", &old).await
+    }
+
+    fn named(base: &AgentProfile, name: &str, text: &str) -> AgentProfile {
+        AgentProfile { id: Uuid::new_v4(), name: name.into(), instructions: text.into(), ..base.clone() }
+    }
+
+    #[tokio::test]
+    async fn existing_profiles_keep_their_effective_instructions() -> Result<()> {
+        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let mut old = initial_profiles(Instructions { content: "shared".into(), ..Default::default() });
+        let base = old.agents[0].clone();
+        old.agents.push(named(&base, "Same", "shared"));
+        old.agents.push(named(&base, "Other", "different"));
+        old.agents.push(named(&base, "Empty", ""));
+        old.agents.push(AgentProfile { enabled: false, ..named(&base, "Off", "shared") });
+        old.agents.push(AgentProfile { agent_edit: true, ..named(&base, "Editable", "shared") });
+        put_legacy(&store, &old).await?;
+        let new = store.agent_profiles().await?;
+        assert_eq!(new.revision, old.revision);
+        assert_eq!(new.global_instructions.as_ref().unwrap().content, "shared");
+        let inherits: Vec<_> = new.agents.iter().map(|a| a.inherits()).collect();
+        assert_eq!(inherits, [true, true, false, false, false, true]);
+        for (a, b) in old.agents.iter().zip(&new.agents) {
+            assert!(same_text(&new.instructions(b), &a.own_instructions()), "{}", a.name);
+        }
+        // Reading is stable, and later default changes do not move the global text.
+        let mut saved = store.set_agent_profiles(new).await?;
+        saved.default_id = saved.agents[2].id;
+        let saved = store.set_agent_profiles(saved).await?;
+        assert_eq!(saved.global_instructions.as_ref().unwrap().content, "shared");
+        assert_eq!(store.agent_profiles().await?, saved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn older_clients_neither_erase_nor_silently_lose_instructions() -> Result<()> {
+        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let mut value = store.agent_profiles().await?;
+        value.global_instructions.as_mut().unwrap().content = "global".into();
+        let saved = store.set_agent_profiles(value).await?;
+        let strip = |mut v: AgentProfiles| {
+            v.global_instructions = None;
+            v.agents.iter_mut().for_each(|a| a.inherit_instructions = None);
+            v
+        };
+        let mut old = strip(saved.clone());
+        old.agents[0].description = "Renamed role".into();
+        let saved = store.set_agent_profiles(old).await?;
+        assert_eq!(saved.instructions(saved.resolve(None)).content, "global");
+        let mut old = strip(saved);
+        old.agents[0].instructions = "typed in an old client".into();
+        let saved = store.set_agent_profiles(old).await?;
+        assert_eq!(saved.global_instructions.as_ref().unwrap().content, "global");
+        assert_eq!(saved.instructions(saved.resolve(None)).content, "typed in an old client");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edits_reach_the_global_text_or_any_named_agent() -> Result<()> {
+        use crate::store::instructions_revision as revision;
+        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let mut value = store.agent_profiles().await?;
+        value.global_instructions =
+            Some(Instructions { content: "global".into(), agent_edit: true, ..Default::default() });
+        value.agents[0].instructions = "locked".into();
+        let sibling =
+            AgentProfile { enabled: false, agent_edit: true, ..named(&value.agents[0], "Reviewer", "kept") };
+        value.agents.push(sibling);
+        store.set_agent_profiles(value).await?;
+        let set = |text: &'static str| {
+            move |v: &mut Instructions| {
+                v.content = text.into();
+                Ok(())
+            }
+        };
+        store.edit_agent_instructions(None, &revision("global"), set("both")).await?;
+        let value = store.agent_profiles().await?;
+        assert!(value.agents.iter().all(|a| value.instructions(a).content == "both"));
+        assert!(store.edit_agent_instructions(Some("missing"), &revision(""), set("x")).await.is_err());
+        // An unused text is never overwritten unseen.
+        assert!(store.edit_agent_instructions(Some("Reviewer"), &revision(""), set("x")).await.is_err());
+        store.edit_agent_instructions(Some("reviewer "), &revision("kept"), set("own")).await?;
+        let value = store.agent_profiles().await?;
+        assert_eq!(value.instructions(&value.agents[0]).content, "both");
+        let own = value.instructions(&value.agents[1]);
+        assert!(own.enabled && own.content == "own");
+        // Each text has its own switch, whichever agent asks.
+        assert!(store.edit_agent_instructions(Some("Unum"), &revision("locked"), set("x")).await.is_err());
+        let mut value = value;
+        value.global_instructions.as_mut().unwrap().agent_edit = false;
+        store.set_agent_profiles(value).await?;
+        assert!(store.edit_agent_instructions(None, &revision("both"), set("x")).await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn concurrent_writers_have_exactly_one_winner() -> Result<()> {
         let store = Store::new(Db::connect("sqlite::memory:").await?);
@@ -453,6 +635,7 @@ mod tests {
             |p| p.agents.push(p.agents[0].clone()),
             |p| p.agents[0].name = "   ".into(),
             |p| p.agents[0].instructions = "가".repeat(MAX_CHARS + 1),
+            |p| p.global_instructions.as_mut().unwrap().content = "가".repeat(MAX_CHARS + 1),
             |p| {
                 p.agents[0].permissions.insert("env*exec".into(), Decision::Auto);
             },

@@ -2140,6 +2140,7 @@ impl Conversation {
 pub struct TurnDeps {
     pub agent_id: Uuid,
     pub session: Option<Uuid>,
+    pub identity: crate::prompts::Identity,
     pub instructions: unum_proto::instructions::Instructions,
     /// The configuration every step of this turn uses.
     pub prompts: crate::prompts::Config,
@@ -2164,6 +2165,7 @@ impl TurnDeps {
         crate::agent::Turn {
             agent_id: self.agent_id,
             session: self.session,
+            identity: &self.identity,
             instructions: &self.instructions,
             prompts: &self.prompts,
             server: &self.server,

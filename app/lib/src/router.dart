@@ -399,6 +399,7 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     onExit: switch (category) {
       SettingsCategory.thisDevice => (_, _) => session.settingsExits.check(SettingsDraft.server),
       SettingsCategory.policy => (_, _) => session.settingsExits.check(SettingsDraft.permissions),
+      SettingsCategory.instructions => (_, _) => session.settingsExits.check(SettingsDraft.instructions),
       _ => null,
     },
     pageBuilder: (context, state) => settingsPage(
@@ -720,6 +721,7 @@ GoRouter buildRouter(AppSession session) {
               draft: switch (c) {
                 SettingsCategory.thisDevice => SettingsDraft.server,
                 SettingsCategory.policy => SettingsDraft.permissions,
+                SettingsCategory.instructions => SettingsDraft.instructions,
                 _ => null,
               },
             ),
@@ -803,10 +805,6 @@ GoRouter buildRouter(AppSession session) {
                     ),
                   ),
                   ..._legacyCapsules(''),
-                  GoRoute(
-                    path: 'instructions',
-                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.agents),
-                  ),
                   for (final c in SettingsCategory.destinations) _categoryRoute(session, c),
                   GoRoute(
                     path: 'devices',

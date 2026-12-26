@@ -2,12 +2,12 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_CHARS: usize = 16_000;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instructions {
     pub enabled: bool,
     pub content: String,
-    /// Lets the agent read and edit the instructions with tools. Older
-    /// clients omit it, which turns editing off (the safe direction).
+    /// Lets any agent edit this text with tools. Older clients omit it, which
+    /// turns editing off (the safe direction).
     #[serde(default)]
     pub agent_edit: bool,
 }
@@ -17,12 +17,26 @@ impl Default for Instructions {
     }
 }
 
-/// Agent edit of the instructions. `revision` comes from `instructions_read`.
+/// Which stored text an agent edit targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionScope {
+    /// Shared by every agent that inherits.
+    Global,
+    /// One agent's own text, which replaces the global one.
+    Agent,
+}
+
+/// Agent edit of the instructions. `revision` comes from `agent_read`.
 /// Supply either `content` (replace all) or `old` and `new` (replace one
 /// exact, unique passage).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditInstructions {
+    pub scope: InstructionScope,
+    /// Name of the agent, only with the agent scope.
+    #[serde(default)]
+    pub agent: Option<String>,
     pub revision: String,
     #[serde(default)]
     pub content: Option<String>,

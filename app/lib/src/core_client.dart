@@ -649,11 +649,15 @@ class AgentProfile {
     this.permissions = const {},
     this.agentEdit = false,
     this.enabled = true,
+    this.inheritInstructions,
   });
   static const limit = 16000;
   final String id, name, description, instructions;
   final ModelSelection? model;
   final bool allowSubagent, agentEdit, enabled;
+
+  /// Null when the server predates global instructions, which rejects the field.
+  final bool? inheritInstructions;
   final Map<String, String> permissions;
 
   AgentProfile.fromJson(Map j)
@@ -671,6 +675,7 @@ class AgentProfile {
       allowSubagent = j['allow_subagent'] as bool,
       permissions = Map<String, String>.from(j['permissions'] as Map),
       agentEdit = j['agent_edit'] as bool? ?? false,
+      inheritInstructions = j['inherit_instructions'] as bool?,
       enabled = j['enabled'] as bool;
 
   AgentProfile withPermissions(Map<String, String> permissions) => AgentProfile(
@@ -683,6 +688,7 @@ class AgentProfile {
     permissions: permissions,
     agentEdit: agentEdit,
     enabled: enabled,
+    inheritInstructions: inheritInstructions,
   );
 
   Map<String, dynamic> toJson() => {
@@ -692,6 +698,7 @@ class AgentProfile {
         ? null
         : {'provider': model!.provider, 'model': model!.model, 'effort': ?model!.effort},
     'allow_subagent': allowSubagent, 'permissions': permissions, 'agent_edit': agentEdit, 'enabled': enabled,
+    'inherit_instructions': ?inheritInstructions,
   };
 }
 
@@ -723,18 +730,55 @@ class ChatSettings {
   final QueueMode steeringMode, followUpMode;
 }
 
+/// The text shared by every agent that inherits.
+class GlobalInstructions {
+  const GlobalInstructions({this.content = '', this.agentEdit = false});
+  GlobalInstructions.fromJson(Map j)
+    : content = j['content'] as String,
+      agentEdit = j['agent_edit'] as bool? ?? false;
+  final String content;
+  final bool agentEdit;
+
+  /// The global text has no switch; the server always keeps it on.
+  Map<String, dynamic> toJson() => {'enabled': true, 'content': content, 'agent_edit': agentEdit};
+}
+
 class AgentProfiles {
-  const AgentProfiles({required this.revision, required this.defaultId, required this.agents});
+  const AgentProfiles({
+    required this.revision,
+    required this.defaultId,
+    required this.agents,
+    this.globalInstructions,
+  });
   AgentProfiles.fromJson(Map j)
     : revision = j['revision'] as int,
       defaultId = j['default_id'] as String,
+      globalInstructions = j['global_instructions'] == null
+          ? null
+          : GlobalInstructions.fromJson(j['global_instructions'] as Map),
       agents = [for (final a in j['agents'] as List) AgentProfile.fromJson(a as Map)];
   final int revision;
   final String defaultId;
   final List<AgentProfile> agents;
+
+  /// Null when the server predates global instructions, which rejects the field.
+  final GlobalInstructions? globalInstructions;
+
+  AgentProfiles change({
+    String? defaultId,
+    List<AgentProfile>? agents,
+    GlobalInstructions? globalInstructions,
+  }) => AgentProfiles(
+    revision: revision,
+    defaultId: defaultId ?? this.defaultId,
+    agents: agents ?? this.agents,
+    globalInstructions: globalInstructions ?? this.globalInstructions,
+  );
+
   Map<String, dynamic> toJson() => {
     'revision': revision,
     'default_id': defaultId,
+    'global_instructions': ?globalInstructions?.toJson(),
     'agents': [for (final a in agents) a.toJson()],
   };
 }

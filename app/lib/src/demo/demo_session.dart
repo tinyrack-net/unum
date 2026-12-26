@@ -726,18 +726,30 @@ class DemoBackend implements LocalBackend {
     '/api/agents': AgentProfiles(
       revision: 1,
       defaultId: 'c06840cd-3515-4100-947d-633b039c7ba0',
+      globalInstructions: const GlobalInstructions(content: 'Keep answers short. Explain unfamiliar terms.'),
       agents: [
         const AgentProfile(
           id: 'c06840cd-3515-4100-947d-633b039c7ba0',
           name: 'Unum',
           description: 'General-purpose agent for everyday tasks.',
           allowSubagent: true,
+          inheritInstructions: true,
         ),
+        if (scenario == 'agents.own')
+          const AgentProfile(
+            id: 'writer',
+            name: 'Writing coach',
+            description: 'Helps make drafts clearer.',
+            instructions: 'Keep my meaning and shorten long sentences.',
+            inheritInstructions: false,
+          ),
         if (_setup)
           const AgentProfile(
             id: 'reviewer',
             name: 'Reviewer',
             description: 'Checks changes before release.',
+            instructions: 'List problems by severity. Quote the affected line.',
+            inheritInstructions: false,
             model: ModelSelection('demo', 'gpt-6.2-sol', effort: 'high'),
           ),
       ],

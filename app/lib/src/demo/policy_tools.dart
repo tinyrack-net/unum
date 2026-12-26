@@ -46,7 +46,7 @@ const _builtIn = {
     'skill_delete',
   ],
   'notes_*': ['notes_search', 'notes_read', 'notes_write'],
-  'instructions_*': ['instructions_read', 'instructions_write'],
+  'instructions_*': ['agent_read', 'instructions_write'],
   'chats_*': ['chats_search', 'chats_read'],
   'goal_*': ['goal_get', 'goal_create', 'goal_update', 'goal_control'],
   'schedule_*': [

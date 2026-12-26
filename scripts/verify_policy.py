@@ -86,7 +86,7 @@ PAGE_SCENES = {
     **{s: 'settings.capsules' for s in ('pods', 'pod-management', 'capsule-grid', 'capsule-create')},
     **{s: 'capsules.counter' for s in ('pod-browser', 'pod-browser-native', 'pod-browser-web', 'pod-browser-stub')},
     **{s: 'settings.skills' for s in ('skill-files', 'asset-documents', 'document-toolbar', 'document-commands')},
-    'instructions': 'settings.agents', 'mcp-editor': 'mcp.create',
+    'global-instructions': 'settings.instructions', 'instructions': 'settings.agents', 'mcp-editor': 'mcp.create',
     'schedule-editor': 'settings.scheduled-tasks.edit', 'agent-permissions': 'agents.edit',
     'environments': 'env.default', 'login': 'auth.login', 'setup': 'auth.setup',
     'connect': 'auth.connect', 'schedules': 'settings.scheduled-tasks',

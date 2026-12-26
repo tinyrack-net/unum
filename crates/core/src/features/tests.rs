@@ -14,12 +14,8 @@ fn feature_patch_only_accepts_note_access() {
     assert!(serde_json::from_str::<FeaturePatch>(r#"{"subagents":{"enabled":true}}"#).is_err());
 }
 
-fn access<'a>(
-    settings: &'a FeatureSettings,
-    policy: &'a Policy,
-    instructions: &'a Instructions,
-) -> super::Access<'a> {
-    super::Access { settings, policy, instructions, unattended: false }
+fn access<'a>(settings: &'a FeatureSettings, policy: &'a Policy) -> super::Access<'a> {
+    super::Access { settings, policy, unattended: false }
 }
 
 fn prompt(prepared: &Prepared) -> String {
@@ -31,21 +27,21 @@ fn prompt(prepared: &Prepared) -> String {
 fn prompt_follows_policy() {
     let settings = FeatureSettings { notes: Access::ReadWrite };
     let mut p = Policy::default();
-    let i = Instructions::default();
-    let writable = prompt(&Prepared::prepare(&access(&settings, &p, &i)));
+    let writable = prompt(&Prepared::prepare(&access(&settings, &p)));
     assert!(writable.contains("Never store secrets or copies"));
     assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
-    let turn = Prepared::prepare(&access(&settings, &p, &i));
+    let turn = Prepared::prepare(&access(&settings, &p));
     let notes = |t: &Prepared| t.specs().filter(|s| s.function.name.starts_with("notes_")).count();
     assert_eq!(notes(&turn), 2);
     assert!(!prompt(&turn).contains("Never store secrets or copies"));
     p.rules.insert("notes_*".into(), Decision::Deny);
-    let turn = Prepared::prepare(&access(&settings, &p, &i));
+    let turn = Prepared::prepare(&access(&settings, &p));
     assert_eq!(notes(&turn), 0);
     assert!(!prompt(&turn).contains("Persistent notes"));
     p.rules.insert("chats_*".into(), Decision::Deny);
-    let turn = Prepared::prepare(&access(&settings, &p, &i));
+    p.rules.insert("instructions_*".into(), Decision::Deny);
+    let turn = Prepared::prepare(&access(&settings, &p));
     assert_eq!(turn.specs().count(), 0);
     assert_eq!(prompt(&turn), crate::prompts::default_for([]));
 }
@@ -56,41 +52,38 @@ fn prompt_does_not_advertise_denied_siblings() {
     p.rules.insert("*".into(), Decision::Deny);
     p.rules.insert("chats_search".into(), Decision::Auto);
     p.rules.insert("instructions_write".into(), Decision::Ask);
-    let i = Instructions { enabled: true, agent_edit: true, ..Default::default() };
-    let prompt = prompt(&Prepared::prepare(&access(&FeatureSettings::default(), &p, &i)));
+    let prompt = prompt(&Prepared::prepare(&access(&FeatureSettings::default(), &p)));
     assert!(prompt.contains("chats_search") && prompt.contains("instructions_write"));
-    assert!(!prompt.contains("chats_read") && !prompt.contains("instructions_read"));
+    assert!(!prompt.contains("chats_read") && !prompt.contains("agent_read"));
 }
 
 #[test]
-fn instruction_tools_need_enabled_instructions_and_agent_edit() {
+fn only_permissions_and_attendance_limit_instruction_tools() {
     let settings = FeatureSettings { notes: Access::Off };
     let mut p = Policy::default();
     // Past chat tools are always offered; keep only instruction tools in view.
     p.rules.insert("chats_*".into(), Decision::Deny);
     let names =
         |a: &super::Access<'_>| Prepared::prepare(a).specs().map(|s| s.function.name).collect::<Vec<_>>();
-    // Off by default: no tool and a byte-identical prompt.
-    let off = Instructions { content: "Be brief.".into(), ..Default::default() };
-    assert!(names(&access(&settings, &p, &off)).is_empty());
-    assert_eq!(prompt(&Prepared::prepare(&access(&settings, &p, &off))), crate::prompts::default_for([]));
-    let on = Instructions { agent_edit: true, ..off.clone() };
-    assert_eq!(names(&access(&settings, &p, &on)), ["instructions_read", "instructions_write"]);
-    assert!(prompt(&Prepared::prepare(&access(&settings, &p, &on))).contains("explicitly asks"));
-    // Disabled instructions hide the tools even with editing allowed.
-    let disabled = Instructions { enabled: false, ..on.clone() };
-    assert!(names(&access(&settings, &p, &disabled)).is_empty());
+    assert_eq!(names(&access(&settings, &p)), ["agent_read", "instructions_write"]);
+    assert!(prompt(&Prepared::prepare(&access(&settings, &p))).contains("explicitly asks"));
     // Scheduled runs cannot change them.
-    let unattended = super::Access { unattended: true, ..access(&settings, &p, &on) };
-    assert!(names(&unattended).is_empty());
+    assert!(names(&super::Access { unattended: true, ..access(&settings, &p) }).is_empty());
     p.rules.insert("instructions_write".into(), Decision::Deny);
-    let turn = Prepared::prepare(&access(&settings, &p, &on));
-    assert_eq!(turn.specs().map(|s| s.function.name).collect::<Vec<_>>(), ["instructions_read"]);
-    assert!(!prompt(&turn).contains("instructions_write"));
+    assert_eq!(names(&access(&settings, &p)), ["agent_read"]);
+    assert!(!prompt(&Prepared::prepare(&access(&settings, &p))).contains("instructions_write"));
+    // A block saved for the tool agent_read replaced still holds.
+    for key in ["instructions_read", "instructions_*"] {
+        let mut old = Policy::default();
+        old.rules.insert(key.into(), Decision::Deny);
+        assert_eq!(crate::policy::decide(&old, "agent_read", None, false, &Value::Null), Decision::Deny);
+        old.rules.insert("agent_read".into(), Decision::Auto);
+        assert_eq!(crate::policy::decide(&old, "agent_read", None, false, &Value::Null), Decision::Auto);
+    }
     // Smart mode reads freely and asks before writing.
     let p = Policy { mode: crate::policy::Mode::Smart, ..Default::default() };
     let decide = |name| crate::policy::decide(&p, name, None, false, &Value::Null);
-    assert_eq!(decide("instructions_read"), Decision::Auto);
+    assert_eq!(decide("agent_read"), Decision::Auto);
     assert_eq!(decide("chats_search"), Decision::Auto);
     assert_eq!(decide("instructions_write"), Decision::Ask);
 }
@@ -109,7 +102,7 @@ async fn instruction_edits_compare_revisions() -> Result<()> {
         })
         .await?;
     assert_eq!(saved.content, "Be brief.\nUse Korean.");
-    assert!(saved.enabled && saved.agent_edit);
+    assert!(saved.enabled);
     assert!(
         store
             .edit_instructions(&stale, |v| {
