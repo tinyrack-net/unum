@@ -8,6 +8,8 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/device/device_link.dart';
 import 'package:unum_app/src/device/location.dart';
 
+import 'support/arrives.dart';
+
 class _Location extends LocationFeature {
   Completer<bool>? permission;
   @override
@@ -36,10 +38,10 @@ void main() {
       final config = CoreConfig(baseUrl: 'http://127.0.0.1:${server.port}', token: token);
       link.connectTo(config, accountId: id);
       expect(link.enabled(location), granted);
-      expect(await sockets.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+      expect(await arrives(sockets.moveNext(), 'device connection'), isTrue);
       final socket = sockets.current;
       final incoming = StreamIterator(socket);
-      expect(await incoming.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+      expect(await arrives(incoming.moveNext(), 'device frame'), isTrue);
       final hello = jsonDecode(incoming.current as String) as Map;
       expect(hello['type'], 'hello');
       expect((hello['tools'] as List).map((t) => t['name']), granted ? ['location'] : isEmpty);

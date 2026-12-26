@@ -10,6 +10,8 @@ import 'package:unum_app/src/device/device_link.dart';
 import 'package:unum_app/src/device/local_server.dart';
 import 'package:unum_app/src/pages/capture_renderer.dart';
 
+import 'support/arrives.dart';
+
 const id = '4e263803-473f-4bca-bae8-027a8c04b030';
 const other = '84a69c46-7b3d-46e0-9c37-970bcfa2eb04';
 const start = {
@@ -103,12 +105,12 @@ void main() {
     final config = CoreConfig(baseUrl: 'http://127.0.0.1:${server.port}', token: 'test');
     void send(Map frame) => socket.add(jsonEncode(frame));
     Future<Map> next() async {
-      expect(await incoming.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+      expect(await arrives(incoming.moveNext(), 'device frame'), isTrue);
       return jsonDecode(incoming.current as String) as Map;
     }
 
     Future<void> connected(bool enabled) async {
-      expect(await sockets.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+      expect(await arrives(sockets.moveNext(), 'device connection'), isTrue);
       socket = sockets.current;
       incoming = StreamIterator(socket);
       final hello = await next();
