@@ -799,6 +799,38 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
 
+    testWidgets('a prompt followed by another prompt has no reply actions at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot(const [
+        UserItem('first'),
+        AssistantItem('Done'),
+        UserItem('second'),
+        UserItem('third'),
+        ToolItem('a', 'env_list', {}, ok: true),
+      ], running: true);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      // Only the answered first turn can be branched while the last one runs.
+      final branch = action('Branch from here');
+      expect(branch, findsOneWidget);
+      final first = t.getRect(find.text('first'));
+      final second = t.getRect(find.text('second'));
+      final third = t.getRect(find.text('third'));
+      expect(t.getRect(branch).top, greaterThan(first.bottom));
+      expect(t.getRect(branch).bottom, lessThanOrEqualTo(second.top));
+      expect(third.top, greaterThan(second.bottom));
+      socket.frames.add(const TurnDone());
+      await t.pumpAndSettle();
+      expect(action('Branch from here'), findsNWidgets(2));
+      expect(action('Regenerate answer'), findsNWidgets(2));
+      expect(action('Edit message'), findsNWidgets(3));
+      await t.pumpWidget(const SizedBox());
+    });
+
     testWidgets('action rows retain their height while running at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
