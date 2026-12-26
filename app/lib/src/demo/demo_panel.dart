@@ -147,12 +147,8 @@ class Scenario {
       '/settings/mcp/studio-1~filesystem',
       (l) => '${l.settingsMcp} · ${l.mcpCommand}',
     ),
+    Scenario('mcp.detail.off', '/settings/mcp/studio-1~notes', (l) => '${l.settingsMcp} · ${l.mcpOff}'),
     Scenario('mcp.detail.error', '/settings/mcp/studio-1~github', (l) => '${l.settingsMcp} · ${l.mcpError}'),
-    Scenario(
-      'mcp.edit',
-      '/settings/mcp/studio-1~github/edit',
-      (l) => '${l.settingsMcp} · ${l.mcpEditSettings}',
-    ),
     Scenario('browser.create', Routes.browserNew, (l) => l.browserNewProfile),
     Scenario('browser.work', Routes.browserProfile('업무'), (l) => '${l.settingsBrowser} · 업무'),
     Scenario('browser.reset', Routes.browserProfile('default'), (l) => l.browserResetAction),

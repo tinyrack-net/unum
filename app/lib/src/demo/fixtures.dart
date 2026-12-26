@@ -97,6 +97,7 @@ class Fixtures {
       'enabled': i % 4 != 3,
       'auth': i % 4 == 1 ? 'oauth' : 'none',
       'status': ['connected', 'needs_auth', 'error', 'disabled'][i % 4],
+      'connection': ['connected', 'needs_auth', 'error', 'connected'][i % 4],
       if (i % 4 == 2) 'last_error': 'HTTP 503',
       'tools': i % 4 == 0
           ? [

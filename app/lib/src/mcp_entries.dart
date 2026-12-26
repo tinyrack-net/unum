@@ -24,7 +24,7 @@ class McpEntry {
       name = local.name,
       server = null,
       legacy = false,
-      toolNames = env.mcpTools[local.name] ?? const [];
+      toolNames = env.mcpTools[local.name] ?? local.toolNames ?? const [];
 
   /// Reported by an envd that cannot be managed through the server.
   McpEntry.legacy(EnvInfo this.env, this.name, this.toolNames)
@@ -68,9 +68,24 @@ class McpEntry {
     };
   }
 
+  /// Like [state], but a service that is off reports its last check: turning it
+  /// off only hides it from the agent. [McpState.off] means it was not checked.
+  McpState get connection {
+    if (state != McpState.off) return state;
+    if (server case final s?) {
+      return switch (s.connection) {
+        'connected' => McpState.connected,
+        'needs_auth' => McpState.attention,
+        _ => s.lastError == null ? McpState.off : McpState.error,
+      };
+    }
+    if (local?.error != null) return McpState.error;
+    return local?.toolNames == null ? McpState.off : McpState.connected;
+  }
+
   bool get enabled => server?.enabled ?? local?.state != 'off';
   bool get needsAttention => state == McpState.attention || state == McpState.error;
-  int get toolCount => server?.tools.length ?? local?.tools ?? toolNames.length;
+  int get toolCount => server?.tools.length ?? local?.toolNames?.length ?? local?.tools ?? toolNames.length;
   String? get error => server?.lastError ?? local?.error;
 
   /// Environment names never contain `~`, so the first one separates the server name.

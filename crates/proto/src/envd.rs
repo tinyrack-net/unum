@@ -39,6 +39,10 @@ pub struct LocalServer {
     pub tools: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Tools found by the last check of a server that is off, for settings only.
+    /// They are never part of the offered catalog. Older envds omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_names: Option<Vec<String>>,
 }
 
 /// Settings as stored by envd (`mcpServers` entries) with their status.

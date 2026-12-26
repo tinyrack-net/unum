@@ -38,6 +38,9 @@ class _Api extends Fake implements CoreApi {
   Future<List<EnvInfo>> envs() async => [];
 
   @override
+  Future<ToolPolicy> policy() async => ToolPolicy(rules: {}, mode: 'auto');
+
+  @override
   Future<List<McpServerInfo>> mcpServers() async => [server];
 
   @override
@@ -70,7 +73,8 @@ void main() {
       await t.tap(find.text(l.mcpEnterToken));
       await t.pumpAndSettle();
       final field = find.byType(EditableText);
-      final save = find.ancestor(of: find.text(l.commonSave), matching: find.byType(TRButton));
+      // The page behind the dialog has its own Save.
+      final save = find.ancestor(of: find.text(l.commonSave), matching: find.byType(TRButton)).last;
       Future<void> done() => t.testTextInput.receiveAction(TextInputAction.done);
 
       await t.enterText(field, '   ');

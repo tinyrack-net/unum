@@ -24,7 +24,7 @@ Future<McpServerInfo> signInMcp(
   while (DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(seconds: 2));
     final s = await api.mcpServer(id);
-    if (s.status == 'connected') return s;
+    if (s.connection == 'connected') return s;
   }
   throw ApiException(0, currentMessages.mcpTheSignInDidNotFinishTry);
 }

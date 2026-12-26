@@ -318,10 +318,10 @@ class _McpConnectCardState extends State<_McpConnectCard> {
           connected = true;
         case 'token':
           final s = await api.setMcpToken(r.server, _token.text.trim());
-          connected = s.status == 'connected';
+          connected = s.connection == 'connected';
         default:
           final s = await api.refreshMcp(r.server);
-          connected = s.status == 'connected';
+          connected = s.connection == 'connected';
       }
     } on Exception {
       connected = false;

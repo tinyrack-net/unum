@@ -122,13 +122,17 @@ pub(crate) struct Entry {
     pub(crate) client: Mutex<Option<Client>>,
 }
 
+pub(crate) async fn stop(mut client: Client) {
+    let _ = client.close_with_timeout(Duration::from_secs(2)).await;
+}
+
 impl Entry {
     pub(crate) fn new(config: Server, client: Option<Client>) -> Arc<Self> {
         Arc::new(Self { config, client: Mutex::new(client) })
     }
     pub(crate) async fn close(&self) {
-        if let Some(mut client) = self.client.lock().await.take() {
-            let _ = client.close_with_timeout(Duration::from_secs(2)).await;
+        if let Some(client) = self.client.lock().await.take() {
+            stop(client).await;
         }
     }
 }

@@ -61,11 +61,4 @@ void main() {
     expect(address.controller!.text, isEmpty);
     expect(find.text(l.mcpStepTestRemoteHint), findsOneWidget);
   });
-
-  testWidgets('editing keeps the execution location without first-use controls', (tester) async {
-    await open(tester, 'mcp.edit');
-    expect(find.text(l.mcpEditRunsOn('Studio 1')), findsOneWidget);
-    expect(find.text(l.mcpSharedScope), findsNothing);
-    expect(find.text(l.mcpPasteHelp), findsNothing);
-  });
 }

@@ -39,7 +39,7 @@ PAGE_TESTS = {
     'setup_page': 'auth_page trusted_accounts first_connection',
     'provider_dialog': 'provider_submission provider_window provider_account provider_feedback',
     'mcp_editor': 'mcp_editor mcp_command mcp_token_submission',
-    'mcp_page': 'mcp_entries mcp_command mcp_first_use',
+    'mcp_page': 'mcp_entries mcp_command mcp_first_use mcp_save',
     'vault_page': 'vault_replace_submission',
     'schedules_page': 'schedule_history_retry schedule_limits',
     'schedule_editor': 'schedule_history_retry schedule_limits',

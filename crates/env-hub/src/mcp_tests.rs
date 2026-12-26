@@ -58,8 +58,14 @@ async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> 
     let hub = Environments::open(tmp.path().into(), None).await?;
     let created = hub.create(&CreateEnvRequest { name: "desktop".into(), wsl: None }).await?;
     let token = created.pairing_token;
-    let server =
-        |state| LocalServer { name: "demo".into(), transport: "stdio".into(), state, tools: 1, error: None };
+    let server = |state| LocalServer {
+        name: "demo".into(),
+        transport: "stdio".into(),
+        state,
+        tools: 1,
+        error: None,
+        tool_names: None,
+    };
     let hello: Hello = serde_json::from_value(json!({
         "env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp_config":true,
         "mcp":[{"server":"demo","name":"echo","schema":{"type":"object"}}],

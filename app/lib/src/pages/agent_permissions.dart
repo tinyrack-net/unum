@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -9,7 +8,6 @@ import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
-import '../text_roles.dart';
 import 'permission_editor.dart';
 import 'settings_page.dart' show SettingsUp;
 
@@ -21,23 +19,25 @@ class PermissionLinks extends StatelessWidget {
     required this.policy,
     required this.disabled,
     this.profile = false,
-    this.agent,
+    this.agentName,
     this.service,
     this.ownerDirty,
-    this.onAgents,
+    this.onDraft,
     this.onSaved,
-  }) : assert(agent == null || profile);
+  });
   final AppSession session;
 
-  /// Shows an agent's own rules. Without a saved [agent] there is nothing to
-  /// save to, so the rows only explain when they become available.
+  /// Shows an agent's own rules.
   final bool profile;
-  final AgentProfile? agent;
+  final String? agentName;
   final McpServerInfo? service;
   final ToolPolicy? policy;
   final bool disabled;
   final bool Function()? ownerDirty;
-  final ValueChanged<AgentProfiles>? onAgents;
+
+  /// An agent or service keeps [policy] in its own draft and saves it there.
+  /// The global rules have no such page and save themselves.
+  final ValueChanged<Map<String, String>>? onDraft;
   final ValueChanged<ToolPolicy>? onSaved;
   @override
   Widget build(BuildContext context) {
@@ -47,13 +47,13 @@ class PermissionLinks extends StatelessWidget {
       session,
       skills,
       policy: policy,
-      agent: agent,
+      profile: profile,
+      agentName: agentName,
       service: service,
       ownerDirty: ownerDirty,
-      onAgents: onAgents,
+      onDraft: onDraft,
       onSaved: onSaved,
     );
-    final unsaved = profile && agent == null && !disabled;
     // A long value beside the label would squeeze it out of a narrow row.
     final width = MediaQuery.sizeOf(context).width;
     final scaled = MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) > TRTypography.labelSize;
@@ -109,15 +109,13 @@ class PermissionLinks extends StatelessWidget {
               )
             : exceptions,
         trailing: stacked ? null : setting,
-        onPressed: unsaved
-            ? null
-            : () {
-                if (!disabled) open(skills);
-              },
+        onPressed: () {
+          if (!disabled) open(skills);
+        },
       );
     }
 
-    if (!disabled && !unsaved) {
+    if (!disabled) {
       final scene = service != null
           ? 'mcp.permissions'
           : profile
@@ -127,7 +125,6 @@ class PermissionLinks extends StatelessWidget {
     }
     final links = TRSettingsGroup(children: [row(false), if (service == null) row(true)]);
     // Keep the same chevron and trailing rail while excluding all interaction.
-    if (unsaved) return TRFlowColumn.related(children: [links, AppText.support(l.permAfterCreate)]);
     if (!disabled) return links;
     return LoadingRegion(child: links);
   }
@@ -138,10 +135,11 @@ Future<void> openPermissions(
   AppSession session,
   bool skills, {
   ToolPolicy? policy,
-  AgentProfile? agent,
+  bool profile = false,
+  String? agentName,
   McpServerInfo? service,
   bool Function()? ownerDirty,
-  ValueChanged<AgentProfiles>? onAgents,
+  ValueChanged<Map<String, String>>? onDraft,
   ValueChanged<ToolPolicy>? onSaved,
 }) => Navigator.of(context).push<void>(
   MaterialPageRoute(
@@ -150,10 +148,11 @@ Future<void> openPermissions(
         session: session,
         skills: skills,
         policy: policy,
-        agent: agent,
+        profile: profile,
+        agentName: agentName,
         service: service,
         ownerDirty: ownerDirty,
-        onAgents: onAgents,
+        onDraft: onDraft,
         onSaved: onSaved,
       ),
     ),
@@ -166,23 +165,26 @@ class PermissionPage extends StatefulWidget {
     required this.session,
     required this.skills,
     this.policy,
-    this.agent,
+    this.profile = false,
+    this.agentName,
     this.service,
     this.ownerDirty,
-    this.onAgents,
+    this.onDraft,
     this.onSaved,
-  });
+  }) : assert(onDraft == null ? !profile && service == null : policy != null);
   final AppSession session;
 
-  /// The saved profile to restrict. Its rules are reread before editing.
-  final AgentProfile? agent;
+  /// Restricts one agent instead of setting the global rules.
+  final bool profile;
+  final String? agentName;
   final McpServerInfo? service;
   final bool skills;
 
-  /// Shown until the latest saved rules arrive.
+  /// The draft to edit with [onDraft]. Otherwise shown until the latest saved
+  /// rules arrive.
   final ToolPolicy? policy;
   final bool Function()? ownerDirty;
-  final ValueChanged<AgentProfiles>? onAgents;
+  final ValueChanged<Map<String, String>>? onDraft;
   final ValueChanged<ToolPolicy>? onSaved;
   @override
   State<PermissionPage> createState() => _PermissionPageState();
@@ -208,9 +210,9 @@ class _PermissionPageState extends State<PermissionPage> {
   Future<void> load() async {
     if (error != null) setState(() => error = null);
     try {
-      final profile = widget.agent != null;
-      // Start from the latest saved rules, not from a copy the page below kept.
-      policy = profile ? _rulesOf(await queries.fetch(Queries.agents)) : await queries.fetch(Queries.policy);
+      final profile = widget.profile;
+      // Start from the latest saved rules unless the page below holds a draft.
+      policy = widget.onDraft != null ? widget.policy! : await queries.fetch(Queries.policy);
       if (widget.skills) {
         final (list, access) = await (queries.fetch(Queries.skills), queries.fetch(Queries.skillAccess)).wait;
         skills = list;
@@ -244,41 +246,9 @@ class _PermissionPageState extends State<PermissionPage> {
     }
   }
 
-  AgentProfile? _saved(AgentProfiles data) => data.agents.where((a) => a.id == widget.agent!.id).firstOrNull;
-
-  ToolPolicy _rulesOf(AgentProfiles data) {
-    final agent = _saved(data);
-    if (agent == null) throw ApiException(404, context.l10n.profileMissing);
-    return ToolPolicy(mode: 'auto', rules: agent.permissions, revision: data.revision);
-  }
-
-  /// Replaces only this agent's rules in the latest document. Rules someone
-  /// else changed since this page read them are a conflict, not a merge.
-  Future<ToolPolicy> _saveAgent(ToolPolicy next) async {
-    var data = await queries.fresh(Queries.agents);
-    if (!mounted) return next;
-    final current = _rulesOf(data).rules;
-    // A lost response may have hidden an earlier success of the same save.
-    if (!mapEquals(current, next.rules)) {
-      if (!mapEquals(current, policy.rules)) throw ApiException(409, context.l10n.draftConflict);
-      data = await queries.saveAgents(
-        data.change(
-          agents: [
-            for (final a in data.agents) a.id == widget.agent!.id ? a.withPermissions({...next.rules}) : a,
-          ],
-        ),
-      );
-    }
-    if (!mounted) return next;
-    policy = _rulesOf(data);
-    widget.onAgents?.call(data);
-    return policy;
-  }
-
   Future<ToolPolicy> save(ToolPolicy next) async {
     final session = widget.session;
     try {
-      if (widget.agent != null) return await _saveAgent(next);
       final saved = await session.api.savePolicy(next);
       queries.invalidate([Queries.policy, Queries.policyTools]);
       if (mounted) {
@@ -328,7 +298,7 @@ class _PermissionPageState extends State<PermissionPage> {
             PermissionGroup('skill:project:*', l.permProjectSkills, []),
           ]
         : _tools(l, catalog, servers, pods, widget.service, loading: !ready);
-    final profile = widget.agent != null;
+    final profile = widget.profile;
     final service = widget.service == null ? null : 'service:${widget.service!.id}:';
     final known = {
       for (final g in groups) ...[
@@ -369,12 +339,13 @@ class _PermissionPageState extends State<PermissionPage> {
       skills: widget.skills,
       profile: profile,
       service: service == null ? null : '$service*',
-      agentName: widget.agent?.name,
+      agentName: widget.agentName,
       policy: snapshot,
       loading: !ready,
       groups: groups,
       fallback: fallback,
-      save: save,
+      save: widget.onDraft == null ? save : null,
+      onDraft: widget.onDraft,
     );
   }
 }
@@ -410,15 +381,14 @@ List<PermissionGroup> _tools(
         PermissionItem(
           t.key,
           names[t.key] ?? t.key,
-          enabled: s.enabled,
           reads: t.readOnly,
           global: t.global,
-          description: s.enabled
-              ? [
-                  if (t.readOnly) l.policyReportedAsReadOnly,
-                  if (t.description.isNotEmpty) t.description,
-                ].join(' · ')
-              : l.permServiceDisabled,
+          description: [
+            // Off only hides the tool from the agent; its rule stays editable.
+            if (only == null && !s.enabled) l.permServiceDisabled,
+            if (t.readOnly) l.policyReportedAsReadOnly,
+            if (t.description.isNotEmpty) t.description,
+          ].join(' · '),
         ),
     ]);
   }

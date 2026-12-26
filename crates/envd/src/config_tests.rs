@@ -87,6 +87,47 @@ async fn update_tests_saves_and_reloads() {
 }
 
 #[tokio::test]
+async fn servers_that_are_off_can_be_checked_but_are_never_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = Local::open("", Some(dir.path().join("mcp.json")), None, true).await.unwrap();
+    let info = |c: &LocalMcpConfig| c.status.iter().find(|s| s.name == "s").unwrap().clone();
+    let idle = |local: &Local| local.tools().is_empty() && local.manager().entries.is_empty();
+    let off = |mut raw: Value| {
+        raw["enabled"] = json!(false);
+        set(json!({"s": raw}))
+    };
+    let refresh = || LocalMcpUpdate { refresh: vec!["s".into()], ..Default::default() };
+
+    // A changed connection is tested before it is saved, on or off.
+    let broken = json!({"command": "/nonexistent/mcp"});
+    let err = local.update(off(broken.clone())).await.unwrap_err();
+    assert!(format!("{err}").contains("s: Command or folder not found"), "{err}");
+    assert!(local.config().servers.is_empty());
+    let s = info(&local.update(off(server())).await.unwrap());
+    assert_eq!((s.state, s.tools, s.error), (LocalServerState::Off, 1, None));
+    assert_eq!(s.tool_names.unwrap().len(), 1);
+    assert!(idle(&local));
+
+    // Turning it off keeps the known tools for settings without another start.
+    local.update(set(json!({"s": server()}))).await.unwrap();
+    assert_eq!(local.tools().len(), 1);
+    let s = info(&local.update(off(server())).await.unwrap());
+    assert_eq!((s.state, s.tools), (LocalServerState::Off, 1));
+    assert!(idle(&local));
+
+    // Checking on request reports success and failure and leaves it off.
+    let s = info(&local.update(refresh()).await.unwrap());
+    assert!(s.state == LocalServerState::Off && s.tool_names.is_some() && s.error.is_none());
+    let mut anyway = off(broken);
+    anyway.allow_errors = true;
+    local.update(anyway).await.unwrap();
+    let s = info(&local.update(refresh()).await.unwrap());
+    assert!(s.state == LocalServerState::Off && s.tool_names.is_none());
+    assert_eq!(s.error.as_deref(), Some("Command or folder not found"));
+    assert!(idle(&local));
+}
+
+#[tokio::test]
 async fn refresh_reports_failures_without_rejecting() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.json");

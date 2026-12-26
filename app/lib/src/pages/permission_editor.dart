@@ -61,8 +61,9 @@ class PermissionEditor extends StatefulWidget {
     required this.policy,
     required this.groups,
     required this.fallback,
-    required this.save,
-  });
+    this.save,
+    this.onDraft,
+  }) : assert((save == null) != (onDraft == null));
   final AppSession session;
 
   /// The exit guard of the route this page covers.
@@ -80,7 +81,11 @@ class PermissionEditor extends StatefulWidget {
   final ToolPolicy policy;
   final List<PermissionGroup> groups;
   final String fallback;
-  final Future<ToolPolicy> Function(ToolPolicy) save;
+
+  /// Writes the rules. Without it the page below owns them: every change goes
+  /// to [onDraft], and that page's Save writes them with its other fields.
+  final Future<ToolPolicy> Function(ToolPolicy)? save;
+  final ValueChanged<Map<String, String>>? onDraft;
 
   @override
   State<PermissionEditor> createState() => _PermissionEditorState();
@@ -108,7 +113,10 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   @override
   bool get saving => commandBusy;
   @override
-  bool get dirty => _changed || (widget.ownerDirty?.call() ?? false);
+  bool get dirty => _unsaved || (widget.ownerDirty?.call() ?? false);
+
+  /// Edits that only this page holds and Back would lose.
+  bool get _unsaved => widget.onDraft == null && _changed;
   bool get _locked => saving || widget.loading;
 
   String get _root => widget.service ?? (widget.skills ? 'skill:*' : '*');
@@ -208,6 +216,11 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       : _cap(group, item, rules) ??
             _limit(_own(group, item, rules) ?? _inherited(group, rules), item.readOnly);
 
+  void _edit(VoidCallback change) {
+    setState(change);
+    widget.onDraft?.call({..._rules});
+  }
+
   void _set(String key, String value) {
     _kept.add(key);
     _rules.remove('read:$key');
@@ -225,13 +238,14 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   }
 
   Future<void> _save() async {
-    if (_locked || !_changed) return;
+    final write = widget.save;
+    if (write == null || _locked || !_changed) return;
     final l = context.l10n;
     final next = _base.change(rules: {..._rules});
     var saved = false;
     await runCommand(() async {
       try {
-        final result = await widget.save(next);
+        final result = await write(next);
         if (!mounted) return;
         _reset(result);
         saved = true;
@@ -308,7 +322,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
           if (!readOnly || v != 'auto') TRSelectItem(value: v, label: _label(v)),
       ],
       onValueChange: (v) {
-        if (!_locked && v != null && value != v) setState(() => _set(key, v));
+        if (!_locked && v != null && value != v) _edit(() => _set(key, v));
       },
     );
   }
@@ -386,7 +400,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
               disclosure: false,
               onPressed: _locked
                   ? null
-                  : () => setState(() {
+                  : () => _edit(() {
                       for (final item in group.items) {
                         _set(item.key, 'inherit');
                       }
@@ -444,7 +458,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
               disclosure: false,
               onPressed: _locked
                   ? null
-                  : () => setState(() => _rules.removeWhere((k, _) => k != _root && _inScope(k))),
+                  : () => _edit(() => _rules.removeWhere((k, _) => k != _root && _inScope(k))),
             ),
           ],
         ),
@@ -517,7 +531,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     ],
     onValueChange: (v) {
       if (_locked || v == null) return;
-      setState(() {
+      _edit(() {
         for (final item in targets) {
           _set(item.key, _limit(v, item.readOnly));
         }
@@ -564,7 +578,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       _Filter.exceptions.name: l.permExceptions,
     };
     return PopScope<void>(
-      canPop: !saving && !_changed,
+      canPop: !saving && !_unsaved,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop || saving) return;
         if (await confirmDiscard(context) && context.mounted) Navigator.pop(context);
@@ -572,7 +586,9 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       child: SettingsPage(
         leading: const SettingsUp(),
         heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools, readingColumn: true),
-        pattern: Editing(label: l.commonSave, busy: saving, save: widget.loading || !_changed ? null : _save),
+        pattern: widget.save == null
+            ? const Detail()
+            : Editing(label: l.commonSave, busy: saving, save: widget.loading || !_changed ? null : _save),
         tools: BrowseTools(
           controller: _search,
           placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,

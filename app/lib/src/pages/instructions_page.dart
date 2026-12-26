@@ -143,75 +143,81 @@ class _InstructionsPageState extends State<InstructionsPage>
     effort = pin?.effort;
   }
 
-  /// The permission page saved this agent on top of the latest document. Take
-  /// over that document, but keep every field still being edited here.
-  void adopt(AgentProfiles data) {
+  /// Moves the draft onto a newer document: untouched fields follow the server.
+  /// Returns false and changes nothing when a field changed on both sides.
+  bool rebase(AgentProfiles data) {
     final before = original!;
+    final wasDefault = !creating && before.id == saved!.defaultId;
+    if (makeDefault != wasDefault && data.defaultId != saved!.defaultId && data.defaultId != before.id) {
+      return false;
+    }
+    if (creating) {
+      saved = data;
+      return true;
+    }
     final next = data.agents.firstWhere((a) => a.id == before.id);
     (String?, String?, String?)? pin(ModelSelection? m) => m == null ? null : (m.provider, m.model, m.effort);
     var conflict = false;
-    // Untouched fields follow the server. A field changed on both sides keeps
-    // the old revision, so saving it reports the conflict.
-    void merge<V>(V draft, V old, V latest, VoidCallback take) {
-      if (draft == latest || old == latest) return;
-      if (draft != old) {
-        conflict = true;
+    final takes = <VoidCallback>[];
+    void merge<V>(V draft, V old, V latest, VoidCallback take, [bool Function(V, V)? equals]) {
+      bool same(V a, V b) => equals?.call(a, b) ?? a == b;
+      if (same(draft, latest) || same(old, latest)) return;
+      if (same(draft, old)) {
+        takes.add(take);
       } else {
-        take();
+        conflict = true;
       }
     }
 
-    setState(() {
-      merge(name.text, before.name, next.name, () => name.text = next.name);
-      merge(
-        description.text,
-        before.description,
-        next.description,
-        () => description.text = next.description,
-      );
-      merge(
-        instructions.text,
-        before.instructions,
-        next.instructions,
-        () => instructions.text = next.instructions,
-      );
-      merge(enabled, before.enabled, next.enabled, () => enabled = next.enabled);
-      merge(agentEdit, before.agentEdit, next.agentEdit, () => agentEdit = next.agentEdit);
-      merge(
-        inherit,
-        before.inheritInstructions,
-        next.inheritInstructions,
-        () => inherit = next.inheritInstructions,
-      );
-      merge(
-        allowSubagent,
-        before.allowSubagent,
-        next.allowSubagent,
-        () => allowSubagent = next.allowSubagent,
-      );
-      final isDefault = next.id == data.defaultId;
-      merge(makeDefault, before.id == saved!.defaultId, isDefault, () => makeDefault = isDefault);
-      merge(
-        useSystem ? null : (model?.provider, model?.model, effort),
-        pin(before.model),
-        pin(next.model),
-        () {
-          final m = next.model;
-          useSystem = m == null;
-          model = m == null ? null : (provider: m.provider!, model: m.model!);
-          effort = m?.effort;
-        },
-      );
-      rules = {...next.permissions};
-      original = conflict ? before.withPermissions(next.permissions) : next;
-      if (!conflict) saved = data;
+    merge(name.text, before.name, next.name, () => name.text = next.name);
+    merge(description.text, before.description, next.description, () => description.text = next.description);
+    merge(
+      instructions.text,
+      before.instructions,
+      next.instructions,
+      () => instructions.text = next.instructions,
+    );
+    merge(enabled, before.enabled, next.enabled, () => enabled = next.enabled);
+    merge(agentEdit, before.agentEdit, next.agentEdit, () => agentEdit = next.agentEdit);
+    merge(
+      inherit,
+      before.inheritInstructions,
+      next.inheritInstructions,
+      () => inherit = next.inheritInstructions,
+    );
+    merge(allowSubagent, before.allowSubagent, next.allowSubagent, () => allowSubagent = next.allowSubagent);
+    final isDefault = next.id == data.defaultId;
+    merge(makeDefault, wasDefault, isDefault, () => makeDefault = isDefault);
+    // Rules depend on each other, so two edited sets are never combined.
+    merge(
+      rules,
+      before.permissions,
+      next.permissions,
+      () => rules = {...next.permissions},
+      mapEquals<String, String>,
+    );
+    merge(useSystem ? null : (model?.provider, model?.model, effort), pin(before.model), pin(next.model), () {
+      final m = next.model;
+      useSystem = m == null;
+      model = m == null ? null : (provider: m.provider!, model: m.model!);
+      effort = m?.effort;
     });
+    if (conflict) return false;
+    setState(() {
+      for (final take in takes) {
+        take();
+      }
+      original = next;
+      saved = data;
+    });
+    return true;
   }
 
   Future<void> load() => runRead(() async {
     final previous = saved;
     final data = await queries.fetch(Queries.agents);
-    if (mounted && saved == previous && !dirty) restore(data);
+    // An open permission page edits the rules it was given; Save rebases them.
+    if (mounted && saved == previous && !dirty && ModalRoute.isCurrentOf(context) != false) restore(data);
   });
 
   // ModelSelect displays the configured default for a null value and won't
@@ -229,10 +235,8 @@ class _InstructionsPageState extends State<InstructionsPage>
     });
   }
 
-  Future<void> write({bool remove = false}) async {
-    if (busy || writing) return;
-    final data = saved!;
-    final id = creating ? newId : original!.id;
+  /// The draft on top of [data], the document it was last rebased onto.
+  AgentProfiles compose(AgentProfiles data, String id) {
     final next = AgentProfile(
       id: id,
       name: name.text.trim(),
@@ -243,26 +247,56 @@ class _InstructionsPageState extends State<InstructionsPage>
       inheritInstructions: inherit,
       allowSubagent: allowSubagent,
       permissions: {...rules},
-      model: remove || useSystem ? null : ModelSelection(model!.provider, model!.model, effort: effort),
+      model: useSystem ? null : ModelSelection(model!.provider, model!.model, effort: effort),
     );
-    final value = data.change(
-      defaultId: !remove && makeDefault ? id : data.defaultId,
+    return data.change(
+      defaultId: makeDefault ? id : data.defaultId,
       agents: [
-        for (final a in data.agents)
-          if (a.id != id) a else if (!remove) next,
-        if (creating) next,
+        for (final a in data.agents) a.id == id ? next : a,
+        // A lost response may have hidden an earlier success of this creation.
+        if (!data.agents.any((a) => a.id == id)) next,
       ],
     );
+  }
+
+  Future<void> write({bool remove = false}) async {
+    if (busy || writing) return;
+    final l = context.l10n;
+    final id = creating ? newId : original!.id;
     writing = true;
     bool success = false;
     await run(() async {
-      final AgentProfiles result;
-      try {
-        result = await queries.saveAgents(value);
-      } on ApiException catch (e) {
-        if (e.status != 409) rethrow;
-        if (mounted) error = context.l10n.draftConflict;
-        return;
+      AgentProfiles? result;
+      // All agents share one revision. Another agent's change only needs a new
+      // base; a change to the same field is the user's to resolve.
+      for (var attempt = 0; result == null; attempt++) {
+        final latest = await queries.fresh(Queries.agents);
+        if (!mounted) return;
+        if (!creating && !latest.agents.any((a) => a.id == id)) {
+          error = l.profileMissing;
+          return;
+        }
+        if (!remove && !rebase(latest)) {
+          error = l.draftConflict;
+          return;
+        }
+        try {
+          result = await queries.saveAgents(
+            remove
+                ? latest.change(
+                    agents: [
+                      for (final a in latest.agents)
+                        if (a.id != id) a,
+                    ],
+                  )
+                : compose(latest, id),
+          );
+        } on ApiException catch (e) {
+          if (e.status != 409) rethrow;
+          if (attempt == 0) continue;
+          if (mounted) error = l.draftConflict;
+          return;
+        }
       }
       if (!mounted) return;
       if (!remove && !creating) restore(result);
@@ -504,12 +538,12 @@ class _InstructionsPageState extends State<InstructionsPage>
             title: l.settingsPolicy,
             child: PermissionLinks(
               profile: true,
-              agent: creating ? null : a,
+              agentName: name.text,
               session: widget.session,
               policy: loading ? null : ToolPolicy(mode: 'auto', rules: rules),
               disabled: loading || saving,
               ownerDirty: () => dirty,
-              onAgents: adopt,
+              onDraft: (next) => setState(() => rules = next),
             ),
           ),
           if (!creating && a != null)
