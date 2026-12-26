@@ -88,6 +88,32 @@ impl Conversation {
         self.write_goal(&guard, Some(resumed(expected.clone())?)).await
     }
 
+    /// Replace an unfinished objective in one write, so a failure keeps the old goal.
+    /// Returns whether the goal is active afterwards.
+    pub(crate) async fn edit_goal(&self, expected: &Goal, objective: &str, resume: bool) -> Result<bool> {
+        validate_objective(objective).map_err(anyhow::Error::msg)?;
+        let guard = self.save.lock().await;
+        let mut goal = expected.clone();
+        ensure!(goal.status != GoalStatus::Completed, "Goal is completed; start a new goal instead");
+        let resuming = resume && goal.status != GoalStatus::Active;
+        self.with(|st| {
+            ensure!(
+                st.activity.is_some() && !st.unattended && !*self.stop.borrow(),
+                "No active foreground turn"
+            );
+            ensure!(!resuming || st.queue.pending.is_empty(), "Messages are already queued");
+            ensure!(st.stored.goal.as_ref() == Some(expected), "Goal changed during approval");
+            Ok::<_, anyhow::Error>(())
+        })?;
+        goal.objective = objective.trim().to_owned();
+        if resuming {
+            goal = resumed(goal)?;
+        }
+        let active = goal.status == GoalStatus::Active;
+        self.write_goal(&guard, Some(goal)).await?;
+        Ok(active)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_goal_status(&self, status: GoalStatus) {
         self.with(|st| {
@@ -346,6 +372,54 @@ mod tests {
         c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
         assert!(c.resume_goal(&blocked).await.is_err());
         assert_eq!(c.current_goal(), Some(blocked));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edits_are_atomic_and_resume_only_on_request() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db.clone()).await?.create("test", None).await?;
+        command(&c, start()).await?;
+        c.advance_goal().await?;
+        let original = c.current_goal().unwrap();
+
+        // An active goal keeps running in the same turn.
+        assert!(c.edit_goal(&original, " second ", false).await?);
+        let active = c.active_goal().unwrap();
+        assert_eq!((active.objective.as_str(), active.id, active.continuations), ("second", original.id, 1));
+        assert!(!*c.stop.borrow());
+        assert!(c.edit_goal(&original, "stale", false).await.is_err());
+        assert!(c.edit_goal(&active, "  ", false).await.is_err());
+
+        c.resolve_goal(GoalStatus::Blocked, "need input".into()).await?;
+        let blocked = c.current_goal().unwrap();
+        assert!(!c.edit_goal(&blocked, "third", false).await?);
+        let edited = c.current_goal().unwrap();
+        assert_eq!((edited.objective.as_str(), edited.status), ("third", GoalStatus::Blocked));
+
+        // A failed write or a waiting message leaves the saved goal untouched.
+        sqlx::query("CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        assert!(c.edit_goal(&edited, "lost", true).await.is_err());
+        sqlx::query("DROP TRIGGER fail_goal").execute(&db.pool).await?;
+        assert_eq!(c.current_goal().as_ref(), Some(&edited));
+
+        assert!(c.edit_goal(&edited, "fourth", true).await?);
+        let resumed = c.active_goal().unwrap();
+        assert_eq!(
+            (resumed.objective.as_str(), resumed.continuations, &resumed.reason),
+            ("fourth", 0, &None)
+        );
+
+        c.pause_goal("paused").await?;
+        let paused = c.current_goal().unwrap();
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        assert!(c.edit_goal(&paused, "queued", true).await.is_err());
+        assert_eq!(c.current_goal().as_ref(), Some(&paused));
+        assert!(!c.edit_goal(&paused, "fifth", false).await?);
+
+        c.set_goal_status(GoalStatus::Completed);
+        let completed = c.current_goal().unwrap();
+        assert!(c.edit_goal(&completed, "again", true).await.is_err());
         Ok(())
     }
 

@@ -1123,11 +1123,14 @@ Send `/goal <objective>` to keep working toward one verifiable outcome in
 this conversation. When you explicitly ask Unum to keep working until an
 outcome is reached, it can also call `goal_create` in the current turn.
 This starts a fresh goal if there is no goal or the previous one is complete.
-The agent cannot replace unfinished work or change permissions. Only the main
+The agent cannot replace unfinished work on its own or change permissions. Only the main
 agent can use goal tools. `goal_get` reads this conversation's goal (including
 inactive states) or returns null. For an existing goal, `goal_control` can
-pause, resume or clear on explicit user request. Like `goal_update`, it runs
+pause, resume, edit or clear on explicit user request. Like `goal_update`, it runs
 automatically unless a permission rule requires approval or denies it.
+Editing replaces the objective of an unfinished goal in one step without
+stopping the turn. A paused or blocked goal stays that way unless you also ask
+to resume it. If the edit fails, the previous goal is kept.
 Pausing or clearing an active goal stops
 this turn and holds queued messages. Resume continues in the requesting turn.
 Synchronous and background subagents cannot discover or invoke goal tools.

@@ -498,8 +498,8 @@ List<PermissionGroup> _tools(
     group('goal_*', l.chatGoal, {
       'goal_get': l.permRead,
       'goal_create': l.environmentsCreate,
-      'goal_update': l.commonEdit,
-      'goal_control': '${l.permPause} / ${l.permResume} / ${l.goalClear}',
+      'goal_update': '${l.goalCompleted} / ${l.goalBlocked}',
+      'goal_control': '${l.permPause} / ${l.permResume} / ${l.commonEdit} / ${l.goalClear}',
     }),
     group('schedule_*', l.schedulesTitle, {
       'schedule_list': l.activityCheckSchedules,

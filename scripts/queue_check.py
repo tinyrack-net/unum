@@ -458,6 +458,28 @@ async def goals(token):
 
     async with Socket(token) as chat:
         await chat.open()
+        finish = '@call goal_update {"status":"completed","reason":"verified"} @say done'
+        await start(chat, '@call goal_control {"action":"edit","objective":"Second"} '
+                    '@call goal_control {"action":"pause"} @say should-not-run')
+        edited = await collect(chat)
+        assert [(g['objective'], g['status']) for g in changes(edited)][1:] == [
+            ('Second', 'active'), ('Second', 'paused')], edited
+        await chat.send('user_message', text='@call goal_control {"action":"edit","objective":"Third"} @say kept')
+        kept = await collect(chat)
+        assert [(g['objective'], g['status']) for g in changes(kept)] == [('Third', 'paused')], kept
+        assert answer(kept) == 'kept', kept
+        await chat.send('user_message', text='@call goal_control '
+                        '{"action":"edit","objective":"Fourth","resume":true} ' + finish)
+        resumed = await collect(chat)
+        assert [(g['objective'], g['status']) for g in changes(resumed)] == [
+            ('Fourth', 'active'), ('Fourth', 'completed')], resumed
+        await chat.send('user_message', text='@call goal_control {"action":"edit","objective":"Fifth"} @say rejected')
+        invalid = await collect(chat)
+        assert not changes(invalid) and [e['ok'] for e in invalid if e['type'] == 'tool_result'] == [False]
+        print('ok:   goal edits keep the turn running, resume only on request and reject completed goals')
+
+    async with Socket(token) as chat:
+        await chat.open()
         report = '@call goal_update {"status":"completed","reason":"verified"}'
         await chat.send('user_message', text='@say {{tools}}')
         ordinary = await collect(chat)
