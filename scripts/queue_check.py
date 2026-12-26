@@ -183,7 +183,7 @@ async def tool_boundary(client, token, modes):
         for key, value in modes.items():
             (await client.patch('/api/settings/chat', json={key: value})).raise_for_status()
         assert (await client.get('/api/settings/chat')).json() == modes
-        await chat.send('respond', request=event['id'], response={'type': 'choose', 'option': 0})
+        await chat.send('respond', request=event['id'], response={'type': 'answers', 'answers': [{'selected': [0]}]})
         expected = ['C' if modes['steeringMode'] == 'all' else 'ABC']
         expected += ['Y'] if modes['followUpMode'] == 'all' else ['X', 'Y']
         applied = []

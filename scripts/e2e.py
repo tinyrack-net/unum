@@ -594,8 +594,9 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     def answer_req(ev):
         r = ev["request"]
-        if r["kind"] == "choice":
-            return {"type": "choose", "option": 1}
+        if r["kind"] == "questions":
+            check(all(q["other"] for q in r["questions"]), "a plain question also takes a typed answer")
+            return {"type": "answers", "answers": [{"other": "Water"}]}
         if r["kind"] == "credential":
             return {"type": "credential", "fields": {f["name"]: (secret_value if f["secret"] else "e2e-user")
                                                       for f in r["fields"] if not f.get("optional")}}
@@ -607,8 +608,8 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
                                     "kind": "api_token"}),
         "@say {{out:0}} / {{out:1}}"), on_request=answer_req)
     kinds = [e["request"]["kind"] for e in ev if e["type"] == "request"]
-    check(kinds == ["choice", "credential"], f"choice and credential requests shown ({kinds})")
-    check("The user chose: Coffee" in answer(ev), "the choice reaches the agent")
+    check(kinds == ["questions", "credential"], f"question and credential requests shown ({kinds})")
+    check('"answer":["Water"]' in answer(ev), "the typed answer reaches the agent")
     stored = [e for e in ev if e["type"] == "request_updated" and e["state"]["state"] == "stored"]
     check(bool(stored), "credential stored in the vault")
     check(secret_value not in json.dumps(ev), "the credential value is in no chat event")
@@ -647,7 +648,7 @@ async def deny_list_checks(c: httpx.AsyncClient, token: str, h: dict):
         nonlocal saved
         saved = httpx.put(f"{BASE}/api/settings/policy", headers=h,
                           json={**pol, "rules": {**pol["rules"], "env_list": "deny"}}).raise_for_status()
-        return {'type': 'choose', 'option': 0}
+        return {'type': 'answers', 'answers': [{'selected': [0]}]}
     saved = None
     _, during = await chat(token, script(call('ask_user', {'question':'Continue?', 'options':['Yes','No']}),
                                          call('env_list'), '@say {{tools}}'), on_request=revoke)
@@ -1512,8 +1513,8 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
             codes.append(pyotp.TOTP(seed).now())
             box = SealedBox(PublicKey(bytes(r["public_key"])))
             return {"type": "verification", "sealed_code": list(box.encrypt(codes[-1].encode()))}
-        if r["kind"] == "choice":
-            return {"type": "choose", "option": 0}
+        if r["kind"] == "questions":
+            return {"type": "answers", "answers": [{"selected": [0]}]}
         return {"type": "dismiss"}
 
     dom = "const d=await browser.document();const p=d.querySelector('p#s');return 'projection:'+p.textContent+':'+p.attributes.length"
@@ -1590,7 +1591,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     listed = methods.split("\nText:")[0]
     check("Acme Guard 앱" in listed and "Approve on your Watch" in listed and "Carrier pigeon" not in listed,
           "every available way to verify reaches the agent as an element, whatever its name")
-    check([r["kind"] for r in seen] == ["choice", "verification"] and seen[0]["options"] == question["options"],
+    check([r["kind"] for r in seen] == ["questions", "verification"] and seen[0]["questions"][0]["options"] == question["options"],
           f"only the agent's question and the code card ({[r['kind'] for r in seen]})")
     check("Signed in as ••••" in done, "signed in through the method the user chose")
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())

@@ -164,6 +164,7 @@ async def main():
         check(await watch.count() == 1, "the options are the ones the agent read from the page")
         await shots(page, "01a-method")
         await sem(page).get_by_role("radio", name="Acme Guard app", exact=True).click()
+        await sem(page).get_by_role("button", name="Send", exact=True).first.click(timeout=6000)
         await allow(1)
         assert await wait(page, r"Verification code", 10), "code card missing"
         check(await wait(page, r"Used once, never saved", 2), "code card has a short reassurance")

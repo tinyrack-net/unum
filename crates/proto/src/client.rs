@@ -272,10 +272,10 @@ pub enum RequestKind {
         /// Why the agent wants to run it, in the user's language.
         summary: String,
     },
-    /// Pick one of a few options.
+    /// Pick one of a few options. No longer sent by `ask_user`; kept so stored
+    /// conversations still load.
     Choice { question: String, options: Vec<String> },
-    /// One or more questions shown one at a time. Answered with `Answers`;
-    /// a single plain question is still sent as `Choice` for older clients.
+    /// One or more questions shown one at a time. Answered with `Answers`.
     Questions { questions: Vec<Question> },
     /// Connect an MCP server the agent added: sign in (OAuth) or enter a
     /// token. The client calls the MCP REST API to do it and then answers.
@@ -327,7 +327,7 @@ pub struct Question {
     /// Several options may be selected.
     #[serde(default)]
     pub multiple: bool,
-    /// The user may type an answer of their own.
+    /// The user may type an answer of their own. Always set for new questions.
     #[serde(default)]
     pub other: bool,
 }

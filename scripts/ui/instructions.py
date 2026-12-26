@@ -217,7 +217,7 @@ async def main():
                 if event['type'] == 'request':
                     await save(value)
                     await chat.ws.send(json.dumps({'type': 'respond', 'request': event['id'],
-                                                  'response': {'type': 'choose', 'option': 0}}))
+                                                  'response': {'type': 'answers', 'answers': [{'selected': [0]}]}}))
                 if event['type'] == 'turn_done':
                     break
             assert any(event['type'] == 'request' for event in events)
