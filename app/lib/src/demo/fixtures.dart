@@ -82,6 +82,7 @@ class Fixtures {
       'tools': i % 4 == 0
           ? [
               {'name': 'list_documents', 'description': 'List documents', 'read_only': true},
+              {'name': 'create_document', 'description': 'Create a document'},
             ]
           : [],
     },

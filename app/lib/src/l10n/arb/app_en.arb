@@ -1670,8 +1670,6 @@
   "policyMoveSkillFile": "Move skill files",
   "policyDeleteSkills": "Delete skills",
   "policyAddAService": "Add a service",
-  "policyAlwaysAllow": "Always allow",
-  "policyAskFirst": "Ask first",
   "policyNeverAllow": "Never allow",
   "policySaveFailed": "Could not save permission. {details}",
   "@policySaveFailed": {
@@ -2550,10 +2548,7 @@
   "permTools": "Tool permissions",
   "permSkills": "Skill permissions",
   "permNamedScope": "{name} · Can only restrict global permissions.",
-  "permChangeCounts": "Rules changed: {count} · Items affected: {affected}.",
-  "permBulkWarning": "Replaces existing exceptions",
   "@permNamedScope": {"placeholders": {"name": {"type": "String"}}},
-  "@permChangeCounts": {"placeholders": {"count": {"type": "int"}, "affected": {"type": "int"}}},
   "permAgentScope": "Can only restrict global permissions.",
   "permGlobalScope": "Applies to all chats.",
   "permDefault": "Overall default",
@@ -2580,8 +2575,7 @@
   "permAvailable": "Available",
   "permDenied": "Denied",
   "permExceptions": "Exceptions",
-  "permBulk": "Set all",
-  "permResults": "Set results ({count})",
+  "permResults": "{count, plural, =1{Set 1 result} other{Set {count} results}}",
   "@permResults": {
     "placeholders": {
       "count": {
@@ -2590,43 +2584,22 @@
     }
   },
   "permClear": "Clear exceptions",
+  "permResultCount": "{count, plural, =1{1 result} other{{count} results}}",
+  "@permResultCount": {"placeholders": {"count": {"type": "int"}}},
+  "permClearAll": "Clear all exceptions",
+  "permClearFilter": "Clear filter",
+  "permGroupValue": "Default: {value}",
+  "@permGroupValue": {"placeholders": {"value": {"type": "String"}}},
+  "permAfterCreate": "Available after you create the agent.",
   "permGroup": "Group default",
-  "permSummary": "{available} of {total} available",
-  "@permSummary": {
-    "placeholders": {
-      "available": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      }
-    }
-  },
-  "permApply": "Apply ({count})",
-  "@permApply": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "permConfirm": "Apply permission changes?",
-  "permReview": "Rules changed: {count} · Items affected: {affected}. Changes apply across chats.",
-  "@permReview": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      },
-      "affected": {
-        "type": "int"
-      }
-    }
-  },
   "permSystem": "System skills can only be read or turned off.",
   "permSystemSkills": "System skills",
   "permUserSkills": "User skills",
   "permProjectSkills": "Project skills",
   "permDisabled": "Disabled in Skills",
+  "permGlobalLimit": "Global limit · {value}",
+  "@permGlobalLimit": {"placeholders": {"value": {"type": "String"}}},
+  "permNewServiceTools": "Includes new tools from this service.",
   "permUnrestricted": "Use global policy",
   "permListAgents": "List subagents",
   "permWait": "Wait for results",

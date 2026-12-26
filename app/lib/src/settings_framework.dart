@@ -128,6 +128,7 @@ class SettingsHeading {
 }
 
 /// Pages own the query and filter state. Search pins the field above results.
+/// An [Editing] page keeps its Save command as the last action in both modes.
 class BrowseTools {
   const BrowseTools({
     required this.controller,
@@ -169,7 +170,12 @@ class BrowseTools {
       return SearchHeader.standalone(context, controller: controller, onBack: close, field: field());
     }
     final create = pattern is Collection ? pattern.create : null;
-    assert(create == null || view == null);
+    final edit = pattern is Editing ? pattern : null;
+    assert((create == null && edit == null) || view == null);
+    final compact =
+        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
+            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
+        TRAdaptiveWidthClass.compact;
     final start = leading == null ? null : TRPaneLeading.custom(leading);
     final end = TRPaneTrailing.icons(
       TRIconButton(
@@ -179,13 +185,28 @@ class BrowseTools {
         onPressed: searching ? close : toggle,
       ),
       filter,
-      create == null
-          ? view
-          : TRIconButton(
+      create != null
+          ? TRIconButton(
               label: create.label,
               icon: const Icon(LucideIcons.plus),
               appearance: AppAction.auxiliary,
               onPressed: create.invoke,
+            )
+          : edit == null
+          ? view
+          : compact
+          ? TRIconButton(
+              label: edit.label,
+              icon: Icon(edit.saveIcon ?? LucideIcons.save),
+              appearance: AppAction.auxiliary,
+              loading: edit.busy && edit.showSaveProgress,
+              onPressed: edit.busy ? null : edit.save,
+            )
+          : TRButton(
+              intent: AppAction.commit,
+              loading: edit.busy && edit.showSaveProgress,
+              onPressed: edit.busy ? null : edit.save,
+              child: Text(edit.label),
             ),
     );
     if (searching) {
@@ -205,6 +226,7 @@ class BrowseTools {
     required Map<String, String> items,
     required String value,
     required ValueChanged<String?> change,
+    Map<String, int>? counts,
     bool enabled = true,
   }) => TRMenu.icon(
     enabled: enabled,
@@ -218,6 +240,10 @@ class BrowseTools {
           value: item.key,
           closeOnActivate: true,
           onChanged: change,
+          trailingIcon: switch (counts?[item.key]) {
+            final count? => AppText.support('$count'),
+            null => null,
+          },
           child: Text(item.value),
         ),
     ],

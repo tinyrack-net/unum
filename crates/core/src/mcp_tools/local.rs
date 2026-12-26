@@ -5,6 +5,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use unum_proto::envd::{OpResult, OpValue};
 
+/// Policy keys of environment MCP tools start with this and last for one connection.
+pub(crate) const KEY_PREFIX: &str = "env_service:";
+
 pub struct Route {
     pub env: String,
     pub server: String,
@@ -15,7 +18,7 @@ pub struct Route {
 impl Route {
     pub fn key(&self) -> String {
         // Local tools never get persistent read grants. A reconnect invalidates exact rules.
-        format!("env_service:{}:{}", self.generation, self.identity())
+        format!("{KEY_PREFIX}{}:{}", self.generation, self.identity())
     }
     fn identity(&self) -> String {
         format!("{}:{}:{}", self.env, hex::encode(&self.server), hex::encode(&self.tool))

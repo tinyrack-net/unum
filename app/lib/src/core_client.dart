@@ -616,6 +616,23 @@ class ToolPolicy {
   Map<String, Object?> toJson() => {'rules': rules, 'mode': mode, 'revision': revision};
 }
 
+/// One entry of the server's permission catalog. [key] is the exact rule key,
+/// [group] its wildcard and [global] the decision of the saved global policy.
+class PolicyTool {
+  PolicyTool.fromJson(Map<String, dynamic> j)
+    : key = j['key'] as String,
+      group = j['group'] as String,
+      description = j['description'] as String? ?? '',
+      readOnly = j['read_only'] as bool? ?? false,
+      global = j['global'] as String;
+  final String key, group, description, global;
+  final bool readOnly;
+}
+
+/// The rule key of one service tool; [prefix] is `service:<id>:`.
+String serviceToolKey(String prefix, String name) =>
+    '$prefix${utf8.encode(name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}';
+
 enum ApprovalScope { once, chat, service, capsule }
 
 // ---------------------------------------------------------------------------
@@ -655,6 +672,18 @@ class AgentProfile {
       permissions = Map<String, String>.from(j['permissions'] as Map),
       agentEdit = j['agent_edit'] as bool? ?? false,
       enabled = j['enabled'] as bool;
+
+  AgentProfile withPermissions(Map<String, String> permissions) => AgentProfile(
+    id: id,
+    name: name,
+    description: description,
+    instructions: instructions,
+    model: model,
+    allowSubagent: allowSubagent,
+    permissions: permissions,
+    agentEdit: agentEdit,
+    enabled: enabled,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id, 'name': name, 'description': description, 'instructions': instructions,
@@ -2173,6 +2202,11 @@ class CoreApi {
   Future<ToolPolicy> policy() async => ToolPolicy.fromJson(
     await _json(_metadata(config.http('/api/settings/policy'))) as Map<String, dynamic>,
   );
+
+  Future<List<PolicyTool>> policyTools() async => [
+    for (final t in await _json(_metadata(config.http('/api/settings/policy/tools'))) as List)
+      PolicyTool.fromJson(t as Map<String, dynamic>),
+  ];
 
   Future<ToolPolicy> savePolicy(ToolPolicy p) async => ToolPolicy.fromJson(
     await _json(

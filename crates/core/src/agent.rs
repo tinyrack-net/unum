@@ -263,6 +263,76 @@ fn capture_requires_an_interactive_owner_and_renderer() {
     }
 }
 
+fn time_spec() -> ToolSpec {
+    spec(
+        "time_now",
+        "Return UTC and local time for an optional IANA time zone (default UTC).",
+        json!({"type":"object","properties":{
+            "timezone":{"type":"string","description":"IANA name, e.g. Asia/Seoul"}
+        },"additionalProperties":false}),
+    )
+}
+
+fn file_specs() -> Vec<ToolSpec> {
+    let mut specs = vec![spec(
+        "file_list",
+        "List published Files metadata across chats, newest first. Filter by conversation_id or type. No content is read.",
+        crate::attachments::browse_schema(false),
+    )];
+    specs.push(spec(
+        "file_search",
+        "Search global Files metadata by name, MIME, ID or chat title. Optional conversation_id: current or chat UUID.",
+        crate::attachments::browse_schema(true),
+    ));
+    specs.push(spec(
+        "file_send",
+        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or Files id (published or an unsent draft). An ID sends the exact original bytes. Shows files to the user without model input. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG; embedded JavaScript requires explicit user execution in the detail viewer; no external resources). Returns an array with published IDs.",
+        json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
+            "files":{"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,"properties":{
+                    "env":{"type":"string"},"path":{"type":"string"},"name":{"type":"string"},
+                    "text":{"type":"string"},"id":{"type":"string"}
+                }
+            }}
+        }}),
+    ));
+    specs.extend(file_tools::specs());
+    specs.push(spec("file_read", "Read a published Files ID or an unsent text draft. Use text.start_line/end_line (1-based inclusive), text.find with context, or text.tail for numbered excerpts. Bare reads and character offset return unnumbered text. Images, audio and PDF support regions, seconds or pages.", crate::media::schema()));
+    specs.push(spec("file_copy", "Copy a Files original (published or an unsent draft) into an environment for processing. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
+    specs
+}
+
+/// Every built-in that `registry` can advertise, before any availability check.
+/// Both use the same definitions; device, capsule and MCP tools are dynamic.
+pub(crate) fn builtins() -> Vec<ToolSpec> {
+    let mut specs = tools::specs();
+    specs.extend(user_tools());
+    specs.extend(skill_tools::specs(true, true, true));
+    specs.extend(crate::runtime::specs());
+    specs.extend(crate::browser::specs());
+    specs.push(time_spec());
+    specs.push(mcp_tools::add_spec());
+    specs.extend(goal::specs());
+    specs.push(crate::subagents::notify_spec());
+    specs.extend(crate::subagents::specs());
+    specs.extend(file_specs());
+    specs.extend(crate::features::specs());
+    specs.extend(crate::scheduler::tools::specs());
+    specs
+}
+
+/// Policy inputs of every tool a turn advertises: name, service key, read-only.
+#[cfg(test)]
+pub(crate) async fn advertised(turn: &Turn<'_>) -> Result<Vec<(String, Option<String>, bool)>> {
+    let r = registry(turn).await?;
+    let direct = r.specs.iter().map(|s| s.function.name.clone());
+    Ok(direct
+        .chain(r.catalog.names())
+        .map(|name| (service_key(&r.mcp, &name), is_read(&r.mcp, &name), name))
+        .map(|(key, read, name)| (name, key, read))
+        .collect())
+}
+
 struct Registry {
     skills: skill_tools::SkillCatalog,
     specs: Vec<ToolSpec>,
@@ -277,7 +347,7 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
     let delegated = turn.policy.delegated_by.is_some();
     let mut specs = tools::specs();
     if delegated && turn.conv.background_worker {
-        specs.push(spec("subagent_notify", "Send an intermediate report to your parent without ending this background task. This does not request user approval.",json!({"type":"object","required":["message"],"additionalProperties":false,"properties":{"message":{"type":"string"}}})));
+        specs.push(crate::subagents::notify_spec());
     }
     specs.extend(user_tools());
     specs.extend(turn.runtime.capsule_specs().await?);
@@ -293,13 +363,7 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
         specs.extend(crate::browser::specs());
     }
     specs.extend(turn.devices.prepare(&turn.policy));
-    specs.push(spec(
-        "time_now",
-        "Return UTC and local time for an optional IANA time zone (default UTC).",
-        json!({"type":"object","properties":{
-            "timezone":{"type":"string","description":"IANA name, e.g. Asia/Seoul"}
-        },"additionalProperties":false}),
-    ));
+    specs.push(time_spec());
     let mut mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
     mcp.add_local(turn.hub).await?;
     specs.extend(mcp.specs.iter().cloned());
@@ -328,31 +392,7 @@ async fn registry(turn: &Turn<'_>) -> Result<Registry> {
         let profiles = turn.store.agent_profiles().await?;
         specs.extend(crate::subagents::tools(&profiles, turn.conv.has_background_work()));
     }
-    specs.push(spec(
-        "file_list",
-        "List published Files metadata across chats, newest first. Filter by conversation_id or type. No content is read.",
-        crate::attachments::browse_schema(false),
-    ));
-    specs.push(spec(
-        "file_search",
-        "Search global Files metadata by name, MIME, ID or chat title. Optional conversation_id: current or chat UUID.",
-        crate::attachments::browse_schema(true),
-    ));
-    specs.push(spec(
-        "file_send",
-        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or Files id (published or an unsent draft). An ID sends the exact original bytes. Shows files to the user without model input. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG; embedded JavaScript requires explicit user execution in the detail viewer; no external resources). Returns an array with published IDs.",
-        json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
-            "files":{"type":"array","minItems":1,"items":{
-                "type":"object","additionalProperties":false,"properties":{
-                    "env":{"type":"string"},"path":{"type":"string"},"name":{"type":"string"},
-                    "text":{"type":"string"},"id":{"type":"string"}
-                }
-            }}
-        }}),
-    ));
-    specs.extend(file_tools::specs());
-    specs.push(spec("file_read", "Read a published Files ID or an unsent text draft. Use text.start_line/end_line (1-based inclusive), text.find with context, or text.tail for numbered excerpts. Bare reads and character offset return unnumbered text. Images, audio and PDF support regions, seconds or pages.", crate::media::schema()));
-    specs.push(spec("file_copy", "Copy a Files original (published or an unsent draft) into an environment for processing. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
+    specs.extend(file_specs());
     specs.extend(features.specs());
     let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     specs.retain(|s| available_in_context(&s.function.name, turn.conv.unattended(), delegated, capture));
@@ -945,37 +985,41 @@ pub(crate) fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String
     mcp.local
         .get(name)
         .map(|r| r.key())
-        .or_else(|| mcp.routes.get(name).map(|(s, t)| format!("service:{}:{}", s.id, hex::encode(t))))
+        .or_else(|| mcp.routes.get(name).map(|(s, t)| mcp_tools::service_key(s.id, t)))
 }
 pub(crate) fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
     mcp.read_only.contains(name) && mcp.routes.contains_key(name)
 }
 
 fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
-    is_read(mcp, name)
-        || matches!(
-            name,
-            "subagent_list"
-                | "goal_get"
-                | "subagent_read"
-                | "subagent_wait"
-                | "device_list"
-                | "time_now"
-                | "env_list"
-                | "file_list"
-                | "file_search"
-                | "file_read"
-                | "capsule_list"
-                | "capsule_read"
-                | "skill_read"
-                | "skill_list"
-                | "skill_tree"
-                | "notes_search"
-                | "notes_read"
-                | "instructions_read"
-                | "chats_search"
-                | "chats_read"
-        )
+    is_read(mcp, name) || builtin_read(name)
+}
+
+/// Built-ins that only read. The policy classifies them separately.
+pub(crate) fn builtin_read(name: &str) -> bool {
+    matches!(
+        name,
+        "subagent_list"
+            | "goal_get"
+            | "subagent_read"
+            | "subagent_wait"
+            | "device_list"
+            | "time_now"
+            | "env_list"
+            | "file_list"
+            | "file_search"
+            | "file_read"
+            | "capsule_list"
+            | "capsule_read"
+            | "skill_read"
+            | "skill_list"
+            | "skill_tree"
+            | "notes_search"
+            | "notes_read"
+            | "instructions_read"
+            | "chats_search"
+            | "chats_read"
+    )
 }
 
 mod code_host;

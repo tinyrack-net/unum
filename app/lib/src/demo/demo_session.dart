@@ -11,6 +11,7 @@ import '../session.dart';
 import 'architecture.dart';
 import 'fixtures.dart';
 import 'options.dart';
+import 'policy_tools.dart';
 import 'requests.dart';
 
 const demoOrigin = 'https://demo.invalid';
@@ -732,7 +733,16 @@ class DemoBackend implements LocalBackend {
           ),
       ],
     ).toJson(),
-    '/api/settings/policy': ToolPolicy(rules: {}, mode: 'auto').toJson(),
+    '/api/settings/policy': ToolPolicy(
+      rules: const {'policy.tools', 'agents.permissions', 'mcp.permissions'}.contains(scenario)
+          ? {
+              'env_exec': 'deny',
+              'env_service:*': 'ask',
+              'read:${serviceToolKey('service:item-0:', 'list_documents')}': 'auto',
+            }
+          : {},
+      mode: 'auto',
+    ).toJson(),
     '/api/settings/skills': {'access': 'read_write'},
     '/api/settings/mcp': {'access': 'manage'},
     '/api/schedules': {
@@ -1253,6 +1263,15 @@ class DemoBackend implements LocalBackend {
             'activity': ['open', 'read'],
           },
       ]);
+    }
+    if (method == 'GET' && path == '/api/settings/policy/tools') {
+      return reply(
+        demoPolicyTools(
+          ToolPolicy.fromJson(resources['/api/settings/policy'] as _Json),
+          servers: (resources['/api/mcp'] as List).map((s) => McpServerInfo.fromJson(s as _Json)),
+          capsules: (resources['/api/capsules/-/library'] as List).map(PodSummary.fromJson),
+        ),
+      );
     }
     if (method == 'GET' && resources.containsKey(path)) {
       if (path == '/api/capsules/-/library' && request.url.hasQuery) {

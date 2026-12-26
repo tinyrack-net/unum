@@ -88,6 +88,15 @@ impl Conversation {
         self.write_goal(&guard, Some(resumed(expected.clone())?)).await
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_goal_status(&self, status: GoalStatus) {
+        self.with(|st| {
+            let mut goal = new_goal(st, "test", st.stored.goal.clone().as_ref()).unwrap();
+            goal.status = status;
+            st.stored.goal = Some(goal);
+        });
+    }
+
     pub(crate) fn goal_status(&self) -> Option<GoalStatus> {
         self.with(|st| st.stored.goal.as_ref().map(|g| g.status))
     }

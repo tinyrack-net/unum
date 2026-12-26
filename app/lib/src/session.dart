@@ -26,20 +26,21 @@ import 'settings.dart';
 enum AppStage { loading, connect, unreachable, setup, login, ready }
 
 /// One guard per nested settings editor, not one shared flag across routes.
-enum SettingsDraft { browserProfile, skill, note, schedule, instructions, server, mcp }
+enum SettingsDraft { browserProfile, skill, note, schedule, instructions, server, mcp, permissions }
 
 class SettingsExits {
-  final _guards = <SettingsDraft, Future<bool> Function()>{};
+  final _guards = <SettingsDraft, List<Future<bool> Function()>>{};
+
+  /// A page pushed above the route's own editor registers under the same draft
+  /// and answers for both until it closes: only the visible page can prompt.
   void Function() register(SettingsDraft draft, Future<bool> Function() confirm) {
-    _guards[draft] = confirm;
+    (_guards[draft] ??= []).add(confirm);
     // During route transitions the incoming page can register before the old
     // page disposes. An old completion must never clear the new page's guard.
-    return () {
-      if (_guards[draft] == confirm) _guards.remove(draft);
-    };
+    return () => _guards[draft]?.remove(confirm);
   }
 
-  FutureOr<bool> check(SettingsDraft draft) => _guards[draft]?.call() ?? true;
+  FutureOr<bool> check(SettingsDraft draft) => _guards[draft]?.lastOrNull?.call() ?? true;
 }
 
 /// App-wide state: server, sign-in and the conversation list.

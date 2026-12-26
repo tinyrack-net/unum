@@ -496,6 +496,18 @@ fn render(v: &PageView, reopened: bool) -> String {
     out
 }
 
+/// Permissions for browser effects that are not tools of their own.
+pub(crate) const SHARE: &str = "browser_share";
+pub(crate) const SITE: &str = "browser_site";
+pub(crate) const ACTION_URL: &str = "browser_action_url";
+pub(crate) const LINK: &str = "browser_link";
+pub(crate) const PERMISSIONS: [(&str, &str); 4] = [
+    (SHARE, "Share a page screenshot with the model."),
+    (SITE, "Open a sensitive site."),
+    (ACTION_URL, "Open a URL that may send data or make a payment."),
+    (LINK, "Use a Vault login in a browser profile for the first time."),
+];
+
 /// Tools that always reach `confirm` under their own name. Its card names the
 /// page and control, so the generic one would only ask the same thing twice.
 pub(crate) fn confirms(name: &str) -> bool {
@@ -615,7 +627,7 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
             let origin = reqwest::Url::parse(url)?.origin().ascii_serialization();
             confirm(
                 turn,
-                "browser_action_url",
+                ACTION_URL,
                 "browser_open",
                 format!("Open a potentially consequential URL on {origin} once?"),
                 json!({

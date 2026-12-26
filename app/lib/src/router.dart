@@ -390,6 +390,7 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     path: category.slug,
     onExit: switch (category) {
       SettingsCategory.thisDevice => (_, _) => session.settingsExits.check(SettingsDraft.server),
+      SettingsCategory.policy => (_, _) => session.settingsExits.check(SettingsDraft.permissions),
       _ => null,
     },
     pageBuilder: (context, state) => settingsPage(
@@ -662,6 +663,7 @@ GoRouter buildRouter(AppSession session) {
               (s) => SettingsCategoryPage(session: session, category: c),
               draft: switch (c) {
                 SettingsCategory.thisDevice => SettingsDraft.server,
+                SettingsCategory.policy => SettingsDraft.permissions,
                 _ => null,
               },
             ),

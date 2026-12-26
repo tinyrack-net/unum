@@ -120,6 +120,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/settings/providers/{id}/models", get(providers::models))
         .route("/settings/providers/{id}/options", get(providers::options))
         .route("/settings/policy", get(get_policy).put(put_policy))
+        .route("/settings/policy/tools", get(policy_tools))
         .route("/settings/skills", get(get_skill_access).put(put_skill_access))
         .route("/settings/mcp", get(get_mcp_access).put(put_mcp_access))
         .route("/mcp", get(list_mcp).post(create_mcp))
@@ -2391,6 +2392,14 @@ fn html_escape(s: &str) -> String {
 
 async fn get_policy(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<crate::policy::Policy> {
     Ok(Json(app.store.policy().await?))
+}
+
+/// Every permission the owner can set, including tools that are unavailable now.
+async fn policy_tools(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+) -> ApiResult<Vec<unum_proto::policy::PolicyTool>> {
+    Ok(Json(crate::policy::catalog::list(&app).await?))
 }
 
 async fn put_policy(

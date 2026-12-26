@@ -26,15 +26,27 @@ use unum_proto::subagents::{Batch, Run, Status, Step, Task, TaskRequest};
 use uuid::Uuid;
 
 pub(crate) fn tools(profiles: &AgentProfiles, background: bool) -> Vec<ToolSpec> {
-    let mut tools = Vec::new();
-    let eligible = profiles.agents.iter().any(|a| a.allow_subagent);
-    if eligible {
-        tools.extend([spec(), spawn_spec()]);
+    if profiles.agents.iter().any(|a| a.allow_subagent) {
+        specs()
+    } else if background {
+        controls().into_iter().filter(|t| t.function.name != "subagent_resume").collect()
+    } else {
+        Vec::new()
     }
-    if eligible || background {
-        tools.extend(controls().into_iter().filter(|t| eligible || t.function.name != "subagent_resume"));
-    }
-    tools
+}
+
+/// Everything the main agent can use when a delegation target exists.
+pub(crate) fn specs() -> Vec<ToolSpec> {
+    [spec(), spawn_spec()].into_iter().chain(controls()).collect()
+}
+
+/// Only for background workers.
+pub(crate) fn notify_spec() -> ToolSpec {
+    agent::spec(
+        "subagent_notify",
+        "Send an intermediate report to your parent without ending this background task. This does not request user approval.",
+        json!({"type":"object","required":["message"],"additionalProperties":false,"properties":{"message":{"type":"string"}}}),
+    )
 }
 
 pub fn spec() -> ToolSpec {

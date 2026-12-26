@@ -70,6 +70,60 @@ impl<'a> Permissions<'a> {
     }
 }
 
+/// The skill tools for a given access; `(true, true, true)` is all of them.
+pub(crate) fn specs(read: bool, create: bool, update: bool) -> Vec<ToolSpec> {
+    let mut tools = Vec::new();
+    let mut add = |name: &str, description: &str, fields: &[&str], required: &[&str]| {
+        let mut properties = json!({});
+        for field in fields {
+            properties[*field] = json!({"type":"string"});
+        }
+        tools.push(ToolSpec{kind:"function",function:FunctionSpec { name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}});
+    };
+    if read {
+        add("skill_list", "List enabled skills and current revisions.", &[], &[]);
+        add("skill_tree", "List relative paths and revision without reading contents.", &["name"], &["name"]);
+        add("skill_read", "Read SKILL.md or one relative file.", &["name", "file"], &["name"]);
+    }
+    if create || update {
+        add(
+            "skill_write",
+            match (create, update) {
+                (true, true) => {
+                    "Create with name, description and Markdown body. To update, include current revision and body or description, or file + content for one supporting text document. Other files are preserved."
+                }
+                (true, false) => "Create with name, description and Markdown body.",
+                _ => {
+                    "Update a writable skill with current revision and body or description, or file + content for one supporting text document."
+                }
+            },
+            &["name", "revision", "description", "body", "file", "content"],
+            &["name"],
+        );
+    }
+    if update {
+        add(
+            "skill_edit",
+            "Replace exactly one occurrence in the Markdown body or a supporting file.",
+            &["name", "revision", "file", "old_text", "new_text"],
+            &["name", "revision", "old_text", "new_text"],
+        );
+        add(
+            "skill_move",
+            "Move one supporting document to a new relative path.",
+            &["name", "revision", "file", "to"],
+            &["name", "revision", "file", "to"],
+        );
+        add(
+            "skill_delete",
+            "Delete one supporting file, or the whole skill if file is omitted. Only on explicit request.",
+            &["name", "revision", "file"],
+            &["name", "revision"],
+        );
+    }
+    tools
+}
+
 pub struct SkillCatalog {
     entries: Vec<(SkillSummary, SkillAccess)>,
     create: bool,
@@ -105,62 +159,8 @@ impl SkillCatalog {
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        let mut tools = Vec::new();
-        let mut add = |name: &str, description: &str, fields: &[&str], required: &[&str]| {
-            let mut properties = json!({});
-            for field in fields {
-                properties[*field] = json!({"type":"string"});
-            }
-            tools.push(ToolSpec{kind:"function",function:FunctionSpec { name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}});
-        };
-        if self.readable() {
-            add("skill_list", "List enabled skills and current revisions.", &[], &[]);
-            add(
-                "skill_tree",
-                "List relative paths and revision without reading contents.",
-                &["name"],
-                &["name"],
-            );
-            add("skill_read", "Read SKILL.md or one relative file.", &["name", "file"], &["name"]);
-        }
         let update = self.entries.iter().any(|(_, a)| *a == SkillAccess::ReadWrite);
-        if self.create || update {
-            add(
-                "skill_write",
-                match (self.create, update) {
-                    (true, true) => {
-                        "Create with name, description and Markdown body. To update, include current revision and body or description, or file + content for one supporting text document. Other files are preserved."
-                    }
-                    (true, false) => "Create with name, description and Markdown body.",
-                    _ => {
-                        "Update a writable skill with current revision and body or description, or file + content for one supporting text document."
-                    }
-                },
-                &["name", "revision", "description", "body", "file", "content"],
-                &["name"],
-            );
-        }
-        if update {
-            add(
-                "skill_edit",
-                "Replace exactly one occurrence in the Markdown body or a supporting file.",
-                &["name", "revision", "file", "old_text", "new_text"],
-                &["name", "revision", "old_text", "new_text"],
-            );
-            add(
-                "skill_move",
-                "Move one supporting document to a new relative path.",
-                &["name", "revision", "file", "to"],
-                &["name", "revision", "file", "to"],
-            );
-            add(
-                "skill_delete",
-                "Delete one supporting file, or the whole skill if file is omitted. Only on explicit request.",
-                &["name", "revision", "file"],
-                &["name", "revision"],
-            );
-        }
-        tools
+        specs(self.readable(), self.create, update)
     }
 
     pub fn listing(&self, revisions: bool) -> String {

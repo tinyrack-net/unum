@@ -106,6 +106,13 @@ void main() {
     await t.pumpAndSettle();
     await press('Use the system default model');
     await press('Use as the default agent');
+    expect(find.text(l.permAfterCreate), findsOneWidget);
+    for (final label in ['Tool permissions', 'Skill permissions']) {
+      expect(t.widget<TRNavigationRow>(find.widgetWithText(TRNavigationRow, label)).onPressed, isNull);
+    }
+    await press('Save');
+    await press('Reviewer');
+    expect(find.text(l.permAfterCreate), findsNothing);
     await press('Tool permissions');
     expect(find.text(l.permNamedScope('Reviewer')), findsOneWidget);
     await setPermission(t, '*', 'deny');
@@ -119,19 +126,15 @@ void main() {
     await press('Calendar');
     await setPermission(t, 'service:s:*', 'deny');
     await setPermission(t, 'service:s:72656164', 'ask');
-    await reviewPermissions(t, 5);
-    expect(find.textContaining('Rules changed: 5'), findsOneWidget);
-    await press('Apply');
+    await savePermissions(t);
+    await leavePermissions(t);
     await press('Skill permissions');
     expect(find.byKey(const ValueKey('*')), findsNothing);
     await setPermission(t, 'skill:*', 'deny');
-    await t.enterText(find.byType(EditableText), 'review');
-    await t.pumpAndSettle();
+    await searchPermissions(t, 'review');
     await setPermission(t, 'skill:review', 'auto');
-    await reviewPermissions(t, 2);
-    await press('Apply');
-    expect((await session.api.agents()).agents.single.toJson(), migrated.toJson());
-    await press('Save');
+    await savePermissions(t);
+    await leavePermissions(t);
     final data = await session.api.agents();
     expect(data.agents.first.toJson(), migrated.toJson());
     final copy = data.agents.last;
@@ -152,10 +155,76 @@ void main() {
       'service:s:*': 'deny',
       'service:s:72656164': 'ask',
     });
+    await leavePermissions(t);
     await press('Original');
     await press('Delete');
     await press('Delete');
     expect((await session.api.agents()).agents.single.id, copy.id);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('permission Save persists only rules and keeps the parent draft', (t) async {
+    final session = DemoSession('settings.agents', '/settings/agents/a', AppStage.ready);
+    const other = AgentProfile(id: 'b', name: 'Other');
+    session.backend.resources['/api/agents'] = const AgentProfiles(
+      revision: 7,
+      defaultId: 'a',
+      agents: [migrated, other],
+    ).toJson();
+    addTearDown(session.dispose);
+    final router = buildRouter(session);
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        routerConfig: router,
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText).first, 'Draft name');
+    await t.pumpAndSettle();
+    // Another client edits a different agent and a field untouched here.
+    session.backend.resources['/api/agents'] = AgentProfiles(
+      revision: 8,
+      defaultId: 'a',
+      agents: [
+        AgentProfile.fromJson({...migrated.toJson(), 'description': 'Newer role'}),
+        const AgentProfile(id: 'b', name: 'Renamed'),
+      ],
+    ).toJson();
+    await pressPermission(t, 'Tool permissions');
+    await setPermission(t, '*', 'deny');
+    await savePermissions(t);
+    var data = await session.api.agents();
+    expect(data.revision, 9);
+    expect(data.agents.first.toJson(), {
+      ...migrated.toJson(),
+      'description': 'Newer role',
+      'permissions': {...migrated.permissions, '*': 'deny'},
+    });
+    expect(data.agents.last.name, 'Renamed');
+
+    // Nothing to discard here, but leaving the route would lose the parent draft.
+    final exit = Future.value(session.settingsExits.check(SettingsDraft.instructions));
+    await t.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsOneWidget);
+    await pressPermission(t, 'Cancel');
+    expect(await exit, isFalse);
+    await leavePermissions(t);
+    expect(find.text('Discard changes?'), findsNothing);
+    expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, 'Draft name');
+
+    await savePermissions(t);
+    data = await session.api.agents();
+    expect(data.revision, 10);
+    expect(data.agents.first.toJson(), {
+      ...migrated.toJson(),
+      'name': 'Draft name',
+      'description': 'Newer role',
+      'permissions': {...migrated.permissions, '*': 'deny'},
+    });
+    expect(data.agents.last.name, 'Renamed');
     await t.pumpWidget(const SizedBox.shrink());
   });
 }

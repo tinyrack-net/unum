@@ -191,8 +191,10 @@ def check(page, origin, folder, scene):
         if scene == 'settings.policy':
             # Open the long detail; the policy overview itself fits on screen.
             button('도구 권한').click()
-            title, nav = heading('도구 권한$'), button('뒤로$')
-            marker = page.get_by_role('textbox', name=re.compile('^도구 이름'))
+            # Like agents.edit, an editor's title joins the route's banner.
+            title, nav = None, button('뒤로$')
+            actions = [button('검색$'), button('보기:'), button('저장$')]
+            marker = page.get_by_role('button', name=re.compile('^전체 기본값'))
             marker.wait_for()
             image = settled(page)
             before = row()

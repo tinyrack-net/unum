@@ -72,6 +72,12 @@ class Scenario {
     Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
     Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
+    Scenario(
+      'agents.permissions',
+      '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0',
+      (l) => '${l.profileAgents} · ${l.permTools}',
+    ),
+    Scenario('policy.tools', '/settings/policy', (l) => l.permTools),
     Scenario('model.account', '/settings/model', (l) => l.accountProviderTitle),
     Scenario('model.account.retry', '/settings/model', (l) => '${l.accountProviderTitle} · ${l.modelFailed}'),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
@@ -100,6 +106,7 @@ class Scenario {
     Scenario('mcp.create.json', '/settings/mcp/new', (l) => '${l.mcpAddServer} · JSON'),
     Scenario('mcp.create.failed', '/settings/mcp/new', (l) => '${l.mcpAddServer} · ${l.mcpCouldNotConnect}'),
     Scenario('mcp.filter', '/settings/mcp', (l) => '${l.settingsMcp} · ${l.mcpFilterAttention}'),
+    Scenario('mcp.permissions', '/settings/mcp/item-0', (l) => '${l.settingsMcp} · ${l.settingsPolicy}'),
     Scenario('mcp.detail', '/settings/mcp/item-1', (l) => '${l.settingsMcp} · ${l.mcpSignInNeeded}'),
     Scenario(
       'mcp.detail.local',

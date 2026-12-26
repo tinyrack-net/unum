@@ -1,22 +1,45 @@
-import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../action_roles.dart';
+import '../command_lane.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../l10n/localization.dart';
+import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
-import '../loading.dart';
+import '../widgets.dart' show Section;
 import 'settings_page.dart' show SettingsUp;
 
 class PermissionItem {
-  const PermissionItem(this.key, this.label, {this.readOnly = false, this.enabled = true, this.description});
+  const PermissionItem(
+    this.key,
+    this.label, {
+    this.readOnly = false,
+    this.enabled = true,
+    this.reads = false,
+    this.pattern = false,
+    this.global,
+    this.description,
+  });
   final String key, label;
-  final bool readOnly, enabled;
+
+  /// [readOnly] caps the choice below Allow. [reads] marks a service tool that
+  /// a remembered read (`read:<key>`) still covers.
+  final bool readOnly, enabled, reads;
+
+  /// A stored wildcard outside the catalog. Bulk changes only touch exact keys.
+  final bool pattern;
+
+  /// The global decision that an agent profile can only tighten.
+  final String? global;
   final String? description;
 }
+
+/// The key a rule controls: a remembered read belongs to its tool.
+String permissionKey(String rule) => rule.startsWith('read:') ? rule.substring(5) : rule;
 
 class PermissionGroup {
   const PermissionGroup(this.key, this.label, this.items);
@@ -27,17 +50,33 @@ class PermissionGroup {
 class PermissionEditor extends StatefulWidget {
   const PermissionEditor({
     super.key,
+    required this.session,
+    required this.draft,
+    this.ownerDirty,
     required this.skills,
     this.profile = false,
     this.agentName,
+    this.service,
     this.loading = false,
     required this.policy,
     required this.groups,
     required this.fallback,
     required this.save,
   });
+  final AppSession session;
+
+  /// The exit guard of the route this page covers.
+  final SettingsDraft draft;
+
+  /// Whether the covered page has unsaved edits. Leaving the route loses them
+  /// too, while Back only leaves this page.
+  final bool Function()? ownerDirty;
   final bool skills, profile, loading;
   final String? agentName;
+
+  /// Limits the editor to one service, e.g. `service:<id>:*`. Rules outside it
+  /// stay in the document untouched.
+  final String? service;
   final ToolPolicy policy;
   final List<PermissionGroup> groups;
   final String fallback;
@@ -49,28 +88,54 @@ class PermissionEditor extends StatefulWidget {
 
 enum _Filter { all, available, denied, exceptions }
 
-class _PermissionEditorState extends State<PermissionEditor> {
+/// The matching rows of one group; [group] adds its own default.
+typedef _Result = ({bool group, List<PermissionItem> items});
+
+class _PermissionEditorState extends State<PermissionEditor> with CommandLane, SettingsEditorController {
   final _search = TextEditingController();
-  final _expanded = <String, bool>{};
-  final _filteredExpansion = <String, bool>{};
+  final _errorKey = GlobalKey();
+  final _expanded = <String>{};
+
+  /// Rows edited under the current query and filter. They stay visible even
+  /// when their new value no longer matches.
+  final _kept = <String>{};
   _Filter _filter = _Filter.all;
+  bool _searching = false;
   late ToolPolicy _base = widget.policy;
   late Map<String, String> _rules = {..._base.rules};
-  bool _busy = false;
-  bool _saving = false;
-  bool get _locked => _busy || widget.loading;
   String? _error;
 
-  String get _root => widget.skills ? 'skill:*' : '*';
+  @override
+  bool get saving => commandBusy;
+  @override
+  bool get dirty => _changed || (widget.ownerDirty?.call() ?? false);
+  bool get _locked => saving || widget.loading;
+
+  String get _root => widget.service ?? (widget.skills ? 'skill:*' : '*');
+  bool _inScope(String key) {
+    final service = widget.service;
+    if (service == null) return key.startsWith('skill:') == widget.skills;
+    return permissionKey(key).startsWith(service.substring(0, service.length - 1));
+  }
+
   String get _query => _search.text.trim().toLowerCase();
   bool get _filtered => _query.isNotEmpty || _filter != _Filter.all;
-  int get _dirty => {..._rules.keys, ..._base.rules.keys}.where((k) => _rules[k] != _base.rules[k]).length;
+  bool get _changed => !mapEquals(_rules, _base.rules);
+
+  @override
+  void initState() {
+    super.initState();
+    protect(widget.session, widget.draft);
+  }
 
   @override
   void didUpdateWidget(PermissionEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     // Never rebase a pending draft onto a newer revision without review.
-    if (!_busy && _dirty == 0 && widget.policy.revision > _base.revision) _reset(widget.policy);
+    if (oldWidget.loading && !widget.loading ||
+        !saving && !_changed && widget.policy.revision > _base.revision) {
+      _reset(widget.policy);
+    }
   }
 
   @override
@@ -84,6 +149,15 @@ class _PermissionEditorState extends State<PermissionEditor> {
     _rules = {...policy.rules};
     _error = null;
   }
+
+  void _browse({_Filter? filter, bool clearSearch = false}) => setState(() {
+    _filter = filter ?? _filter;
+    if (clearSearch) {
+      _search.clear();
+      _searching = false;
+    }
+    _kept.clear();
+  });
 
   String _label(String value) {
     final l = context.l10n;
@@ -101,11 +175,41 @@ class _PermissionEditorState extends State<PermissionEditor> {
   }
 
   String _limit(String value, bool readOnly) => readOnly && value == 'auto' ? 'ask' : value;
-  String _default(Map<String, String> rules) => rules[_root] ?? widget.fallback;
-  String _effective(PermissionGroup group, PermissionItem item, Map<String, String> rules) =>
-      !item.enabled ? 'deny' : _limit(rules[item.key] ?? rules[group.key] ?? _default(rules), item.readOnly);
+  String _outer(Map<String, String> rules) => (widget.service == null ? null : rules['*']) ?? widget.fallback;
+  String _default(Map<String, String> rules) => rules[_root] ?? _outer(rules);
+  String _inherited(PermissionGroup group, Map<String, String> rules) => rules[group.key] ?? _default(rules);
+
+  /// The item's own rule. Like the server, a remembered read yields to an exact
+  /// rule and to an inherited block.
+  String? _own(PermissionGroup group, PermissionItem item, Map<String, String> rules) =>
+      rules[item.key] ??
+      (!widget.profile &&
+              item.reads &&
+              rules['read:${item.key}'] == 'auto' &&
+              _inherited(group, rules) != 'deny'
+          ? 'auto'
+          : null);
+
+  static int _rank(String? value) => switch (value) {
+    'deny' => 2,
+    'ask' => 1,
+    _ => 0,
+  };
+
+  /// The global decision when it is stricter than the profile's draft.
+  String? _cap(PermissionGroup group, PermissionItem item, Map<String, String> rules) {
+    if (!widget.profile || !item.enabled) return null;
+    final draft = _rank(_own(group, item, rules) ?? _inherited(group, rules));
+    return _rank(item.global) > (item.readOnly && draft == 0 ? 1 : draft) ? item.global : null;
+  }
+
+  String _effective(PermissionGroup group, PermissionItem item, Map<String, String> rules) => !item.enabled
+      ? 'deny'
+      : _cap(group, item, rules) ??
+            _limit(_own(group, item, rules) ?? _inherited(group, rules), item.readOnly);
 
   void _set(String key, String value) {
+    _kept.add(key);
     _rules.remove('read:$key');
     if (value == 'inherit') {
       _rules.remove(key);
@@ -114,56 +218,40 @@ class _PermissionEditorState extends State<PermissionEditor> {
     }
   }
 
-  Future<void> _cancel() async {
-    if (_busy || _dirty == 0 || !await confirmDiscard(context) || !mounted) return;
-    setState(() => _reset(widget.policy.revision > _base.revision ? widget.policy : _base));
-  }
-
   String _scope(AppLocalizations l) {
     final name = widget.agentName?.trim();
     if (!widget.profile) return l.permGlobalScope;
     return name == null || name.isEmpty ? l.permAgentScope : l.permNamedScope(name);
   }
 
-  Future<void> _apply() async {
-    if (_locked || _dirty == 0) return;
+  Future<void> _save() async {
+    if (_locked || !_changed) return;
     final l = context.l10n;
-    final affected = widget.groups.fold<int>(
-      0,
-      (n, g) => n + g.items.where((i) => _effective(g, i, _rules) != _effective(g, i, _base.rules)).length,
-    );
     final next = _base.change(rules: {..._rules});
-    setState(() => _busy = true);
-    try {
-      final confirmed = await confirmChange(
-        context,
-        title: l.permConfirm,
-        action: l.commonApply,
-        description: [
-          widget.skills ? l.permSkills : l.permTools,
-          if (widget.profile) ...[
-            l.permChangeCounts(_dirty, affected),
-            _scope(l),
-          ] else
-            l.permReview(_dirty, affected),
-        ].join('\n'),
-      );
-      if (!mounted || confirmed != true || ModalRoute.isCurrentOf(context) == false) return;
-      setState(() => _saving = true);
-      final saved = await widget.save(next);
-      if (mounted) setState(() => _reset(saved));
-    } on Exception catch (e) {
-      if (mounted) {
-        setState(() => _error = l.policySaveFailed(e is ApiException ? e.message : l.errorResponse));
+    var saved = false;
+    await runCommand(() async {
+      try {
+        final result = await widget.save(next);
+        if (!mounted) return;
+        _reset(result);
+        saved = true;
+      } on Exception catch (e) {
+        _error = switch (e) {
+          ApiException(status: 409) => l.draftConflict,
+          ApiException(:final message) => l.policySaveFailed(message),
+          _ => l.policySaveFailed(l.errorResponse),
+        };
       }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _saving = false;
-        });
-      }
+    }, onStart: () => _error = null);
+    if (!mounted) return;
+    if (saved) {
+      TRToast.show(context, message: l.instructionsSaved, variant: TRStatusVariant.success);
+      return;
     }
+    // The list may be scrolled far below the message.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_errorKey.currentContext case final target?) Scrollable.ensureVisible(target, alignment: 0.1);
+    });
   }
 
   Widget _row(
@@ -173,10 +261,12 @@ class _PermissionEditorState extends State<PermissionEditor> {
     bool readOnly = false,
     String? description,
     String? id,
+    String? own,
+    String? cap,
     bool enabled = true,
   }) {
     final l = context.l10n;
-    final value = enabled ? _limit(_rules[key] ?? 'inherit', readOnly) : 'deny';
+    final value = enabled ? _limit(own ?? _rules[key] ?? 'inherit', readOnly) : 'deny';
     // Search by key still works. Expose the identifier in the open picker,
     // not as a permanent third line on each enabled row.
     final hint =
@@ -187,12 +277,14 @@ class _PermissionEditorState extends State<PermissionEditor> {
       if (id != null && id != label && id != hint) id,
       if (description != null && hint == null) description,
     ].join(' · ');
+    final helper = [if (cap != null) l.permGlobalLimit(_label(cap)), ?hint].join(' · ');
+    final helperText = helper.isEmpty ? null : helper;
     if (widget.loading) {
       return TRSelect<String>.loading(
         key: ValueKey(key),
         label: label,
         inlineValue: true,
-        helperText: hint,
+        helperText: helperText,
         loadingLabel: l.demoLoading,
       );
     }
@@ -200,7 +292,7 @@ class _PermissionEditorState extends State<PermissionEditor> {
       key: ValueKey(key),
       label: label,
       inlineValue: true,
-      helperText: hint,
+      helperText: helperText,
       presentation: TRSelectPresentation.adaptive(context),
       enabled: enabled && !_locked,
       value: value,
@@ -221,268 +313,284 @@ class _PermissionEditorState extends State<PermissionEditor> {
     );
   }
 
-  Widget _group(PermissionGroup group, List<PermissionItem> items) {
-    final l = context.l10n;
-    if (widget.loading) {
-      return TRDisclosureRow.placeholder(
-        label: Text(group.label),
-        summary: LoadingSlot(Text(l.permSummary(0, 0))),
-      );
+  bool _immutable(PermissionGroup group) => group.key == 'skill:system:*' || group.key == 'skill:project:*';
+
+  Widget _groupRow(PermissionGroup group) => _row(
+    group.key,
+    context.l10n.permGroup,
+    _default(_rules),
+    readOnly: _immutable(group),
+    description: group.key == 'skill:system:*' ? context.l10n.permSystem : null,
+  );
+
+  Widget _itemRow(PermissionGroup group, PermissionItem item) => _row(
+    item.key,
+    item.label,
+    _inherited(group, _rules),
+    readOnly: item.readOnly,
+    enabled: item.enabled,
+    own: _own(group, item, _rules),
+    cap: _cap(group, item, _rules),
+    id: widget.skills || item.key.startsWith('service:') ? null : item.key,
+    description: item.description,
+  );
+
+  /// What differs from the inherited default, or null when nothing does.
+  Widget? _summary(PermissionGroup group) {
+    final counts = <String, int>{};
+    for (final item in group.items) {
+      final own = _own(group, item, _rules);
+      final value = _cap(group, item, _rules) ?? (own == null ? null : _limit(own, item.readOnly));
+      if (value != null) counts[value] = (counts[value] ?? 0) + 1;
     }
+    final rule = group.key == _root ? null : _rules[group.key];
+    final parts = [
+      if (rule != null)
+        (value: rule, text: context.l10n.permGroupValue(_label(_limit(rule, _immutable(group))))),
+      for (final value in ['deny', 'ask', 'auto'])
+        if (counts[value] case final count?) (value: value, text: '${_label(value)} $count'),
+    ];
+    if (parts.isEmpty) return null;
+    final danger = TextStyle(color: context.tinyrackTheme.dangerForeground);
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (final (i, part) in parts.indexed) ...[
+            if (i > 0) const TextSpan(text: ' · '),
+            TextSpan(text: part.text, style: part.value == 'deny' ? danger : null),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _group(PermissionGroup group) {
+    final l = context.l10n;
+    if (widget.loading) return TRDisclosureRow.placeholder(label: Text(group.label));
     final id = group.key == _root ? '${group.key}:${group.label}' : group.key;
-    final expansion = _filtered ? _filteredExpansion : _expanded;
-    final inherited = _rules[group.key] ?? _default(_rules);
-    final immutable = group.key == 'skill:system:*' || group.key == 'skill:project:*';
-    final available = items.where((i) => _effective(group, i, _rules) != 'deny').length;
-    final exceptions = items.where((i) => _rules.containsKey(i.key)).length;
-    final summary = [
-      if (items.isNotEmpty)
-        l.permSummary(available, items.length)
-      else if (!_rules.containsKey(group.key))
-        _label(_limit(inherited, immutable)),
-      if (group.key != _root && _rules.containsKey(group.key)) _label(_limit(inherited, immutable)),
-      if (exceptions > 0) l.policyExceptionCount(exceptions),
-    ].join(' · ');
-    Widget row(PermissionItem i) => _row(
-      i.key,
-      i.label,
-      inherited,
-      readOnly: i.readOnly,
-      enabled: i.enabled,
-      id: widget.skills || i.key.startsWith('service:') ? null : i.key,
-      description: i.description,
+    final clearable = group.items.any(
+      (i) => _rules.containsKey(i.key) || _rules.containsKey('read:${i.key}'),
     );
     return TRDisclosureRow(
       key: ValueKey('group:$id'),
       label: Text(group.label),
-      summary: Text(summary),
-      open: expansion[id] ?? _filtered,
-      onOpenChange: (open) => setState(() => expansion[id] = open),
+      summary: _summary(group),
+      open: _expanded.contains(id),
+      onOpenChange: (open) => setState(() => open ? _expanded.add(id) : _expanded.remove(id)),
       content: TRDividedRows(
         children: [
-          if ((!_filtered || items.isEmpty) && group.key != _root)
-            _row(
-              group.key,
-              l.permGroup,
-              _default(_rules),
-              readOnly: immutable,
-              description: group.key == 'skill:system:*' ? l.permSystem : null,
-            ),
-          if (!_filtered && exceptions > 0)
+          if (group.key != _root) _groupRow(group),
+          if (clearable)
             TRNavigationRow(
               label: Text(l.permClear),
               disclosure: false,
-              onPressed: _busy
+              onPressed: _locked
                   ? null
                   : () => setState(() {
                       for (final item in group.items) {
-                        _rules.remove(item.key);
+                        _set(item.key, 'inherit');
                       }
                     }),
             ),
-          for (final item in items) row(item),
+          for (final item in group.items) _itemRow(group, item),
         ],
       ),
     );
   }
 
-  Widget _bulk(List<PermissionItem> matches) {
+  List<Widget> _overview() {
     final l = context.l10n;
-    final filtered = _filtered;
-    final query = _query;
-    final filter = _filter;
-    // A filtered operation is a snapshot of exact keys, never a wildcard.
-    final keys = {
-      if (!filtered)
-        for (final k in _rules.keys)
-          if (k != _root && k.startsWith('skill:') == widget.skills) k,
-      if (!filtered)
-        for (final g in widget.groups)
-          if (g.key != _root) g.key,
-      for (final item in matches) item.key,
-    };
-    void change(String? value) {
-      if (!mounted || _locked || query != _query || filter != _filter) return;
+    final exceptions = {
+      for (final k in _rules.keys)
+        if (_inScope(k) && k != _root) permissionKey(k),
+    }.length;
+    return [
+      TRFlowColumn.related(
+        children: [
+          Semantics(container: true, child: AppText.support(_scope(l))),
+          TRSettingsForm(
+            children: [
+              _row(_root, widget.service == null ? l.permDefault : l.policyServicePermission, _outer(_rules)),
+            ],
+          ),
+          // Its own node, or it is read as part of the next heading.
+          Semantics(
+            container: true,
+            child: AppText.support(
+              widget.service != null
+                  ? l.permNewServiceTools
+                  : widget.skills
+                  ? l.permNewSkills
+                  : l.permNewTools,
+            ),
+          ),
+        ],
+      ),
+      // One service has nothing to group: show its tools directly.
+      if (widget.service != null)
+        for (final g in widget.groups.where((g) => g.items.isNotEmpty))
+          Section.list(title: g.label, children: [for (final i in g.items) _itemRow(g, i)])
+      else
+        Section.list(
+          title: widget.skills ? l.settingsSkills : l.capsuleTools,
+          children: [for (final g in widget.groups) _group(g)],
+        ),
+      if (exceptions > 0 && !widget.loading)
+        TRSettingsGroup(
+          children: [
+            TRNavigationRow(
+              label: Text(l.permClearAll),
+              description: Text(l.policyExceptionCount(exceptions)),
+              disclosure: false,
+              onPressed: _locked
+                  ? null
+                  : () => setState(() => _rules.removeWhere((k, _) => k != _root && _inScope(k))),
+            ),
+          ],
+        ),
+    ];
+  }
+
+  List<Widget> _results(Map<PermissionGroup, _Result> results, String filterLabel) {
+    final l = context.l10n;
+    if (results.isEmpty) {
+      return [
+        SettingsEmptyState.clearFilters(
+          l.viewerNoMatches,
+          description: l.searchClear,
+          clear: () => _browse(filter: _Filter.all, clearSearch: true),
+        ),
+      ];
+    }
+    final count = results.values.fold(0, (n, r) => n + r.items.length + (r.group ? 1 : 0));
+    // A snapshot of exact keys, never a wildcard.
+    final targets = [
+      for (final r in results.values)
+        for (final i in r.items)
+          if (i.enabled && !i.pattern) i,
+    ];
+    final byFilter = _filter != _Filter.all;
+    return [
+      TRFlowColumn.sections(
+        children: [
+          TRActionGroup(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Semantics(
+                container: true,
+                liveRegion: true,
+                child: AppText.label([if (byFilter) filterLabel, l.permResultCount(count)].join(' · ')),
+              ),
+              TRButton(
+                appearance: AppAction.auxiliary,
+                onPressed: _locked
+                    ? null
+                    : () => byFilter ? _browse(filter: _Filter.all) : _browse(clearSearch: true),
+                child: Text(byFilter ? l.permClearFilter : l.filesClear),
+              ),
+            ],
+          ),
+          for (final MapEntry(key: g, value: r) in results.entries)
+            Section.list(
+              title: g.label,
+              children: [if (r.group) _groupRow(g), for (final i in r.items) _itemRow(g, i)],
+            ),
+          if (targets.isNotEmpty) TRSettingsForm(children: [_bulk(targets)]),
+        ],
+      ),
+    ];
+  }
+
+  Widget _bulk(List<PermissionItem> targets) => TRSelect<String>.controlled(
+    key: const ValueKey('bulk'),
+    label: context.l10n.permResults(targets.length),
+    inlineValue: true,
+    presentation: TRSelectPresentation.adaptive(context),
+    enabled: !_locked,
+    // A command: the rows above show the outcome.
+    value: null,
+    items: [
+      TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
+      for (final v in ['auto', 'ask', 'deny'])
+        if (v != 'auto' || targets.any((i) => !i.readOnly)) TRSelectItem(value: v, label: _label(v)),
+    ],
+    onValueChange: (v) {
+      if (_locked || v == null) return;
       setState(() {
-        for (final key in keys) {
-          _rules.remove(key);
-        }
-        if (value == null) return;
-        if (!filtered) {
-          _set(_root, value);
-        } else {
-          for (final item in matches) {
-            _set(item.key, _limit(value, item.readOnly));
-          }
+        for (final item in targets) {
+          _set(item.key, _limit(v, item.readOnly));
         }
       });
-    }
-
-    return TRMenu(
-      enabled: !_locked && (!filtered || matches.isNotEmpty),
-      trigger: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: TRLayoutGap.caption,
-        children: [
-          Flexible(child: Text(filtered ? l.permResults(matches.length) : l.permBulk)),
-          const Icon(LucideIcons.chevronDown),
-        ],
-      ),
-      menuChildren: [
-        if (!filtered && keys.any(_rules.containsKey)) TRMenuGroupLabel(child: Text(l.permBulkWarning)),
-        TRMenuItem(onPressed: () => change('inherit'), child: Text(l.policyUseDefault)),
-        for (final v in ['auto', 'ask', 'deny'])
-          if (v != 'auto' || !filtered || matches.any((i) => !i.readOnly))
-            TRMenuItem(onPressed: () => change(v), child: Text(_label(v))),
-        if (!filtered && keys.any(_rules.containsKey)) ...[
-          const TRMenuSeparator(),
-          TRMenuItem(onPressed: () => change(null), child: Text(l.permClear)),
-        ],
-      ],
-    );
-  }
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final dirty = _dirty;
     final query = _query;
     bool match(String text) => text.toLowerCase().contains(query);
-    final counts = {for (final f in _Filter.values) f: 0};
-    final results = <PermissionGroup, List<PermissionItem>>{};
+    final counts = {for (final f in _Filter.values) f.name: 0};
+    void count(_Filter f) => counts[f.name] = counts[f.name]! + 1;
+    final results = <PermissionGroup, _Result>{};
     for (final g in widget.groups) {
       final whole = match(g.label) || match(g.key);
+      final ruled = whole && g.key != _root && _rules.containsKey(g.key);
+      if (ruled) count(_Filter.exceptions);
       final items = <PermissionItem>[];
       for (final i in g.items) {
-        if (!whole && !match(i.key) && !match(i.label) && !match(i.description ?? '')) continue;
-        final access = _effective(g, i, _rules) == 'deny' ? _Filter.denied : _Filter.available;
-        final filters = [_Filter.all, access, if (_rules.containsKey(i.key)) _Filter.exceptions];
-        for (final f in filters) {
-          counts[f] = counts[f]! + 1;
-        }
-        if (filters.contains(_filter)) items.add(i);
+        final found = whole || match(i.key) || match(i.label) || match(i.description ?? '');
+        final filters = [
+          if (found) ...[
+            _Filter.all,
+            _effective(g, i, _rules) == 'deny' ? _Filter.denied : _Filter.available,
+            if (_own(g, i, _rules) != null) _Filter.exceptions,
+          ],
+        ];
+        filters.forEach(count);
+        if (filters.contains(_filter) || _kept.contains(i.key)) items.add(i);
       }
-      if (items.isNotEmpty || !_filtered || (g.items.isEmpty && whole && _filter == _Filter.all)) {
-        results[g] = items;
-      }
+      final group =
+          g.key != _root &&
+          (_kept.contains(g.key) ||
+              ruled && _filter == _Filter.exceptions ||
+              whole && g.items.isEmpty && _filter == _Filter.all);
+      if (items.isNotEmpty || group) results[g] = (group: group, items: items);
     }
-    final matches = results.values.expand((i) => i).where((i) => i.enabled).toList();
     final labels = {
-      _Filter.all: l.permAll,
-      _Filter.available: l.permAvailable,
-      _Filter.denied: widget.skills ? l.permOff : l.permDenied,
-      _Filter.exceptions: l.permExceptions,
+      _Filter.all.name: l.permAll,
+      _Filter.available.name: l.permAvailable,
+      _Filter.denied.name: widget.skills ? l.permOff : l.permDenied,
+      _Filter.exceptions.name: l.permExceptions,
     };
     return PopScope<void>(
-      canPop: !_busy && dirty == 0,
+      canPop: !saving && !_changed,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop || _busy) return;
+        if (didPop || saving) return;
         if (await confirmDiscard(context) && context.mounted) Navigator.pop(context);
       },
       child: SettingsPage(
         leading: const SettingsUp(),
         heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools, readingColumn: true),
-        pattern: Workspace([
-          if (dirty > 0) ...[
-            TRPaneAction(label: l.commonCancel, icon: LucideIcons.x, onPressed: _busy ? null : _cancel),
-            TRPaneAction(
-              label: l.permApply(dirty),
-              intent: AppAction.commit,
-              onPressed: _busy ? null : _apply,
-              loading: _saving,
-            ),
-          ],
-        ]),
-        error: _error,
+        pattern: Editing(label: l.commonSave, busy: saving, save: widget.loading || !_changed ? null : _save),
+        tools: BrowseTools(
+          controller: _search,
+          placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,
+          searching: _searching,
+          toggle: () => setState(() => _searching = !_searching),
+          changed: (_) => _browse(),
+          filter: BrowseTools.choices(
+            label: l.mcpFilter,
+            items: labels,
+            counts: counts,
+            value: _filter.name,
+            change: (v) => _browse(filter: _Filter.values.byName(v ?? _Filter.all.name)),
+            enabled: !_locked,
+          ),
+        ),
         children: [
-          TRFlowColumn.related(
-            children: [
-              Semantics(container: true, child: AppText.support(_scope(l))),
-              TRSettingsForm(children: [_row(_root, l.permDefault, widget.fallback)]),
-              AppText.support(widget.skills ? l.permNewSkills : l.permNewTools),
-            ],
-          ),
-          TRFlowColumn.related(
-            children: [
-              Semantics(
-                container: true,
-                child: TRTextField(
-                  appearance: TRFieldAppearance.ghost,
-                  controller: _search,
-                  enabled: !_locked,
-                  placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,
-                  leadingIcon: LucideIcons.search,
-                  textInputAction: TextInputAction.search,
-                  onChanged: (_) => setState(_filteredExpansion.clear),
-                  trailingAction: _search.text.isEmpty
-                      ? null
-                      : TRFieldAction(
-                          icon: LucideIcons.x,
-                          label: l.filesClear,
-                          onPressed: () => setState(() {
-                            _search.clear();
-                            _filteredExpansion.clear();
-                          }),
-                        ),
-                ),
-              ),
-              TRActionGroup(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  TRMenu(
-                    enabled: !_locked,
-                    trigger: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: TRLayoutGap.caption,
-                      children: [
-                        if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) !=
-                            TRAdaptiveWidthClass.compact)
-                          const Icon(LucideIcons.listFilter),
-                        Flexible(
-                          child: Text(
-                            widget.loading ? labels[_filter]! : '${labels[_filter]} ${counts[_filter]}',
-                          ),
-                        ),
-                        const Icon(LucideIcons.chevronDown),
-                      ],
-                    ),
-                    menuChildren: [
-                      for (final f in _Filter.values)
-                        TRMenuRadioItem<_Filter>(
-                          groupValue: _filter,
-                          value: f,
-                          closeOnActivate: true,
-                          onChanged: (next) {
-                            if (next == null || _locked) return;
-                            setState(() {
-                              _filter = next;
-                              _filteredExpansion.clear();
-                            });
-                          },
-                          child: Text('${labels[f]} ${counts[f]}'),
-                        ),
-                    ],
-                  ),
-                  _bulk(matches),
-                ],
-              ),
-              if (results.isEmpty && _filtered)
-                SettingsEmptyState.clearFilters(
-                  l.viewerNoMatches,
-                  description: l.searchClear,
-                  clear: () => setState(() {
-                    _filter = _Filter.all;
-                    _search.clear();
-                    _filteredExpansion.clear();
-                  }),
-                )
-              else if (results.isEmpty)
-                AppText.support(l.viewerNoMatches)
-              else
-                TRSettingsForm(children: [for (final e in results.entries) _group(e.key, e.value)]),
-            ],
-          ),
+          if (_error case final message?) SettingsErrorState(message, key: _errorKey),
+          if (_filtered && !widget.loading) ..._results(results, labels[_filter.name]!) else ..._overview(),
         ],
       ),
     );

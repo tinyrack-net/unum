@@ -364,7 +364,9 @@ async def settings_part(page: Page):
     for label,group,shot_id in [('Tool permissions','Environments','12f-settings-tools'),
                                ('Skill permissions','System skills','12g-settings-skills')]:
         await click(page,label)
-        await sem(page).get_by_role('button',name=re.compile('^'+group+r' \d')).last.click(timeout=5000)
+        # A group shows a summary only when it differs from the default. The
+        # expandable role tells it apart from the settings sidebar.
+        await sem(page).get_by_role('button',name=re.compile('^'+group),expanded=False).last.click(timeout=5000)
         await shot(page,shot_id)
         await sem(page).get_by_role('button', name='Back', exact=True).last.click()
         await page.wait_for_timeout(500)

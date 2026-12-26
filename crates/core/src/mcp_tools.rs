@@ -36,6 +36,27 @@ pub struct McpTurn {
 }
 
 mod local;
+pub(crate) use local::KEY_PREFIX as LOCAL_KEY_PREFIX;
+
+/// Rules follow the connection and the remote name, never a display name.
+pub(crate) fn service_key(server: uuid::Uuid, tool: &str) -> String {
+    format!("service:{server}:{}", hex::encode(tool))
+}
+
+pub(crate) fn add_spec() -> ToolSpec {
+    ToolSpec {
+        kind: "function",
+        function: FunctionSpec {
+            name: "mcp_add".into(),
+            description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Tools appear on the next model request.".into(),
+            parameters: json!({"type": "object", "properties": {
+                "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
+                "url": {"type": "string", "description": "The server's MCP endpoint URL"},
+                "auth": {"type": "string", "enum": ["none", "token", "oauth"], "description": "oauth when the service offers sign-in, token for API keys"}
+            }, "required": ["title", "url", "auth"]}),
+        },
+    }
+}
 
 pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     let mut routes = HashMap::new();
@@ -81,18 +102,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
         }
     }
     if access == McpAccess::Manage {
-        specs.push(ToolSpec {
-            kind: "function",
-            function: FunctionSpec {
-                name: "mcp_add".into(),
-                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Tools appear on the next model request.".into(),
-                parameters: json!({"type": "object", "properties": {
-                    "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
-                    "url": {"type": "string", "description": "The server's MCP endpoint URL"},
-                    "auth": {"type": "string", "enum": ["none", "token", "oauth"], "description": "oauth when the service offers sign-in, token for API keys"}
-                }, "required": ["title", "url", "auth"]}),
-            },
-        });
+        specs.push(add_spec());
     }
     McpTurn { local: HashMap::new(), access, routes, specs, read_only }
 }

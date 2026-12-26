@@ -25,6 +25,12 @@ macro_rules! registry {
             $( $provider: Vec<$provider::Tool>, )+
         }
 
+        /// Every feature tool, regardless of settings.
+        pub fn specs() -> impl Iterator<Item = ToolSpec> {
+            std::iter::empty()
+                $( .chain($provider::REGISTRY.into_iter().map($provider::Tool::spec)) )+
+        }
+
         impl Prepared {
             pub fn prepare(access: &Access<'_>) -> Self {
                 Self {

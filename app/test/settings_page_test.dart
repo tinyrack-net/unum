@@ -56,6 +56,9 @@ class _Api implements CoreApi {
   @override
   Future<List<PodSummary>> toolCapsules() async => [];
 
+  @override
+  Future<List<PolicyTool>> policyTools() async => policyCatalog(await policy());
+
   Completer<void>? saving;
   int writesToInstructions = 0;
   @override
@@ -520,29 +523,24 @@ void main() {
       expect(find.byKey(const ValueKey('skill:*')), findsNothing);
       expect(permissionControl(tester, '*').value, 'inherit');
       await setPermission(tester, '*', 'deny');
-      await tester.enterText(find.byType(EditableText), 'env_exec');
-
-      await tester.pumpAndSettle();
+      await searchPermissions(tester, 'env_exec');
       await setPermission(tester, 'env_exec', 'auto');
-      await reviewPermissions(tester, 2);
-      await pressPermission(tester, 'Cancel');
       expect(session.api.writes, isEmpty);
-      await reviewPermissions(tester, 2);
-      await tester.tap(find.text('Apply'));
+      await tester.tap(permissionSave());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       final next = session.api.writes.single;
       expect(next.rules, {...(await session.api.policy()).rules, '*': 'deny', 'env_exec': 'auto'});
-      expect(permissionControl(tester, '*').enabled, isFalse);
+      expect(permissionControl(tester, 'env_exec').enabled, isFalse);
       if (fail) {
         session.api.response.completeError(const ApiException(500, 'Not saved'));
       } else {
         session.api.response.complete(next);
       }
       await tester.pumpAndSettle();
-      expect(permissionControl(tester, '*').enabled, isTrue);
+      expect(permissionControl(tester, 'env_exec').enabled, isTrue);
       expect(permissionControl(tester, 'env_exec').value, 'auto');
-      expect(find.text('Apply (2)'), fail ? findsOneWidget : findsNothing);
+      expect(canSavePermissions(tester), fail);
       if (fail) {
         expect(find.textContaining('Not saved'), findsOneWidget);
         expect(session.queries.peek(Queries.policy)!.rules.containsKey('*'), isFalse);

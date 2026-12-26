@@ -1,12 +1,54 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/permission_editor.dart';
+import 'package:unum_app/src/session.dart';
 
 import 'capture_fonts.dart';
 import 'permission_test_helpers.dart';
+
+class _Session implements AppSession {
+  @override
+  final settingsExits = SettingsExits();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+Widget _editor(
+  Future<ToolPolicy> Function(ToolPolicy) save, {
+  Map<String, String> rules = const {},
+  double scale = 1,
+}) => MaterialApp(
+  localizationsDelegates: appDelegates,
+  theme: TinyrackTheme.light(),
+  builder: (context, child) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+    child: child!,
+  ),
+  home: Scaffold(
+    body: PermissionEditor(
+      session: _Session(),
+      draft: SettingsDraft.permissions,
+      skills: false,
+      fallback: 'inherit',
+      policy: ToolPolicy(mode: 'auto', rules: rules, revision: 1),
+      groups: const [
+        PermissionGroup('env_*', 'Environments', [
+          PermissionItem('env_exec', 'Run commands'),
+          PermissionItem('env_list', 'List workspaces'),
+        ]),
+        PermissionGroup('file_*', 'Files', [PermissionItem('file_list', 'List files')]),
+      ],
+      save: save,
+    ),
+  ),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +66,8 @@ void main() {
             theme: TinyrackTheme.light(),
             home: Scaffold(
               body: PermissionEditor(
+                session: _Session(),
+                draft: SettingsDraft.permissions,
                 skills: skills,
                 profile: profile,
                 fallback: 'inherit',
@@ -51,12 +95,14 @@ void main() {
       await t.binding.setSurfaceSize(Size(width, 1300));
       addTearDown(() => t.binding.setSurfaceSize(null));
       final policy = ToolPolicy(mode: 'smart', rules: {});
+      final session = _Session();
       Widget page(bool loading) => MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.dark(),
         home: Scaffold(
           body: PermissionEditor(
-            key: ValueKey(loading),
+            session: session,
+            draft: SettingsDraft.permissions,
             loading: loading,
             skills: false,
             fallback: 'inherit',
@@ -73,11 +119,13 @@ void main() {
       );
       await t.pumpWidget(page(true));
       final original = t.getRect(find.byKey(const ValueKey('*')));
-      final search = t.getRect(find.byType(EditableText));
+      final search = t.getRect(permissionIcon('Search'));
+      final group = t.getRect(find.text('Environments'));
       await t.pumpWidget(page(false));
       await t.pumpAndSettle();
       expect(t.getRect(find.byKey(const ValueKey('*'))), original);
-      expect(t.getRect(find.byType(EditableText)), search);
+      expect(t.getRect(permissionIcon('Search')), search);
+      expect(t.getRect(find.text('Environments')), group);
       await pressPermission(t, 'Environments');
       final rows = [
         for (final k in ['env_*', 'env_exec', 'env_list']) t.getRect(find.byKey(ValueKey(k))),
@@ -102,15 +150,15 @@ void main() {
       expect(find.text('env_exec'), findsOneWidget);
       await pressPermission(t, 'Deny');
       expect(permissionControl(t, 'env_exec').value, 'deny');
-      await pressPermission(t, 'All 2');
-      await pressPermission(t, 'Denied 1');
+      await filterPermissions(t, 'Denied', count: 1);
+      expect(find.byType(TRDisclosureRow), findsNothing);
+      expect(find.text('Denied · 1 result'), findsOneWidget);
       expect(find.byKey(const ValueKey('env_list')), findsNothing);
       expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
-      await t.enterText(find.byType(EditableText), 'missing');
-      await t.pumpAndSettle();
+      await searchPermissions(t, 'missing');
       final l = t.element(find.byType(PermissionEditor)).l10n;
       await pressPermission(t, l.viewerNoMatches);
-      expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, isEmpty);
+      expect(find.byType(EditableText), findsNothing);
       expect(permissionControl(t, 'env_exec').value, 'deny');
       expect(find.byKey(const ValueKey('env_list')), findsOneWidget);
       final clear = find.widgetWithText(TRNavigationRow, l.permClear);
@@ -129,6 +177,8 @@ void main() {
         theme: TinyrackTheme.light(),
         home: Scaffold(
           body: PermissionEditor(
+            session: _Session(),
+            draft: SettingsDraft.permissions,
             skills: true,
             fallback: 'auto',
             policy: ToolPolicy(mode: 'ask', rules: initial, revision: 4),
@@ -151,19 +201,97 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    await t.enterText(find.byType(EditableText), 'review');
-    await t.pumpAndSettle();
-    await pressPermission(t, 'Set results (2)');
+    await searchPermissions(t, 'review');
+    expect(find.text('2 results'), findsOneWidget);
+    await pressPermission(t, 'Set 2 results');
     await pressPermission(t, 'Read and write');
-    await reviewPermissions(t, 2);
-    await pressPermission(t, 'Apply');
+    expect(writes, isEmpty);
+    await savePermissions(t);
     expect(find.textContaining('Offline'), findsOneWidget);
     expect(writes.single.rules, {...initial, 'skill:review': 'auto', 'skill:audit': 'ask'});
-    await reviewPermissions(t, 2);
-    await pressPermission(t, 'Apply');
+    expect(permissionControl(t, 'skill:review').value, 'auto');
+    await savePermissions(t);
     expect(writes, hasLength(2));
     expect(writes.last.toJson(), writes.first.toJson());
     expect(find.textContaining('Offline'), findsNothing);
-    expect(find.text('Apply (2)'), findsNothing);
+    expect(canSavePermissions(t), isFalse);
+  });
+
+  testWidgets('an edited row stays until the query or filter changes', (t) async {
+    await t.pumpWidget(_editor((next) async => next, rules: {'env_exec': 'deny', 'file_*': 'ask'}));
+    await t.pumpAndSettle();
+    expect(find.text('Deny 1', findRichText: true), findsOneWidget);
+    expect(find.text('Default: Ask first', findRichText: true), findsOneWidget);
+    await filterPermissions(t, 'Exceptions', count: 2);
+    // A group's own default is an exception too.
+    expect(permissionControl(t, 'file_*').value, 'ask');
+    expect(find.byKey(const ValueKey('file_list')), findsNothing);
+    await filterPermissions(t, 'Denied', count: 1);
+    await setPermission(t, 'env_exec', 'inherit');
+    expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
+    await savePermissions(t);
+    expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
+    await pressPermission(t, 'Clear filter');
+    expect(find.byType(TRDisclosureRow), findsNWidgets(2));
+    await filterPermissions(t, 'Denied', count: 0);
+    expect(find.byKey(const ValueKey('env_exec')), findsNothing);
+  });
+
+  testWidgets('Save stays reachable while searching at 390 px and reports progress', (t) async {
+    // The header reads the window, not just its constraints.
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final pending = Completer<ToolPolicy>();
+    final writes = <ToolPolicy>[];
+    await t.pumpWidget(
+      _editor((next) {
+        writes.add(next);
+        return pending.future;
+      }),
+    );
+    await t.pumpAndSettle();
+    await searchPermissions(t, 'env_exec');
+    expect(t.widget<TRIconButton>(permissionSave()).onPressed, isNull);
+    await setPermission(t, 'env_exec', 'deny');
+    expect(find.byType(EditableText), findsOneWidget);
+    expect(permissionSave().hitTestable(), findsOneWidget);
+    expect(t.getRect(permissionSave()).right, lessThanOrEqualTo(390));
+    await t.showKeyboard(find.byType(EditableText));
+    await t.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await t.pump();
+    expect(writes.single.rules, {'env_exec': 'deny'});
+    expect(t.widget<TRIconButton>(permissionSave()).loading, isTrue);
+    expect(permissionControl(t, 'env_exec').enabled, isFalse);
+    await t.tap(permissionSave(), warnIfMissed: false);
+    await t.pump();
+    expect(writes, hasLength(1));
+    pending.complete(writes.single);
+    await t.pumpAndSettle();
+    expect(canSavePermissions(t), isFalse);
+    expect(find.byType(EditableText), findsOneWidget);
+  });
+
+  testWidgets('narrow and enlarged layouts keep every state on screen', (t) async {
+    // The header reads the window, not just its constraints.
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 700);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      _editor(
+        (next) async => next,
+        rules: {'env_exec': 'deny', 'env_list': 'ask', 'env_*': 'auto'},
+        scale: 2,
+      ),
+    );
+    await t.pumpAndSettle();
+    await filterPermissions(t, 'Exceptions', count: 3);
+    expect(find.text('Clear filter'), findsOneWidget);
+    await searchPermissions(t, 'list');
+    await setPermission(t, 'env_list', 'deny');
+    expect(permissionSave().hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 }

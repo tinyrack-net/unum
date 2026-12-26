@@ -132,6 +132,65 @@ class _InstructionsPageState extends State<InstructionsPage>
     effort = pin?.effort;
   }
 
+  /// The permission page saved this agent on top of the latest document. Take
+  /// over that document, but keep every field still being edited here.
+  void adopt(AgentProfiles data) {
+    final before = original!;
+    final next = data.agents.firstWhere((a) => a.id == before.id);
+    (String?, String?, String?)? pin(ModelSelection? m) => m == null ? null : (m.provider, m.model, m.effort);
+    var conflict = false;
+    // Untouched fields follow the server. A field changed on both sides keeps
+    // the old revision, so saving it reports the conflict.
+    void merge<V>(V draft, V old, V latest, VoidCallback take) {
+      if (draft == latest || old == latest) return;
+      if (draft != old) {
+        conflict = true;
+      } else {
+        take();
+      }
+    }
+
+    setState(() {
+      merge(name.text, before.name, next.name, () => name.text = next.name);
+      merge(
+        description.text,
+        before.description,
+        next.description,
+        () => description.text = next.description,
+      );
+      merge(
+        instructions.text,
+        before.instructions,
+        next.instructions,
+        () => instructions.text = next.instructions,
+      );
+      merge(enabled, before.enabled, next.enabled, () => enabled = next.enabled);
+      merge(agentEdit, before.agentEdit, next.agentEdit, () => agentEdit = next.agentEdit);
+      merge(
+        allowSubagent,
+        before.allowSubagent,
+        next.allowSubagent,
+        () => allowSubagent = next.allowSubagent,
+      );
+      final isDefault = next.id == data.defaultId;
+      merge(makeDefault, before.id == saved!.defaultId, isDefault, () => makeDefault = isDefault);
+      merge(
+        useSystem ? null : (model?.provider, model?.model, effort),
+        pin(before.model),
+        pin(next.model),
+        () {
+          final m = next.model;
+          useSystem = m == null;
+          model = m == null ? null : (provider: m.provider!, model: m.model!);
+          effort = m?.effort;
+        },
+      );
+      rules = {...next.permissions};
+      original = conflict ? before.withPermissions(next.permissions) : next;
+      if (!conflict) saved = data;
+    });
+  }
+
   Future<void> load() => runRead(() async {
     final previous = saved;
     final data = await queries.fetch(Queries.agents);
@@ -396,11 +455,13 @@ class _InstructionsPageState extends State<InstructionsPage>
           Section(
             title: l.settingsPolicy,
             child: PermissionLinks(
-              agentName: name.text,
+              profile: true,
+              agent: creating ? null : a,
               session: widget.session,
               policy: loading ? null : ToolPolicy(mode: 'auto', rules: rules),
               disabled: loading || saving,
-              onProfile: (v) => setState(() => rules = v.rules),
+              ownerDirty: () => dirty,
+              onAgents: adopt,
             ),
           ),
           if (!creating && a != null)

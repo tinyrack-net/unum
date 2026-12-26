@@ -43,3 +43,18 @@ impl Default for Policy {
         }
     }
 }
+
+/// One row of `GET /api/settings/policy/tools`: a permission the owner can set,
+/// whether or not the tool is available right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyTool {
+    /// Exact rule key.
+    pub key: String,
+    /// Wildcard rule key that owns `key`.
+    pub group: String,
+    pub description: String,
+    /// Descriptive only. It does not change how the policy treats a built-in.
+    pub read_only: bool,
+    /// What the saved global policy decides, without agent profile limits.
+    pub global: Decision,
+}

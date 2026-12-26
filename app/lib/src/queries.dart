@@ -26,6 +26,7 @@ abstract final class Queries {
   static final capsules = Query((a) => a.capsules());
   static final secrets = Query((a) => a.secrets());
   static final policy = Query((a) => a.policy());
+  static final policyTools = Query((a) => a.policyTools());
   static final schedules = Query((a) => a.schedules());
   static final unreadSchedules = Query((a) => a.unreadSchedules());
   static final noteAccess = Query((a) => a.noteAccess());
@@ -172,6 +173,7 @@ class SessionQueries {
       entry.stale = true;
       if (key == Queries.secrets ||
           key == Queries.policy ||
+          key == Queries.policyTools ||
           key == Queries.sessions ||
           key == Queries.noteAccess ||
           key == Queries.skillAccess ||
@@ -223,30 +225,32 @@ class SessionQueries {
         invalidate([Queries.providers]);
         providerRevision.value++;
       case 'sessions':
-        invalidate([Queries.sessions, Queries.devices]);
+        invalidate([Queries.sessions, Queries.devices, Queries.policyTools]);
+      case 'devices':
+        invalidate([Queries.policyTools]);
       case 'projects':
         invalidate([Queries.projects, Queries.conversations, Queries.notes]);
       case 'conversations':
         invalidate([Queries.conversations]);
       case 'envs':
-        invalidate([Queries.envs]);
+        invalidate([Queries.envs, Queries.policyTools]);
       case 'skills':
-        invalidate([Queries.skills, Queries.skillAccess]);
+        invalidate([Queries.skills, Queries.skillAccess, Queries.policyTools]);
       case 'mcp':
-        invalidate([Queries.mcpServers, Queries.mcpAccess]);
+        invalidate([Queries.mcpServers, Queries.mcpAccess, Queries.policyTools]);
       case 'files':
         invalidate([Queries.fileTimeline]);
       case 'capsules':
-        invalidate([Queries.capsules, Queries.capsuleLibrary, Queries.capsuleTools]);
+        invalidate([Queries.capsules, Queries.capsuleLibrary, Queries.capsuleTools, Queries.policyTools]);
       case 'vault':
         invalidate([Queries.secrets]);
       case 'policy':
-        invalidate([Queries.policy]);
+        invalidate([Queries.policy, Queries.policyTools]);
       case 'schedules':
         invalidate([Queries.schedules, Queries.unreadSchedules]);
       case 'settings':
       case 'features':
-        invalidate([Queries.noteAccess]);
+        invalidate([Queries.noteAccess, Queries.policyTools]);
       case 'chat':
       case 'chat_settings':
         invalidate([Queries.chatSettings]);

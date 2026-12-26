@@ -207,7 +207,7 @@ impl Browsers {
         }
         confirm(
             turn,
-            "browser_link",
+            super::LINK,
             "browser_fill_secret",
             format!(
                 "Connect Vault login ‘{}’ to browser profile ‘{}’ for {origin}?",
@@ -286,7 +286,7 @@ impl Browsers {
             return Ok(());
         }
         // Checked before an earlier grant, so a new block applies at once.
-        if !needs_answer(&turn.current_policy().await?, "browser_site")? {
+        if !needs_answer(&turn.current_policy().await?, super::SITE)? {
             return Ok(());
         }
         let conv = turn.conv;
@@ -298,7 +298,7 @@ impl Browsers {
         }
         confirm(
             turn,
-            "browser_site",
+            super::SITE,
             "browser_open",
             format!("Allow sensitive site {origin} for this task?"),
             json!({"origin":origin,"profile":self.profile,"scope":"task"}),
@@ -369,7 +369,7 @@ impl Browsers {
                 json!(format!("{} · signed-in browser → Files (agent readable)", target.description()));
             format!("Download from {origin} using this tab’s sign-in and publish to Files?")
         };
-        confirm(turn, if visual { "browser_share" } else { name }, name, summary, details).await?;
+        confirm(turn, if visual { super::SHARE } else { name }, name, summary, details).await?;
         let _permit = TRANSFERS.acquire().await?;
         anyhow::ensure!(
             active() && selected.existing(turn.conv.id).await?.id == session.id,

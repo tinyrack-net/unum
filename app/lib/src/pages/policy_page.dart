@@ -7,8 +7,6 @@ import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
 
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -66,18 +64,9 @@ class PolicySettings extends StatefulWidget {
   State<PolicySettings> createState() => _PolicySettingsState();
 }
 
-String serviceToolKey(String prefix, String name) =>
-    '$prefix${utf8.encode(name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}';
-
-// Both settings screens save the same versioned document. Never optimistically
+// Both settings screens read the same versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
 mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveResources<T> {
-  Map<String, String> get _labels => {
-    'auto': context.l10n.policyAlwaysAllow,
-    'ask': context.l10n.policyAskFirst,
-    'deny': context.l10n.policyNeverAllow,
-  };
-
   AppSession get session;
   ToolPolicy? policy;
   int _generation = 0;
@@ -124,7 +113,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
     final queries = session.queries;
     try {
       final saved = await session.api.savePolicy(next);
-      queries.invalidate([Queries.policy]);
+      queries.invalidate([Queries.policy, Queries.policyTools]);
       if (mounted) {
         setState(() {
           policy = saved;
@@ -147,38 +136,14 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
   Widget get loadError =>
       SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
 
-  Widget rule(String key, String label, {String? description, String? detail, bool readOnly = false}) {
-    final p = policy;
-    if (p == null) {
-      return TRSelect<String>.loading(
-        label: label,
-        inlineValue: true,
-        helperText: description,
-        loadingLabel: context.l10n.demoLoading,
-      );
-    }
-    final remembered = 'read:$key';
-    final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
-    return TRSelect<String>.controlled(
-      inlineValue: true,
-      helperText: description,
-      presentation: TRSelectPresentation.adaptive(context),
-      enabled: !commandBusy,
-      label: label,
-      items: [
-        TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault, description: detail),
-        for (final item in _labels.entries) TRSelectItem(value: item.key, label: item.value),
-      ],
-      value: value,
-      onValueChange: (v) {
-        if (v == null || commandBusy || v == value) return;
-        final rules = {...p.rules}
-          ..remove(key)
-          ..remove(remembered);
-        if (v != 'inherit') rules[key] = v;
-        save(p.change(rules: rules));
-      },
-    );
+  /// The editor saved a newer document; a slower read must not replace it.
+  void accept(ToolPolicy value) {
+    if (!mounted) return;
+    setState(() {
+      _generation++;
+      policy = value;
+      error = null;
+    });
   }
 }
 
@@ -214,20 +179,7 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
               if (p != null && identical(p, policy) && v != p.mode) save(p.change(mode: v));
             },
           ),
-          PermissionLinks(
-            session: session,
-            policy: p,
-            disabled: p == null || commandBusy,
-            onSaved: (value) {
-              if (mounted) {
-                setState(() {
-                  _generation++;
-                  policy = value;
-                  error = null;
-                });
-              }
-            },
-          ),
+          PermissionLinks(session: session, policy: p, disabled: p == null || commandBusy, onSaved: accept),
           if (p != null && (p.mode != 'auto' || p.rules.isNotEmpty))
             TRSettingsGroup(
               children: [
@@ -244,45 +196,32 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
   }
 }
 
-class ServicePermissions extends StatefulWidget {
-  const ServicePermissions({super.key, required this.session, required this.server});
+/// Opens the shared editor for one service's rules in the global policy.
+class ServicePermissionLink extends StatefulWidget {
+  const ServicePermissionLink({super.key, required this.session, required this.server});
   final AppSession session;
   final McpServerInfo server;
   @override
-  State<ServicePermissions> createState() => _ServicePermissionsState();
+  State<ServicePermissionLink> createState() => _ServicePermissionLinkState();
 }
 
-class _ServicePermissionsState extends State<ServicePermissions>
+class _ServicePermissionLinkState extends State<ServicePermissionLink>
     with CommandLane, LiveResources, _PolicyEditor {
   @override
   AppSession get session => widget.session;
 
   @override
-  Widget build(BuildContext context) {
-    final s = widget.server;
-    final prefix = 'service:${s.id}:';
-    return TRSettingsGroup(
-      children: [
-        TRDisclosureRow(
-          label: Text(context.l10n.settingsPolicy),
-          content: policy == null && error != null
-              ? loadError
-              : TRDividedRows(
-                  children: [
-                    if (error != null) loadError,
-                    rule('$prefix*', context.l10n.policyServicePermission),
-                    for (final t in s.tools)
-                      rule(
-                        serviceToolKey(prefix, t.name),
-                        t.name.replaceAll('_', ' '),
-                        readOnly: t.readOnly,
-                        description: t.readOnly ? context.l10n.policyReportedAsReadOnly : null,
-                        detail: t.description,
-                      ),
-                  ],
-                ),
+  Widget build(BuildContext context) => TRFlowColumn.group(
+    children: [
+      if (error != null) loadError,
+      if (policy != null || error == null)
+        PermissionLinks(
+          session: session,
+          service: widget.server,
+          policy: policy,
+          disabled: policy == null,
+          onSaved: accept,
         ),
-      ],
-    );
-  }
+    ],
+  );
 }

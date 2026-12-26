@@ -464,6 +464,12 @@ Direct `env_list` calls omit `mcp_tools` unless `include_mcp_tools` is `true`.
 Runtime and capsule calls retain the full listing by default; pass
 `include_mcp_tools: false` to omit the per-server tool names.
 
+`GET /api/settings/policy/tools` lists every permission key with its wildcard
+group and effective global decision, built from the agent's own tool definitions.
+It includes tools that are currently unavailable. Rules for MCP servers in
+environments share one entry, `env_service:*`, because their exact keys change
+on every reconnect. Agent profile limits are not applied.
+
 Enabled MCP services, skills and capsules are **global**, including in projects.
 The same core schemas are offered in global and project chats under the same policy.
 Project instructions, paths and skills are appended after the common prompt. The

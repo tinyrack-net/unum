@@ -19,6 +19,154 @@ const WRITE: [&str; 6] = [
 fn allowed(access: Access, name: &str) -> bool {
     (READ.contains(&name) && access != Access::Off) || (WRITE.contains(&name) && access == Access::ReadWrite)
 }
+pub(crate) fn is_read(name: &str) -> bool {
+    READ.contains(&name)
+}
+/// Every scheduling tool, regardless of settings.
+pub(crate) fn specs() -> impl Iterator<Item = ToolSpec> {
+    READ.into_iter().chain(WRITE).map(spec)
+}
+fn spec(name: &'static str) -> ToolSpec {
+    let mut properties = json!({});
+    let mut required = vec![];
+    if !matches!(name, "schedule_list" | "schedule_create") {
+        properties["id"] = json!({"type":"string"});
+        required.push("id");
+        if WRITE.contains(&name) {
+            properties["revision"] = json!({"type":"integer"});
+            required.push("revision");
+        }
+    }
+    if matches!(name, "schedule_create" | "schedule_update") {
+        properties["definition"] = json!({
+          "type": "object",
+          "properties": {
+            "project_id": {"type":["string","null"],"description":"Project UUID or null for global. Defaults to this chat on create; updates preserve scope."},
+            "name": {
+              "type": "string"
+            },
+            "trigger": {
+              "type": "object",
+              "properties": {
+                "frequency": {
+                  "enum": [
+                    "once",
+                    "interval",
+                    "daily",
+                    "weekly",
+                    "monthly"
+                  ]
+                },
+                "timezone": {
+                  "type": "string",
+                  "description": "IANA zone"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD first date"
+                },
+                "time": {
+                  "type": "string",
+                  "description": "HH:MM"
+                },
+                "weekdays": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 7
+                  }
+                },
+                "minutes": {
+                  "type": "integer",
+                  "minimum": 5
+                },
+                "last_day": {
+                  "type": "boolean"
+                },
+                "until": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "frequency",
+                "date",
+                "time",
+                "timezone"
+              ]
+            },
+            "action": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "agent",
+                    "reminder",
+                    "capsule"
+                  ]
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "tool": {"type":"string"},
+                "args": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "timeout_minutes": {
+              "type": "integer", "minimum": 0, "maximum": 60,
+              "description": "Agent or capsule run limit in minutes. 0 = unlimited (default on create). Omit on update to keep the current limit."
+            },
+            "notify": {
+              "enum": [
+                "always",
+                "failure",
+                "never"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "action",
+            "trigger",
+            "notify"
+          ]
+        });
+        required.push("definition");
+    }
+    let description = match name {
+        "schedule_create" => {
+            "Schedule an agent (prompt), reminder (message) or installed capsule (type: capsule, name, tool and args). Weekdays: Monday=1. Requires user confirmation."
+        }
+        "schedule_update" => "Replace the full task definition and restart its schedule.",
+        "schedule_run" => "Run once now without shifting future runs.",
+        "schedule_delete" => "Remove the task and run history.",
+        "schedule_list" => "List all scheduled tasks, global and project.",
+        "schedule_get" => "Read one task.",
+        "schedule_history" => "Read recent task results.",
+        "schedule_pause" => "Pause a task.",
+        _ => "Resume a paused task.",
+    };
+    let parameters = json!({"type":"object", "properties":properties,
+        "required":required, "additionalProperties":false});
+    ToolSpec {
+        kind: "function",
+        function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+    }
+}
 pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<String> {
     if turn.conv.unattended() {
         return Ok(
@@ -33,145 +181,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
         {
             continue;
         }
-        let mut properties = json!({});
-        let mut required = vec![];
-        if !matches!(name, "schedule_list" | "schedule_create") {
-            properties["id"] = json!({"type":"string"});
-            required.push("id");
-            if WRITE.contains(&name) {
-                properties["revision"] = json!({"type":"integer"});
-                required.push("revision");
-            }
-        }
-        if matches!(name, "schedule_create" | "schedule_update") {
-            properties["definition"] = json!({
-              "type": "object",
-              "properties": {
-                "project_id": {"type":["string","null"],"description":"Project UUID or null for global. Defaults to this chat on create; updates preserve scope."},
-                "name": {
-                  "type": "string"
-                },
-                "trigger": {
-                  "type": "object",
-                  "properties": {
-                    "frequency": {
-                      "enum": [
-                        "once",
-                        "interval",
-                        "daily",
-                        "weekly",
-                        "monthly"
-                      ]
-                    },
-                    "timezone": {
-                      "type": "string",
-                      "description": "IANA zone"
-                    },
-                    "date": {
-                      "type": "string",
-                      "description": "YYYY-MM-DD first date"
-                    },
-                    "time": {
-                      "type": "string",
-                      "description": "HH:MM"
-                    },
-                    "weekdays": {
-                      "type": "array",
-                      "items": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 7
-                      }
-                    },
-                    "minutes": {
-                      "type": "integer",
-                      "minimum": 5
-                    },
-                    "last_day": {
-                      "type": "boolean"
-                    },
-                    "until": {
-                      "type": "string"
-                    },
-                    "count": {
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "frequency",
-                    "date",
-                    "time",
-                    "timezone"
-                  ]
-                },
-                "action": {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "enum": [
-                        "agent",
-                        "reminder",
-                        "capsule"
-                      ]
-                    },
-                    "prompt": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "name": {
-                      "type": "string"
-                    },
-                    "tool": {"type":"string"},
-                    "args": {
-                      "type": "object"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "timeout_minutes": {
-                  "type": "integer", "minimum": 0, "maximum": 60,
-                  "description": "Agent or capsule run limit in minutes. 0 = unlimited (default on create). Omit on update to keep the current limit."
-                },
-                "notify": {
-                  "enum": [
-                    "always",
-                    "failure",
-                    "never"
-                  ]
-                }
-              },
-              "required": [
-                "name",
-                "action",
-                "trigger",
-                "notify"
-              ]
-            });
-            required.push("definition");
-        }
-        let description = match name {
-            "schedule_create" => {
-                "Schedule an agent (prompt), reminder (message) or installed capsule (type: capsule, name, tool and args). Weekdays: Monday=1. Requires user confirmation."
-            }
-            "schedule_update" => "Replace the full task definition and restart its schedule.",
-            "schedule_run" => "Run once now without shifting future runs.",
-            "schedule_delete" => "Remove the task and run history.",
-            "schedule_list" => "List all scheduled tasks, global and project.",
-            "schedule_get" => "Read one task.",
-            "schedule_history" => "Read recent task results.",
-            "schedule_pause" => "Pause a task.",
-            _ => "Resume a paused task.",
-        };
-        let parameters = json!({"type":"object", "properties":properties,
-            "required":required, "additionalProperties":false});
-        specs.push(ToolSpec {
-            kind: "function",
-            function: FunctionSpec { name: name.into(), description: description.into(), parameters },
-        });
+        specs.push(spec(name));
     }
     Ok(if specs.len() > before {
         "\nConfirm ambiguous time zones. Scheduled agents start without chat history. Never include credentials in schedules. Mutations require a confirmation card.\n".into()

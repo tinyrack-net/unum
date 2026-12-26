@@ -3,6 +3,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub use unum_proto::policy::{Decision, Mode, Policy};
 
+pub(crate) mod catalog;
+
 fn strictest(a: Decision, b: Decision) -> Decision {
     use Decision::*;
     match (a, b) {

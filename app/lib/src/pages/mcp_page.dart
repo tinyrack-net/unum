@@ -592,7 +592,7 @@ class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions
           TRFlowColumn.group(
             children: [
               AppText.support(l.mcpPermissionsHint),
-              ServicePermissions(key: ValueKey(s.id), session: session, server: s),
+              ServicePermissionLink(key: ValueKey(s.id), session: session, server: s),
             ],
           ),
         Section.list(title: l.mcpConnection, children: _connection(e)),

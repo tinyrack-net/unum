@@ -190,7 +190,7 @@ void main() {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
       'instructions_page': 'Danger',
-      'permission_editor': 'Select Menu Menu',
+      'permission_editor': 'Select Select',
       'chat_settings_page': 'Select',
       'local_server_settings': 'Select',
       'archive_page': 'Danger Danger Menu RetentionChoice',
@@ -208,7 +208,7 @@ void main() {
       'notes_page': 'Danger Select AccessChoice',
       'pod_management': 'Menu Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',
       'pods_page': 'Danger Danger',
-      'policy_page': 'Select Select Danger',
+      'policy_page': 'Select Danger',
       'provider_options': 'Select Select',
       'provider_dialog': 'Editor Danger',
       'provider_flow': 'Viewer',

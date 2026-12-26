@@ -140,6 +140,11 @@ impl Catalog {
         self.entries.contains_key(name)
     }
 
+    #[cfg(test)]
+    pub fn names(&self) -> impl Iterator<Item = String> + '_ {
+        self.entries.keys().cloned()
+    }
+
     pub fn has_browser(&self) -> bool {
         self.entries.values().any(|e| e.namespace == "browser")
     }

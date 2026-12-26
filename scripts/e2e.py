@@ -684,6 +684,22 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     def requests(ev):
         return [x['request'] for x in ev if x['type'] == 'request']
 
+    await save('smart', {'env_*': 'deny', 'env_list': 'auto'})
+    tools = (await c.get(f'{url}/tools', headers=h)).raise_for_status().json()
+    by_key = {t['key']: t for t in tools}
+    check(len(by_key) == len(tools) and all(
+              set(t) == {'key', 'group', 'description', 'read_only', 'global'}
+              and (t['group'] == '*' or t['key'].startswith(t['group'][:-1])) for t in tools),
+          'permission catalog has unique keys inside their groups')
+    check({'browser_tabs', 'browser_share', 'device_location', 'subagent_resume', 'goal_update',
+           'env_service:*'} <= set(by_key) and not {'tool_search', 'tool_execute'} & set(by_key),
+          'permission catalog includes tools that are unavailable now')
+    check([by_key[k]['global'] for k in ('env_exec', 'env_list', 'browser_click')] == ['deny', 'auto', 'ask'],
+          'permission catalog reports the effective global decision')
+    server = next(s for s in (await c.get(f'{BASE}/api/mcp', headers=h)).json() if s['name'] == 'open')
+    check(f"service:{server['id']}:{'echo'.encode().hex()}" in by_key, 'permission catalog lists MCP tools by stable key')
+    check((await c.get(f'{url}/tools')).status_code == 401, 'permission catalog requires a session')
+
     write = script(call('env_exec', {'env': ENV, 'cmd': 'printf ok > /workspace/permission-check'}), '@say {{last}}')
     await save('ask', {})
     _, ev = await chat(token, write)

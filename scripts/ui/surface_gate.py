@@ -155,8 +155,10 @@ def check(page, origin, folder):
     page.goto(origin + '/?scene=settings.policy&lang=ko')
     page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
     button('도구 권한').click()
-    group = button('대화 [0-9]')
-    button('실행 환경 [0-9]').wait_for()
+    # Groups following the default have no summary. Expandable buttons are
+    # groups, unlike the settings sidebar entries with the same names.
+    group = page.get_by_role('button', name='대화', exact=True, expanded=False)
+    page.get_by_role('button', name='실행 환경', exact=True, expanded=False).wait_for()
     width, height = page.viewport_size["width"], page.viewport_size["height"]
     page.mouse.move(width * .65, height * .7)
     for _ in range(8):
@@ -165,6 +167,7 @@ def check(page, origin, folder):
         page.mouse.wheel(0, height // 3)
         page.wait_for_timeout(350)
     group.click()
+    group = page.get_by_role('button', name='대화', exact=True, expanded=True)
     row = button('그룹 기본값')
     row.wait_for()
     page.mouse.move(1, 1)
