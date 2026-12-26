@@ -409,6 +409,7 @@ mod tests {
             flows: Default::default(),
             providers: Default::default(),
             refreshing: Default::default(),
+            profiles: Default::default(),
         }));
         vault.mock_accounts(base);
         Ok((vault, rx))

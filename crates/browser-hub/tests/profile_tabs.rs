@@ -87,6 +87,7 @@ async fn check(service: Arc<Services>) -> Result<()> {
 async fn shared_cdp_tabs() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let vault = vault.profile(uuid::Uuid::from_u128(1));
     check(Arc::new(Services::new(std::env::var("TEST_CDP")?, vault))).await
 }
 #[tokio::test]
@@ -94,5 +95,6 @@ async fn shared_cdp_tabs() -> Result<()> {
 async fn shared_cef_tabs() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let vault = vault.profile(uuid::Uuid::from_u128(1));
     check(Arc::new(Services::embedded(std::env::var("UNUM_TEST_BROWSER_HOST")?.into(), vault))).await
 }

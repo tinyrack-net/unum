@@ -13,7 +13,7 @@ impl Drop for OwnedTab {
 pub(super) async fn open(
     Extension(app): Extension<AppState>,
     Authed(device): Authed,
-    Path(profile): Path<String>,
+    Path(profile): Path<Uuid>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let mut enabled = app
@@ -43,7 +43,7 @@ pub(super) async fn open(
 async fn relay(
     socket: &mut WebSocket,
     browsers: crate::browser::Browsers,
-    profile: String,
+    profile: Uuid,
     device: Uuid,
 ) -> anyhow::Result<()> {
     let tab = OwnedTab(browsers.direct(profile).await?);

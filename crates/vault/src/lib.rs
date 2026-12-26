@@ -8,7 +8,7 @@ mod store;
 use crate::{seal::Sealer, store::Store};
 use anyhow::Result;
 use axum::http::StatusCode;
-pub use browser::BrowserVault;
+pub use browser::{BrowserVault, Profile, Profiles};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tracing::warn;
 use unum_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, SecretKind};
@@ -24,6 +24,8 @@ struct App {
     providers: Arc<provider::Flows>,
     /// Serializes refreshes so two requests do not spend one refresh token.
     refreshing: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes creating the first browser profile of an account.
+    profiles: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -227,6 +229,7 @@ impl Vault {
             flows: Arc::default(),
             providers: Arc::default(),
             refreshing: Arc::default(),
+            profiles: Arc::default(),
         });
         Ok((Self(app.clone()), BrowserVault(app, None)))
     }

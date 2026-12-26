@@ -237,8 +237,8 @@ abstract final class Routes {
   static String promptReference(String group, String id) =>
       '${promptGroup(group)}/${Uri.encodeComponent(id)}';
   static String get browserNew => detail(SettingsCategory.browser, 'new');
-  static String browserProfile(String name) =>
-      '${settingsCategory(SettingsCategory.browser)}/profiles/${Uri.encodeComponent(name)}';
+  static String browserProfile(String id) =>
+      '${settingsCategory(SettingsCategory.browser)}/profiles/${Uri.encodeComponent(id)}';
   static String skill(String id) => detail(SettingsCategory.skills, id);
   static String note(String id, String? project) =>
       Uri.parse('$notes/${Uri.encodeComponent(id)}')
@@ -466,12 +466,13 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
         ),
         _detail(
           session,
-          'profiles/:name',
+          'profiles/:profile',
           (s) => BrowserSettings(
             session: session,
-            profile: s.pathParameters['name']!,
+            profile: s.pathParameters['profile']!,
             leading: const SettingsUp(),
           ),
+          draft: SettingsDraft.browserProfile,
         ),
       ],
       SettingsCategory.skills => [

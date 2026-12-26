@@ -75,8 +75,8 @@ class _Api implements CoreApi {
 
   @override
   Future<List<BrowserProfile>> browserProfiles() async => [
-    BrowserProfile('default'),
-    BrowserProfile('Studio'),
+    BrowserProfile('default', 'default'),
+    BrowserProfile('Studio', 'Studio'),
   ];
 
   @override

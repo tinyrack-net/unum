@@ -8,6 +8,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use vault::Vault;
 
+const PROFILE: Uuid = Uuid::from_u128(1);
+
 struct Stream {
     input: Option<mpsc::Sender<Vec<u8>>>,
     output: mpsc::Receiver<Vec<u8>>,
@@ -26,7 +28,14 @@ impl Fixture {
         let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
         match (method, parts.as_slice()) {
             ("GET", ["secrets"]) => Ok(json!(self.vault.list().await?)),
-            ("POST", ["secrets"]) => Ok(json!(self.vault.create(&from_value(data)?).await?)),
+            ("POST", ["secrets"]) => {
+                let info = self.vault.create(&from_value(data)?).await?;
+                // The app links a login to a profile after approval.
+                let mut profiles = self.browser.profiles().await?;
+                profiles.entry(PROFILE).or_default().logins.push(info.id);
+                self.browser.save_profiles(&profiles).await?;
+                Ok(json!(info))
+            }
             ("GET", ["secrets", id]) => Ok(json!(self.vault.info(id.parse()?).await?)),
             ("DELETE", ["secrets", id]) => {
                 self.vault.delete(id.parse()?).await?;
@@ -133,6 +142,7 @@ impl Fixture {
 #[tokio::main]
 async fn main() -> Result<()> {
     let (vault, access) = Vault::open(std::env::args_os().nth(1).unwrap().into(), None, None).await?;
+    let access = access.profile(PROFILE);
     let services = Arc::new(Services::new(std::env::var("TEST_CDP").unwrap_or_default(), access.clone()));
     let mut fixture =
         Fixture { vault, browser: access, services, sessions: HashMap::new(), streams: HashMap::new() };

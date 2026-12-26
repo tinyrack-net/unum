@@ -109,8 +109,10 @@ Code mode (runtime_run) can combine tool calls, paginate, filter and aggregate d
         kind: PromptKind::Dynamic,
         lead: "\n\n",
         tail: "\n",
-        variables: &["browser_click", "browser_type", "browser_snapshot"],
-        content: "Browser: use numbered refs.{{#if browser_click}} browser_click({ref}).{{/if}}{{#if browser_type}} browser_type({ref,text}). Filling a field may advance the page.{{/if}}{{#if browser_snapshot}} For missing or ambiguous targets use browser_snapshot({format:'dom'}).{{/if}} The user chooses between alternative sign-in methods.",
+        variables: &["browser_click", "browser_type", "browser_snapshot", "browser_profiles"],
+        content: "Browser: use numbered refs.{{#if browser_click}} browser_click({ref}).{{/if}}{{#if browser_type}} browser_type({ref,text}). Filling a field may advance the page.{{/if}}{{#if browser_snapshot}} For missing or ambiguous targets use browser_snapshot({format:'dom'}).{{/if}} The user chooses between alternative sign-in methods.{{#if browser_profiles}}\n\
+Each browser profile has its own sign-ins and site data. Every call passes a profile ID. Names and descriptions are the user's labels for choosing one. Profiles (ID · name · when to use):\n\
+{{browser_profiles}}{{/if}}",
     },
     Builtin {
         id: "notes",
@@ -257,6 +259,8 @@ pub struct Scene<'a> {
     pub skills: Option<&'a SkillCatalog>,
     pub project: Option<(&'a Project, &'a ProjectContext)>,
     pub agent: Option<&'a Identity>,
+    /// One line per browser profile.
+    pub browser_profiles: &'a str,
 }
 
 /// Who a turn runs as.
@@ -303,6 +307,7 @@ impl Scene<'_> {
             "instruction_source" => {
                 self.agent.map_or("", |a| if a.inherits { "global" } else { "own" }).into()
             }
+            "browser_profiles" => self.browser_profiles.into(),
             "scheduled_run" => on(self.unattended),
             "schedule_tools" => on(self.offers("schedule_")),
             "capsule_development" => on(self.skills.is_some_and(|s| s.contains("capsule-development"))),

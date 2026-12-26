@@ -59,17 +59,17 @@ void main() {
       ),
     );
     final l = t.element(find.byType(BrowserSettings)).l10n;
-    final field = find.byType(TRTextField);
+    final field = find.byType(TRTextField).first;
     final start = t.getRect(field);
     final add = find.widgetWithText(TRButton, l.browserAddProfile);
     expect(t.widget<TRButton>(add).onPressed, isNull);
-    api.loaded.complete([const BrowserProfile('default')]);
+    api.loaded.complete([const BrowserProfile('default', 'default')]);
     await t.pumpAndSettle();
     expect(t.getRect(field), start);
-    for (final text in [' ', ' default ', 'bad name', 'a' * 33, '프로필_1-研究', '𐐀' * 32]) {
-      await t.enterText(find.byType(EditableText), text);
+    for (final text in [' ', ' default ', 'a' * 33, 'My work', '프로필_1-研究', '𐐀' * 32]) {
+      await t.enterText(find.byType(EditableText).first, text);
       await t.pumpAndSettle();
-      final valid = text.startsWith('프로필') || text.startsWith('𐐀');
+      final valid = text == 'My work' || text.startsWith('프로필') || text.startsWith('𐐀');
       expect(t.widget<TRButton>(add).onPressed != null, valid, reason: text);
       expect(t.widget<TRTextField>(field).errorText, switch (text) {
         ' default ' => l.browserNameTaken,
@@ -77,6 +77,72 @@ void main() {
         _ => valid ? null : l.browserNameHelp,
       });
     }
+    await t.enterText(find.byType(EditableText).last, '가' * 1001);
+    await t.pumpAndSettle();
+    expect(t.widget<TRButton>(add).onPressed, isNull);
+    await t.enterText(find.byType(EditableText).last, '가' * 1000);
+    await t.pumpAndSettle();
+    expect(t.widget<TRButton>(add).onPressed, isNotNull);
+  });
+
+  testWidgets('a description is edited in place and every profile can be deleted', (t) async {
+    final session = Scenario.find('browser.work')!.create();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: TRFeedbackRegion(
+            semanticLabel: 'Status',
+            child: BrowserSettings(session: session, profile: 'research'),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(BrowserSettings)).l10n;
+    final save = find.widgetWithText(TRButton, l.commonSave);
+    final remove = find.ancestor(
+      of: find.text(l.browserDeleteAction),
+      matching: find.byType(TRNavigationRow),
+    );
+    expect(t.widget<TRButton>(save).onPressed, isNull);
+    await t.enterText(find.byType(EditableText).last, ' Papers and journals ');
+    await t.pumpAndSettle();
+    // Unsaved edits lock the immediate actions and guard leaving.
+    expect(t.widget<TRNavigationRow>(remove).onPressed, isNull);
+    final leaving = session.settingsExits.check(SettingsDraft.browserProfile);
+    await t.pumpAndSettle();
+    expect(find.text(l.discardChanges), findsOneWidget);
+    await t.tap(find.text(l.commonCancel));
+    await t.pumpAndSettle();
+    expect(await leaving, isFalse);
+    await t.tap(save);
+    await t.pumpAndSettle();
+    expect(find.text('Papers and journals'), findsOneWidget);
+    expect(find.text(l.instructionsSaved), findsOneWidget);
+    expect(t.widget<TRButton>(save).onPressed, isNull);
+    expect(t.widget<TRNavigationRow>(remove).onPressed, isNotNull);
+    final saved = await session.api.browserProfiles();
+    expect(saved.singleWhere((p) => p.name == '연구').description, 'Papers and journals');
+    await t.pump(const Duration(seconds: 6));
+    await t.pumpAndSettle();
+    for (final p in await session.api.browserProfiles()) {
+      await session.api.deleteBrowserProfile(p.id);
+    }
+    expect(await session.api.browserProfiles(), isEmpty);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: BrowserSettings(key: UniqueKey(), session: session),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text(l.browserNewProfile), findsWidgets);
   });
 
   testWidgets('origin-only login keeps its port and appears once per surface', (t) async {
@@ -86,7 +152,7 @@ void main() {
     const origin = 'http://host.docker.internal:43310';
     final api = _Profiles()
       ..loaded.complete([
-        const BrowserProfile('default', [ProfileLogin('id', origin, origin)]),
+        const BrowserProfile('default', 'default', [ProfileLogin('id', origin, origin)]),
       ]);
     await t.pumpWidget(
       MaterialApp(
@@ -133,11 +199,12 @@ void main() {
     expect(find.byType(EditableText), findsNothing);
     expect(find.text(l.browserLoginCount(0)), findsNothing);
     api.loaded.complete(const [
-      BrowserProfile('default'),
-      BrowserProfile('Work', [ProfileLogin('1', 'Private login', 'https://example.org')]),
+      BrowserProfile('default', 'default', [], 'Everyday sites'),
+      BrowserProfile('Work', 'Work', [ProfileLogin('1', 'Private login', 'https://example.org')]),
     ]);
     await t.pumpAndSettle();
-    expect(find.text('${l.commonDefault} · ${l.browserLoginCount(0)}'), findsOneWidget);
+    expect(find.text('Everyday sites · ${l.browserLoginCount(0)}'), findsOneWidget);
+    expect(find.textContaining(l.commonDefault), findsNothing);
     expect(find.text(l.browserLoginCount(1)), findsOneWidget);
     expect(find.text('Private login'), findsNothing);
     expect(find.text(l.browserClearAction), findsNothing);
@@ -145,11 +212,11 @@ void main() {
     expect(find.byType(EditableText), findsNothing);
   });
 
-  testWidgets('the profile limit includes default and still permits management', (t) async {
+  testWidgets('the profile limit still permits management', (t) async {
     final api = _Profiles();
     api.loaded.complete([
-      const BrowserProfile('default'),
-      for (var i = 1; i < 32; i++) BrowserProfile('Work-$i'),
+      const BrowserProfile('default', 'default'),
+      for (var i = 1; i < 32; i++) BrowserProfile('Work-$i', 'Work-$i'),
     ]);
     await t.pumpWidget(
       MaterialApp(
@@ -162,8 +229,7 @@ void main() {
     final l = t.element(find.byType(BrowserSettings)).l10n;
     expect(find.text(l.browserProfileLimit), findsOneWidget);
     expect(find.text('Work-31'), findsOneWidget);
-    expect(find.text('${l.commonDefault} · ${l.browserLoginCount(0)}'), findsOneWidget);
-    expect(find.text(l.browserLoginCount(0)), findsNWidgets(31));
+    expect(find.text(l.browserLoginCount(0)), findsNWidgets(32));
     expect(find.text(l.browserResetAction), findsNothing);
     expect(find.byType(EditableText), findsNothing);
     await t.pumpWidget(
@@ -188,7 +254,7 @@ void main() {
         home: Scaffold(
           body: TRFeedbackRegion(
             semanticLabel: 'Status',
-            child: BrowserSettings(session: session, profile: '업무'),
+            child: BrowserSettings(session: session, profile: 'work'),
           ),
         ),
       ),
@@ -223,8 +289,8 @@ void main() {
         final login = 'Studio account for the research team';
         final origin = 'https://research-studio.accounts.example.org';
         api.loaded.complete([
-          const BrowserProfile('default'),
-          BrowserProfile(name, [ProfileLogin('one', login, origin)]),
+          const BrowserProfile('default', 'default'),
+          BrowserProfile('wide', name, [ProfileLogin('one', login, origin)]),
         ]);
         final key = GlobalKey();
         await t.pumpWidget(
@@ -237,7 +303,7 @@ void main() {
               theme: mobile ? TinyrackTheme.dark() : TinyrackTheme.light(),
               home: AppDensity(
                 child: Scaffold(
-                  body: BrowserSettings(session: _Session(api), profile: name),
+                  body: BrowserSettings(session: _Session(api), profile: 'wide'),
                 ),
               ),
             ),
@@ -245,10 +311,10 @@ void main() {
         );
         await t.pumpAndSettle();
         final l = t.element(find.byType(BrowserSettings)).l10n;
-        expect(find.text(name), findsOneWidget);
+        expect(find.text(name), findsNWidgets(2));
         expect(find.text(login), findsOneWidget);
         expect(find.text(origin), findsOneWidget);
-        final left = t.getTopLeft(find.text(l.browserRename)).dx;
+        final left = t.getTopLeft(find.text(l.commonName)).dx;
         for (final label in [
           login,
           origin,
@@ -289,9 +355,11 @@ void main() {
         t.view.devicePixelRatio = 1;
         t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 800);
         addTearDown(t.view.reset);
-        var profile = 'Studio';
+        const id = '0f7d3c1e';
+        var name = 'Studio';
+        var description = '스튜디오 작업';
         var linked = true;
-        var active = true;
+        var stale = true;
         final api = CoreApi(
           const CoreConfig(baseUrl: 'https://example.test'),
           client: MockClient((r) async {
@@ -299,27 +367,37 @@ void main() {
             if (r.method == 'GET') {
               expect(r.url.path, base);
               return http.Response(
-                jsonEncode({
-                  'names': ['default', profile],
-                  'logins': {
-                    profile: [
+                jsonEncode([
+                  {'id': 'other', 'name': 'default', 'description': '', 'logins': []},
+                  {
+                    'id': id,
+                    'name': name,
+                    'description': description,
+                    'logins': [
                       if (linked)
                         {'id': 'one', 'name': 'Studio account', 'origin': 'https://studio.example.org'},
                       {'id': 'two', 'name': 'Team account', 'origin': 'https://team.example.org'},
                     ],
                   },
-                }),
+                ]),
                 200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
               );
             }
             if (r.method == 'PUT') {
-              expect(r.url.path, '$base/Studio');
-              expect(jsonDecode(r.body), {'name': 'Work'});
-              if (active) return http.Response('{"error":"browser profile in use"}', 409);
-              profile = 'Work';
+              expect(r.url.path, '$base/$id');
+              expect(jsonDecode(r.body), {
+                'name': '회사 업무',
+                'description': '회사 계정으로 쓰는 사이트',
+                'previous_name': name,
+                'previous_description': description,
+              });
+              if (stale) return http.Response('{"error":"browser profile changed"}', 409);
+              name = '회사 업무';
+              description = '회사 계정으로 쓰는 사이트';
             } else {
               expect(r.method, 'DELETE');
-              expect(r.url.path, '$base/Work/logins/one');
+              expect(r.url.path, '$base/$id/logins/one', reason: 'a rename keeps the ID');
               expect(linked, isTrue);
               linked = false;
             }
@@ -330,15 +408,14 @@ void main() {
         Future<void> capture(String step) => _capture(t, key, '$step-$variant');
 
         final router = GoRouter(
-          initialLocation: '/settings/browser/profiles/Studio',
+          initialLocation: '/settings/browser/profiles/$id',
           routes: [
             GoRoute(
-              path: '/settings/browser/profiles/:name',
-              // Match the production settings detail route's location key on rename.
+              path: '/settings/browser/profiles/:profile',
               builder: (_, state) => BrowserSettings(
                 key: ValueKey(state.matchedLocation),
                 session: _Session(api),
-                profile: state.pathParameters['name'],
+                profile: state.pathParameters['profile'],
               ),
             ),
           ],
@@ -349,9 +426,15 @@ void main() {
             key: key,
             child: MaterialApp.router(
               routerConfig: router,
+              locale: const Locale('ko'),
+              supportedLocales: AppLocalizations.supportedLocales,
               localizationsDelegates: appDelegates,
               theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
-              builder: (_, child) => AppDensity(child: Scaffold(body: child)),
+              builder: (_, child) => AppDensity(
+                child: Scaffold(
+                  body: TRFeedbackRegion(semanticLabel: 'Status', child: child!),
+                ),
+              ),
             ),
           ),
         );
@@ -360,25 +443,30 @@ void main() {
         final unlink = mobile ? find.byIcon(LucideIcons.unlink) : find.text(l.browserUnlink);
         expect(unlink, findsNWidgets(2));
         await capture('linked');
-        for (final inUse in [true, false]) {
-          active = inUse;
-          await t.tap(find.text(l.browserRename));
+        final save = find.widgetWithText(TRButton, l.commonSave);
+        final nameField = find.byType(EditableText).first;
+        await t.enterText(find.byType(EditableText).last, '회사 계정으로 쓰는 사이트');
+        for (final conflict in [true, false]) {
+          stale = conflict;
+          await t.enterText(nameField, 'a' * 33);
           await t.pumpAndSettle();
-          await t.enterText(find.byType(EditableText).last, 'a' * 33);
-          await t.pumpAndSettle();
-          expect(t.widget<TRButton>(find.widgetWithText(TRButton, l.homeRename)).onPressed, isNull);
-          await t.enterText(find.byType(EditableText).last, 'default');
+          expect(t.widget<TRButton>(save).onPressed, isNull);
+          await t.enterText(nameField, 'default');
           await t.pumpAndSettle();
           expect(find.text(l.browserNameTaken), findsOneWidget);
-          if (!inUse) await capture('duplicate');
-          await t.enterText(find.byType(EditableText).last, 'Work');
+          if (!conflict) await capture('duplicate');
+          await t.enterText(nameField, '회사 업무');
           await t.pumpAndSettle();
-          if (!inUse) await capture('rename');
-          await t.tap(find.text(l.homeRename));
+          if (!conflict) await capture('edited');
+          await t.tap(save);
           await t.pumpAndSettle();
-          if (inUse) expect(find.text(l.browserInUse), findsOneWidget);
+          expect(find.text(l.draftConflict), conflict ? findsOneWidget : findsNothing);
+          if (conflict) expect(name, 'Studio', reason: 'neither field is saved');
         }
-        expect(find.text('Work'), findsOneWidget);
+        await capture('saved');
+        await t.pump(const Duration(seconds: 6));
+        await t.pumpAndSettle();
+        expect(find.text('회사 업무'), findsNWidgets(2));
         expect(find.text('https://studio.example.org'), findsOneWidget);
         for (final cancel in [true, false]) {
           final button = unlink.first;

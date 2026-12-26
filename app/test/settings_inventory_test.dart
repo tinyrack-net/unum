@@ -42,10 +42,13 @@ const _destinations = {
 class _Api implements CoreApi {
   final profiles = ['default'];
   @override
-  Future<List<BrowserProfile>> browserProfiles() async => profiles.map(BrowserProfile.new).toList();
+  Future<List<BrowserProfile>> browserProfiles() async => [for (final p in profiles) BrowserProfile(p, p)];
 
   @override
-  Future<void> addBrowserProfile(String name) async => profiles.add(name);
+  Future<BrowserProfile> addBrowserProfile(String name, {String description = ''}) async {
+    profiles.add(name);
+    return BrowserProfile(name, name, const [], description);
+  }
 
   @override
   Future<void> deleteBrowserProfile(String profile) async {
@@ -54,8 +57,8 @@ class _Api implements CoreApi {
 
   int resets = 0;
   @override
-  Future<void> resetBrowserProfile(String name, {required bool unlink}) async {
-    expect(name, 'default');
+  Future<void> resetBrowserProfile(String profile, {required bool unlink}) async {
+    expect(profile, 'default');
     expect(unlink, isTrue);
     if (++resets == 1) throw const ApiException(503, 'Reset unavailable');
   }
@@ -269,12 +272,12 @@ void main() {
     expect(find.byType(EditableText), findsNothing);
     await t.tap(find.byIcon(LucideIcons.plus));
     await t.pumpAndSettle();
-    await t.enterText(find.byType(EditableText), 'Studio');
+    await t.enterText(find.byType(EditableText).first, 'Studio');
     await t.pumpAndSettle();
     await t.ensureVisible(find.text(l.browserAddProfile));
     await t.tap(find.text(l.browserAddProfile));
     await t.pumpAndSettle();
-    expect(find.text('Studio'), findsOneWidget);
+    expect(find.text('Studio'), findsNWidgets(2));
     await t.ensureVisible(find.text(l.browserDeleteAction));
     await t.tap(find.text(l.browserDeleteAction));
     await t.pumpAndSettle();

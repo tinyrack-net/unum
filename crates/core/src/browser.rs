@@ -74,7 +74,7 @@ struct Sessions {
     direct: Vec<(Uuid, Weak<Session>)>,
     active: HashMap<Slot, Arc<Session>>,
     // Keep detached writers visible to reset until the last close finishes.
-    live: Vec<(Uuid, String, Weak<Session>)>,
+    live: Vec<(Uuid, Option<Uuid>, Weak<Session>)>,
     // At most one open under the reset barrier. A fast suspend + resume
     // must invalidate an in-flight open without retaining owner generations.
     opening: Option<Uuid>,
@@ -82,7 +82,10 @@ struct Sessions {
 
 #[derive(Clone)]
 pub struct Browsers {
-    profile: String,
+    /// None until `select`; there is no fallback profile.
+    profile: Option<Uuid>,
+    /// Shown to the user in place of the ID.
+    profile_name: String,
     tab: String,
     owner: Uuid,
     backend: Option<Arc<Backend>>,
@@ -94,7 +97,8 @@ impl Browsers {
     fn new(backend: Option<Backend>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
         let this = Self {
             owner: crate::PRIMARY,
-            profile: "default".into(),
+            profile: None,
+            profile_name: String::new(),
             tab: "main".into(),
             backend: backend.map(Arc::new),
             vault,
@@ -125,12 +129,16 @@ impl Browsers {
         this
     }
     pub(crate) fn scoped(&self, owner: Uuid) -> Self {
-        Self { owner, vault: self.vault.scoped(owner), ..self.clone() }
+        // A selected profile belongs to its owner.
+        let (vault, profile) = (self.vault.scoped(owner), None);
+        Self { owner, vault, profile, profile_name: String::new(), ..self.clone() }
     }
     fn services(&self) -> Option<Services> {
+        // Offline renderers use no profile and cannot reach site data.
+        let vault = self.profile.map_or_else(|| self.vault.clone(), |id| self.vault.profile(id));
         Some(match self.backend.as_deref()? {
-            Backend::Cdp(url) => Services::new(url.clone(), self.vault.profile(&self.profile)),
-            Backend::Embedded(host) => Services::embedded(host.clone(), self.vault.profile(&self.profile)),
+            Backend::Cdp(url) => Services::new(url.clone(), vault),
+            Backend::Embedded(host) => Services::embedded(host.clone(), vault),
         })
     }
     fn detach(&self, sessions: &mut Sessions) -> Vec<Arc<Session>> {
@@ -170,7 +178,8 @@ impl Browsers {
     }
     async fn session(&self, conv: Uuid) -> Result<(Arc<Session>, bool)> {
         let _barrier = self.barrier.lock().await;
-        let known = self.profile == "default" || self.vault.profiles().await?.contains_key(&self.profile);
+        let map = self.vault.profiles().await?;
+        let known = self.profile.is_some_and(|id| map.contains_key(&id));
         let key = self.key(conv);
         let services = self.services().context("browser not configured")?;
         let sibling = {
@@ -215,7 +224,7 @@ impl Browsers {
             bail!("Account disabled");
         }
         sessions.live.retain(|(_, _, s)| s.strong_count() > 0);
-        sessions.live.push((self.owner, self.profile.clone(), Arc::downgrade(&session)));
+        sessions.live.push((self.owner, self.profile, Arc::downgrade(&session)));
         let old = sessions.active.insert(key, session.clone());
         let replaced = old.is_some();
         if let Some(old) = old {
@@ -362,7 +371,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_tabs",
-            "List open tabs and profiles. Address a tab by passing profile and tab on each call. Open a new tab with browser_open and a new tab name.",
+            "List open tabs, and profiles with the user's notes on when to use them. Address a tab by passing profile and tab on each call. Open a new tab with browser_open and a new tab name.",
             json!({"type":"object","properties":{}}),
         ),
         spec(
@@ -424,11 +433,15 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"type": "object", "properties": {}}),
         ),
     ];
-    for t in &mut tools {
-        let props = &mut t.function.parameters["properties"];
-        props["profile"] = json!({"type":"string","description":"Exact configured browser profile name; defaults to default"});
-        props["tab"] =
+    for t in tools.iter_mut().filter(|t| t.function.name != "browser_tabs") {
+        let schema = &mut t.function.parameters;
+        schema["properties"]["profile"] = json!({"type":"string","description":"Browser profile ID, not its name; browser_tabs lists them"});
+        schema["properties"]["tab"] =
             json!({"type":"string","description":"Tab name (letters, digits, - or _); defaults to main"});
+        match schema["required"].as_array_mut() {
+            Some(required) => required.push("profile".into()),
+            None => schema["required"] = json!(["profile"]),
+        }
     }
     tools
 }
@@ -514,10 +527,12 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
         bail!("no browser service is configured on this server");
     }
     if name == "browser_tabs" {
-        return Ok(
-            json!({"profiles":browsers.profiles(None).await?.names,"tabs":browsers.tabs(conv.id).await})
-                .to_string(),
-        );
+        let map = browsers.vault.profiles().await?;
+        let profiles: Vec<_> = workspace::by_name(&map)
+            .into_iter()
+            .map(|(id, p)| json!({"id":id,"name":p.name,"description":p.description}))
+            .collect();
+        return Ok(json!({"profiles":profiles,"tabs":browsers.tabs(conv.id).await}).to_string());
     }
     let browsers = &browsers.select(args).await?;
     if !matches!(name, "browser_open" | "browser_close") {
@@ -538,7 +553,7 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
             name,
             name,
             format!("Open popup at {origin}?"),
-            json!({"profile":dest.profile,"origin":origin,"tab":dest.tab,"source":page.origin()?,"source_tab":browsers.tab,"scope":"once"}),
+            json!({"profile":dest.profile_name,"origin":origin,"tab":dest.tab,"source":page.origin()?,"source_tab":browsers.tab,"scope":"once"}),
         )
         .await?;
         source.validate_page(&page).await?;
@@ -616,7 +631,7 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
                 "browser_open",
                 format!("Open a potentially consequential URL on {origin} once?"),
                 json!({
-                    "origin":origin,"profile":browsers.profile,"tab":browsers.tab,"scope":"once",
+                    "origin":origin,"profile":browsers.profile_name,"tab":browsers.tab,"scope":"once",
                     "control":"One navigation · may send data or make a payment"
                 }),
             )
@@ -673,7 +688,7 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
                 name,
                 format!("Confirm one action on {origin}"),
                 json!({
-                    "profile":browsers.profile,"tab":browsers.tab,"origin":origin,
+                    "profile":browsers.profile_name,"tab":browsers.tab,"origin":origin,
                     "destination":destination,"control":control,"ref":reference,
                     "key":args["key"],"submit":args["submit"],"scope":"once"
                 }),
@@ -716,7 +731,7 @@ async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Resu
                 .filter(|s| s.kind == SecretKind::Login && s.origin == origin)
                 .collect();
             let map = browsers.vault.profiles().await?;
-            if let Some(links) = map.get(&browsers.profile)
+            if let Some(links) = browsers.profile.and_then(|id| map.get(&id)).map(|p| &p.logins)
                 && stored.iter().any(|s| links.contains(&s.id))
             {
                 stored.retain(|s| links.contains(&s.id));
@@ -783,16 +798,22 @@ mod tests {
         let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
         let browsers = Browsers::new(None, vault.clone(), Duration::ZERO);
         let site = "example.org";
-        vault
+        let new =
+            |name: &str| unum_proto::browser::NewProfile { name: name.into(), description: String::new() };
+        // Nothing is stored without a profile.
+        assert!(vault.get_state(site).await.is_err());
+        let first_id = *vault.profiles().await?.keys().next().unwrap();
+        let first = vault.profile(first_id);
+        first
             .put_state(SiteState {
                 site: site.into(),
                 state: BrowserState { cookies: vec![json!({"name":"test"})], ..Default::default() },
             })
             .await?;
-        assert_eq!(vault.get_state(site).await?.cookies.len(), 1);
-        browsers.profiles(Some("Work".into())).await?;
-        assert!(browsers.profiles(Some("Work".into())).await.is_err());
-        let work = vault.profile("Work");
+        assert_eq!(first.get_state(site).await?.cookies.len(), 1);
+        let work_id = browsers.add_profile(new("Work")).await?.id;
+        assert!(browsers.add_profile(new("Work")).await.is_err());
+        let work = vault.profile(work_id);
         assert!(work.get_state(site).await?.cookies.is_empty());
         work.put_state(SiteState {
             site: site.into(),
@@ -805,33 +826,33 @@ mod tests {
             },
         })
         .await?;
-        assert_eq!(vault.profile("default").get_state(site).await?.cookies[0]["name"], "test");
-        assert!(vault.get_state(site).await?.local_storage.is_empty());
-        assert_eq!(vault.profile("Work").get_state(site).await?.cookies[0], 2);
+        assert_eq!(first.get_state(site).await?.cookies[0]["name"], "test");
+        assert!(first.get_state(site).await?.local_storage.is_empty());
+        assert_eq!(vault.profile(work_id).get_state(site).await?.cookies[0], 2);
         let mut index = vault.profiles().await?;
         let link = Uuid::new_v4();
-        index.get_mut("Work").unwrap().push(link);
+        index.get_mut(&work_id).unwrap().logins.push(link);
         vault.save_profiles(&index).await?;
-        assert_eq!(vault.profiles().await?["Work"], vec![link]);
-        assert!(vault.profiles().await?["default"].is_empty());
+        assert_eq!(vault.profiles().await?[&work_id].logins, vec![link]);
+        assert!(vault.profiles().await?[&first_id].logins.is_empty());
         let other = browsers.scoped(Uuid::new_v4());
-        assert!(other.vault.get_state(site).await?.cookies.is_empty());
-        other
-            .vault
+        let theirs = other.vault.profile(first_id);
+        assert!(theirs.get_state(site).await?.cookies.is_empty());
+        theirs
             .put_state(SiteState {
                 site: site.into(),
                 state: BrowserState { cookies: vec![json!({"name":"other"})], ..Default::default() },
             })
             .await?;
         browsers.reset().await?;
-        assert_eq!(other.vault.get_state(site).await?.cookies[0]["name"], "other");
-        assert_eq!(vault.profiles().await?["Work"], vec![link]);
+        assert_eq!(theirs.get_state(site).await?.cookies[0]["name"], "other");
+        assert_eq!(vault.profiles().await?[&work_id].logins, vec![link]);
         assert!(work.get_state(site).await?.cookies.is_empty());
-        assert!(vault.get_state(site).await?.cookies.is_empty());
-        browsers.remove_profile("Work".into()).await?;
-        assert!(browsers.remove_profile("default".into()).await.is_err());
-        browsers.profiles(Some("Work".into())).await?;
-        assert!(vault.profiles().await?["Work"].is_empty());
+        assert!(first.get_state(site).await?.cookies.is_empty());
+        browsers.remove_profile(work_id).await?;
+        let again = browsers.add_profile(new("Work")).await?.id;
+        assert_ne!(again, work_id, "a reused name is a different profile");
+        assert!(vault.profiles().await?[&again].logins.is_empty());
         browsers.reset().await?;
         Ok(())
     }
@@ -889,21 +910,41 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
         let browsers = Browsers::new(Some(Backend::Cdp(url)), vault, Duration::from_secs(600));
+        assert!(browsers.session(Uuid::new_v4()).await.is_err(), "no profile selected");
+        let first = *browsers.vault.profiles().await?.keys().next().unwrap();
+        let browsers = browsers.select(&json!({"profile":first})).await?;
         let id = Uuid::new_v4();
         let (old, _) = browsers.session(id).await?;
         let sibling = browsers.scoped(Uuid::new_v4());
+        assert!(sibling.select(&json!({"profile":first})).await.is_err(), "another owner's profile");
+        let theirs = *sibling.vault.profiles().await?.keys().next().unwrap();
+        let sibling = sibling.select(&json!({"profile":theirs})).await?;
         assert!(sibling.existing(id).await.is_err());
         let (independent, _) = sibling.session(id).await?;
         assert_ne!(old.id, independent.id);
-        let other_tab = browsers.select(&json!({"tab":"second"})).await?;
+        let other_tab = browsers.select(&json!({"profile":first,"tab":"second"})).await?;
         let (second, _) = other_tab.session(id).await?;
         assert_ne!(old.id, second.id);
-        browsers.profiles(Some("Work".into())).await?;
-        let work = browsers.select(&json!({"profile":"Work"})).await?;
+        let work = unum_proto::browser::NewProfile { name: "Work".into(), description: String::new() };
+        let work_id = browsers.add_profile(work).await?.id;
+        let work = browsers.select(&json!({"profile":work_id})).await?;
         let (work_tab, _) = work.session(id).await?;
-        let viewer = browsers.direct("Work".into()).await?;
+        let viewer = browsers.direct(work_id).await?;
+        // Labels change under open tabs; their data still belongs to the ID.
+        let edit = unum_proto::browser::UpdateProfile {
+            name: "Company work".into(),
+            description: "Team sites".into(),
+            previous_name: "Work".into(),
+            previous_description: String::new(),
+        };
+        browsers.update_profile(work_id, &edit).await?;
+        assert_eq!(work.existing(id).await?.id, work_tab.id);
+        assert!(!work_tab.disconnected() && !viewer.disconnected());
+        let tabs = browsers.tabs(id).await;
+        let tab = tabs.iter().find(|t| t.id == work_tab.id).unwrap();
+        assert_eq!((tab.profile, tab.profile_name.as_str()), (work_id, "Company work"));
         resume.add_permits(2);
-        browsers.reset_profile("Work", false).await?;
+        browsers.reset_profile(work_id, false).await?;
         tokio::time::timeout(Duration::from_secs(5), disposing.acquire_many(2)).await??.forget();
         assert!(work_tab.disconnected() && viewer.disconnected());
         assert!(work.existing(id).await.is_err());

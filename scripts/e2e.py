@@ -73,12 +73,28 @@ def script(*steps: str) -> str:
     return "\n".join(steps)
 
 
+PROFILE = 'Browser'  # the profile every new account starts with
+IDS = {}  # browser profile IDs by name, filled after setup
+
+
+def in_profile(tool, args):
+    """Browser calls need a profile ID. Pass a name here, or None to leave it out."""
+    args = dict(args or {})
+    if tool.startswith('browser_') and tool != 'browser_tabs':
+        args.setdefault('profile', PROFILE)
+        if args['profile'] is None:
+            del args['profile']
+        else:
+            args['profile'] = IDS.get(args['profile'], args['profile'])
+    return args
+
+
 def call(tool: str, args: dict | None = None) -> str:
-    return f"@call {tool} {json.dumps(args or {})}"
+    return f"@call {tool} {json.dumps(in_profile(tool, args))}"
 
 
 def execute(name, args=None):
-    return call('tool_execute', {'name':name, 'arguments':args or {}})
+    return call('tool_execute', {'name':name, 'arguments':in_profile(name, args)})
 
 
 def discover(**filters):
@@ -1219,8 +1235,8 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         "export async function current(_, {storage}) {return storage.get('n')} "
         "export async function mutate(_, {storage}) {await storage.set('n',99);return 99}")
     await write('relay.js', "export default async (_,ctx)=> (await ctx.tools.call('env_list')).map(e=>e.name); export async function loop(_,ctx){return ctx.tools.call('capsule__count__loop')}")
-    await write('projection.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{document:true})")
-    await write('outline.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{format:'dom'})")
+    await write('projection.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{profile:'"+IDS[PROFILE]+"',document:true})")
+    await write('outline.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{profile:'"+IDS[PROFILE]+"',format:'dom'})")
     await write('tests.js', "test('count',()=>assert(result===1))")
     base=dict(entry='./tools/count.js',description='count',inputSchema={'type':'object'})
     await write('capsule.json',json.dumps(dict(tools={'inc':dict(base,read=[fid],write=['sample.txt'],tests='tests.js'),
@@ -1516,7 +1532,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
             return {"type": "choose", "option": 0}
         return {"type": "dismiss"}
 
-    dom = "const d=await browser.document();const p=d.querySelector('p#s');return 'projection:'+p.textContent+':'+p.attributes.length"
+    dom = "const d=await browser.document({profile:'Browser'});const p=d.querySelector('p#s');return 'projection:'+p.textContent+':'+p.attributes.length".replace('Browser', IDS[PROFILE])
     dom_cid, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/app"}),
         execute('runtime_run', {'calls':['browser_snapshot'],'code':dom}), '@say {{last}}'),
         on_request=lambda _: {'type':'approve'})
@@ -1530,14 +1546,14 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('undeclared tool' in answer(ev), 'document requires an explicit browser_snapshot declaration')
 
     # A delegated click listener leaves the div targets out of the AX controls.
-    select = """const first=await browser.document();
+    select = """const first=await browser.document({profile:'Browser'});
         const update=first.querySelector('button').ref;
         const blue=first.querySelectorAll('.pick')[1].ref;
-        await tools.call('browser_click',{ref:update});
-        const d=await browser.document();
+        await tools.call('browser_click',{profile:'Browser',ref:update});
+        const d=await browser.document({profile:'Browser'});
         if(d.querySelectorAll('.pick')[1].ref!==blue) throw Error('changed ref');
         const el=[...d.querySelectorAll('section')].find(s=>s.querySelector('h2').textContent==='Green');
-        return await tools.call('browser_click',{ref:el.querySelector('.pick').ref});"""
+        return await tools.call('browser_click',{profile:'Browser',ref:el.querySelector('.pick').ref});""".replace("'Browser'", repr(IDS[PROFILE]))
     _, ev = await chat(token, script(call('browser_open',{'url':f'{SITE}/registry'}),
         execute('runtime_run',{'calls':['browser_snapshot','browser_click'],'code':select}), '@say {{last}}'),
         on_request=lambda _: {'type':'approve'})
@@ -1584,7 +1600,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
         *credentials, call("browser_click", {"ref": 5}), call("ask_user", question),
         call("browser_click", {"ref": 6}), *verify(8),
         "@say {{out:4}} || {{out:5}} || {{out:9}}"), on_request=sign_in)
-    check(approved == ['browser_click']*5, 'linked login remains scoped to default')
+    check(approved == ['browser_click']*5, 'linked login remains scoped to its profile')
     passkey, methods, done = answer(ev).split(" || ")
     check("Try another way" in passkey, "the passkey page reaches the agent as it is")
     listed = methods.split("\nText:")[0]
@@ -1598,14 +1614,38 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     profiles = f"{BASE}/api/browser/profiles"
     assert (await c.get(profiles)).status_code == 401
-    profile = (await c.post(profiles, headers=h, json={'name':'Studio'})).raise_for_status().json()
-    check(set(profile['names']) == {'default','Studio'}, 'owner creates browser profile')
+    note = 'Sites for the studio account'
+    async def listed():
+        return {p['name']: p for p in (await c.get(profiles, headers=h)).raise_for_status().json()}
+    studio = (await c.post(profiles, headers=h, json={'name':'Studio','description':note})).raise_for_status().json()
+    IDS['Studio'] = studio['id']
+    check(set(await listed()) == {PROFILE,'Studio'} and studio['description'] == note,
+          'owner creates and describes a browser profile')
+    described = f'{profiles}/{IDS[PROFILE]}'
+    edited = {'name':PROFILE,'description':'Everything else','previous_name':PROFILE,'previous_description':''}
+    assert (await c.put(described, json=edited)).status_code == 401
+    assert (await c.put(described, headers=h, json=edited)).status_code == 204
+    check((await c.put(described, headers=h, json=edited)).status_code == 409, 'a stale profile edit is a conflict')
+    _, ev = await chat(token, '@say {{system}}')
+    check(f"- {IDS['Studio']} · Studio · {note}" in answer(ev) and f'- {IDS[PROFILE]} · {PROFILE} · Everything else' in answer(ev),
+          'the agent sees each profile ID and when to use it')
+    _, ev = await chat(token, script(call('browser_tabs'), '@say {{last}}'), cid)
+    check({'id':IDS['Studio'],'name':'Studio','description':note} in json.loads(answer(ev))['profiles'], 'browser_tabs describes profiles')
+    _, ev = await chat(token, script(f"@call browser_open {json.dumps({'profile':'Studio','url':f'{SITE}/app'})}", '@say {{last}}'), cid)
+    check('unknown browser profile ID' in answer(ev), 'a profile name is not an identifier')
+    _, ev = await chat(token, script(call('browser_open', {'profile':None,'url':f'{SITE}/app'}), '@say {{last}}'), cid)
+    check('INVALID_ARGUMENTS' in answer(ev) or 'profile is required' in answer(ev), 'no profile is ever implied')
     _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','url':f'{SITE}/account'}), '@say {{last}}'), cid)
     check('Signed in as' not in answer(ev) and 'username' in answer(ev).lower(), 'new profile starts empty in same chat')
     _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','tab':'docs','url':f'{SITE}/app'}), '@say {{last}}'), cid)
     tabs_url=f'{BASE}/api/conversations/{cid}/browser'
     tabs=(await c.get(tabs_url,headers=h)).raise_for_status().json()
-    check({(t['profile'],t['tab']) for t in tabs} == {('Studio','main'),('Studio','docs'),('default','main')},'three independent tabs in one chat')
+    check({(t['profile_name'],t['tab']) for t in tabs} == {('Studio','main'),('Studio','docs'),(PROFILE,'main')},'three independent tabs in one chat')
+    renamed = {'name':'Studio work','description':note,'previous_name':'Studio','previous_description':note}
+    assert (await c.put(f"{profiles}/{IDS['Studio']}", headers=h, json=renamed)).status_code == 204
+    now = (await c.get(tabs_url,headers=h)).raise_for_status().json()
+    check({t['id'] for t in now} == {t['id'] for t in tabs} and {t['profile_name'] for t in now} == {PROFILE,'Studio work'},
+          'renaming a profile keeps its open tabs')
     docs=next(t for t in tabs if t['tab']=='docs')
     assert docs['activity']==['open'] and docs['origin']==SITE
     preview=f"{tabs_url}/{docs['id']}"
@@ -1626,7 +1666,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token,script(call('browser_close',{'profile':'Studio'}),'@say {{last}}'),cid)
     check('Closed' in answer(ev),'close one named tab')
     _, ev = await chat(token,script(call('browser_snapshot'),'@say {{last}}'),cid)
-    check('Signed in as' in answer(ev),'default profile remains active')
+    check('Signed in as' in answer(ev),'the other profile remains active')
     _, ev = await chat(token,script(call('browser_open',{'url':f'{SITE}/checkout'}),'@say {{last}}'),cid)
     check(any(r.get('arguments',{}).get('scope')=='task' for r in [e['request'] for e in ev if e['type']=='request']) and 'not approved' in answer(ev),'sensitive navigation fails closed')
     def approve_browser(e):
@@ -1642,19 +1682,24 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
         _, events = await chat(token,script(call('browser_open',{'tab':'upload','url':f'{SITE}/upload'}),
             call('browser_upload',{'tab':'upload','ref':1,'id':files[0]['id']}),call('browser_snapshot',{'tab':'upload'}),'@say {{last}}'),media_cid,on_request=approve_browser)
         check('7 download.bin' in answer(events),'published Files upload uses a file input without paths')
-    studio_reset = profiles + '/Studio/reset'
+    studio_reset = f"{profiles}/{IDS['Studio']}/reset"
     assert (await c.post(studio_reset, json={'unlink': False})).status_code == 401
     assert (await c.post(studio_reset, headers=h, json={'unlink': True})).status_code == 204
     tabs = (await c.get(tabs_url, headers=h)).raise_for_status().json()
-    check([(t['profile'], t['tab']) for t in tabs] == [('default', 'main')],
+    check([(t['profile_name'], t['tab']) for t in tabs] == [(PROFILE, 'main')],
           'profile reset closes only the selected profile tabs')
-    default_reset = profiles + '/default/reset'
+    first_reset = f'{profiles}/{IDS[PROFILE]}/reset'
     for unlink in (False, True):
-        assert (await c.post(default_reset, headers=h, json={'unlink': unlink})).status_code == 204
-        state = (await c.get(profiles, headers=h)).raise_for_status().json()
-        check(set(state['names']) == {'default', 'Studio'} and bool(state['logins'].get('default')) != unlink,
-              f'profile reset preserves profiles and applies unlink={unlink} to default')
-    check((await c.delete(profiles+'/Studio',headers=h)).status_code==204,'remove browser profile')
+        assert (await c.post(first_reset, headers=h, json={'unlink': unlink})).status_code == 204
+        state = await listed()
+        check(set(state) == {PROFILE, 'Studio work'} and bool(state[PROFILE]['logins']) != unlink,
+              f'profile reset preserves profiles and applies unlink={unlink} to one')
+    check((await c.delete(f"{profiles}/{IDS['Studio']}",headers=h)).status_code==204,'remove browser profile')
+    check((await c.delete(f'{profiles}/{IDS[PROFILE]}',headers=h)).status_code==204, 'the first profile can be deleted')
+    check(await listed() == {}, 'deleted profiles are not recreated')
+    _, ev = await chat(token, script(call('browser_open', {'url':f'{SITE}/app'}), '@say {{last}}'))
+    check('unknown browser profile' in answer(ev), 'without profiles the browser does not open')
+    IDS[PROFILE] = (await c.post(profiles, headers=h, json={'name':PROFILE})).raise_for_status().json()['id']
     reset_url = f"{BASE}/api/browser/reset"
     check((await c.post(reset_url)).status_code == 401, "browser reset requires authentication")
     check((await c.post(reset_url, headers=h)).status_code == 204, "browser reset succeeds")
@@ -2555,6 +2600,9 @@ async def main():
     started = time.time()
     async with httpx.AsyncClient(timeout=60) as c:
         token, h, llm = await setup_checks(c)
+        first = (await c.get(f'{BASE}/api/browser/profiles', headers=h)).raise_for_status().json()
+        check([p['name'] for p in first] == [PROFILE], 'an account starts with one browser profile')
+        IDS[PROFILE] = first[0]['id']
         check((await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": "nope", "device_name": "phone"})).status_code == 401,
               "wrong password rejected")
         r = await c.post(f"{BASE}/api/auth/login", json={"email":"admin@localhost.invalid", "password": PASSWORD, "device_name": "e2e phone"})

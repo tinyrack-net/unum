@@ -112,16 +112,26 @@ class DemoBackend implements LocalBackend {
   final Set<DemoFlag> flags;
   final captureFiles = <String, List<int>>{};
   final gate = RequestGate();
-  final _browserProfiles = <String, List<_Json>>{
-    'default': [
-      {'id': 'mail', 'name': '개인 메일', 'origin': 'https://mail.example.com'},
-    ],
-    '업무': [
-      {'id': 'team', 'name': '팀 워크스페이스', 'origin': 'https://team.example.com'},
-      {'id': 'docs', 'name': '사내 문서', 'origin': 'https://docs.example.com'},
-    ],
-    '연구': [],
-  };
+  final _browserProfiles = <_Json>[
+    {
+      'id': 'personal',
+      'name': '개인',
+      'description': '개인 메일, 쇼핑, 커뮤니티처럼 내 계정으로 쓰는 사이트',
+      'logins': [
+        {'id': 'mail', 'name': '개인 메일', 'origin': 'https://mail.example.com'},
+      ],
+    },
+    {
+      'id': 'work',
+      'name': '업무',
+      'description': '회사 계정으로 로그인하는 사이트. 팀 워크스페이스와 사내 문서를 볼 때 사용',
+      'logins': [
+        {'id': 'team', 'name': '팀 워크스페이스', 'origin': 'https://team.example.com'},
+        {'id': 'docs', 'name': '사내 문서', 'origin': 'https://docs.example.com'},
+      ],
+    },
+    {'id': 'research', 'name': '연구', 'description': '', 'logins': <_Json>[]},
+  ];
   bool get _setup => scenario.startsWith('chat.setup');
   Map<String, String> get parameters => {
     'demo': scenario,
@@ -1248,19 +1258,23 @@ class DemoBackend implements LocalBackend {
     }
     if (request.url.pathSegments case ['api', 'browser', 'profiles', ...final rest]) {
       final profiles = _browserProfiles;
+      final profile = profiles.where((p) => p['id'] == rest.firstOrNull).firstOrNull;
       switch ((method, rest)) {
         case ('GET', []):
-          return reply({'names': profiles.keys.toList(), 'logins': profiles});
+          return reply(profiles);
         case ('POST', []):
-          profiles[body()['name'] as String] = [];
-        case ('PUT', [final name]) when profiles.containsKey(name):
-          profiles[body()['name'] as String] = profiles.remove(name)!;
-        case ('DELETE', [final name]):
-          profiles.remove(name);
-        case ('DELETE', [final name, 'logins', final id]):
-          profiles[name]?.removeWhere((login) => login['id'] == id);
-        case ('POST', [final name, 'reset']):
-          if (body()['unlink'] == true) profiles[name]?.clear();
+          final added = <String, dynamic>{'id': 'new-${profiles.length}', ...body(), 'logins': <_Json>[]};
+          profiles.add(added);
+          return reply(added);
+        case ('PUT', [_]) when profile != null:
+          profile['name'] = body()['name'];
+          profile['description'] = body()['description'];
+        case ('DELETE', [_]):
+          profiles.remove(profile);
+        case ('DELETE', [_, 'logins', final id]) when profile != null:
+          (profile['logins'] as List).removeWhere((login) => login['id'] == id);
+        case ('POST', [_, 'reset']) when profile != null:
+          if (body()['unlink'] == true) (profile['logins'] as List).clear();
         default:
           return reply({'error': 'Unknown browser profile operation'}, 404);
       }
@@ -1280,7 +1294,8 @@ class DemoBackend implements LocalBackend {
           {
             'id': tab,
             'tab': tab,
-            'profile': 'Studio',
+            'profile': 'studio',
+            'profile_name': 'Studio',
             'origin': 'https://demo.example',
             'manual': false,
             'activity': ['open', 'read'],

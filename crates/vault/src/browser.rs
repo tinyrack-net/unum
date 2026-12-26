@@ -1,15 +1,35 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
 use unum_proto::{
-    browser::{BrowserState, FillRequest, FillValues, SiteState},
+    browser::{BrowserState, FillRequest, FillValues, NewProfile, SiteState, UpdateProfile},
     vault::SecretKind,
 };
 use uuid::Uuid;
 
 use crate::{ApiError, origin_of};
+
+/// A browser profile, identified by its key in [`Profiles`]. The name and
+/// description are the user's own labels, never identifiers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub description: String,
+    pub logins: Vec<Uuid>,
+}
+pub type Profiles = BTreeMap<Uuid, Profile>;
+/// Before profiles had IDs, the index mapped names to logins.
+type NamedProfiles = BTreeMap<String, Vec<Uuid>>;
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Index {
+    Current(Profiles),
+    Named(NamedProfiles),
+}
+
 #[derive(Clone)]
-pub struct BrowserVault(pub(crate) std::sync::Arc<crate::App>, pub(crate) Option<String>);
+pub struct BrowserVault(pub(crate) std::sync::Arc<crate::App>, pub(crate) Option<Uuid>);
 fn site_origin(site: &str) -> Result<String, ApiError> {
     let ok = !site.is_empty()
         && site.len() <= 253
@@ -26,38 +46,72 @@ impl BrowserVault {
         Self(self.0.scoped(owner), None)
     }
 
-    // An internal namespace, not a host: impossible to collide with legacy https:// keys.
+    // An internal namespace, not a host. Without a selected profile there is no site data.
     fn state_key(&self, site: &str) -> Result<String, ApiError> {
         let origin = site_origin(site)?;
-        Ok(match self.1.as_deref() {
-            None | Some("default") => origin,
-            Some(name) => format!("profile:{name}:{origin}"),
-        })
+        match self.1 {
+            Some(id) => Ok(format!("profile:{id}:{origin}")),
+            None => Err(ApiError(StatusCode::BAD_REQUEST, "no browser profile selected".into())),
+        }
     }
-    pub fn profile(&self, name: &str) -> Self {
-        Self(self.0.clone(), Some(name.to_owned()))
+    pub fn profile(&self, id: Uuid) -> Self {
+        Self(self.0.clone(), Some(id))
     }
     const INDEX: &'static str = "browser:profiles";
-    pub async fn profiles(&self) -> Result<BTreeMap<String, Vec<Uuid>>, ApiError> {
+    /// Name of the profile a new account starts with. It has no special role.
+    pub const FIRST: &'static str = "Browser";
+    pub const MAX_DESCRIPTION: usize = 1000;
+    pub const MAX_PROFILES: usize = 32;
+
+    /// An account without an index gets one ordinary profile, once. A saved
+    /// empty index means the user deleted every profile and is left alone.
+    pub async fn profiles(&self) -> Result<Profiles, ApiError> {
+        if let Some((_, Index::Current(map))) = self.index().await? {
+            return Ok(map);
+        }
+        let _guard = self.0.profiles.lock().await;
         let store = &self.0.store;
-        let mut map: BTreeMap<String, Vec<Uuid>> =
-            if let Some(id) = store.find(SecretKind::BrowserState, Self::INDEX).await? {
-                let entry = store.open(id).await?.ok_or_else(crate::not_found)?;
-                serde_json::from_str(entry.fields.get("profiles").ok_or_else(crate::not_found)?)
-                    .map_err(anyhow::Error::from)?
-            } else {
-                Default::default()
-            };
-        map.entry("default".into()).or_default();
+        let (index, named) = match self.index().await? {
+            Some((_, Index::Current(map))) => return Ok(map),
+            Some((index, Index::Named(named))) => (index, named),
+            None if store.has_site_data("default").await? => {
+                // Site data can predate the index.
+                let named = NamedProfiles::from([("default".into(), vec![])]);
+                let fields = Self::index_fields(&named)?;
+                let index = store.create(SecretKind::BrowserState, "Profiles", Self::INDEX, &fields).await?;
+                (index.id, named)
+            }
+            None => {
+                let first = Profile { name: Self::FIRST.into(), ..Default::default() };
+                let map = Profiles::from([(Uuid::new_v4(), first)]);
+                self.save_profiles(&map).await?;
+                return Ok(map);
+            }
+        };
+        let mut map = Profiles::new();
+        let mut ids = Vec::new();
+        for (name, logins) in named {
+            let id = Uuid::new_v4();
+            ids.push((name.clone(), id));
+            map.insert(id, Profile { name, description: String::new(), logins });
+        }
+        store.identify_profiles(index, &Self::index_fields(&map)?, &ids).await?;
         Ok(map)
     }
-    fn index_fields(map: &BTreeMap<String, Vec<Uuid>>) -> Result<BTreeMap<String, String>, ApiError> {
+    async fn index(&self) -> Result<Option<(Uuid, Index)>, ApiError> {
+        let store = &self.0.store;
+        let Some(id) = store.find(SecretKind::BrowserState, Self::INDEX).await? else { return Ok(None) };
+        let entry = store.open(id).await?.ok_or_else(crate::not_found)?;
+        let saved = entry.fields.get("profiles").ok_or_else(crate::not_found)?;
+        Ok(Some((id, serde_json::from_str(saved).map_err(anyhow::Error::from)?)))
+    }
+    fn index_fields(map: &impl Serialize) -> Result<BTreeMap<String, String>, ApiError> {
         Ok(BTreeMap::from([(
             "profiles".to_string(),
             serde_json::to_string(map).map_err(anyhow::Error::from)?,
         )]))
     }
-    pub async fn save_profiles(&self, map: &BTreeMap<String, Vec<Uuid>>) -> Result<(), ApiError> {
+    pub async fn save_profiles(&self, map: &Profiles) -> Result<(), ApiError> {
         let fields = Self::index_fields(map)?;
         let store = &self.0.store;
         if let Some(id) = store.find(SecretKind::BrowserState, Self::INDEX).await? {
@@ -67,29 +121,55 @@ impl BrowserVault {
         }
         Ok(())
     }
-    pub async fn rename_profile(&self, old: &str, new: &str) -> Result<(), ApiError> {
-        if old == "default"
-            || new == "default"
-            || new.is_empty()
-            || new.chars().count() > 32
-            || !new.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid or protected profile".into()));
+    /// Labels as they are saved, or why they cannot be.
+    fn labels(
+        map: &Profiles,
+        id: Option<Uuid>,
+        name: &str,
+        description: &str,
+    ) -> Result<(String, String), ApiError> {
+        let (name, description) = (name.trim(), description.trim());
+        if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid profile name".into()));
         }
-        let mut map = self.profiles().await?;
-        if map.contains_key(new) {
+        if description.chars().count() > Self::MAX_DESCRIPTION {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "profile description too long".into()));
+        }
+        if map.iter().any(|(other, p)| Some(*other) != id && p.name == name) {
             return Err(ApiError(StatusCode::CONFLICT, "profile already exists".into()));
         }
-        let links = map.remove(old).ok_or_else(crate::not_found)?;
-        map.insert(new.to_owned(), links);
-        let store = &self.0.store;
-        let id = store.find(SecretKind::BrowserState, Self::INDEX).await?.ok_or_else(crate::not_found)?;
-        Ok(store.rename_profile(id, &Self::index_fields(&map)?, old, new).await?)
+        Ok((name.to_owned(), description.to_owned()))
     }
 
-    pub async fn unlink_login(&self, profile: &str, id: Uuid) -> Result<(), ApiError> {
+    pub async fn add_profile(&self, req: &NewProfile) -> Result<(Uuid, Profile), ApiError> {
         let mut map = self.profiles().await?;
-        let links = map.get_mut(profile).ok_or_else(crate::not_found)?;
+        if map.len() >= Self::MAX_PROFILES {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "profile limit reached".into()));
+        }
+        let (name, description) = Self::labels(&map, None, &req.name, &req.description)?;
+        let id = Uuid::new_v4();
+        let profile = Profile { name, description, logins: vec![] };
+        map.insert(id, profile.clone());
+        self.save_profiles(&map).await?;
+        Ok((id, profile))
+    }
+
+    /// Saves the name and description together, or neither.
+    pub async fn update_profile(&self, id: Uuid, req: &UpdateProfile) -> Result<(), ApiError> {
+        let mut map = self.profiles().await?;
+        let saved = map.get(&id).ok_or_else(crate::not_found)?;
+        if saved.name != req.previous_name || saved.description != req.previous_description {
+            return Err(ApiError(StatusCode::CONFLICT, "browser profile changed".into()));
+        }
+        let (name, description) = Self::labels(&map, Some(id), &req.name, &req.description)?;
+        let profile = map.get_mut(&id).ok_or_else(crate::not_found)?;
+        (profile.name, profile.description) = (name, description);
+        self.save_profiles(&map).await
+    }
+
+    pub async fn unlink_login(&self, profile: Uuid, id: Uuid) -> Result<(), ApiError> {
+        let mut map = self.profiles().await?;
+        let links = &mut map.get_mut(&profile).ok_or_else(crate::not_found)?.logins;
         if !links.contains(&id) {
             return Err(crate::not_found());
         }
@@ -97,25 +177,19 @@ impl BrowserVault {
         self.save_profiles(&map).await
     }
 
-    pub async fn remove_profile(&self, name: &str) -> Result<(), ApiError> {
+    pub async fn remove_profile(&self, id: Uuid) -> Result<(), ApiError> {
         let mut map = self.profiles().await?;
-        if name == "default" || map.remove(name).is_none() {
-            return Err(crate::not_found());
-        }
-        self.purge_profile(name, Some(&map)).await
+        map.remove(&id).ok_or_else(crate::not_found)?;
+        self.purge_profile(id, Some(&map)).await
     }
-    pub async fn reset_profile(&self, name: &str, unlink: bool) -> Result<(), ApiError> {
+    pub async fn reset_profile(&self, id: Uuid, unlink: bool) -> Result<(), ApiError> {
         let mut map = self.profiles().await?;
-        let links = map.get_mut(name).ok_or_else(crate::not_found)?;
+        let links = &mut map.get_mut(&id).ok_or_else(crate::not_found)?.logins;
         let update = unlink && !links.is_empty();
         links.clear();
-        self.purge_profile(name, update.then_some(&map)).await
+        self.purge_profile(id, update.then_some(&map)).await
     }
-    async fn purge_profile(
-        &self,
-        name: &str,
-        updated: Option<&BTreeMap<String, Vec<Uuid>>>,
-    ) -> Result<(), ApiError> {
+    async fn purge_profile(&self, profile: Uuid, updated: Option<&Profiles>) -> Result<(), ApiError> {
         let store = &self.0.store;
         let index = if let Some(map) = updated {
             let id = store.find(SecretKind::BrowserState, Self::INDEX).await?.ok_or_else(crate::not_found)?;
@@ -123,7 +197,7 @@ impl BrowserVault {
         } else {
             None
         };
-        Ok(store.purge_profile(name, index).await?)
+        Ok(store.purge_profile(profile, index).await?)
     }
     pub async fn reset(&self) -> Result<(), ApiError> {
         Ok(self.0.store.reset_browser().await?)
@@ -131,7 +205,7 @@ impl BrowserVault {
 
     pub async fn fill(&self, req: FillRequest) -> Result<FillValues, ApiError> {
         if let Some(profile) = &self.1
-            && !self.profiles().await?.get(profile).is_some_and(|links| links.contains(&req.secret))
+            && !self.profiles().await?.get(profile).is_some_and(|p| p.logins.contains(&req.secret))
         {
             return Err(ApiError(StatusCode::FORBIDDEN, "login not linked to profile".into()));
         }

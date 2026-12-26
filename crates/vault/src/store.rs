@@ -330,35 +330,36 @@ impl Store {
         Ok(())
     }
 
-    // The namespace is metadata, not part of the sealed row's AAD. Move it
-    // and the encrypted index together, never opening individual site data.
-    pub(super) async fn rename_profile(
+    // The namespace is metadata, not part of the sealed row's AAD. Move it from
+    // names to IDs together with the encrypted index, never opening site data.
+    pub(super) async fn identify_profiles(
         &self,
         index: Uuid,
         fields: &BTreeMap<String, String>,
-        old: &str,
-        new: &str,
+        ids: &[(String, Uuid)],
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let owner = self.owner.to_string();
-        let target = format!("profile:{new}:");
-        let collision = sqlx::query("SELECT id FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2 LIMIT 1")
-            .bind(&owner).bind(&target).fetch_optional(&mut *tx).await?;
-        anyhow::ensure!(collision.is_none(), "destination contains site data");
-        sqlx::query("UPDATE secrets SET origin = $3 || substr(origin, length($2) + 1) WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
-            .bind(owner).bind(format!("profile:{old}:")).bind(target).execute(&mut *tx).await?;
+        for (name, id) in ids {
+            sqlx::query("UPDATE secrets SET origin = $3 || substr(origin, length($2) + 1) WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
+                .bind(self.owner.to_string()).bind(format!("profile:{name}:")).bind(format!("profile:{id}:")).execute(&mut *tx).await?;
+        }
         self.write_fields(&mut tx, index, SecretKind::BrowserState, fields).await?;
         tx.commit().await?;
         Ok(())
     }
 
+    pub(super) async fn has_site_data(&self, profile: &str) -> Result<bool> {
+        let row = sqlx::query("SELECT id FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2 LIMIT 1")
+            .bind(self.owner.to_string()).bind(format!("profile:{profile}:")).fetch_optional(&self.pool).await?;
+        Ok(row.is_some())
+    }
+
     pub(super) async fn purge_profile(
         &self,
-        name: &str,
+        profile: Uuid,
         index: Option<(Uuid, BTreeMap<String, String>)>,
     ) -> Result<()> {
-        // Default still uses legacy site origins. Never match the profile index or another namespace.
-        let prefix = if name == "default" { "https://".to_owned() } else { format!("profile:{name}:") };
+        let prefix = format!("profile:{profile}:");
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
             .bind(self.owner.to_string()).bind(prefix).execute(&mut *tx).await?;
@@ -591,46 +592,55 @@ mod accounts {
             site: site.into(),
             state: BrowserState { cookies: vec![serde_json::json!(n)], ..Default::default() },
         };
-        browser.put_state(state(1)).await?;
-        assert!(other.get_state(site).await?.cookies.is_empty());
-        other.put_state(state(2)).await?;
-        other.put_state(state(3)).await?;
-        assert_eq!(other.get_state(site).await?.cookies, state(3).state.cookies);
-        assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
-        // No index exists yet: default must clear only this owner's legacy site data.
-        other.reset_profile("default", true).await?;
-        assert!(other.get_state(site).await?.cookies.is_empty());
-        assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
-        other.put_state(state(3)).await?;
+        // Data written before profiles had IDs, for two owners. One has an index.
+        let fields = |key: &str, value: String| BTreeMap::from([(key.to_owned(), value)]);
+        for (db, n) in [(&vault.0.store, 1), (db, 3)] {
+            let saved = fields("state", serde_json::to_string(&state(n).state)?);
+            db.create(SecretKind::BrowserState, site, "https://example.org", &saved).await?;
+        }
+        let saved = fields("state", serde_json::to_string(&state(2).state)?);
+        let old = "profile:업무_1:https://example.org";
+        vault.0.store.create(SecretKind::BrowserState, site, old, &saved).await?;
+        let named = serde_json::json!({"default": [id], "업무_1": [], "업무A1": [id]}).to_string();
+        let index = "browser:profiles";
+        vault.0.store.create(SecretKind::BrowserState, "Profiles", index, &fields("profiles", named)).await?;
+        sqlx::raw_sql(include_str!("../migrations/sqlite/0004_browser_profiles.sql"))
+            .execute(&db.pool)
+            .await?;
         let mut map = browser.profiles().await?;
-        for name in ["default", "a_b", "aXb", "a_b2"] {
-            map.insert(name.into(), vec![id]);
-            browser.profile(name).put_state(state(1)).await?;
+        assert_eq!(browser.profiles().await?, map, "IDs are assigned once");
+        let named = |name: &str| *map.iter().find(|(_, p)| p.name == name).unwrap().0;
+        let (first, work, empty) = (named("default"), named("업무_1"), named("업무A1"));
+        assert_eq!((map.len(), &map[&first].logins, &map[&empty].logins), (3, &vec![id], &vec![id]));
+        let theirs = other.profiles().await?;
+        assert_eq!(theirs.values().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["default"]);
+        let theirs = other.profile(*theirs.keys().next().unwrap());
+        for (profile, n) in [(browser.profile(first), 1), (browser.profile(work), 2), (theirs.clone(), 3)] {
+            assert_eq!(profile.get_state(site).await?.cookies, state(n).state.cookies);
         }
-        browser.save_profiles(&map).await?;
-        assert!(browser.reset_profile("missing", true).await.is_err());
-        browser.reset_profile("a_b", false).await?;
-        assert!(browser.profile("a_b").get_state(site).await?.cookies.is_empty());
+        assert!(browser.profile(empty).get_state(site).await?.cookies.is_empty());
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM secrets WHERE origin LIKE 'profile:default:%' OR origin LIKE 'profile:업무%'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(leftover, 0);
+
+        assert!(browser.reset_profile(Uuid::new_v4(), true).await.is_err());
+        assert!(other.reset_profile(first, true).await.is_err(), "profiles belong to one owner");
+        browser.reset_profile(first, false).await?;
+        assert!(browser.profile(first).get_state(site).await?.cookies.is_empty());
         assert_eq!(browser.profiles().await?, map);
-        assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
-        browser.profile("a_b").put_state(state(2)).await?;
-        browser.reset_profile("default", true).await?;
-        assert!(browser.get_state(site).await?.cookies.is_empty());
-        assert_eq!(other.get_state(site).await?.cookies, state(3).state.cookies);
-        assert_eq!(browser.profile("a_b").get_state(site).await?.cookies, state(2).state.cookies);
-        browser.reset_profile("a_b", true).await?;
-        assert!(browser.profile("a_b").get_state(site).await?.cookies.is_empty());
-        for name in ["aXb", "a_b2"] {
-            assert_eq!(browser.profile(name).get_state(site).await?.cookies, state(1).state.cookies);
-        }
-        map.get_mut("default").unwrap().clear();
-        map.get_mut("a_b").unwrap().clear();
+        assert_eq!(browser.profile(work).get_state(site).await?.cookies, state(2).state.cookies);
+        browser.profile(first).put_state(state(1)).await?;
+        browser.reset_profile(first, true).await?;
+        assert!(browser.profile(first).get_state(site).await?.cookies.is_empty());
+        map.get_mut(&first).unwrap().logins.clear();
         assert_eq!(browser.profiles().await?, map);
         assert_eq!(vault.info(id).await?.id, id);
-        browser.put_state(state(1)).await?;
         other.reset().await?;
-        assert!(other.get_state(site).await?.cookies.is_empty());
-        assert_eq!(browser.get_state(site).await?.cookies, state(1).state.cookies);
+        assert!(theirs.get_state(site).await?.cookies.is_empty());
+        assert_eq!(browser.profile(work).get_state(site).await?.cookies, state(2).state.cookies);
         assert!(events.is_empty());
         vault.delete(id).await?;
         assert_eq!(events.try_recv()?, PRIMARY);

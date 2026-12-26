@@ -52,12 +52,12 @@ void main() {
         client: MockClient((request) async {
           expect(request.headers['authorization'], 'Bearer test');
           expect(request.method, 'POST');
-          expect(request.url.path, '/prefix/api/browser/profiles/${Uri.encodeComponent('업무')}/reset');
+          expect(request.url.path, '/prefix/api/browser/profiles/a%2Fb/reset');
           expect(jsonDecode(request.body), {'unlink': unlink});
           return http.Response('', 204);
         }),
       );
-      await api.resetBrowserProfile('업무', unlink: unlink);
+      await api.resetBrowserProfile('a/b', unlink: unlink);
     }
   });
 

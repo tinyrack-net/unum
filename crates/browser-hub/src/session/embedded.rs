@@ -227,6 +227,7 @@ mod tests {
     async fn saved_state_belongs_to_the_site() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+        let vault = vault.profile(uuid::Uuid::from_u128(1));
         let chrome = Services::new("http://browser:9222".into(), vault.clone());
         let cef = Services::embedded(PathBuf::from("unused"), vault.clone());
         let other = Services::new("http://other:9222".into(), vault.clone());
@@ -249,6 +250,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+        let vault = vault.profile(uuid::Uuid::from_u128(1));
         let host = dir.path().join("fake");
         std::fs::write(
             &host,
@@ -310,6 +312,7 @@ while True:
     async fn packaged_host() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+        let vault = vault.profile(uuid::Uuid::from_u128(1));
         let exe = std::env::var_os("UNUM_TEST_BROWSER_HOST").context("test executable")?;
         let s = Session::open(Arc::new(Services::embedded(exe.into(), vault))).await?;
         assert!(s.shared.profile.context.cookies().await?["cookies"].as_array().unwrap().is_empty());

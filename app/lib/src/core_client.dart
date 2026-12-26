@@ -1084,9 +1084,20 @@ class ProfileLogin {
   final String id, name, origin;
 }
 
+/// Only [id] identifies a profile. The user can change the labels at any time.
 class BrowserProfile {
-  const BrowserProfile(this.name, [this.logins = const []]);
-  final String name;
+  const BrowserProfile(this.id, this.name, [this.logins = const [], this.description = '']);
+  BrowserProfile.fromJson(Map<String, dynamic> data)
+    : id = data['id'],
+      name = data['name'],
+      description = data['description'],
+      logins = [
+        for (final login in data['logins'] as List) ProfileLogin(login['id'], login['name'], login['origin']),
+      ];
+  final String id, name;
+
+  /// The user's own note on when to use this profile.
+  final String description;
   final List<ProfileLogin> logins;
 }
 
@@ -1094,14 +1105,15 @@ class BrowserTab {
   BrowserTab.fromJson(Map<String, dynamic> data)
     : id = data['id'],
       profile = data['profile'],
+      profileName = data['profile_name'],
       tab = data['tab'],
       origin = data['origin'],
       manual = data['manual'],
       activity = (data['activity'] as List).cast<String>();
-  final String id, profile, tab, origin;
+  final String id, profile, profileName, tab, origin;
   final bool manual;
   final List<String> activity;
-  String get label => '$profile · $tab';
+  String get label => '$profileName · $tab';
 }
 
 class CoreApi {
@@ -1835,9 +1847,9 @@ class CoreApi {
     ) as Map<String, dynamic>,
   );
 
-  Future<void> resetBrowserProfile(String name, {required bool unlink}) => _json(
+  Future<void> resetBrowserProfile(String profile, {required bool unlink}) => _json(
     _http.post(
-      config.http('/api/browser/profiles/${Uri.encodeComponent(name)}/reset'),
+      config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}/reset'),
       headers: _headers,
       body: jsonEncode({'unlink': unlink}),
     ),
@@ -1845,11 +1857,23 @@ class CoreApi {
   Future<void> deleteBrowserProfile(String profile) => _json(
     _http.delete(config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}'), headers: _headers),
   );
-  Future<void> renameBrowserProfile(String profile, String name) => _json(
+
+  /// Saves the name and description together. [previous] is the profile as it
+  /// was when the edit began.
+  Future<void> updateBrowserProfile(
+    BrowserProfile previous, {
+    required String name,
+    required String description,
+  }) => _json(
     _http.put(
-      config.http('/api/browser/profiles/${Uri.encodeComponent(profile)}'),
+      config.http('/api/browser/profiles/${Uri.encodeComponent(previous.id)}'),
       headers: _headers,
-      body: jsonEncode({'name': name}),
+      body: jsonEncode({
+        'name': name,
+        'description': description,
+        'previous_name': previous.name,
+        'previous_description': previous.description,
+      }),
     ),
   );
   Future<void> unlinkBrowserLogin(String profile, String id) => _json(
@@ -1858,20 +1882,21 @@ class CoreApi {
       headers: _headers,
     ),
   );
-  Future<void> addBrowserProfile(String name) => _json(
-    _http.post(config.http('/api/browser/profiles'), headers: _headers, body: jsonEncode({'name': name})),
-  );
-  Future<List<BrowserProfile>> browserProfiles() async {
-    final data = await _json(_metadata(config.http('/api/browser/profiles'))) as Map;
-    final logins = data['logins'] as Map?;
-    return [
-      for (final name in (data['names'] as List).cast<String>())
-        BrowserProfile(name, [
-          for (final login in logins?[name] as List? ?? const [])
-            ProfileLogin(login['id'], login['name'], login['origin']),
-        ]),
-    ];
+  Future<BrowserProfile> addBrowserProfile(String name, {String description = ''}) async {
+    final added = await _json(
+      _http.post(
+        config.http('/api/browser/profiles'),
+        headers: _headers,
+        body: jsonEncode({'name': name, 'description': description}),
+      ),
+    );
+    return BrowserProfile.fromJson(added as Map<String, dynamic>);
   }
+
+  Future<List<BrowserProfile>> browserProfiles() async => [
+    for (final profile in await _json(_metadata(config.http('/api/browser/profiles'))) as List)
+      BrowserProfile.fromJson(profile),
+  ];
 
   Future<List<BrowserTab>> browserTabs(String id) async =>
       (await _json(_metadata(config.http('/api/conversations/$id/browser'))) as List)

@@ -59,6 +59,7 @@ async fn chromium_observer() -> Result<()> {
     });
     let dir = tempfile::tempdir()?;
     let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let vault = vault.profile(uuid::Uuid::from_u128(1));
     let session =
         Arc::new(Session::open(Arc::new(crate::Services::new(std::env::var("TEST_CDP")?, vault))).await?);
     session.act(unum_proto::browser::Action::Navigate { url }).await?;

@@ -271,8 +271,11 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   loopback during normal browsing.
   Compose defaults to isolated Chromium at http://browser:9222; see
   [browser modes](deploy/browser/README.md) to disable or replace it. Never publish this unauthenticated port.
-  `browser_tabs` lists configured profiles and live tabs. Pass `profile` and
-  `tab` on each call (defaults: `default` and `main`). `browser_open` creates
+  `browser_tabs` lists profiles with their descriptions, and live tabs. Every
+  other call must pass a profile ID as `profile`; there is no default, even
+  when only one exists, and names are not accepted. `tab` defaults to `main`.
+  The system prompt lists the ID, name and description of each profile so the
+  agent can choose. `browser_open` creates
   the named tab, `browser_close` closes it. A chat can have 12 live tabs.
   Tabs in the same chat and profile share a disposable browser context:
   cookies and same-origin local storage update live, while navigation,
@@ -281,10 +284,11 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   restore saved site data, not a live cookie jar; concurrent saves to the
   same site and profile can replace each other.
 
-  In Settings → Browser, the owner can create, rename or delete profiles.
-  Only `default` reads legacy site data; it cannot be renamed or deleted.
-  New profiles start empty. Close all tabs using a profile before renaming
-  it. Renaming preserves saved data and Vault connections. Connecting a
+  In Settings → Browser, the owner can create, describe, rename or delete
+  profiles. The description says when to use the profile. A new account gets
+  one ordinary profile; every profile can be deleted and none is recreated.
+  New profiles start empty. Site data, Vault connections and open tabs belong
+  to the profile ID, so a profile can be renamed at any time. Connecting a
   login requires confirmation. Disconnecting it requires a new approval to
   reconnect, but does not sign out of the site or clear cookies. Deleting a
   profile closes its tabs and removes its site data and connections. Neither

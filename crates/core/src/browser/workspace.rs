@@ -1,18 +1,39 @@
 use super::*;
 use crate::policy::{Decision, Policy};
-use unum_proto::browser::{BrowserTab, ProfileLogin, Profiles};
+use ::vault::{Profile, Profiles};
+use unum_proto::browser::{BrowserTab, NewProfile, ProfileInfo, ProfileLogin, UpdateProfile};
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-pub(super) struct Slot(pub Uuid, pub Uuid, pub String, pub String);
+pub(super) struct Slot(pub Uuid, pub Uuid, pub Option<Uuid>, pub String);
 fn valid(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= 32
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
 }
+pub(super) fn by_name(map: &Profiles) -> Vec<(&Uuid, &Profile)> {
+    let mut all: Vec<_> = map.iter().collect();
+    all.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+    all
+}
+/// One line per profile, for the model: ID, name and the user's note.
+fn listing(map: &Profiles) -> String {
+    if map.is_empty() {
+        return "(none; the user can create one in Settings → Browser)".into();
+    }
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = |(id, p): (&Uuid, &Profile)| {
+        let (name, text) = (flat(&p.name), flat(&p.description));
+        if text.is_empty() { format!("- {id} · {name}") } else { format!("- {id} · {name} · {text}") }
+    };
+    by_name(map).into_iter().map(line).collect::<Vec<_>>().join("\n")
+}
 impl Browsers {
+    pub(crate) async fn profile_list(&self) -> Result<String> {
+        Ok(listing(&self.vault.profiles().await?))
+    }
     // Registered for reset, deletion and suspend, but deliberately not indexed
     // by a conversation slot. Only the creating socket holds a strong handle.
-    pub(crate) async fn direct(&self, profile: String) -> Result<Arc<Session>> {
+    pub(crate) async fn direct(&self, profile: Uuid) -> Result<Arc<Session>> {
         let _guard = self.barrier.lock().await;
         let selected = self.select(&json!({"profile":profile})).await?;
         let services = selected.services().context("browser disabled")?;
@@ -34,97 +55,89 @@ impl Browsers {
             tokio::spawn(async move { session.discard().await });
             bail!("account disabled");
         }
-        sessions.live.push((self.owner, profile, Arc::downgrade(&session)));
+        sessions.live.push((self.owner, Some(profile), Arc::downgrade(&session)));
         sessions.direct.push((self.owner, Arc::downgrade(&session)));
         Ok(session)
     }
     pub(super) fn key(&self, conv: Uuid) -> Slot {
-        Slot(self.owner, conv, self.profile.clone(), self.tab.clone())
+        Slot(self.owner, conv, self.profile, self.tab.clone())
     }
     pub(crate) async fn select(&self, args: &Value) -> Result<Self> {
-        let get = |field: &str, default: &str| -> Result<String> {
-            let value = match args.get(field) {
-                None => default,
-                Some(v) => v.as_str().context("expected name")?,
-            };
-            anyhow::ensure!(valid(value), "invalid name");
-            Ok(value.to_owned())
+        let tab = match args.get("tab") {
+            None => "main",
+            Some(v) => v.as_str().context("expected name")?,
         };
-        let profile = get("profile", "default")?;
-        let tab = get("tab", "main")?;
-        anyhow::ensure!(
-            profile == "default" || self.vault.profiles().await?.contains_key(&profile),
-            "unknown browser profile"
-        );
-        Ok(Self { profile, tab, ..self.clone() })
-    }
-    pub(crate) async fn profiles(&self, add: Option<String>) -> Result<Profiles> {
-        let _guard = self.barrier.lock().await;
-        let mut map = self.vault.profiles().await?;
-        if let Some(name) = add {
-            anyhow::ensure!(
-                valid(&name) && map.len() < 32 && !map.contains_key(&name),
-                "invalid or duplicate browser profile"
-            );
-            map.insert(name, vec![]);
-            self.vault.save_profiles(&map).await?;
-        }
-        Ok(Profiles { names: map.into_keys().collect(), ..Default::default() })
-    }
-    pub(crate) async fn profile_settings(&self, vault: &Vault) -> Result<Profiles> {
+        anyhow::ensure!(valid(tab), "invalid name");
+        // Never substitute a profile, even when only one exists.
         let map = self.vault.profiles().await?;
-        let mut profiles = Profiles { names: map.keys().cloned().collect(), ..Default::default() };
-        if map.values().any(|ids| !ids.is_empty()) {
-            let logins = vault.list().await?;
-            for (name, ids) in map {
-                let linked = logins
-                    .iter()
-                    .filter(|s| s.kind == SecretKind::Login && ids.contains(&s.id))
-                    .map(|s| ProfileLogin { id: s.id, name: s.name.clone(), origin: s.origin.clone() })
-                    .collect();
-                profiles.logins.insert(name, linked);
-            }
-        }
-        Ok(profiles)
+        let given = args.get("profile").and_then(Value::as_str);
+        let Some((id, profile)) =
+            given.and_then(|v| v.parse().ok()).and_then(|id: Uuid| map.get_key_value(&id))
+        else {
+            let problem = if given.is_some() { "unknown browser profile ID" } else { "profile is required" };
+            bail!("{problem}. Browser profiles (ID · name · when to use):\n{}", listing(&map));
+        };
+        Ok(Self {
+            profile: Some(*id),
+            profile_name: profile.name.clone(),
+            tab: tab.to_owned(),
+            ..self.clone()
+        })
     }
-    pub(crate) async fn rename_profile(&self, old: &str, new: &str) -> Result<bool, ::vault::ApiError> {
+    pub(crate) async fn add_profile(&self, req: NewProfile) -> Result<ProfileInfo, ::vault::ApiError> {
         let _guard = self.barrier.lock().await;
-        // Include detached sessions still saving on close and block new opens through commit.
-        if self.sessions.lock().unwrap().live.iter().any(|(owner, name, session)| {
-            *owner == self.owner && (name == old || name == new) && session.strong_count() != 0
-        }) {
-            return Ok(false);
-        }
-        self.vault.rename_profile(old, new).await?;
-        Ok(true)
+        let (id, p) = self.vault.add_profile(&req).await?;
+        Ok(ProfileInfo { id, name: p.name, description: p.description, logins: vec![] })
     }
-    pub(crate) async fn unlink_login(&self, name: &str, id: Uuid) -> Result<(), ::vault::ApiError> {
+    pub(crate) async fn profile_settings(&self, vault: &Vault) -> Result<Vec<ProfileInfo>> {
+        let map = self.vault.profiles().await?;
+        let linked = map.values().any(|p| !p.logins.is_empty());
+        let logins = if linked { vault.list().await? } else { vec![] };
+        let info = |(id, p): (&Uuid, &Profile)| ProfileInfo {
+            id: *id,
+            name: p.name.clone(),
+            description: p.description.clone(),
+            logins: logins
+                .iter()
+                .filter(|s| s.kind == SecretKind::Login && p.logins.contains(&s.id))
+                .map(|s| ProfileLogin { id: s.id, name: s.name.clone(), origin: s.origin.clone() })
+                .collect(),
+        };
+        Ok(by_name(&map).into_iter().map(info).collect())
+    }
+    pub(crate) async fn update_profile(
+        &self,
+        id: Uuid,
+        req: &UpdateProfile,
+    ) -> Result<(), ::vault::ApiError> {
         let _guard = self.barrier.lock().await;
-        self.vault.unlink_login(name, id).await
+        self.vault.update_profile(id, req).await
     }
-    pub(crate) async fn remove_profile(&self, name: String) -> Result<()> {
+    pub(crate) async fn unlink_login(&self, profile: Uuid, id: Uuid) -> Result<(), ::vault::ApiError> {
         let _guard = self.barrier.lock().await;
-        anyhow::ensure!(name != "default" && valid(&name), "protected profile");
-        self.discard_profile(&name).await;
-        self.vault.remove_profile(&name).await?;
-        Ok(())
+        self.vault.unlink_login(profile, id).await
     }
-    pub(crate) async fn reset_profile(&self, name: &str, unlink: bool) -> Result<(), ::vault::ApiError> {
+    pub(crate) async fn remove_profile(&self, id: Uuid) -> Result<(), ::vault::ApiError> {
         let _guard = self.barrier.lock().await;
-        self.discard_profile(name).await;
-        self.vault.reset_profile(name, unlink).await
+        self.discard_profile(id).await;
+        self.vault.remove_profile(id).await
     }
-    async fn discard_profile(&self, name: &str) {
-        // Include detached writers; never let an old context repopulate a reused name.
+    pub(crate) async fn reset_profile(&self, id: Uuid, unlink: bool) -> Result<(), ::vault::ApiError> {
+        let _guard = self.barrier.lock().await;
+        self.discard_profile(id).await;
+        self.vault.reset_profile(id, unlink).await
+    }
+    async fn discard_profile(&self, id: Uuid) {
+        // Include detached writers; never let an old context restore cleared data.
         let live: Vec<_> = {
             let mut state = self.sessions.lock().unwrap();
             let sessions = state
                 .live
                 .iter()
-                .filter(|(owner, profile, _)| *owner == self.owner && profile == name)
+                .filter(|(owner, profile, _)| *owner == self.owner && *profile == Some(id))
                 .filter_map(|(_, _, w)| w.upgrade())
                 .collect();
-            state.active.retain(|k, _| k.0 != self.owner || k.2 != name);
+            state.active.retain(|k, _| k.0 != self.owner || k.2 != Some(id));
             sessions
         };
         futures::future::join_all(live.iter().map(|s| s.discard())).await;
@@ -157,13 +170,16 @@ impl Browsers {
     }
     pub(crate) async fn tabs(&self, conv: Uuid) -> Vec<BrowserTab> {
         let mut tabs = vec![];
+        let map = self.vault.profiles().await.unwrap_or_default();
         for (k, s) in self.sessions_for(conv) {
+            let Some(profile) = k.2 else { continue };
+            let profile_name = map.get(&profile).map(|p| p.name.clone()).unwrap_or_default();
             let manual = s.control_key().await.is_some();
             let origin = if manual { String::new() } else { s.origin().await.unwrap_or_default() };
             let activity = s.activity();
-            tabs.push(BrowserTab { id: s.id, profile: k.2, tab: k.3, origin, manual, activity });
+            tabs.push(BrowserTab { id: s.id, profile, profile_name, tab: k.3, origin, manual, activity });
         }
-        tabs.sort_by(|a, b| (&a.profile, &a.tab).cmp(&(&b.profile, &b.tab)));
+        tabs.sort_by(|a, b| (&a.profile_name, a.profile, &a.tab).cmp(&(&b.profile_name, b.profile, &b.tab)));
         tabs
     }
     pub(crate) async fn take(&self, conv: Arc<Conversation>, id: Uuid) -> Result<()> {
@@ -202,7 +218,8 @@ impl Browsers {
             info.kind == SecretKind::Login && info.origin == origin,
             "login does not match this site"
         );
-        if self.vault.profiles().await?.get(&self.profile).context("unknown profile")?.contains(&secret) {
+        let id = self.profile.context("no profile selected")?;
+        if self.vault.profiles().await?.get(&id).context("unknown profile")?.logins.contains(&secret) {
             return Ok(());
         }
         confirm(
@@ -211,15 +228,15 @@ impl Browsers {
             "browser_fill_secret",
             format!(
                 "Connect Vault login ‘{}’ to browser profile ‘{}’ for {origin}?",
-                info.name, self.profile
+                info.name, self.profile_name
             ),
-            json!({"profile":self.profile,"origin":origin,"login":info.name}),
+            json!({"profile":self.profile_name,"origin":origin,"login":info.name}),
         )
         .await?;
         let _guard = self.barrier.lock().await;
         anyhow::ensure!(self.existing(conv.id).await?.id == session.id, "session changed");
         let mut map = self.vault.profiles().await?;
-        let links = map.get_mut(&self.profile).context("unknown profile")?;
+        let links = &mut map.get_mut(&id).context("unknown profile")?.logins;
         if !links.contains(&secret) {
             links.push(secret);
             self.vault.save_profiles(&map).await?;
@@ -292,7 +309,7 @@ impl Browsers {
         let conv = turn.conv;
         let origin = parsed.origin().ascii_serialization();
         let task = conv.browser_turn();
-        let key = format!("browser-access:{task:?}:{}:{origin}", self.profile);
+        let key = format!("browser-access:{task:?}:{:?}:{origin}", self.profile);
         if task.is_some() && conv.granted(0, &key) {
             return Ok(());
         }
@@ -301,7 +318,7 @@ impl Browsers {
             super::SITE,
             "browser_open",
             format!("Allow sensitive site {origin} for this task?"),
-            json!({"origin":origin,"profile":self.profile,"scope":"task"}),
+            json!({"origin":origin,"profile":self.profile_name,"scope":"task"}),
         )
         .await?;
         if task.is_some() && task == conv.browser_turn() {
@@ -330,7 +347,7 @@ impl Browsers {
         if name == "browser_download" {
             selected.access(turn, target.download_url()?).await?;
         }
-        let mut details = json!({"origin":origin,"profile":selected.profile,"tab":selected.tab,"control":target.description(),"model":visual,"ref":r,"scope":"once"});
+        let mut details = json!({"origin":origin,"profile":selected.profile_name,"tab":selected.tab,"control":target.description(),"model":visual,"ref":r,"scope":"once"});
         use unum_proto::client::MAX_FILE_BYTES;
         static TRANSFERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         if name == "browser_upload" {
@@ -422,10 +439,13 @@ mod tests {
         };
         let id = vault.create(&login).await?.id;
         let other = vault.create(&PutSecret { name: "Other".into(), ..login }).await?.id;
-        let mut map = browser.profiles().await?;
-        map.insert("default".into(), vec![id]);
-        map.insert("업무_1".into(), vec![id, other]);
-        map.insert("업무A1".into(), vec![]);
+        let [first, work, empty] = [1, 2, 3].map(Uuid::from_u128);
+        let labelled = |name: &str, logins| Profile { name: name.into(), description: "note".into(), logins };
+        let mut map = Profiles::from([
+            (first, labelled("Home", vec![id])),
+            (work, labelled("업무 1", vec![id, other])),
+            (empty, labelled("업무 2", vec![])),
+        ]);
         browser.save_profiles(&map).await?;
         let state = SiteState {
             site: site.into(),
@@ -434,37 +454,81 @@ mod tests {
                 local_storage: [(origin.into(), [("key".into(), "value".into())].into())].into(),
             },
         };
-        for name in map.keys() {
-            browser.profile(name).put_state(state.clone()).await?;
+        for id in map.keys() {
+            browser.profile(*id).put_state(state.clone()).await?;
         }
-        for (old, new) in [
-            ("default", "New"),
-            ("업무_1", "default"),
-            ("업무_1", "업무A1"),
-            ("업무_1", "bad:name"),
-            ("Missing", "New"),
+        let rename = |old: &str, new: &str| UpdateProfile {
+            name: new.into(),
+            description: "note".into(),
+            previous_name: old.into(),
+            previous_description: "note".into(),
+        };
+        for (id, old, new) in [
+            (work, "업무 1", " Home "),
+            (work, "업무 1", "a\nb"),
+            (work, "업무 1", "  "),
+            (work, "Stale", "New"),
+            (Uuid::new_v4(), "업무 1", "New"),
         ] {
-            assert!(browsers.rename_profile(old, new).await.is_err());
+            assert!(browsers.update_profile(id, &rename(old, new)).await.is_err(), "{new}");
         }
         assert_eq!(browser.profiles().await?, map);
-        assert!(browsers.rename_profile("업무_1", "New").await?);
-        assert!(browser.profile("업무_1").get_state(site).await?.cookies.is_empty());
-        for name in ["default", "업무A1", "New"] {
-            assert_eq!(browser.profile(name).get_state(site).await?.cookies, state.state.cookies);
+        browsers.update_profile(work, &rename("업무 1", " Company work ")).await?;
+        map.get_mut(&work).unwrap().name = "Company work".into();
+        assert_eq!(browser.profiles().await?, map);
+        for id in map.keys() {
+            assert_eq!(browser.profile(*id).get_state(site).await?.cookies, state.state.cookies);
         }
-        let new = browser.profile("New");
+        let renamed = browser.profile(work);
         let fill = || FillRequest { secret: id, origin: origin.into() };
-        new.fill(fill()).await?;
-        assert_eq!(browsers.profile_settings(&vault).await?.logins["New"].len(), 2);
-        browsers.unlink_login("New", id).await?;
-        assert!(browsers.unlink_login("New", id).await.is_err());
-        assert!(new.fill(fill()).await.is_err());
-        assert_eq!(browser.profiles().await?["New"], vec![other]);
-        assert_eq!(new.get_state(site).await?.local_storage, state.state.local_storage);
-        browser.profile("default").fill(fill()).await?;
-        browsers.unlink_login("default", id).await?;
-        assert!(browser.profile("default").fill(fill()).await.is_err());
+        renamed.fill(fill()).await?;
+        let settings = browsers.profile_settings(&vault).await?;
+        assert_eq!(settings.iter().map(|p| p.logins.len()).collect::<Vec<_>>(), [2, 1, 0]);
+        browsers.unlink_login(work, id).await?;
+        assert!(browsers.unlink_login(work, id).await.is_err());
+        assert!(renamed.fill(fill()).await.is_err());
+        assert_eq!(browser.profiles().await?[&work].logins, vec![other]);
+        assert_eq!(renamed.get_state(site).await?.local_storage, state.state.local_storage);
+        browser.profile(first).fill(fill()).await?;
+        browsers.unlink_login(first, id).await?;
+        assert!(browser.profile(first).fill(fill()).await.is_err());
         assert_eq!(vault.info(id).await?.name, "Work");
+        Ok(())
+    }
+    #[tokio::test]
+    async fn profiles_are_chosen_by_id_and_all_can_be_deleted() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
+        let browsers = Browsers::new(None, vault.clone(), Duration::ZERO);
+        // A new account starts with one ordinary profile, still never implied.
+        let map = vault.profiles().await?;
+        let first = *map.keys().next().unwrap();
+        assert_eq!((map.len(), map[&first].name.as_str()), (1, "Browser"));
+        let error = browsers.select(&json!({})).await.err().unwrap().to_string();
+        let line = format!("- {first} · Browser");
+        assert!(error.contains("profile is required") && error.contains(&line), "{error}");
+        let add = |name: &str, text: &str| NewProfile { name: name.into(), description: text.into() };
+        let work = browsers.add_profile(add(" My work ", "  Company\n sites ")).await?.id;
+        assert!(browsers.add_profile(add("Long", &"가".repeat(1001))).await.is_err());
+        let listed = format!("{line}\n- {work} · My work · Company sites");
+        assert_eq!(browsers.profile_list().await?, listed);
+        // A name is never an identifier.
+        for unknown in ["My work", "Browser", &Uuid::new_v4().to_string()] {
+            let error = browsers.select(&json!({"profile":unknown})).await.err().unwrap().to_string();
+            assert!(error.contains("unknown browser profile ID") && error.contains(&listed), "{error}");
+        }
+        let selected = browsers.select(&json!({"profile":work})).await?;
+        assert_eq!((selected.profile, selected.profile_name.as_str()), (Some(work), "My work"));
+        for id in [first, work] {
+            browsers.remove_profile(id).await?;
+        }
+        assert!(vault.profiles().await?.is_empty());
+        assert!(browsers.profile_list().await?.contains("none"));
+        assert!(browsers.select(&json!({"profile":first})).await.is_err());
+        for n in 0..32 {
+            browsers.add_profile(add(&format!("P {n}"), "")).await?;
+        }
+        assert!(browsers.add_profile(add("One more", "")).await.is_err());
         Ok(())
     }
     #[test]

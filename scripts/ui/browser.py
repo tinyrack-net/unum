@@ -98,6 +98,8 @@ async def open_observer(page: Page, tag: str):
 async def main():
     c = httpx.Client(timeout=60)
     token = setup(BASE, device='browser-ui')
+    [first] = c.get(f'{BASE}/api/browser/profiles', headers={'Authorization': f'Bearer {token}'}).raise_for_status().json()
+    profile = first['id']
 
     async with async_playwright() as p:
         b = await p.chromium.launch()
@@ -116,15 +118,15 @@ async def main():
 
         await sem(page).get_by_role("textbox", name="Message Unum").click()
         await page.wait_for_timeout(200)
-        open_ = json.dumps({"url": f"{SITE}/choose"})
+        open_ = json.dumps({"profile": profile, "url": f"{SITE}/choose"})
         ask = json.dumps({"question": "How do you want to verify?", "options": ["Acme Guard app", "Approve on your Watch"]})
         await page.keyboard.type(
             f"Sign in @call browser_open {open_} "
-            '@call browser_fill_secret {"field":"username","ref":1} @call browser_click {"ref":2} '
-            '@call browser_fill_secret {"field":"password","ref":3} @call browser_click {"ref":4} '
-            '@call browser_click {"ref":5} @call ask_user ' + ask + ' @call browser_click {"ref":6} '
-            '@call browser_enter_code {"refs":[8]} @call browser_click {"ref":9} '
-            '@call browser_screenshot {} @say {{out:9}}')
+            '@call browser_fill_secret {"profile":"' + profile + '","field":"username","ref":1} @call browser_click {"profile":"' + profile + '","ref":2} '
+            '@call browser_fill_secret {"profile":"' + profile + '","field":"password","ref":3} @call browser_click {"profile":"' + profile + '","ref":4} '
+            '@call browser_click {"profile":"' + profile + '","ref":5} @call ask_user ' + ask + ' @call browser_click {"profile":"' + profile + '","ref":6} '
+            '@call browser_enter_code {"profile":"' + profile + '","refs":[8]} @call browser_click {"profile":"' + profile + '","ref":9} '
+            '@call browser_screenshot {"profile":"' + profile + '"} @say {{out:9}}')
         await page.keyboard.press("Enter")
         # The host is now the eyebrow, not a suffix on the sign-in title.
         await sem(page).get_by_role('button', name='Save & fill', exact=True).first.wait_for(timeout=30000)
@@ -235,10 +237,10 @@ async def main():
         await page.wait_for_timeout(500)
 
         await sem(page).get_by_role("textbox", name="Message Unum").click()
-        open_help = json.dumps({"url": f"{SITE}/help"})
+        open_help = json.dumps({"profile": profile, "url": f"{SITE}/help"})
         # As for sign-in, let Flutter attach its editing element before typing.
         await page.wait_for_timeout(200)
-        await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {{}} "
+        await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {{\"profile\":\"{profile}\"}} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
         assert await wait(page, r"Only you can see this tab", 10), (await labels(page))[-12:]
@@ -298,8 +300,8 @@ async def main():
         await sem(m).get_by_role("textbox", name="Message Unum").wait_for(timeout=8000)
         await sem(m).get_by_role("textbox", name="Message Unum").click()
         await m.wait_for_timeout(300)
-        direct = json.dumps({"url": f"{SITE}/direct"})
-        await m.keyboard.type(f"Phone @call browser_open {direct} @call browser_request_help {{}} "
+        direct = json.dumps({"profile": profile, "url": f"{SITE}/direct"})
+        await m.keyboard.type(f"Phone @call browser_open {direct} @call browser_request_help {{\"profile\":\"{profile}\"}} "
                               "@say {{out:1}}")
         await sem(m).get_by_role("button", name=re.compile("^Send")).first.click()
         assert await wait(m, r"Open browser", 10), (await labels(m))[-12:]
@@ -347,12 +349,12 @@ async def main():
             await shots(page, tag)
             await allow(1)
 
-        workspace = json.dumps({'url': f'{SITE}/workspace', 'tab': 'reports'})
+        workspace = json.dumps({'profile': profile, 'url': f'{SITE}/workspace', 'tab': 'reports'})
         await submit(f'Report @call browser_open {workspace} '
-                     '@call browser_download {"tab":"reports","ref":1} '
-                     '@call browser_screenshot {"tab":"reports","model":true} '
-                     '@call browser_click {"tab":"reports","ref":2} '
-                     '@call browser_popup {"tab":"reports","destination":"docs"} @say Reports ready')
+                     '@call browser_download {"profile":"' + profile + '","tab":"reports","ref":1} '
+                     '@call browser_screenshot {"profile":"' + profile + '","tab":"reports","model":true} '
+                     '@call browser_click {"profile":"' + profile + '","tab":"reports","ref":2} '
+                     '@call browser_popup {"profile":"' + profile + '","tab":"reports","destination":"docs"} @say Reports ready')
         await consent('Save this link', '09-download')
         await consent('share with the model', '09-model')
         await allow(1)
@@ -364,14 +366,14 @@ async def main():
         await shots(page, '09-tabs')
         await open_observer(page, '09')
         for tab in ('reports', 'docs'):
-            await sem(page).get_by_role('button', name=f'default · {tab}', exact=True).click(timeout=6000)
+            await sem(page).get_by_role('button', name=f'Browser · {tab}', exact=True).click(timeout=6000)
             await sem(page).get_by_label('Live browser page', exact=True).first.wait_for(timeout=10000)
             await shots(page, f'09-watch-{tab}')
         await sem(page).get_by_role('button', name='Minimize', exact=True).last.click()
         await page.wait_for_timeout(500)
-        upload = json.dumps({'tab': 'upload', 'url': f'{SITE}/upload'})
-        attach = json.dumps({'tab': 'upload', 'ref': 1, 'id': file_id})
-        checkout = json.dumps({'url': f'{SITE}/checkout'})
+        upload = json.dumps({'profile': profile, 'tab': 'upload', 'url': f'{SITE}/upload'})
+        attach = json.dumps({'profile': profile, 'tab': 'upload', 'ref': 1, 'id': file_id})
+        checkout = json.dumps({'profile': profile, 'url': f'{SITE}/checkout'})
         await submit(f'Attach @call browser_open {upload} @call browser_upload {attach} '
                      f'@call browser_open {checkout} @say Finished')
         await consent('Upload this file', '09-upload')
@@ -394,19 +396,20 @@ async def main():
         await shots(page, '10-profiles')
         await button('New profile').click()
         await sem(page).get_by_role('textbox', name=re.compile('^Name')).first.fill('Studio')
+        await sem(page).get_by_role('textbox', name=re.compile('^When to use it')).first.fill('Studio account sites')
+        await shots(page, '10-create')
         await button('Create profile').click()
-        await button('Rename profile').wait_for(timeout=6000)
+        await button('Save').wait_for(timeout=6000)
         await shots(page, '10-studio')
-        await button('Rename profile').click()
-        await button('Rename').wait_for(timeout=5000)
-        await shots(page, '10-rename')
+        name = sem(page).get_by_role('textbox', name=re.compile('^Name')).first
+        await name.click()
         await page.keyboard.press('Control+A')
-        await page.keyboard.type('default')
+        await page.keyboard.type('Browser')
         assert await wait(page, 'already exists', 4)
         await shots(page, '10-duplicate')
         await page.keyboard.press('Control+A')
         await page.keyboard.type('Research')
-        await button('Rename').click(timeout=5000)
+        await button('Save').click(timeout=5000)
         assert await wait(page, 'Research', 5)
         await shots(page, '10-renamed')
         await sem(page).get_by_role('button', name=re.compile('^Delete profile')).first.click()
@@ -415,20 +418,20 @@ async def main():
         await button('Delete').last.click()
         await button('New profile').wait_for(timeout=6000)
         await shots(page, '10-deleted')
-        await sem(page).get_by_role('button', name=re.compile(r'^default\b')).first.click()
+        await sem(page).get_by_role('button', name=re.compile(r'^Browser\b.*linked login', re.S)).first.click()
         await button('Disconnect').first.wait_for(timeout=6000)
-        await shots(page, '10-default')
+        await shots(page, '10-first')
 
         async def reset_profile(action, unlink, warning, shot):
             await sem(page).get_by_role('button', name=re.compile('^' + re.escape(action))).first.click()
             assert await wait(page, warning, 5), (await labels(page))[-12:]
             await shots(page, shot)
-            async with page.expect_response(lambda r: r.url.endswith('/api/browser/profiles/default/reset')
+            async with page.expect_response(lambda r: r.url.endswith(f'/api/browser/profiles/{profile}/reset')
                                              and r.request.method == 'POST') as response:
                 await button(action).last.click()
             result = await response.value
             check(result.status == 204 and result.request.post_data_json == {'unlink': unlink},
-                  f'{action} applies to default only')
+                  f'{action} applies to one profile only')
 
         await reset_profile('Clear site data', False, 'Vault logins stay linked', '10-clear')
         await button('Disconnect').first.click()

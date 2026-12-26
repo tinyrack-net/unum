@@ -36,7 +36,7 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<List<BrowserProfile>> browserProfiles() async => [BrowserProfile('default')];
+  Future<List<BrowserProfile>> browserProfiles() async => [BrowserProfile('default', 'default')];
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
@@ -97,6 +97,14 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('browser control waits for an explicit profile', (t) async {
+    await _open(t);
+    final open = find.widgetWithText(TRButton, l.directBrowserOpen);
+    await t.ensureVisible(open);
+    expect(find.text(l.browserChooseProfile), findsOneWidget);
+    expect(t.widget<TRButton>(open).onPressed, isNull);
+  });
 
   testWidgets('default prompts turn off without a question or a reset', (t) async {
     final s = await _open(t, edited: false);

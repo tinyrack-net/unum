@@ -25,8 +25,11 @@ class DeveloperPage extends StatefulWidget {
 }
 
 class _DeveloperPageState extends State<DeveloperPage> {
-  List<String>? _profiles;
-  String _profile = 'default';
+  List<BrowserProfile>? _profiles;
+
+  /// The selected profile ID.
+  String? _profile;
+  bool _profilesFailed = false;
   String? _error;
   bool _disabling = false, _opening = false;
 
@@ -42,11 +45,17 @@ class _DeveloperPageState extends State<DeveloperPage> {
       final profiles = await session.api.browserProfiles();
       if (!mounted || !session.developerActive) return;
       setState(() {
-        _profiles = profiles.map((p) => p.name).toList();
-        if (!_profiles!.contains(_profile)) _profile = 'default';
+        _profiles = profiles;
+        _profilesFailed = false;
+        if (!profiles.any((p) => p.id == _profile)) _profile = null;
       });
     } on ApiException {
-      if (mounted) setState(() => _profiles = []);
+      if (mounted) {
+        setState(() {
+          _profiles = [];
+          _profilesFailed = true;
+        });
+      }
     }
   }
 
@@ -60,9 +69,9 @@ class _DeveloperPageState extends State<DeveloperPage> {
 
   Future<void> _openTab() async {
     final session = widget.session;
-    if (_opening || !session.developerActive || session.isDemo) return;
-    final api = session.api;
     final profile = _profile;
+    if (profile == null || _opening || !session.developerActive || session.isDemo) return;
+    final api = session.api;
     setState(() {
       _opening = true;
       _error = null;
@@ -171,14 +180,16 @@ class _DeveloperPageState extends State<DeveloperPage> {
             children: [
               if (_profiles == null)
                 TRSelect<String>.loading(label: l.browserProfileLabel, loadingLabel: l.demoLoading)
-              else if (_profiles!.isEmpty)
+              else if (_profilesFailed)
                 SettingsErrorState(l.directBrowserUnavailable, retry: _loadProfiles)
               else
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(context),
                   label: l.browserProfileLabel,
+                  placeholder: _profiles!.isEmpty ? l.browserNoProfiles : l.browserChooseProfile,
+                  enabled: _profiles!.isNotEmpty,
                   value: _profile,
-                  items: [for (final name in _profiles!) TRSelectItem(value: name, label: name)],
+                  items: [for (final p in _profiles!) TRSelectItem(value: p.id, label: p.name)],
                   onValueChange: (value) {
                     if (value != null) setState(() => _profile = value);
                   },
@@ -188,11 +199,7 @@ class _DeveloperPageState extends State<DeveloperPage> {
                 children: [
                   TRButton(
                     intent: AppAction.commit,
-                    onPressed:
-                        !_disabling &&
-                            !_opening &&
-                            !widget.session.isDemo &&
-                            (_profiles?.contains(_profile) ?? false)
+                    onPressed: !_disabling && !_opening && !widget.session.isDemo && _profile != null
                         ? _openTab
                         : null,
                     child: Text(l.directBrowserOpen),

@@ -148,17 +148,17 @@ void main() {
       final l = currentMessages;
       switch (id) {
         case 'settings.browser':
-          expect(find.text('default'), findsOneWidget);
+          expect(find.text('개인'), findsOneWidget);
           expect(find.text('업무'), findsOneWidget);
           expect(find.text('사내 문서'), findsNothing);
         case 'browser.create':
-          expect(find.byType(EditableText), findsOneWidget);
+          expect(find.byType(EditableText), findsNWidgets(2));
           expect(find.text(l.browserAddProfile), findsOneWidget);
         case 'browser.work':
           expect(find.text('사내 문서'), findsOneWidget);
           expect(find.text('개인 메일'), findsNothing);
         case 'browser.reset':
-          expect(find.text(l.browserResetTitle('default')), findsOneWidget);
+          expect(find.text(l.browserResetTitle('개인')), findsOneWidget);
       }
       await t.pumpWidget(const SizedBox.shrink());
     });
@@ -168,10 +168,10 @@ void main() {
     addTearDown(session.dispose);
     final api = session.api;
     for (final unlink in [false, true]) {
-      await api.resetBrowserProfile('업무', unlink: unlink);
+      await api.resetBrowserProfile('work', unlink: unlink);
       final profiles = await api.browserProfiles();
       expect(profiles.singleWhere((p) => p.name == '업무').logins, hasLength(unlink ? 0 : 2));
-      expect(profiles.singleWhere((p) => p.name == 'default').logins, hasLength(1));
+      expect(profiles.singleWhere((p) => p.name == '개인').logins, hasLength(1));
     }
   });
   test('demo scenario manifest', () {

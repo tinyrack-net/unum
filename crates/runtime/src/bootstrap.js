@@ -15,8 +15,8 @@
   }
   let projectDocument;
   const browser = {
-    async document() {
-      const rows = invoke('browser_snapshot', {tool: {name: 'browser_snapshot', arguments: {document: true}}});
+    async document(target = {}) {
+      const rows = invoke('browser_snapshot', {tool: {name: 'browser_snapshot', arguments: {...target, document: true}}});
       projectDocument ??= loadProjection();
       return projectDocument(rows);
     },

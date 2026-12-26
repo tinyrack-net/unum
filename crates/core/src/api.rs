@@ -105,9 +105,9 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}/conversation-count", get(project_conversation_count))
         .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
-        .route("/browser/profiles/{name}", delete(remove_browser_profile).put(rename_browser_profile))
-        .route("/browser/profiles/{name}/reset", post(reset_browser_profile))
-        .route("/browser/profiles/{name}/logins/{id}", delete(unlink_browser_login))
+        .route("/browser/profiles/{profile}", delete(remove_browser_profile).put(update_browser_profile))
+        .route("/browser/profiles/{profile}/reset", post(reset_browser_profile))
+        .route("/browser/profiles/{profile}/logins/{id}", delete(unlink_browser_login))
         .route("/browser/profiles", get(browser_profiles).post(add_browser_profile))
         .route("/conversations/{id}/browser", get(browser_tabs))
         .route("/conversations/{id}/browser/{tab}", get(browser_preview).post(take_browser))
@@ -2457,33 +2457,31 @@ async fn delete_secret(
 // ---------------------------------------------------------------------------
 // Conversations
 
-use unum_proto::browser::{BrowserTab, NewProfile, Profiles, ResetProfile, Screenshot};
-async fn rename_browser_profile(
+use unum_proto::browser::{BrowserTab, NewProfile, ProfileInfo, ResetProfile, Screenshot, UpdateProfile};
+async fn update_browser_profile(
     Extension(app): Extension<AppState>,
     _: Authed,
-    Path(name): Path<String>,
-    Json(body): Json<NewProfile>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdateProfile>,
 ) -> Result<StatusCode, ApiError> {
-    if !app.browsers.rename_profile(&name, &body.name).await? {
-        return Err(ApiError::new(StatusCode::CONFLICT, "browser profile in use"));
-    }
+    app.browsers.update_profile(id, &body).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn unlink_browser_login(
     Extension(app): Extension<AppState>,
     _: Authed,
-    Path((name, id)): Path<(String, Uuid)>,
+    Path((profile, id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    app.browsers.unlink_login(&name, id).await?;
+    app.browsers.unlink_login(profile, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn reset_browser_profile(
     Extension(app): Extension<AppState>,
     _: Authed,
-    Path(name): Path<String>,
+    Path(id): Path<Uuid>,
     Json(body): Json<ResetProfile>,
 ) -> Result<StatusCode, ApiError> {
-    tokio::spawn(async move { app.browsers.reset_profile(&name, body.unlink).await })
+    tokio::spawn(async move { app.browsers.reset_profile(id, body.unlink).await })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "profile reset failed"))??;
     Ok(StatusCode::NO_CONTENT)
@@ -2491,22 +2489,22 @@ async fn reset_browser_profile(
 async fn remove_browser_profile(
     Extension(app): Extension<AppState>,
     _: Authed,
-    Path(name): Path<String>,
+    Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    tokio::spawn(async move { app.browsers.remove_profile(name).await })
+    tokio::spawn(async move { app.browsers.remove_profile(id).await })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "profile removal failed"))??;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn browser_profiles(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Profiles> {
+async fn browser_profiles(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Vec<ProfileInfo>> {
     Ok(Json(app.browsers.profile_settings(&app.vault).await?))
 }
 async fn add_browser_profile(
     Extension(app): Extension<AppState>,
     _: Authed,
     Json(body): Json<NewProfile>,
-) -> ApiResult<Profiles> {
-    Ok(Json(app.browsers.profiles(Some(body.name)).await?))
+) -> ApiResult<ProfileInfo> {
+    Ok(Json(app.browsers.add_profile(body).await?))
 }
 async fn browser_tabs(
     Extension(app): Extension<AppState>,

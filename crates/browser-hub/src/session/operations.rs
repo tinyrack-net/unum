@@ -650,6 +650,7 @@ mod tests {
         });
         let dir = tempfile::tempdir()?;
         let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+        let vault = vault.profile(uuid::Uuid::from_u128(1));
         let s = Session::open(Arc::new(Services::new(std::env::var("TEST_CDP")?, vault))).await?;
         let blank = s.target(None).await?;
         assert_eq!(blank.url(), "about:blank");

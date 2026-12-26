@@ -73,6 +73,7 @@ async fn browser_state_survives_backend_switch_until_reset() -> Result<()> {
     let host = env::var_os("UNUM_TEST_BROWSER_HOST").context("set UNUM_TEST_BROWSER_HOST")?;
     let dir = tempfile::tempdir()?;
     let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let vault = vault.profile(uuid::Uuid::from_u128(1));
     let chrome = Arc::new(Services::new(cdp, vault.clone()));
     let cef = Arc::new(Services::embedded(host.into(), vault.clone()));
 
@@ -98,6 +99,7 @@ async fn browser_state_survives_backend_switch_until_reset() -> Result<()> {
 async fn capture_uses_each_engine() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let vault = vault.profile(uuid::Uuid::from_u128(1));
     let host = env::var_os("UNUM_TEST_BROWSER_HOST").context("set UNUM_TEST_BROWSER_HOST")?;
     for (name, service) in [
         ("embedded", Services::embedded(host.into(), vault.clone())),

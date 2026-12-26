@@ -87,7 +87,8 @@ class _Api implements CoreApi {
       for (final tab in names)
         BrowserTab.fromJson({
           'id': tab,
-          'profile': 'default',
+          'profile': '0f7d3c1e',
+          'profile_name': 'default',
           'tab': tab,
           'manual': manual,
           'origin': origin,

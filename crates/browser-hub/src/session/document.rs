@@ -335,6 +335,7 @@ mod tests {
     async fn chromium_document() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+        let vault = vault.profile(uuid::Uuid::from_u128(1));
         let session = Session::open(std::sync::Arc::new(super::super::Services::new(
             std::env::var("TEST_CDP")?,
             vault,

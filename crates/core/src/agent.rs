@@ -311,6 +311,8 @@ async fn prepare(turn: &Turn<'_>) -> Result<(String, Registry)> {
         None => None,
     };
     let exposed = live.specs.iter().map(|s| s.function.name.as_str());
+    let browser_profiles =
+        if turn.browsers.configured() { turn.browsers.profile_list().await? } else { String::new() };
     let scene = crate::prompts::Scene {
         tools: exposed.chain(live.catalog.names()).collect(),
         background_work: turn.conv.has_background_work(),
@@ -319,6 +321,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<(String, Registry)> {
         skills: Some(&live.skills),
         project: turn.project.zip(folder.as_ref()),
         agent: Some(turn.identity),
+        browser_profiles: &browser_profiles,
     };
     let system = turn.prompts.render(&scene, turn.instructions);
     Ok((system, live))

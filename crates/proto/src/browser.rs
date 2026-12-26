@@ -292,11 +292,15 @@ pub struct ProfileLogin {
     pub name: String,
     pub origin: String,
 }
-#[derive(Default, Serialize, Deserialize)]
-pub struct Profiles {
-    pub names: Vec<String>,
+/// A browser profile. Only the ID identifies it; name and description are the
+/// user's labels and can change at any time.
+#[derive(Serialize, Deserialize)]
+pub struct ProfileInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
     #[serde(default)]
-    pub logins: BTreeMap<String, Vec<ProfileLogin>>,
+    pub logins: Vec<ProfileLogin>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct ResetProfile {
@@ -305,11 +309,22 @@ pub struct ResetProfile {
 #[derive(Serialize, Deserialize)]
 pub struct NewProfile {
     pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+#[derive(Serialize, Deserialize)]
+pub struct UpdateProfile {
+    pub name: String,
+    pub description: String,
+    /// What the edit started from. Different saved values are a conflict.
+    pub previous_name: String,
+    pub previous_description: String,
 }
 #[derive(Serialize, Deserialize)]
 pub struct BrowserTab {
     pub id: Uuid,
-    pub profile: String,
+    pub profile: Uuid,
+    pub profile_name: String,
     pub tab: String,
     pub origin: String,
     pub manual: bool,

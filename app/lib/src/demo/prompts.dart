@@ -68,8 +68,10 @@ You are a delegated assistant. Work only on the supplied task. Do not delegate. 
   (
     'browser',
     r"""
-Browser: use numbered refs.{{#if browser_click}} browser_click({ref}).{{/if}}{{#if browser_type}} browser_type({ref,text}). Filling a field may advance the page.{{/if}}{{#if browser_snapshot}} For missing or ambiguous targets use browser_snapshot({format:'dom'}).{{/if}} The user chooses between alternative sign-in methods.""",
-    ['browser_click', 'browser_type', 'browser_snapshot'],
+Browser: use numbered refs.{{#if browser_click}} browser_click({ref}).{{/if}}{{#if browser_type}} browser_type({ref,text}). Filling a field may advance the page.{{/if}}{{#if browser_snapshot}} For missing or ambiguous targets use browser_snapshot({format:'dom'}).{{/if}} The user chooses between alternative sign-in methods.{{#if browser_profiles}}
+Each browser profile has its own sign-ins and site data. Every call passes a profile ID. Names and descriptions are the user's labels for choosing one. Profiles (ID · name · when to use):
+{{browser_profiles}}{{/if}}""",
+    ['browser_click', 'browser_type', 'browser_snapshot', 'browser_profiles'],
   ),
   (
     'notes',
