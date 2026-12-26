@@ -53,7 +53,7 @@ class ModelTuningSection extends StatelessWidget {
         TRNavigationRow(
           key: const ValueKey('provider-add-model'),
           disclosure: false,
-          leading: const Icon(LucideIcons.plus),
+          trailing: const Icon(LucideIcons.plus),
           label: AppText.support(l.modelChoose),
           enabled: !busy,
           onPressed: busy ? null : () => onEdit(null),
