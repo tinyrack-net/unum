@@ -560,6 +560,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           !(latest && widget.rejected != null) &&
           (widget.responder != null || (!partial && answer.isNotEmpty)) &&
           (item is! _AssistantItem || (latest && progress != null)) &&
+          // A prompt sent before any reply leaves no response to act on.
+          (latest || item is! _UserItem) &&
           (latest || items[i + 1] is _UserItem)) {
         insetRows.add(children.length);
         children.add(
