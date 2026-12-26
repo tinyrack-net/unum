@@ -518,7 +518,7 @@ void main() {
         session.developer = developer;
         await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
         expect(find.byType(TRSettingsSection), findsNWidgets(5));
-        expect(find.byType(TRSettingsGroup), findsNWidgets(compact ? 5 : 0));
+        expect(find.byType(TRSettingsGroup), findsNWidgets(5));
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [
           for (final category in _destinations.keys)
@@ -535,8 +535,16 @@ void main() {
         for (final row in rows) {
           expect(row.description, isNull);
           expect(row.disclosure, compact);
+          expect(row.selected, isFalse);
         }
       }
+      await tester.pumpWidget(
+        _app(SettingsCategoryList(session: session, compact: compact, selected: SettingsCategory.vault)),
+      );
+      final selected = tester
+          .widgetList<TRNavigationRow>(find.byType(TRNavigationRow))
+          .where((row) => row.selected);
+      expect((selected.single.label as Text).data, SettingsCategory.vault.label(l));
     });
   }
 
