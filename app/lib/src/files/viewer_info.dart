@@ -151,18 +151,12 @@ Future<bool> showViewerInfo(
       TRButton(appearance: AppAction.cancel, onPressed: () => Navigator.pop(c), child: Text(l.windowClose)),
     ],
   );
-  final title = Text(l.viewerFileInfo);
-  final compact =
-      TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
-  final open = compact
-      ? await showTRDrawer<bool>(
-          context: context,
-          builder: (c) => TRDrawer(title: title, content: content, actions: actions(c)),
-        )
-      : await showTRDialog<bool>(
-          context: context,
-          builder: (c) => TRDialog(title: title, content: content, actions: actions(c)),
-        );
+  final open = await showTRPanel<bool>(
+    context: context,
+    title: Text(l.viewerFileInfo),
+    contentBuilder: (_) => content,
+    actionsBuilder: actions,
+  );
   if (context.mounted && selected != null) {
     await openFileConversation(context, session, selected!, fromViewer: true);
   }

@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../widgets.dart';
 import '../session.dart';
 import '../text_roles.dart';
 
@@ -71,6 +72,9 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
   ToolPolicy? policy;
   int _generation = 0;
   String? error;
+
+  /// The rejected change is gone; the page still shows the saved policy.
+  String? saveError;
   @override
   void initState() {
     super.initState();
@@ -109,29 +113,31 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveR
     }
   }
 
-  Future<void> save(ToolPolicy next) => runCommand(() async {
-    final queries = session.queries;
-    try {
-      final saved = await session.api.savePolicy(next);
-      queries.invalidate([Queries.policy, Queries.policyTools]);
-      if (mounted) {
-        setState(() {
-          policy = saved;
-          error = null;
-        });
+  Future<void> save(ToolPolicy next) => runCommand(
+    () async {
+      final queries = session.queries;
+      try {
+        final saved = await session.api.savePolicy(next);
+        queries.invalidate([Queries.policy, Queries.policyTools]);
+        if (mounted) {
+          setState(() {
+            policy = saved;
+            error = null;
+          });
+        }
+      } on ApiException catch (e) {
+        if (e.unauthorized) {
+          await session.unauthorized();
+        } else if (mounted) {
+          setState(() => saveError = context.l10n.policySaveFailed(e.message.toString()));
+        }
       }
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await session.unauthorized();
-      } else if (mounted) {
-        TRToast.show(
-          context,
-          message: context.l10n.policySaveFailed(e.message.toString()),
-          variant: TRStatusVariant.danger,
-        );
-      }
-    }
-  }, onStart: () => _generation++);
+    },
+    onStart: () {
+      _generation++;
+      saveError = null;
+    },
+  );
 
   Widget get loadError =>
       SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
@@ -171,6 +177,7 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
       heading: const SettingsHeading.category(SettingsCategory.policy),
       children: [
         if (error != null) loadError,
+        if (saveError case final message?) InlineError(message),
         if (p != null || error == null) ...[
           PermissionModePicker(
             value: p?.mode,

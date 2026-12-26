@@ -65,142 +65,49 @@ class QueuePanel extends StatefulWidget {
 }
 
 class _QueuePanelState extends State<QueuePanel> {
-  _Panel? _open;
-  ModalRoute<void>? _drawer;
-  late final _updates = ValueNotifier(widget);
+  late final _panels = {for (final panel in _Panel.values) panel: TRPanelController()..addListener(_changed)};
   final _storage = PageStorageBucket();
   QueueChanged? _dragSnapshot;
   bool get _hasQueue => widget.queue.pending.isNotEmpty || widget.queue.paused;
   bool get _mobile => TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
   bool get _locked => widget.requestingEdit;
 
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
-    if (widget.goalRequest > 0) _schedule(_Panel.goal);
-  }
-
-  bool? _wasMobile;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final mobile = _mobile;
-    final panel = _open;
-    if (_wasMobile != null && mobile != _wasMobile && panel != null) {
-      _open = null;
-      _removeDrawer();
-      _schedule(panel);
-    }
-    _wasMobile = mobile;
-  }
-
-  void _schedule(_Panel panel) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _open == panel) return;
-      if (switch (panel) {
-        _Panel.queue => _hasQueue,
-        _Panel.agents => widget.agents != null,
-        _Panel.browser => widget.browser != null,
-        _Panel.goal => widget.goal != null || widget.goalRequest > 0,
-      }) {
-        _show(panel);
-      }
-    });
+    if (widget.goalRequest > 0) _requestGoal();
   }
 
   @override
   void didUpdateWidget(QueuePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.goalRequest != oldWidget.goalRequest && widget.goalRequest > 0) {
-      _schedule(_Panel.goal);
-    }
-    if (switch (_open) {
-      _Panel.queue => !_hasQueue,
-      _Panel.agents => widget.agents == null,
-      _Panel.browser => widget.browser == null,
-      _Panel.goal => widget.goal == null && widget.goalRequest == 0,
-      null => false,
-    }) {
-      _open = null;
-      _removeDrawer();
-    }
-    if (_drawer != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _updates.value = widget;
-      });
-    }
+    if (widget.goalRequest != oldWidget.goalRequest && widget.goalRequest > 0) _requestGoal();
   }
 
-  void _removeDrawer() {
-    final route = _drawer;
-    _drawer = null;
-    if (route == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (route.isActive) route.navigator?.removeRoute(route);
-    });
-  }
+  void _requestGoal() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted && !_locked) _panels[_Panel.goal]!.open();
+  });
 
   @override
   void dispose() {
-    _removeDrawer();
-    _updates.dispose();
+    for (final panel in _panels.values) {
+      panel.dispose();
+    }
     super.dispose();
   }
 
-  void _dismiss(_Panel panel) {
-    if (_open != panel) return;
-    // Remove only the list route, never the inspector pushed by the selection.
-    _removeDrawer();
-    setState(() => _open = null);
-  }
-
-  void _close(_Panel panel) {
-    if (_open != panel || _locked) return;
-    setState(() => _open = null);
-  }
-
-  Future<void> _show(_Panel panel) async {
-    if (_locked && panel != _Panel.queue) return;
-    if (_open == panel) return _close(panel);
-    _removeDrawer();
-    setState(() => _open = panel);
-    if (!_mobile) return;
-    _updates.value = widget;
-    await showTRDrawer<void>(
-      context: context,
-      builder: (ctx) {
-        _drawer = ModalRoute.of<void>(ctx);
-        return ValueListenableBuilder(
-          valueListenable: _updates,
-          builder: (ctx, _, _) {
-            if (!mounted || _open != panel) return const SizedBox.shrink();
-            final parts = _parts(ctx, panel);
-            return PopScope(
-              canPop: !_locked,
-              child: TRDrawer(
-                maxExtent: MediaQuery.viewInsetsOf(ctx).bottom > 0 ? 1 : .85,
-                dragBehavior: panel == _Panel.queue
-                    ? TRDrawerDragBehavior.handleOnly
-                    : TRDrawerDragBehavior.surface,
-                showDragHandle: !_locked,
-                scrollContent: panel != _Panel.queue,
-                title: parts.title,
-                content: parts.body,
-                actions: parts.actions,
-              ),
-            );
-          },
-        );
-      },
-    );
-    if (mounted && _open == panel && _drawer != null) {
-      _drawer = null;
-      setState(() => _open = null);
+  /// One panel at a time, next to the editor.
+  void _closeOthers(_Panel panel) {
+    for (final MapEntry(:key, :value) in _panels.entries) {
+      if (key != panel) value.close();
     }
   }
 
-  ({Widget? title, Widget body, Widget? actions}) _parts(BuildContext context, _Panel panel) {
+  ({Widget? title, Widget body}) _parts(BuildContext context, _Panel panel) {
     final l = context.l10n;
     final queue = widget.queue;
     final goal = widget.goal;
@@ -209,16 +116,14 @@ class _QueuePanelState extends State<QueuePanel> {
       case _Panel.browser:
         return (
           title: Text('${l.settingsBrowser} · ${widget.browserCount}'),
-          body: widget.browser!(() => _dismiss(panel)),
-          actions: null,
+          body: widget.browser!(() => _panels[panel]!.close()),
         );
       case _Panel.agents:
-        return (title: null, body: widget.agents!(() => _dismiss(panel)), actions: null);
+        return (title: null, body: widget.agents!(() => _panels[panel]!.close()));
       case _Panel.goal:
         return (
           title: Text(goal == null ? l.chatGoal : '${l.chatGoal} · ${goal.status.label(context)}'),
           body: _goal(context),
-          actions: goal == null ? null : _goalActions(context, goal),
         );
       case _Panel.queue:
         final paused = queue.paused;
@@ -250,7 +155,6 @@ class _QueuePanelState extends State<QueuePanel> {
             bucket: _storage,
             child: KeyedSubtree(key: const PageStorageKey('messages'), child: _messages(context)),
           ),
-          actions: null,
         );
     }
   }
@@ -260,40 +164,36 @@ class _QueuePanelState extends State<QueuePanel> {
     final l = context.l10n;
     final queue = widget.queue;
     final size = UnumSize.composer(context);
-    final status = widget.goal?.status;
-    final mobile = _mobile;
+    final goal = widget.goal;
+    final status = goal?.status;
     Widget pill(_Panel panel, String label, IconData icon, String caption, {bool warning = false}) {
-      final open = _open == panel;
-      final trigger = TRButton(
-        key: ValueKey('${panel.name}-pill'),
-        uiSize: size,
-        intent: AppAction.panel(open: open, warning: warning),
-        leading: Icon(icon),
-        onPressed: () => _show(panel),
-        child: Semantics(label: label, expanded: open, excludeSemantics: true, child: Text(caption)),
-      );
-      if (mobile) return trigger;
-      final parts = open ? _parts(context, panel) : null;
-      final body = parts?.body ?? const SizedBox.shrink();
-      return TRPopover.controlled(
+      final open = _panels[panel]!.isOpen;
+      final list = panel == _Panel.queue;
+      return TRAdaptivePanel(
         key: ValueKey(panel),
+        controller: _panels[panel],
         // Keep row tooltips and the popover in the same navigator overlay.
         useRootOverlay: false,
-        trigger: trigger,
-        open: open && _drawer == null,
-        onOpenChange: (value) => value ? _show(panel) : _close(panel),
         placement: TRLayerPlacement.topEnd,
-        layerSize: const TRLayerSize(width: TRLayerWidth.fixed(TRMeasurements.overlayWidthMd)),
-        title: parts?.title,
-        actions: parts?.actions,
-        content: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height < TRMeasurements.measureXl + TRMeasurements.measureLg
-                ? TRMeasurements.measureLg
-                : TRMeasurements.measureXl,
-          ),
-          child: panel == _Panel.queue ? body : SingleChildScrollView(primary: false, child: body),
+        width: TRPanelWidth.large,
+        locked: list && _locked,
+        contentScrolls: list,
+        onOpen: () => _closeOthers(panel),
+        title: _parts(context, panel).title,
+        triggerBuilder: (_, toggle) => TRButton(
+          key: ValueKey('${panel.name}-pill'),
+          uiSize: size,
+          intent: AppAction.panel(open: open, warning: warning),
+          leading: Icon(icon),
+          onPressed: () {
+            if (list || !_locked) toggle();
+          },
+          child: Semantics(label: label, expanded: open, excludeSemantics: true, child: Text(caption)),
         ),
+        contentBuilder: (context) => _parts(context, panel).body,
+        actionsBuilder: goal == null || panel != _Panel.goal
+            ? null
+            : (context, _) => _goalActions(context, goal),
       );
     }
 

@@ -23,6 +23,7 @@ import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/widgets.dart' show InlineError;
 
 Finder get _queuePill => find.byKey(const ValueKey('queue-pill'));
 
@@ -938,6 +939,13 @@ void main() {
       }
       expect(socket.adds.map((m) => m.id).toSet(), hasLength(3));
       expect(_composer(tester).controller!.text, 'follow-up');
+      // The reason stays next to the unsent text until that text changes.
+      expect(find.byType(InlineError), findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.byType(InlineError), findsOneWidget);
+      _composer(tester).controller!.text = 'shorter';
+      await tester.pump();
+      expect(find.byType(InlineError), findsNothing);
       _composer(tester).onStop!();
       expect(socket.writes, ['stop']);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1495,7 +1503,8 @@ void main() {
       expect(pill.width, lessThan(width / 2));
       await tester.tap(_queuePill);
       await tester.pumpAndSettle();
-      final overlay = TRAppShellBreakpoint.sm.isMobile(width) ? drawer : popover;
+      // Every adaptive panel changes form at the same width.
+      final overlay = width < TRBreakpoints.compact ? drawer : popover;
       final list = inside(overlay, find.byType(ReorderableListView));
       expect(list, findsOneWidget);
       final l = tester.element(list).l10n;

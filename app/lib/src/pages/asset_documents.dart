@@ -397,32 +397,28 @@ class _AssetContentState extends State<AssetContent> {
     },
   );
   Future<void> choose() async {
-    final choice = await showTRDrawer<({String? path})>(
+    final choice = await showTRPanel<({String? path})>(
       context: context,
-      builder: (c) => TRDrawer(
-        title: Text(c.l10n.settingsFiles),
-        content: ListenableBuilder(
-          listenable: draft,
-          builder: (_, _) => tree((p) => Navigator.pop(c, (path: p))),
-        ),
-        actions: draft.isSkill && draft.allowFiles
-            ? TRActionGroup(
-                children: [
-                  TRButton(
-                    appearance: AppAction.auxiliary,
-                    leading: const Icon(LucideIcons.folderPlus),
-                    onPressed: () => skillDialog(folder: true),
-                    child: Text(c.l10n.projectNewFolder),
-                  ),
-                  TRButton(
-                    leading: const Icon(LucideIcons.filePlus),
-                    onPressed: () => Navigator.pop(c, (path: null)),
-                    child: Text(c.l10n.skillsAddFile),
-                  ),
-                ],
-              )
-            : null,
-      ),
+      title: Text(context.l10n.settingsFiles),
+      contentBuilder: (c) =>
+          ListenableBuilder(listenable: draft, builder: (_, _) => tree((p) => Navigator.pop(c, (path: p)))),
+      actionsBuilder: !draft.isSkill || !draft.allowFiles
+          ? null
+          : (c) => TRActionGroup(
+              children: [
+                TRButton(
+                  appearance: AppAction.auxiliary,
+                  leading: const Icon(LucideIcons.folderPlus),
+                  onPressed: () => skillDialog(folder: true),
+                  child: Text(c.l10n.projectNewFolder),
+                ),
+                TRButton(
+                  leading: const Icon(LucideIcons.filePlus),
+                  onPressed: () => Navigator.pop(c, (path: null)),
+                  child: Text(c.l10n.skillsAddFile),
+                ),
+              ],
+            ),
     );
     if (!mounted || choice == null) return;
     if (choice.path case final path?) {

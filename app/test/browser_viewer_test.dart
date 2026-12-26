@@ -12,6 +12,7 @@ import 'package:unum_app/src/chat/browser_input.dart';
 import 'package:unum_app/src/chat/browser_viewer.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/widgets.dart' show InlineError;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'capture_fonts.dart';
@@ -430,5 +431,20 @@ void main() {
       input.paste('a\r\nb');
       expect(sent, ['text:a', 'key:Enter', 'text:b']);
     });
+  });
+
+  testWidgets('a blocked address is explained at the field until it changes', (t) async {
+    final hub = await _open(t, direct: true);
+    final field = find.byType(TRTextField);
+    await t.enterText(field, 'ftp://example.test');
+    await t.testTextInput.receiveAction(TextInputAction.go);
+    await t.pump();
+    expect(find.byType(InlineError), findsOneWidget);
+    expect(t.widget<TRTextField>(field).invalid, isTrue);
+    expect(hub.of('navigate'), isEmpty);
+    await t.enterText(field, 'example.test');
+    await t.pump();
+    expect(find.byType(InlineError), findsNothing);
+    await t.pumpWidget(const SizedBox());
   });
 }

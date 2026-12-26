@@ -18,7 +18,7 @@ import '../router.dart';
 import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
-import '../widgets.dart' show Section;
+import '../widgets.dart';
 
 /// Order of the built-in blocks on a fresh server. The API reports only the
 /// current order, so a reset needs it; ids from newer servers follow these.
@@ -133,10 +133,16 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
     if (mounted && saved == previous && !commandActive(_write)) _restore(data);
   });
 
+  /// The list already returned to the saved order when this is shown.
+  String? _saveError;
+
   /// Show the change at once. Changes made during a save are sent together
   /// afterwards; a failure returns to the last confirmed state.
   Future<void> _apply(List<PromptBlock> next) async {
-    setState(() => blocks = next);
+    setState(() {
+      blocks = next;
+      _saveError = null;
+    });
     if (commandActive(_write)) return;
     await runCommand(key: _write, () async {
       try {
@@ -152,7 +158,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
         _show(saved!.blocks);
         if (e.unauthorized) return widget.session.unauthorized();
         if (e.status == 409) return _reload();
-        if (mounted) TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+        if (mounted) _saveError = e.message;
       }
     });
   }
@@ -276,6 +282,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
                     child: TRFlowColumn.pageGroups(
                       children: [
                         if (error case final message?) SettingsErrorState(message, retry: retryRead),
+                        if (_saveError case final message?) InlineError(message),
                         AppText.support(l.promptOrderHint),
                       ],
                     ),

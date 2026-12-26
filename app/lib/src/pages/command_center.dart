@@ -914,12 +914,9 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         ),
       );
     }
-    final viewport = MediaQuery.sizeOf(context);
     final stale = _previous != null;
-    final bounds = const FractionalOffset(.9, .75).alongSize(viewport);
     return TRDialog(
-      fixedSize: BoxConstraints.loose(Size(bounds.dx, bounds.dy)).constrain(ShellLayout.commandDialog),
-      alignment: const Alignment(0, -.2),
+      size: TRDialogSize.large,
       title: TRFlowColumn.group(crossAxisAlignment: CrossAxisAlignment.center, children: [search, tabs]),
       content: ExcludeFocus(
         excluding: stale,

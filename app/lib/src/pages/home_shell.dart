@@ -499,38 +499,10 @@ class _Sidebar extends StatelessWidget {
     if (p != null) onGo(Routes.project(p.id));
   }
 
-  Future<void> _renameProject(BuildContext context, Project p) async {
-    final name = TextEditingController(text: p.name);
-    final ok = await showTREditor<bool>(
-      context: context,
-      builder: (context) => AppEditor(
-        title: Text(context.l10n.homeRenameProject),
-        content: TRTextField(label: context.l10n.commonName, controller: name, autofocus: true),
-
-        fields: {name: p.name},
-        primaryAction: ValueListenableBuilder(
-          valueListenable: name,
-          builder: (context, value, _) => TRButton(
-            intent: AppAction.commit,
-            onPressed: value.text.trim().isEmpty || value.text.trim() == p.name
-                ? null
-                : () => Navigator.pop(context, true),
-            child: Text(context.l10n.homeRename),
-          ),
-        ),
-      ),
-    );
-    if (ok == true && name.text.trim().isNotEmpty) {
-      try {
-        await session.renameProject(p.id, name.text.trim());
-      } on ApiException catch (e) {
-        if (context.mounted) {
-          TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
-        }
-      }
-    }
-    name.dispose();
-  }
+  Future<void> _renameProject(BuildContext context, Project p) => showTREditor<bool>(
+    context: context,
+    builder: (_) => _RenameProject(session: session, project: p),
+  );
 
   // The drawer and its rows can disappear and reopen during either read or write.
   Future<void> _deleteTarget(
@@ -1493,4 +1465,53 @@ class _ActivityMarker extends StatelessWidget {
       child: TRTooltip(message: label, child: status.marker(context)),
     );
   }
+}
+
+/// The name stays in the open editor until the server accepts it.
+class _RenameProject extends StatefulWidget {
+  const _RenameProject({required this.session, required this.project});
+  final AppSession session;
+  final Project project;
+  @override
+  State<_RenameProject> createState() => _RenameProjectState();
+}
+
+class _RenameProjectState extends State<_RenameProject> with CommandLane, EditorSubmission {
+  late final _name = TextEditingController(text: widget.project.name);
+  bool get _valid => _name.text.trim().isNotEmpty && _name.text.trim() != widget.project.name;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Future<void> writeSubmission() => widget.session.renameProject(widget.project.id, _name.text.trim());
+
+  @override
+  Widget build(BuildContext context) => AppEditor(
+    title: Text(context.l10n.homeRenameProject),
+    busy: submitting,
+    fields: {_name: widget.project.name},
+    content: TRTextField(
+      label: context.l10n.commonName,
+      controller: _name,
+      autofocus: true,
+      errorText: submissionError,
+      onChanged: (_) => clearSubmissionError(),
+      onSubmitted: (_) {
+        if (_valid) submit();
+      },
+    ),
+    primaryAction: ListenableBuilder(
+      listenable: _name,
+      builder: (context, _) => TRButton(
+        intent: AppAction.commit,
+        loading: submitting,
+        onPressed: submitting || !_valid ? null : submit,
+        child: Text(context.l10n.homeRename),
+      ),
+    ),
+  );
 }

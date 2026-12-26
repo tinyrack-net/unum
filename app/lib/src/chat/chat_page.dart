@@ -19,6 +19,7 @@ import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core_client.dart';
+import '../widgets.dart';
 import '../connection_monitor.dart';
 import '../pages/home_shell.dart';
 import '../pages/project_dialog.dart';
@@ -284,7 +285,23 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   QueuedMessage? _editing;
   String? _savingEdit;
 
+  /// Why the text still in the editor was not sent. Changing it, sending it or
+  /// leaving the draft clears the message.
+  ({bool editing, String text, String message})? _composerError;
+
+  void _blockComposer(String message) {
+    final editing = _editing != null;
+    _composerError = (editing: editing, text: (editing ? _editInput : _input).text, message: message);
+  }
+
+  void _composerChanged() {
+    final error = _composerError;
+    if (error == null || !mounted) return;
+    if ((error.editing ? _editInput : _input).text != error.text) setState(() => _composerError = null);
+  }
+
   void _clearEdit() {
+    _composerError = null;
     _requestingEdit = null;
     _editing = null;
     _savingEdit = null;
@@ -302,7 +319,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final text = _editInput.text.trim();
     if (item == null || _savingEdit != null || !_synced || (text.isEmpty && item.attachments.isEmpty)) return;
     if (text == item.text) return _cancelEdit();
-    setState(() => _savingEdit = text);
+    setState(() {
+      _composerError = null;
+      _savingEdit = text;
+    });
     _changeQueue(_queue, QueueChange(_queue.revision, QueueAction.edit, id: item.id, text: text));
   }
 
@@ -355,6 +375,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   void _bindDraft(String? id, {bool initial = false}) {
+    _composerError = null;
     if (!initial) {
       _current.flush();
       _draft.removeListener(_draftChanged);
@@ -759,6 +780,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _profiles = widget.session.queries.currentAgents;
     _loadProfiles();
     _bindDraft(widget.conversationId, initial: true);
+    _input.addListener(_composerChanged);
+    _editInput.addListener(_composerChanged);
     _input.addListener(() {
       _current.edit(_input.value);
       if (_rejected != null) setState(() {});
@@ -1155,11 +1178,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           final current = _adding!.draft == _current;
           _finishAdd(accepted: message == null);
           if (current && message != null) {
-            TRToast.show(
-              context,
-              message: context.l10n.serverError(message),
-              variant: TRStatusVariant.danger,
-            );
+            _blockComposer(context.l10n.serverError(message));
           }
         case QueueEditing(:final id):
           if (_requestingEdit != id) return;
@@ -1178,9 +1197,18 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             if (mounted && _editing?.id == id) _editFocus.requestFocus();
           });
         case QueueError(:final message):
+          final saving = _savingEdit != null;
           _requestingEdit = null;
           _savingEdit = null;
-          TRToast.show(context, message: context.l10n.serverError(message), variant: TRStatusVariant.danger);
+          if (saving && _editing != null) {
+            _blockComposer(context.l10n.serverError(message));
+          } else {
+            TRToast.show(
+              context,
+              message: context.l10n.serverError(message),
+              variant: TRStatusVariant.danger,
+            );
+          }
         case GoalChanged(:final goal):
           _goal = goal;
           if (goal == null) _goalRequest = 0;
@@ -1461,7 +1489,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return;
     }
     if (!_synced || !identical(goal, _goal)) {
-      TRToast.show(context, message: context.l10n.goalChanged);
+      setState(() => _blockComposer(context.l10n.goalChanged));
       return;
     }
     _send(text, replaceGoal: goal);
@@ -1499,7 +1527,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       }
       if (_goalBusy) {
         _pickSuggestion(text);
-        TRToast.show(context, message: context.l10n.goalBusy);
+        setState(() => _blockComposer(context.l10n.goalBusy));
         return;
       }
       final goal = _goal;
@@ -1894,6 +1922,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                         enabled: !_running,
                                       ),
                                     ),
+                                  if (_composerError case final error?
+                                      when error.editing == (_editing != null))
+                                    InlineError(error.message),
                                   if (_editing case final message?)
                                     PopScope(
                                       canPop: false,

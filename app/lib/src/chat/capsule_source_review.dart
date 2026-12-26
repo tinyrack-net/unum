@@ -219,7 +219,7 @@ class _ReviewState extends State<_Review> {
         );
       }
       return TRDialog(
-        fixedSize: size,
+        size: TRDialogSize.full,
         title: Row(
           children: [
             Expanded(child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis)),

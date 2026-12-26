@@ -227,6 +227,23 @@ class ErrorAlert extends StatelessWidget {
   }
 }
 
+/// A problem the user must fix here before continuing. It stays until the
+/// input changes. Use a toast only when nothing on the page needs attention.
+class InlineError extends StatelessWidget {
+  const InlineError(this.message, {super.key});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: TRAlert(
+      variant: TRStatusVariant.danger,
+      icon: const Icon(LucideIcons.circleAlert),
+      title: Text(message),
+    ),
+  );
+}
+
 /// Shared query field for the command palette and page searches.
 class SearchInput extends StatelessWidget {
   const SearchInput({

@@ -12,6 +12,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../action_roles.dart';
 import '../core_client.dart';
+import '../widgets.dart';
 import '../l10n/localization.dart';
 import 'browser_input.dart';
 import 'browser_stream.dart';
@@ -43,10 +44,9 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   bool get _direct => widget.profile != null;
   final _address = TextEditingController();
   final _editing = FocusNode();
+  bool _addressBlocked = false;
   void _failedNavigation() {
-    if (mounted) {
-      TRToast.show(context, message: context.l10n.directBrowserBlocked, variant: TRStatusVariant.danger);
-    }
+    if (mounted) setState(() => _addressBlocked = true);
   }
 
   void _navigate() {
@@ -60,6 +60,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
       _failedNavigation();
       return;
     }
+    setState(() => _addressBlocked = false);
     _address.text = _page.origin;
     _focus.requestFocus();
     _send('navigate', {'url': url});
@@ -199,6 +200,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
 
   void _onPage(BrowserPageState page) {
     if (!mounted) return;
+    if (_page.origin != page.origin) _addressBlocked = false;
     if (_direct && !_editing.hasFocus && _page.origin != page.origin) _address.text = page.origin;
     // A tap that lands in another field asks for the keyboard again.
     final tapped = DateTime.now().difference(_tappedAt) < const Duration(seconds: 2);
@@ -668,6 +670,10 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                           placeholder: l.directBrowserAddress,
                           keyboardType: TextInputType.url,
                           textInputAction: TextInputAction.go,
+                          invalid: _addressBlocked,
+                          onChanged: (_) {
+                            if (_addressBlocked) setState(() => _addressBlocked = false);
+                          },
                           onSubmitted: (_) => _navigate(),
                         )
                       : BrowserSite(_page.origin),
@@ -702,6 +708,14 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                 children: [
                   LayoutBuilder(builder: _pageView),
                   ?_status(context),
+                  if (_addressBlocked)
+                    Align(
+                      alignment: Alignment.topCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.all(TRLayoutGap.group),
+                        child: InlineError(l.directBrowserBlocked),
+                      ),
+                    ),
                 ],
               ),
               // Every command keeps its place; one that cannot run is disabled.

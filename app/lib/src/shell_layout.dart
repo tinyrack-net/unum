@@ -25,10 +25,6 @@ abstract final class ShellLayout {
   static const activityDot = TRSpacing.small;
 
   // Allow a standard dialog column plus a shortcut rail and its gap.
-  static const commandDialog = Size(
-    TRMeasurements.overlayWidthMd + TRMeasurements.measureMd + TRSpacing.large,
-    TRMeasurements.readingWidth,
-  );
   static const breadcrumbChevron = TRSpacing.medium;
 
   // AppKit's unified toolbar extends through x=79 pt on macOS 27. Keep the
