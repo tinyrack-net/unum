@@ -63,6 +63,65 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('reasoning opens on tap, streams while open and absorbs its duration', (t) async {
+    final (socket, _) = await mountChatNavigation(t);
+    socket.snapshot(const [UserItem('question')], running: true);
+    await t.pump();
+    socket.frames.add(const SummaryDelta('s', 'first'));
+    await t.pump();
+    await t.pump();
+    final row = find.widgetWithText(TRChatToolDisclosure, 'Thought process');
+    expect(row, findsOneWidget);
+    expect(t.widget<TRChatToolDisclosure>(row).open, isFalse);
+    await t.tap(find.text('Thought process'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(t.widget<TRChatToolDisclosure>(row).open, isTrue);
+    socket.frames.add(const SummaryDelta('s', ' second ![x](https://example.test/x.png)'));
+    await t.pump();
+    await t.pump();
+    expect(t.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data, startsWith('first second'));
+    expect(find.byType(Image), findsNothing);
+    socket.frames.add(const ThoughtEvent(5));
+    await t.pump();
+    await t.pump();
+    expect(find.text('Thought process · 5s'), findsOneWidget);
+    expect(find.text('Thinking · 5s'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('live reasoning is the only progress row and settles in place', (t) async {
+    final (socket, _) = await mountChatNavigation(t);
+    socket.snapshot(const [UserItem('question')], running: true);
+    await t.pump();
+    final now = DateTime.now();
+    Future<void> add(CoreEvent event) async {
+      socket.frames.add(event);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    TRChatToolDisclosure row() => t.widget(find.byType(TRChatToolDisclosure));
+    await add(TurnActivity(TurnPhase.reasoning, null, now, now));
+    expect(find.byType(TRChatStatusRow), findsOneWidget);
+    await add(const SummaryDelta('s', 'first'));
+    expect(find.byType(TRChatStatusRow), findsNothing);
+    expect((row().label, row().status), ('Thinking', TRChatToolStatus.running));
+    final top = t.getTopLeft(find.byType(TRChatToolDisclosure));
+    await t.tap(find.byType(TRChatToolDisclosure));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await add(const ThoughtEvent(5));
+    await add(TurnActivity(TurnPhase.generating, 'env_exec', now, now));
+    expect(
+      (row().label, row().status, row().open),
+      ('Thought process · 5s', TRChatToolStatus.succeeded, true),
+    );
+    expect(t.getTopLeft(find.byType(TRChatToolDisclosure)), top);
+    expect(find.byType(TRChatStatusRow), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a clipped answer is copyable only after its prompt is loaded', (t) async {
     final session = DemoSession('chat.new', Routes.conversation('demo'), AppStage.ready);
     addTearDown(session.dispose);

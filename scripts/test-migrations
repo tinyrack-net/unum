@@ -7,9 +7,19 @@ POSTGRES_PASSWORD=$(openssl rand -hex 24)
 pg=$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:17-alpine)
 trap 'docker rm -f "$pg" >/dev/null' EXIT
 port=$(docker port "$pg" 5432/tcp)
-export UNUM_TEST_POSTGRES_URL="postgres://postgres:$POSTGRES_PASSWORD@$port/postgres"
 # Wait for TCP, not the temporary Unix socket used by initdb.
 timeout 30 docker exec "$pg" sh -c 'until pg_isready -qh 127.0.0.1 -U postgres; do sleep 0.1; done'
 # Match CI's workspace feature unification to avoid rebuilding core dependencies.
-cargo test --locked --workspace postgres_entries_upgrade -- --ignored |
-    awk '{ print } /postgres_entries_upgrade \.\.\. ok/ { ran=1 } END { exit !ran }'
+# Each test needs an empty database. A filter that matches nothing is a failure.
+n=0
+for name in \
+    chat::entries::tests::postgres_entries_upgrade \
+    store::providers::tests::accounts_migrate_together_or_not_at_all_postgres \
+    store::drafts_postgres \
+    store::accounts::scoped_postgres; do
+    n=$((n + 1))
+    docker exec "$pg" psql -qU postgres -c "CREATE DATABASE test$n"
+    UNUM_TEST_POSTGRES_URL="postgres://postgres:$POSTGRES_PASSWORD@$port/test$n" \
+        cargo test --locked --workspace "$name" -- --ignored |
+        awk -v want="test $name ... ok" '{ print } index($0, want) { ran=1 } END { exit !ran }'
+done

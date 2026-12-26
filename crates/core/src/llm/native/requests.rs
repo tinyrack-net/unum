@@ -60,6 +60,54 @@ fn thinking_level_uses_each_protocols_field_and_is_absent_by_default() {
     assert_eq!(body["reasoning"], json!({"summary":"auto","effort":"xhigh"}));
 }
 
+#[cfg(test)]
+#[test]
+fn reasoning_text_is_requested_only_from_models_that_already_think() {
+    let mut client = LlmClient::new("http://localhost".into(), None, "native".into());
+    let body = |c: &LlmClient| c.native_request(&[Message::user("hi")], &[]).unwrap().1;
+    client.protocol = Protocol::Messages;
+    for (model, asks) in [
+        ("claude-opus-5-6", true),
+        ("anthropic/claude-haiku-5-5", true),
+        // Thinking is off by default. Displaying it must not turn it on.
+        ("claude-opus-4-8", false),
+        ("claude-sonnet-4-20250514", false),
+        ("claude-3-haiku-20240307", false),
+        ("native", false),
+    ] {
+        client.model = model.into();
+        let expected = if asks { json!({"type":"adaptive","display":"summarized"}) } else { Value::Null };
+        assert_eq!(body(&client)["thinking"], expected, "{model}");
+    }
+    client.protocol = Protocol::Gemini;
+    for (model, asks) in [
+        ("models/gemini-2.5-pro", true),
+        ("gemini-4-hydrogen", true),
+        ("gemini-2.0-flash", false),
+        ("gemini-2.5-flash-image", false),
+        ("native", false),
+    ] {
+        client.model = model.into();
+        let expected = if asks { json!({"thinkingConfig":{"includeThoughts":true}}) } else { Value::Null };
+        assert_eq!(body(&client)["generationConfig"], expected, "{model}");
+    }
+}
+
+/// Claude 5 and later think by default but omit the text unless asked.
+fn claude_thinks_by_default(model: &str) -> bool {
+    let mut parts = model.rsplit('/').next().unwrap_or(model).split('-');
+    parts.next() == Some("claude")
+        && parts.next().is_some()
+        && parts.next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (5..100).contains(&n))
+}
+
+/// The API rejects a thinking config for Gemini models without thinking.
+fn gemini_thinks(model: &str) -> bool {
+    let Some(rest) = model.rsplit('/').next().unwrap_or(model).strip_prefix("gemini-") else { return false };
+    let version = rest.split('-').next().unwrap_or_default().parse::<f32>().unwrap_or_default();
+    version >= 2.5 && !["image", "tts", "audio", "live", "embedding"].iter().any(|s| rest.contains(s))
+}
+
 impl LlmClient {
     pub(super) fn native_request(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<(String, Value)> {
         let system = messages
@@ -197,11 +245,31 @@ impl LlmClient {
             }
             Protocol::Chat => unreachable!(),
         };
+        if system.is_empty() && self.protocol != Protocol::Responses {
+            let fields = body.as_object_mut().context("invalid request body")?;
+            fields.remove("system");
+            fields.remove("systemInstruction");
+        }
         if self.protocol == Protocol::Responses
-            && ["gpt-5", "o3", "o4-mini"].iter().any(|prefix| self.model.starts_with(prefix))
+            && ["gpt-5", "gpt-6", "o3", "o4-mini"].iter().any(|prefix| self.model.starts_with(prefix))
             && !self.model.contains("chat")
         {
             body["reasoning"] = json!({"summary":"auto"});
+        }
+        // Ask for the text of reasoning that happens anyway. The connection's own
+        // extra fields win, since body fields would otherwise replace them.
+        match self.protocol {
+            Protocol::Messages
+                if claude_thinks_by_default(&self.model) && !self.transport.has_extra("thinking") =>
+            {
+                body["thinking"] = json!({"type":"adaptive","display":"summarized"});
+            }
+            Protocol::Gemini
+                if gemini_thinks(&self.model) && !self.transport.has_extra("generationConfig") =>
+            {
+                body["generationConfig"]["thinkingConfig"]["includeThoughts"] = json!(true);
+            }
+            _ => {}
         }
         if let Some(level) = &self.effort {
             match self.protocol {

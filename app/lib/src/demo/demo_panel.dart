@@ -18,6 +18,7 @@ import 'demo_session.dart';
 import 'controls.dart';
 import 'options.dart';
 import 'presets.dart';
+import 'prompts.dart';
 import 'requests.dart';
 
 class Scenario {
@@ -51,6 +52,7 @@ class Scenario {
     Scenario('chat.new', '/', (l) => l.chatNewConversation),
     Scenario('chat.activity', '/c/demo', (l) => l.homeActivityDemo),
     Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
+    Scenario('chat.thinking', '/c/demo', (l) => l.chatThoughtProcess),
     Scenario('chat.long', '/c/demo', (l) => l.demoLong),
     Scenario('chat.browser', '/c/demo', (l) => l.browserLiveBrowserPage),
     Scenario('chat.streaming', '/c/demo', (l) => l.demoStream),
@@ -78,6 +80,35 @@ class Scenario {
       (l) => '${l.profileAgents} · ${l.permTools}',
     ),
     Scenario('policy.tools', '/settings/policy', (l) => l.permTools),
+    Scenario('prompts', Routes.prompts, (l) => l.settingsPrompts),
+    Scenario('prompts.system', Routes.systemPrompts, (l) => '${l.settingsPrompts} · ${l.promptSystem}'),
+    Scenario(
+      'prompts.compaction',
+      Routes.promptGroup('compaction'),
+      (l) => '${l.settingsPrompts} · ${l.promptReferenceGroup('compaction')}',
+    ),
+    for (final (name, id) in [
+      ('base', 'base'),
+      ('project', 'project'),
+      ('skills', 'skills'),
+      ('custom', demoCustomPrompt),
+      ('new', 'new'),
+    ])
+      Scenario(
+        'prompts.$name',
+        Routes.systemPrompt(id),
+        (l) => '${l.settingsPrompts} · ${name == 'new' ? l.promptAdd : l.promptBlockName(name)}',
+      ),
+    for (final (name, group, id) in [
+      ('compaction.main', 'compaction', 'main'),
+      ('resume', 'continuation', 'resume'),
+      ('reports', 'background', 'reports'),
+    ])
+      Scenario(
+        'prompts.$name',
+        Routes.promptReference(group, id),
+        (l) => '${l.settingsPrompts} · ${l.promptReferenceName('${group}_$id', id)}',
+      ),
     Scenario('model.account', '/settings/model', (l) => l.accountProviderTitle),
     Scenario('model.account.retry', '/settings/model', (l) => '${l.accountProviderTitle} · ${l.modelFailed}'),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),

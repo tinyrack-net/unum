@@ -68,6 +68,7 @@ async fn execute(
         session: None,
         agent_id: profile.id,
         instructions: profile.instructions(),
+        prompts: app.store.prompts().await?,
         server: app.clone(),
         hub: app.hub.clone(),
         llm,

@@ -379,6 +379,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     // The center is a raw cursor, not necessarily a visible item. Map it
     // before filtering and never merge rows across it, even after prepends.
     final items = <_Item>[];
+    final durations = <_SummaryItem, int>{};
     var boundary = 0;
     var newestUser = -1;
     var waiting = false;
@@ -392,6 +393,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         waiting = true;
       } else if (item is _AssistantItem && !item.visible) {
         continue;
+      } else if (item is _ThoughtItem && i > 0 && i != origin) {
+        // The duration follows its text. Show both as one row.
+        if (raw[i - 1] case final _SummaryItem thought when thought.checkpoint == null) {
+          durations[thought] = item.seconds;
+          continue;
+        }
       } else if (item is _RunItem && !agents.containsKey(item)) {
         continue;
       } else if (item is _ToolItem) {
@@ -415,7 +422,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final live = widget.running && widget.online && !waiting && pending.isEmpty;
     // Progress is the future tool row, not part of the preceding markdown.
     // Keep the same list index, gap and trailing actions before the first call.
-    final progress = live && items.lastOrNull is! _ToolItem
+    // Streaming reasoning is its own live row.
+    final progress = live && items.lastOrNull is! _ToolItem && !_thinking(items.lastOrNull)
         ? _TurnProgress(widget.activity, responding: items.lastOrNull is _AssistantItem)
         : null;
     final padding = ChatLayout.transcriptInsets(
@@ -506,6 +514,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         final retry = i == newestUser && unanswered;
         build = () => _buildItem(
           item,
+          seconds: durations[item],
           userActions: item is _UserItem ? widget.userActions?.call(number, item, retry) : null,
           endsTurn: endsTurn,
           latest: next == null,
@@ -730,11 +739,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     return ChatLayout.withinTurnGap;
   }
 
+  bool _thinking(_Item? item) =>
+      item is _SummaryItem && item.checkpoint == null && widget.activity?.phase == TurnPhase.reasoning;
+
   Widget _buildItem(
     _Item item, {
     required bool endsTurn,
     required bool latest,
     required bool streaming,
+    int? seconds,
     Widget? actions,
     Widget? userActions,
   }) => switch (item) {
@@ -768,22 +781,37 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     ),
     final _SummaryItem summary => TRChatToolDisclosure(
       compact: true,
-      icon: LucideIcons.bookOpenText,
-      label: summary.checkpoint == null
-          ? context.l10n.chatThinkingSummary
+      icon: summary.checkpoint == null ? LucideIcons.brain : LucideIcons.bookOpenText,
+      label: streaming && _thinking(summary)
+          ? context.l10n.chatThinking
+          : summary.checkpoint == null
+          ? [
+              context.l10n.chatThoughtProcess,
+              if (seconds != null) context.l10n.activitySeconds(seconds.toString()),
+            ].join(' · ')
           : context.l10n.chatCompacted(
               summary.checkpoint!.before.toString(),
               summary.checkpoint!.after.toString(),
             ),
-      status: TRChatToolStatus.succeeded,
-      statusLabel: summary.open ? context.l10n.chatHide : context.l10n.chatView,
+      status: streaming && _thinking(summary) ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
+      statusLabel: streaming && _thinking(summary)
+          ? context.l10n.chatRunning
+          : summary.open
+          ? context.l10n.chatHide
+          : context.l10n.chatView,
       compactSuccess: true,
       open: summary.open,
       onOpenChange: (open) {
         _inspectActivity(summary, open);
         setState(() => summary.open = open);
       },
-      details: TRText(summary.text),
+      details: summary.checkpoint != null
+          ? TRText(summary.text)
+          : ValueListenableBuilder<String>(
+              valueListenable: summary.live,
+              // Model reasoning must not load remote images.
+              builder: (_, text, _) => ChatMarkdown(text, localOnly: true, transcript: true, muted: true),
+            ),
     ),
     _AssistantItem(:final live) => ValueListenableBuilder<String>(
       key: item.identity ?? ObjectKey(item),

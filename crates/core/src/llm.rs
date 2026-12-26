@@ -289,6 +289,7 @@ impl LlmClient {
             model,
         }
     }
+    #[cfg(test)]
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
         Self {
             binding: binding(&base_url, "bifrost", None),
@@ -433,15 +434,13 @@ impl Message {
     }
     /// Notes that this request omits the attached images.
     pub fn omit_visuals(&mut self) {
+        use crate::prompts::reference::{attachments, fill};
         let m = self;
         let count = m.media.iter().filter(|p| !p.source.audio()).count();
         if count == 0 {
             return;
         }
-        let note = format!(
-            "[{} image(s) attached; images were not sent with this request. Refer to the attached file metadata above instead.]",
-            count
-        );
+        let note = fill(attachments::IMAGES_OMITTED, &[("count", &count.to_string())]);
         m.content = Some(match m.content.take().filter(|c| !c.is_empty()) {
             Some(c) => format!("{c}\n\n{note}"),
             None => note,

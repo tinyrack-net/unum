@@ -66,11 +66,14 @@ const listPaths = {
 
 String? listPath(String id) => id == 'settings.notes'
     ? '/api/settings/features'
+    : id.split('.').first == 'prompts'
+    ? '/api/prompts'
     : listPaths[id.startsWith('env.') ? 'env' : id.replaceFirst(RegExp(r'\.(empty|browse)$'), '')];
 
 Set<DemoFlag> availableFlags(String id) {
   if (id == 'chat.html') return {};
-  if (const {'settings.agents', 'settings.chat', 'settings.model'}.contains(id)) {
+  if (id.split('.').first == 'prompts' ||
+      const {'settings.agents', 'settings.chat', 'settings.model'}.contains(id)) {
     return {DemoFlag.loading, DemoFlag.error};
   }
   if (id.startsWith('chat.') && id != 'chat.new') {

@@ -147,6 +147,43 @@ void main() {
       await tester.pump(const Duration(seconds: 16));
     });
   }
+  testWidgets('system prompts separate loading, failure and ready', (tester) async {
+    for (final suffix in ['.loading', '.error', '']) {
+      await mount(tester, 'prompts.system$suffix');
+      expect(find.byType(LoadingRegion), suffix == '.loading' ? findsWidgets : findsNothing);
+      expect(find.byType(SettingsErrorState), suffix == '.error' ? findsOneWidget : findsNothing);
+      expect(find.text('Core principles'), suffix.isEmpty ? findsOneWidget : findsNothing);
+      await mount(tester, 'prompts.base$suffix');
+      expect(find.byType(LoadingRegion), suffix == '.loading' ? findsWidgets : findsNothing);
+      expect(find.byType(SettingsErrorState), suffix == '.error' ? findsOneWidget : findsNothing);
+      expect(find.text('Use this prompt'), suffix == '.error' ? findsNothing : findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 16));
+  });
+  testWidgets('prompt groups separate loading, failure and ready', (tester) async {
+    for (final (id, row) in [('prompts', 'System prompts'), ('prompts.compaction', 'Summary rules')]) {
+      for (final suffix in ['.loading', '.error', '']) {
+        await mount(tester, '$id$suffix');
+        expect(tester.widget<SettingsPage>(find.byType(SettingsPage)).pattern, isA<Collection>());
+        expect(find.byType(LoadingRegion), suffix == '.loading' ? findsWidgets : findsNothing);
+        expect(find.byType(SettingsErrorState), suffix == '.error' ? findsOneWidget : findsNothing);
+        expect(find.text(row), suffix.isEmpty ? findsOneWidget : findsNothing);
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 16));
+  });
+  testWidgets('a read-only prompt separates loading, failure and ready', (tester) async {
+    for (final suffix in ['.loading', '.error', '']) {
+      await mount(tester, 'prompts.compaction.main$suffix');
+      expect(find.byType(LoadingRegion), suffix == '.loading' ? findsWidgets : findsNothing);
+      expect(find.byType(SettingsErrorState), suffix == '.error' ? findsOneWidget : findsNothing);
+      expect(find.textContaining('Unum context checkpoint.'), suffix.isEmpty ? findsOneWidget : findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 16));
+  });
   testWidgets('agents list separates loading, failure and ready', (tester) async {
     for (final suffix in ['.loading', '.error', '']) {
       await mount(tester, 'settings.agents$suffix');
@@ -215,6 +252,9 @@ void main() {
     ('settings.scheduled-tasks.browse', 'settings.scheduled-tasks.browse.loading', 0),
     ('settings.mcp', 'settings.mcp.loading', 0),
     ('settings.skills', 'settings.skills.loading', 0),
+    ('prompts', 'prompts.loading', 0),
+    ('prompts.system', 'prompts.system.loading', 0),
+    ('prompts.compaction', 'prompts.compaction.loading', 0),
     ('settings.vault', 'settings.vault.loading', 0),
     ('env.default', 'env.loading', 0),
     ('settings.account', 'settings.account.loading', 0),

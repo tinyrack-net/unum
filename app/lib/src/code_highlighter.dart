@@ -11,7 +11,8 @@ TRCodeHighlighter codeHighlighter(TinyrackThemeData colors) => (request) async {
     style: TextStyle(
       color: switch (n.className) {
         'keyword' || 'type' || 'attr' => colors.infoForeground,
-        'string' || 'regexp' => colors.successForeground,
+        'deletion' => colors.dangerForeground,
+        'string' || 'regexp' || 'addition' => colors.successForeground,
         'number' || 'literal' => colors.warningForeground,
         'comment' => colors.textMuted,
         _ => null,

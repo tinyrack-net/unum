@@ -436,7 +436,7 @@ pub enum RequestState {
     Cancelled,
 }
 
-/// Live state, not model history. Never send partial arguments or private reasoning.
+/// Live state, not model history. Never send partial arguments or reasoning text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -578,6 +578,7 @@ pub enum CoreToClient {
     Thought {
         seconds: u64,
     },
+    /// Reasoning text the provider returned, raw or summarized. Display only.
     SummaryDelta {
         id: Uuid,
         text: String,

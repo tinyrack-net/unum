@@ -217,7 +217,7 @@ void main() {
     );
     final agents = find.byKey(const ValueKey('agent-history-release'));
     await h.place(agents);
-    final summary = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.details is TRText);
+    final summary = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Thought process');
     for (final f in [agents, summary]) {
       final top = h.y(f), height = t.getSize(f).height;
       await h.tap(f);

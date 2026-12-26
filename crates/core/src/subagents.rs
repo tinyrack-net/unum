@@ -428,6 +428,8 @@ async fn start_background(turn: &Turn<'_>, batch: Uuid, tasks: Vec<(Task, Target
         resume::check_policy(&deps.policy)?;
     }
     deps.instructions = Default::default();
+    // Workers belong to this turn, even if the texts were saved since it began.
+    deps.prompts = turn.prompts.clone();
     let (runs, targets): (Vec<_>, Vec<_>) = tasks
         .into_iter()
         .map(|(task, target)| {

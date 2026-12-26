@@ -1134,7 +1134,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _activity = e;
       return;
     }
-    if (e is SummaryDelta && last is _SummaryItem && last.id == e.id && !last.open) {
+    if (e is SummaryDelta && last is _SummaryItem && last.id == e.id) {
       last.text += e.text;
       return;
     }

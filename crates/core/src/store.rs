@@ -19,6 +19,8 @@ use crate::db::Db;
 
 mod agents;
 pub(crate) use agents::AgentRevisionConflict;
+mod prompts;
+pub(crate) use prompts::PromptRevisionConflict;
 
 const LLM: &str = "llm";
 const CHAT_SETTINGS: &str = "chat_settings";

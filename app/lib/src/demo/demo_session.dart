@@ -12,6 +12,7 @@ import 'architecture.dart';
 import 'fixtures.dart';
 import 'options.dart';
 import 'policy_tools.dart';
+import 'prompts.dart';
 import 'requests.dart';
 
 const demoOrigin = 'https://demo.invalid';
@@ -406,6 +407,14 @@ class DemoBackend implements LocalBackend {
                   flags.contains(DemoFlag.tools))
                 ...toolBatch,
               if (scenario == 'chat.agents') ...agentBatch(),
+              if (scenario == 'chat.thinking') ...const [
+                SummaryItem(
+                  'thinking',
+                  '**Checking the release**\n\nThe build is complete, so the remaining risk is the translations. '
+                      'I should compare each platform before I answer.\n\n- Web is ready\n- Mobile still needs a review',
+                ),
+                ThoughtItem(12),
+              ],
               if (scenario == 'chat.attachments')
                 const AssistantAttachmentItem(
                   ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
@@ -712,7 +721,7 @@ class DemoBackend implements LocalBackend {
       'followUpMode': 'one-at-a-time',
     },
     '/api/settings/features': <String, dynamic>{'notes': 'read_write'},
-    '/api/diagnostics/prompt': {'text': '# Unum Demo'},
+    '/api/prompts': demoPrompts(),
     '/api/schedules/unread': 0,
     '/api/agents': AgentProfiles(
       revision: 1,
@@ -1338,6 +1347,14 @@ class DemoBackend implements LocalBackend {
           envs.add(env);
           return reply({'env': env, 'pairing_token': 'DEMO'});
       }
+    }
+    if (method == 'DELETE' && path == '/api/prompts') {
+      return reply(resources[path] = resetDemoPrompts(resources[path] as _Json));
+    }
+    if (method == 'PUT' && path == '/api/prompts') {
+      final (code, data) = saveDemoPrompts(resources[path] as _Json, body());
+      if (code == 200) resources[path] = data;
+      return reply(data, code);
     }
     if (method == 'PUT' && path == '/api/agents') {
       final input = body();

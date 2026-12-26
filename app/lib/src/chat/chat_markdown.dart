@@ -29,12 +29,16 @@ class ChatMarkdown extends StatelessWidget {
     this.data, {
     this.localOnly = false,
     this.transcript = false,
+    this.muted = false,
     this.onRelativeLink,
     super.key,
   });
   final ValueChanged<String>? onRelativeLink;
   final bool localOnly;
   final bool transcript;
+
+  /// Secondary text, such as model reasoning beside its answer.
+  final bool muted;
 
   final String data;
 
@@ -70,7 +74,9 @@ class ChatMarkdown extends StatelessWidget {
   MarkdownStyleSheet _styleSheet(BuildContext context) {
     final colors = context.tinyrackTheme;
     TextStyle role(TRTextVariant v, TextStyle reading) =>
-        (transcript ? reading : TRTypography.resolve(context, v)).copyWith(color: colors.text);
+        (transcript ? reading : TRTypography.resolve(context, v)).copyWith(
+          color: muted ? colors.textMuted : colors.text,
+        );
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
     final body = role(TRTextVariant.body, TRChatTypography.body);

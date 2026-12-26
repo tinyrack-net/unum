@@ -4,8 +4,6 @@ use super::{Conversation, Result, ToolSpec, Value, json, spec};
 use anyhow::{Context, ensure};
 use unum_proto::client::GoalStatus;
 
-pub(super) const REMINDER: &str = "The goal is still active. Continue the remaining work without replaying completed actions. Use goal_update for verified completion or a genuine blocker.";
-
 /// Every goal tool; the registry offers those valid in the current state.
 pub(super) fn specs() -> [ToolSpec; 4] {
     [get_tool(), control_tool(), create_tool(), tool()]

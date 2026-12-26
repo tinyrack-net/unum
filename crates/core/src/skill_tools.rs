@@ -163,19 +163,13 @@ impl SkillCatalog {
         specs(self.readable(), self.create, update)
     }
 
-    pub fn listing(&self, revisions: bool) -> String {
-        if !self.readable() {
-            return String::new();
-        }
-        let mut out = String::from("\n\nEnabled skills:\n");
-        for (s, access) in &self.entries {
-            out += &format!("- {}: {} [{access:?}]", s.name, s.description);
-            if revisions {
-                out += &format!(" [revision {}]", s.revision);
-            }
-            out.push('\n');
-        }
-        out
+    /// One line per skill, for the system prompt and `skill_list`.
+    pub fn list(&self, revisions: bool) -> String {
+        let line = |(s, access): &(SkillSummary, SkillAccess)| {
+            let revision = if revisions { format!(" [revision {}]", s.revision) } else { String::new() };
+            format!("- {}: {} [{access:?}]{revision}", s.name, s.description)
+        };
+        self.entries.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -240,7 +234,7 @@ impl Permissions<'_> {
         if tool == "skill_list" {
             let catalog = self.catalog(skills).await?;
             ensure!(catalog.readable(), "skills unavailable");
-            return Ok(catalog.listing(true));
+            return Ok(format!("\n\nEnabled skills:\n{}\n", catalog.list(true)));
         }
         let mut a: Args = serde_json::from_value(args.clone())?;
         let path = a.file.take().as_deref().map(normalize_path).transpose()?;
@@ -319,7 +313,7 @@ mod tests {
         assert!(!access.project());
         let catalog = access.catalog(&skills).await?;
         assert!(catalog.specs().is_empty());
-        assert!(catalog.listing(false).is_empty());
+        assert!(catalog.list(false).is_empty());
         let mut runtime = crate::runtime::specs();
         catalog.add_hints(&mut runtime);
         assert!(!runtime.iter().any(|s| s.function.description.contains("capsule-development")));
@@ -368,7 +362,7 @@ mod tests {
         p.rules.insert(USER.into(), Deny);
         p.rules.insert(SYSTEM.into(), Ask);
         let access = Permissions::new(&p, ReadWrite);
-        assert!(!access.catalog(&skills).await?.listing(false).contains("secret marker"));
+        assert!(!access.catalog(&skills).await?.list(false).contains("secret marker"));
         assert!(!access.call(&skills, "skill_list", &json!({})).await?.contains(&s.revision));
         for tool in ["skill_read", "skill_tree", "skill_write", "skill_delete"] {
             assert!(access.call(&skills, tool, &args).await.is_err());
@@ -376,7 +370,7 @@ mod tests {
         let key = format!("skill:{}", s.id);
         p.rules.insert(key.clone(), Ask);
         let access = Permissions::new(&p, ReadWrite);
-        assert!(access.catalog(&skills).await?.listing(false).contains("secret marker"));
+        assert!(access.catalog(&skills).await?.list(false).contains("secret marker"));
         assert!(access.call(&skills, "skill_read", &args).await?.contains("hello"));
         for tool in WRITE {
             assert_eq!(access.call(&skills, tool, &args).await.unwrap_err().to_string(), "read-only skill");

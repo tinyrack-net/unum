@@ -1,16 +1,13 @@
-import '../command_lane.dart';
-
-import 'package:flutter/services.dart';
-
-import '../live_resources.dart';
+import '../queries.dart';
+import '../router.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
+import 'system_prompts_page.dart' show promptsCustomized;
 
-import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../chat/chat_markdown.dart';
 import '../action_roles.dart';
 import '../chat/browser_viewer.dart';
 import '../core_client.dart';
@@ -27,18 +24,23 @@ class DeveloperPage extends StatefulWidget {
   State<DeveloperPage> createState() => _DeveloperPageState();
 }
 
-class _DeveloperPageState extends State<DeveloperPage> with CommandLane, SettingsAsyncAction, LiveResources {
-  @override
-  AppSession get actionSession => widget.session;
-  String? prompt;
+class _DeveloperPageState extends State<DeveloperPage> {
   List<String>? _profiles;
   String _profile = 'default';
+  String? _error;
+  bool _disabling = false, _opening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.session.developerActive) _loadProfiles();
+  }
 
   Future<void> _loadProfiles() async {
     final session = widget.session;
     try {
       final profiles = await session.api.browserProfiles();
-      if (!mounted || !session.canPreviewPrompt) return;
+      if (!mounted || !session.developerActive) return;
       setState(() {
         _profiles = profiles.map((p) => p.name).toList();
         if (!_profiles!.contains(_profile)) _profile = 'default';
@@ -48,69 +50,70 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
     }
   }
 
+  Future<void> _fail(ApiException e) async {
+    if (e.unauthorized) {
+      await widget.session.unauthorized();
+    } else if (mounted) {
+      setState(() => _error = e.message);
+    }
+  }
+
   Future<void> _openTab() async {
-    if (!widget.session.canPreviewPrompt || widget.session.isDemo) return;
-    final api = widget.session.api;
+    final session = widget.session;
+    if (_opening || !session.developerActive || session.isDemo) return;
+    final api = session.api;
     final profile = _profile;
+    setState(() {
+      _opening = true;
+      _error = null;
+    });
+    var ready = false;
+    try {
+      ready = await session.renewDiagnostics();
+    } on ApiException catch (e) {
+      await _fail(e);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+    if (!ready || !mounted) return;
     await showTRViewer<void>(
       context: context,
       builder: (_) => BrowserViewer.direct(api: api, profile: profile),
     );
-    if (mounted && widget.session.canPreviewPrompt) await _loadProfiles();
+    if (mounted && session.developerActive) await _loadProfiles();
   }
 
-  String? _disableError;
-  bool _disabling = false;
-  @override
-  void initState() {
-    super.initState();
-    if (!widget.session.canPreviewPrompt) return;
-    _loadProfiles();
-    prompt = widget.session.cachedPrompt;
-    watchResources(
-      widget.session,
-      {'instructions', 'skills', 'mcp', 'settings', 'envs', 'policy', 'capsules', 'schedules', 'providers'},
-      () async {
-        if (!widget.session.canPreviewPrompt) return;
-        if (busy) throw const RetryResource();
-        await load();
-        if (error != null) throw const RetryResource();
-      },
-    );
-    load();
-  }
-
-  Future<void> load() => runRead(() async {
-    if (widget.session.canPreviewPrompt) prompt = await widget.session.previewPrompt();
-  });
-
-  Future<void> copy(String text) async {
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-      if (mounted) {
-        TRToast.show(context, message: context.l10n.chatCopied, variant: TRStatusVariant.success);
-      }
-    } on PlatformException {
-      if (mounted) {
-        TRToast.show(context, message: context.l10n.copyFailed, variant: TRStatusVariant.danger);
-      }
-    }
-  }
-
+  /// Only this switch resets prompts. Signing out, changing servers and
+  /// expired sessions also end developer mode, but must keep them.
   Future<void> disable() async {
-    if (_disabling || !widget.session.canPreviewPrompt) return;
+    final session = widget.session;
+    if (_disabling || !session.developerActive) return;
+    final login = session.config;
+    final queries = session.queries;
+    bool sameLogin() => session.developerActive && identical(login, session.config);
     setState(() {
       _disabling = true;
-      _disableError = null;
+      _error = null;
     });
     try {
-      await widget.session.setDeveloper(false);
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => _disableError = e.message);
+      final prompts = await queries.fresh(Queries.prompts);
+      if (!mounted || !sameLogin()) return;
+      if (promptsCustomized(prompts.blocks)) {
+        final l = context.l10n;
+        final approved = await confirmSettingsDanger(
+          context,
+          title: l.developerOffTitle,
+          action: l.developerOffAction,
+          description: l.developerOffWarning,
+        );
+        if (!approved || !mounted || !sameLogin()) return;
+        await queries.resetPrompts();
+        // Approved as one action: finish it even if the page closed meanwhile.
+        if (!sameLogin()) return;
       }
+      await session.setDeveloper(false);
+    } on ApiException catch (e) {
+      if (identical(login, session.config)) await _fail(e);
     } finally {
       if (mounted) setState(() => _disabling = false);
     }
@@ -119,13 +122,12 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final text = prompt;
     if (!widget.session.developer) return const SizedBox.shrink();
     return SettingsPage(
       pattern: const Preferences(),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.developer),
-      error: _disableError,
+      error: _error,
       children: [
         ValueListenableBuilder(
           valueListenable: widget.session.mobilePreview,
@@ -141,7 +143,7 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
                 TRNavigationRow.toggle(
                   label: Text(l.demoTitle),
                   checked: widget.session.isDemo,
-                  onChanged: (_) => widget.session.toggleDemo?.call(),
+                  onChanged: _disabling ? null : (_) => widget.session.toggleDemo?.call(),
                 ),
               if (supportsMobilePreview)
                 TRNavigationRow.toggle(
@@ -152,6 +154,15 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
                 ),
             ],
           ),
+        ),
+        TRSettingsGroup(
+          children: [
+            TRNavigationRow(
+              label: Text(l.settingsPrompts),
+              description: Text(l.promptsHint),
+              onPressed: () => context.go(Routes.prompts),
+            ),
+          ],
         ),
         Section(
           title: l.directBrowser,
@@ -178,31 +189,16 @@ class _DeveloperPageState extends State<DeveloperPage> with CommandLane, Setting
                   TRButton(
                     intent: AppAction.commit,
                     onPressed:
-                        !_disabling && !widget.session.isDemo && (_profiles?.contains(_profile) ?? false)
+                        !_disabling &&
+                            !_opening &&
+                            !widget.session.isDemo &&
+                            (_profiles?.contains(_profile) ?? false)
                         ? _openTab
                         : null,
                     child: Text(l.directBrowserOpen),
                   ),
                 ],
               ),
-            ],
-          ),
-        ),
-        Section(
-          title: l.promptInspector,
-          description: l.promptInfo,
-          trailing: text == null
-              ? null
-              : TRIconButton(
-                  label: l.commonCopy,
-                  icon: const Icon(LucideIcons.copy),
-                  onPressed: busy || error != null ? null : () => copy(text),
-                ),
-          child: TRSettingsForm(
-            children: [
-              if (error != null) SettingsErrorState(error!, retry: retryRead),
-              if (busy && text == null) Center(child: TRSpinner(label: l.homeLoadingPage)),
-              if (text != null) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),
         ),

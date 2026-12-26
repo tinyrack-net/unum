@@ -584,11 +584,11 @@ async def main():
             )
             await page.screenshot(path=OUT / "06-chat-typing-desktop-dark.png")
             await page.keyboard.press("Enter")
-            summary = sem(page).get_by_role("button", name="Thinking summary").first
+            summary = sem(page).get_by_role("button", name="Thought process").first
             await summary.wait_for(timeout=3000)
             await page.screenshot(path=OUT / "07-chat-running-desktop-dark.png")
             await summary.click(timeout=3000)
-            await sem(page).get_by_role("button", name="Thinking summary, Hide").wait_for(timeout=3000)
+            await sem(page).get_by_role("button", name="Thought process, Hide").wait_for(timeout=3000)
             await sem(page).get_by_text("Check the workspace first.").or_(
                 sem(page).get_by_label("Check the workspace first.")
             ).first.wait_for(timeout=3000)

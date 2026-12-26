@@ -1,5 +1,5 @@
 use super::*;
-use crate::llm::Message;
+use crate::{llm::Message, prompts::reference};
 use std::collections::VecDeque;
 
 #[derive(serde::Deserialize)]
@@ -52,10 +52,7 @@ impl Previous {
             messages.push(Message::assistant(report));
         }
         Ok(Self((
-            format!(
-                "Prior worker status: {:?}. Only the saved task and report remain; check uncertain side effects before retrying.",
-                run.status
-            ),
+            reference::fill(reference::background::PRIOR_STATUS, &[("status", &format!("{:?}", run.status))]),
             messages,
         )))
     }
@@ -180,7 +177,11 @@ mod tests {
         assert!(parent.active_history().2.is_empty());
         let other = coordinator.scoped(Uuid::new_v4());
         for (scope, chat) in [(&other, parent.id), (&coordinator, Uuid::new_v4())] {
-            let Previous((_, history)) = Previous::load(scope, chat, &run)?;
+            let Previous((summary, history)) = Previous::load(scope, chat, &run)?;
+            assert_eq!(
+                summary,
+                "Prior worker status: Cancelled. Only the saved task and report remain; check uncertain side effects before retrying."
+            );
             assert_eq!(history.len(), 2);
             assert_eq!(history[1].content.as_deref(), Some("public"));
         }

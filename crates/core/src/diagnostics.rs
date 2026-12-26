@@ -1,4 +1,4 @@
-//! Login-scoped developer grants. Never retain prompt contents.
+//! Login-scoped developer grants. They gate the direct browser.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -33,24 +33,21 @@ impl Diagnostics {
     pub fn watch(&self, id: Uuid) -> Option<tokio::sync::watch::Receiver<()>> {
         Some(self.enabled.lock().unwrap().get(&(self.owner, id))?.subscribe())
     }
-    pub fn enabled(&self, id: Uuid) -> bool {
-        self.enabled.lock().unwrap().contains_key(&(self.owner, id))
-    }
     pub(crate) fn clear(&self) {
         self.enabled.lock().unwrap().retain(|(owner, _), _| *owner != self.owner);
     }
 }
 
 #[test]
-fn previews_are_scoped() {
+fn grants_are_scoped() {
     let a = Diagnostics::default();
     let b = a.scoped(Uuid::new_v4());
     let id = Uuid::new_v4();
     a.set(id, true);
-    assert!(!b.enabled(id));
+    assert!(b.watch(id).is_none());
     b.set(id, true);
     let lease = a.watch(id).unwrap();
     a.clear();
     assert!(lease.has_changed().is_err());
-    assert!(!a.enabled(id) && b.enabled(id));
+    assert!(a.watch(id).is_none() && b.watch(id).is_some());
 }

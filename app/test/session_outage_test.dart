@@ -47,9 +47,11 @@ class _Backend implements LocalBackend {
     Future<http.Response> Function()? folders,
     Future<http.Response> Function()? page,
     Future<http.Response>? Function()? probe,
-  }) : client = MockClient(
-         (request) async => switch (request.url.path) {
-           '/api/diagnostics' || '/api/diagnostics/prompt' => await diagnostics!(request),
+    List<String>? log,
+  }) : client = MockClient((request) async {
+         log?.add('${request.method} ${request.url.path}');
+         return switch (request.url.path) {
+           '/api/diagnostics' => await diagnostics!(request),
            '/api/auth/logout' => _html(503),
            '/api/status' =>
              await probe?.call() ??
@@ -66,8 +68,8 @@ class _Backend implements LocalBackend {
            '/api/conversations/page' => await page?.call() ?? _html(404),
            '/api/conversations' => _json([]),
            _ => fail('Unexpected request: ${request.url}'),
-         },
-       );
+         };
+       });
 
   @override
   final http.Client client;
@@ -79,7 +81,7 @@ class _Backend implements LocalBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('prompt inspector', () {
+  group('diagnostics grant', () {
     late AppSession session;
     final calls = <String>[];
     late Future<http.Response> Function(http.Request) respond;
@@ -89,7 +91,7 @@ void main() {
       final backend = _Backend(
         diagnostics: (request) async {
           expect(request.headers['authorization'], 'Bearer $_token');
-          calls.add(request.method == 'PUT' ? request.body : request.method);
+          calls.add(request.body);
           return respond(request);
         },
       );
@@ -98,45 +100,117 @@ void main() {
         ..developer = true;
       addTearDown(session.dispose);
     });
-    http.Response disabled() => _json({'error': 'Diagnostics disabled'}, 403);
-    test('restores the lost grant once and caches the fresh prompt', () async {
-      respond = (r) async => calls.length == 1
-          ? disabled()
-          : r.method == 'PUT'
-          ? http.Response('', 204)
-          : _json({'text': 'fresh'});
-      expect(await session.previewPrompt(), 'fresh');
-      expect(session.cachedPrompt, 'fresh');
-      expect(calls, ['GET', '{"enabled":true}', 'GET']);
+    test('is renewed once for concurrent callers', () async {
+      respond = (_) async => http.Response('', 204);
+      expect(await Future.wait([session.renewDiagnostics(), session.renewDiagnostics()]), [true, true]);
+      expect(calls, ['{"enabled":true}']);
     });
-    test('does not retry a second denial', () async {
-      respond = (r) async => r.method == 'PUT' ? http.Response('', 204) : disabled();
-      await expectLater(session.previewPrompt(), throwsA(isA<ApiException>()));
-      expect(calls, ['GET', '{"enabled":true}', 'GET']);
+    test('is never requested while developer options are off', () async {
+      session.developer = false;
+      respond = (_) async => fail('unexpected request');
+      expect(await session.renewDiagnostics(), isFalse);
+      expect(calls, isEmpty);
     });
-    test('other denials do not enable diagnostics', () async {
+    test('a denial reaches the caller and can be tried again', () async {
       respond = (_) async => _json({'error': 'Forbidden'}, 403);
-      await expectLater(session.previewPrompt(), throwsA(isA<ApiException>()));
-      expect(calls, ['GET']);
+      await expectLater(session.renewDiagnostics(), throwsA(isA<ApiException>()));
+      respond = (_) async => http.Response('', 204);
+      expect(await session.renewDiagnostics(), isTrue);
     });
-    test('disable wins over an in-flight restore', () async {
+    test('disable wins over an in-flight renewal', () async {
       final started = Completer<void>();
       final grant = Completer<http.Response>();
       respond = (r) async {
-        if (r.method == 'GET') return disabled();
-        if (r.body.contains('true')) {
-          started.complete();
-          return grant.future;
-        }
-        return http.Response('', 204);
+        if (!r.body.contains('true')) return http.Response('', 204);
+        started.complete();
+        return grant.future;
       };
-      final preview = expectLater(session.previewPrompt(), throwsA(isA<ApiException>()));
+      final renewal = session.renewDiagnostics();
       await started.future;
       final disable = session.setDeveloper(false);
       grant.complete(http.Response('', 204));
-      await Future.wait([preview, disable]);
+      expect(await renewal, isFalse);
+      await disable;
       expect(session.developer, isFalse);
-      expect(calls, ['GET', '{"enabled":true}', '{"enabled":false}']);
+      expect(calls, ['{"enabled":true}', '{"enabled":false}']);
+    });
+  });
+
+  group('developer mode ends without touching saved prompts on', () {
+    late List<String> log;
+    late bool expired;
+    _Backend backend() => _Backend(
+      log: log,
+      diagnostics: (_) async => http.Response('', 204),
+      me: () async => _account('a'),
+      folders: () async => expired ? _json({'error': 'session expired; sign in again'}, 401) : _json([]),
+    );
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      PackageInfo.setMockInitialValues(
+        appName: 'Unum',
+        packageName: 'unum',
+        version: '1',
+        buildNumber: '1',
+        buildSignature: '',
+      );
+      log = [];
+      expired = false;
+    });
+    Future<AppSession> ready() async {
+      final session = AppSession.demo();
+      addTearDown(session.dispose);
+      await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend()));
+      await session.setDeveloper(true);
+      expect((session.stage, session.developer), (AppStage.ready, true));
+      return session;
+    }
+
+    void untouched() => expect(log.where((r) => r.contains('/api/prompts')), isEmpty);
+
+    testWidgets('sign-out and the next login', (t) async {
+      final session = await ready();
+      await session.signOut();
+      await t.pump(const Duration(seconds: 5));
+      expect((session.stage, session.developer), (AppStage.login, false));
+      await session.signedIn('new');
+      await t.pump();
+      expect((session.stage, session.developer), (AppStage.ready, false));
+      untouched();
+    });
+    testWidgets('session expiry', (t) async {
+      final session = await ready();
+      expired = true;
+      await session.unauthorized();
+      await t.pump(const Duration(seconds: 10));
+      await t.pump(const Duration(seconds: 10));
+      expect((session.stage, session.developer), (AppStage.login, false));
+      untouched();
+    });
+    testWidgets('leaving the server', (t) async {
+      final session = await ready();
+      await session.changeServer();
+      await t.pump();
+      expect((session.stage, session.developer), (AppStage.connect, false));
+      expect(log, contains('PUT /api/diagnostics'));
+      untouched();
+    });
+    testWidgets('opening another server', (t) async {
+      final session = await ready();
+      await session.open(CoreConfig(baseUrl: 'https://other.example', token: 'other', backend: backend()));
+      await t.pump();
+      expect((session.stage, session.developer), (AppStage.ready, false));
+      untouched();
+    });
+    testWidgets('app restart, which restores the option', (t) async {
+      await ready();
+      final config = CoreConfig(baseUrl: _url, token: _token, backend: backend());
+      final restarted = AppSession.demo(store: _Store(() async => config));
+      addTearDown(restarted.dispose);
+      await restarted.boot();
+      await t.pump();
+      expect((restarted.stage, restarted.developer), (AppStage.ready, true));
+      untouched();
     });
   });
 

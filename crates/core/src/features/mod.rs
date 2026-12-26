@@ -1,4 +1,4 @@
-//! Built-ins contribute instructions only for routes advertised this turn.
+//! Built-in tools and their access checks. Their prompt texts live in `crate::prompts`.
 mod chat_tools;
 mod instruction_tools;
 mod note_tools;
@@ -18,7 +18,7 @@ pub struct Access<'a> {
     pub unattended: bool,
 }
 
-// Each provider owns its tools, access checks, instructions and dispatch.
+// Each provider owns its tools, access checks and dispatch.
 macro_rules! registry {
     ($($provider:ident),+ $(,)?) => {
         pub struct Prepared {
@@ -42,10 +42,6 @@ macro_rules! registry {
             pub fn specs(&self) -> impl Iterator<Item = ToolSpec> + '_ {
                 std::iter::empty()
                     $( .chain(self.$provider.iter().copied().map($provider::Tool::spec)) )+
-            }
-
-            pub fn instructions(&self) -> String {
-                [$( $provider::instructions(&self.$provider) ),+].concat()
             }
 
             pub fn owns(name: &str) -> bool {

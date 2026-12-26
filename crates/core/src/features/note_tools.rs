@@ -55,16 +55,6 @@ impl Tool {
         }
     }
 }
-pub fn instructions(names: &[Tool]) -> String {
-    if names.is_empty() {
-        return String::new();
-    }
-    let mut out = include_str!("instructions.md").to_string();
-    if names.contains(&Tool::Write) {
-        out.push_str("Never store secrets or copies of project instructions or skills in notes.\n");
-    }
-    out
-}
 pub(super) async fn call(tool: Tool, turn: &Turn<'_>, args: &Value) -> Result<String> {
     let notes = Notes { db: &turn.store.db, project: turn.project.map(|p| p.id) };
     Ok(execute(tool, notes, &turn.server.projects, args).await?.to_string())

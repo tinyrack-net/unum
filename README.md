@@ -472,7 +472,16 @@ on every reconnect. Agent profile limits are not applied.
 
 Enabled MCP services, skills and capsules are **global**, including in projects.
 The same core schemas are offered in global and project chats under the same policy.
-Project instructions, paths and skills are appended after the common prompt. The
+Project instructions, paths and skills follow the common prompt by default. Settings >
+Developer options > Prompts > System prompts edits, reorders, disables or adds these texts for every agent of the
+account (`GET`/`PUT /api/prompts`); built-in templates live in `crates/core/src/prompts.rs`.
+Turning Developer options off there asks first, then discards all edits and added prompts
+of the account on every device (`DELETE /api/prompts`). Signing out, an expired session,
+a restart or changing servers keeps them.
+The other groups there show, read-only, the remaining texts Unum sends to models:
+compaction, goals, continuation, background work and attachments (`prompts/reference.rs`).
+An agent's custom instructions always come last. Editing a text never changes tools,
+permissions or approvals, and a save applies from the next user message. The
 prompt and advertised tools stay fixed during a turn. Live namespaces, including
 MCP servers and capsule tools, are discoverable via `tool_search({})`, not
 embedded in the prompt. `subagent_list({targets:true})` lists delegation targets.
@@ -1282,7 +1291,7 @@ scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
 scripts/test ui-mcp 'ui-requests*2'  # native server, mock envd for approval contracts
 scripts/test --quick flutter:chat_reconnect --tag chat_goal
 scripts/test --plan --observe-impact  # optional analyzer estimate; never drops tests
-scripts/test-migrations              # legacy conversation upgrade on disposable Postgres (Docker)
+scripts/test-migrations              # conversation, provider and Vault upgrades on disposable Postgres (Docker)
 scripts/test --profile external      # disposable Postgres restore and Moto S3
 scripts/test --full --with-docker    # legacy scripts/test.sh, including native suites
 scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)

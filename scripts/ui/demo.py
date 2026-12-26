@@ -37,7 +37,6 @@ async def check(browser, base, out, width, height, scheme):
             '/api/schedules/unread': 0,
             '/api/settings/features': {},
             '/api/settings/providers': {'providers': [], 'presets': []},
-            '/api/diagnostics/prompt': {'text': 'test'},
         }
 
         async def handle(route):

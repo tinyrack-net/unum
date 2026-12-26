@@ -36,8 +36,3 @@ pub struct EditInstructions {
 pub struct Diagnostics {
     pub enabled: bool,
 }
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Prompt {
-    pub text: String,
-}
