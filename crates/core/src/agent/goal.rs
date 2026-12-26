@@ -20,19 +20,38 @@ pub(super) fn get_tool() -> ToolSpec {
 pub(super) fn control_tool() -> ToolSpec {
     spec(
         "goal_control",
-        "Only for a direct, explicit user request to pause, resume or clear the current goal. Not for status, advice, unrelated tasks, quoted text, finishing or blockers. Use clear ONLY when the user explicitly asks to delete or remove the saved goal. Stopping work is not deletion; never clear for stop, cancel or pause. Changes take effect immediately by default. If the user only says continue or stop without identifying the goal, clarify instead. Call alone.",
+        "Only for a direct, explicit user request to pause, resume, edit or clear the current goal. Edit replaces the objective of an unfinished goal in place, without stopping this turn; pass the full new objective, preserving the user's scope and stopping condition. It keeps the current status unless resume is true, which also resumes a paused or blocked goal. Never edit on your own initiative or to make a goal easier to complete. Not for status, advice, unrelated tasks, quoted text, finishing or blockers. Use clear ONLY when the user explicitly asks to delete or remove the saved goal. Stopping work is not deletion; never clear for stop, cancel or pause. Changes take effect immediately by default. If the user only says continue or stop without identifying the goal, clarify instead. Call alone.",
         json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-            "action":{"type":"string","enum":["pause","resume","clear"]}
+            "action":{"type":"string","enum":["pause","resume","edit","clear"]},
+            "objective":{"type":"string","minLength":1,"maxLength":16384,"description":"Required for edit only"},
+            "resume":{"type":"boolean","description":"Edit only. Default false"}
         }}),
     )
 }
 
-#[derive(PartialEq, Eq, Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
     Pause,
     Resume,
     Clear,
+    Edit {
+        objective: String,
+        #[serde(default)]
+        resume: bool,
+    },
+}
+
+fn parse_control(args: &Value) -> Result<Action> {
+    let action: Action = serde_json::from_value(args.clone())?;
+    match &action {
+        Action::Edit { objective, .. } => {
+            crate::chat::validate_objective(objective).map_err(anyhow::Error::msg)?;
+        }
+        // Serde ignores unknown fields on internally tagged unit variants.
+        _ => ensure!(args.as_object().is_some_and(|a| a.len() == 1), "Expected only action"),
+    }
+    Ok(action)
 }
 
 pub(super) fn validate_control(
@@ -40,21 +59,31 @@ pub(super) fn validate_control(
     args: &Value,
     policy: &super::Policy,
 ) -> Result<(Action, unum_proto::client::Goal)> {
-    ensure!(args.as_object().is_some_and(|a| a.len() == 1), "Expected only action");
-    let action: Action = serde_json::from_value(args["action"].clone())?;
+    let action = parse_control(args)?;
     let goal = conv.current_goal().context("No goal to change")?;
-    match action {
-        Action::Pause => ensure!(goal.status == GoalStatus::Active, "Goal is not active"),
-        Action::Resume => {
-            ensure!(matches!(goal.status, GoalStatus::Paused | GoalStatus::Blocked), "Goal is not resumable");
-            for name in ["goal_update", "goal_create"] {
-                ensure!(
-                    crate::policy::rule(policy, name) != Some(super::Decision::Deny),
-                    "Goal execution unavailable"
-                );
-            }
+    let resumable = matches!(goal.status, GoalStatus::Paused | GoalStatus::Blocked);
+    let resuming = match &action {
+        Action::Pause => {
+            ensure!(goal.status == GoalStatus::Active, "Goal is not active");
+            false
         }
-        Action::Clear => {}
+        Action::Resume => {
+            ensure!(resumable, "Goal is not resumable");
+            true
+        }
+        Action::Edit { resume, .. } => {
+            ensure!(goal.status != GoalStatus::Completed, "Goal is completed; start a new goal instead");
+            *resume && resumable
+        }
+        Action::Clear => false,
+    };
+    if resuming {
+        for name in ["goal_update", "goal_create"] {
+            ensure!(
+                crate::policy::rule(policy, name) != Some(super::Decision::Deny),
+                "Goal execution unavailable"
+            );
+        }
     }
     Ok((action, goal))
 }
@@ -156,6 +185,29 @@ fn goal_refresh_keeps_unrelated_specs_and_tracks_allowed_transitions() {
     ] {
         refresh(&mut specs, &live);
         assert_eq!(specs.iter().map(|s| s.function.name.as_str()).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn control_arguments_match_their_action() {
+    assert_eq!(parse_control(&json!({"action":"pause"})).unwrap(), Action::Pause);
+    for (args, resume) in [
+        (json!({"action":"edit","objective":"next"}), false),
+        (json!({"action":"edit","objective":"next","resume":true}), true),
+    ] {
+        assert_eq!(parse_control(&args).unwrap(), Action::Edit { objective: "next".into(), resume });
+    }
+    for bad in [
+        json!({}),
+        json!({"action":"replace"}),
+        json!({"action":"edit"}),
+        json!({"action":"edit","objective":"  "}),
+        json!({"action":"edit","objective":"x".repeat(16_385)}),
+        json!({"action":"edit","objective":"next","status":"completed"}),
+        json!({"action":"resume","objective":"next"}),
+        json!({"action":"clear","resume":true}),
+    ] {
+        assert!(parse_control(&bad).is_err(), "{bad}");
     }
 }
 
