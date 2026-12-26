@@ -515,25 +515,7 @@ class _QueuePanelState extends State<QueuePanel> {
 // Keep the actual row and its reserved action width while dragging. This
 // prevents line breaks and height changes on pickup and drop.
 class _QueueDragPreview extends InheritedWidget {
-  _QueueDragPreview({required Widget child})
-    : super(
-        child: Builder(
-          builder: (context) {
-            final colors = context.tinyrackTheme;
-            return TRSurface.overlay(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.surface,
-                  border: Border.all(color: colors.borderStrong, width: TRControlMetrics.borderWidth),
-                  borderRadius: const BorderRadius.all(TRRadii.medium),
-                  boxShadow: const [TRShadows.raised],
-                ),
-                child: child,
-              ),
-            );
-          },
-        ),
-      );
+  _QueueDragPreview({required Widget child}) : super(child: TRSurface.lifted(child: child));
 
   @override
   bool updateShouldNotify(_QueueDragPreview oldWidget) => false;

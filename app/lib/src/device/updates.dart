@@ -163,6 +163,7 @@ void showUpdateFailure(BuildContext context, DeviceFeatures device, String stage
       'rollback' => l.updateRollbackFailed,
       _ => l.updateFailed,
     },
+    variant: TRStatusVariant.danger,
     actionLabel: l.routerRetry,
     onAction: () {
       if (context.mounted) checkUpdates(context, device, manual: true);
@@ -356,23 +357,32 @@ Future<void> runUpdateCheck(
     }
     if (!context.mounted) return;
     final percent = ValueNotifier<int?>(0);
-    final overlay = Navigator.of(context, rootNavigator: true).overlay!;
-    final progress = OverlayEntry(
-      builder: (context) => Stack(
-        children: [
-          ModalBarrier(dismissible: false, color: context.tinyrackTheme.scrim),
-          ValueListenableBuilder<int?>(
-            valueListenable: percent,
-            builder: (context, value, _) => UpdateProgress(
-              version: release.version,
-              percent: value,
-              restart: target != UpdateTarget.android,
+    final navigator = Navigator.of(context, rootNavigator: true);
+    ModalRoute<void>? progress;
+    unawaited(
+      showTRAlertDialog<void>(
+        context: context,
+        builder: (context) {
+          progress = ModalRoute.of<void>(context);
+          return PopScope(
+            canPop: false,
+            child: ValueListenableBuilder<int?>(
+              valueListenable: percent,
+              builder: (context, value, _) => UpdateProgress(
+                version: release.version,
+                percent: value,
+                restart: target != UpdateTarget.android,
+              ),
             ),
-          ),
-        ],
+          );
+        },
       ),
     );
-    overlay.insert(progress);
+    void closeProgress() {
+      final route = progress;
+      if (route != null && route.isActive) navigator.removeRoute(route);
+    }
+
     try {
       report('downloading');
       stage = 'download';
@@ -399,9 +409,12 @@ Future<void> runUpdateCheck(
         await discardUpdateDownload(file);
       }
     } finally {
-      progress.remove();
-      progress.dispose();
-      percent.dispose();
+      // A download can fail before the dialog's first build.
+      if (progress == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => closeProgress());
+      } else {
+        closeProgress();
+      }
     }
   } catch (error) {
     report('failed');

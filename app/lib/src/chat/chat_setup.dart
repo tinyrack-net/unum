@@ -55,11 +55,8 @@ class ChatSetup extends StatefulWidget {
 }
 
 class _ChatSetupState extends State<ChatSetup> {
-  final _popover = TRPopoverController();
-  // The popover and the sheet live outside this subtree.
-  late final _panel = ValueNotifier(widget);
+  final _panel = TRPanelController();
   LlmProviders? _providers;
-  ModalRoute<void>? _drawer;
 
   @override
   void initState() {
@@ -71,7 +68,7 @@ class _ChatSetupState extends State<ChatSetup> {
 
   void _attach() {
     widget.controller?._open = _show;
-    widget.controller?._isOpen = () => _popover.isOpen || (_drawer?.isActive ?? false);
+    widget.controller?._isOpen = () => _panel.isOpen;
   }
 
   Future<void> _load() async {
@@ -85,14 +82,6 @@ class _ChatSetupState extends State<ChatSetup> {
   }
 
   @override
-  void didUpdateWidget(ChatSetup oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _panel.value = widget;
-    });
-  }
-
-  @override
   void dispose() {
     final controller = widget.controller;
     // A replacement may already have attached itself.
@@ -100,33 +89,12 @@ class _ChatSetupState extends State<ChatSetup> {
       controller!._open = null;
       controller._isOpen = null;
     }
-    final route = _drawer;
-    if (route != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (route.isActive) route.navigator?.removeRoute(route);
-      });
-    }
     _panel.dispose();
-    _popover.dispose();
     super.dispose();
   }
 
-  bool _small(BuildContext context) => MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
-
   void _show() {
-    if (!widget.enabled) return;
-    if (!_small(context)) {
-      _popover.toggle();
-      return;
-    }
-    FocusScope.of(context).unfocus();
-    showTRDrawer<void>(
-      context: context,
-      builder: (context) {
-        _drawer = ModalRoute.of<void>(context);
-        return TRDrawer(title: Text(context.l10n.chatSetup), content: _content());
-      },
-    );
+    if (widget.enabled) _panel.toggle();
   }
 
   /// The model the agent leads to without a choice in this conversation.
@@ -161,9 +129,9 @@ class _ChatSetupState extends State<ChatSetup> {
     );
   }
 
-  Widget _content() => ValueListenableBuilder(
-    valueListenable: _panel,
-    builder: (context, w, _) {
+  Widget _content(BuildContext context) => Builder(
+    builder: (context) {
+      final w = widget;
       final l = context.l10n;
       final agent = w.agent;
       final changed = _modelChanged(w);
@@ -262,14 +230,13 @@ class _ChatSetupState extends State<ChatSetup> {
         widget.session.onScenario(context, scene, _show);
       }
     }
-    if (_small(context)) return trigger;
-    return TRPopover(
-      controller: _popover,
+    return TRAdaptivePanel(
+      controller: _panel,
       placement: TRLayerPlacement.bottomEnd,
-      layerSize: const TRLayerSize(width: TRLayerWidth.fixed(TRMeasurements.measureXl)),
+      width: TRPanelWidth.medium,
       title: Text(l.chatSetup),
-      trigger: trigger,
-      content: _content(),
+      triggerBuilder: (_, _) => trigger,
+      contentBuilder: _content,
     );
   }
 }

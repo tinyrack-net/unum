@@ -288,13 +288,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
                   proxyDecorator: (_, index, _) => TRSurface.overlay(
                     child: Align(
                       alignment: Alignment.topCenter,
-                      child: DecoratedBox(
-                        decoration: const BoxDecoration(
-                          borderRadius: BorderRadius.all(TRRadii.extraLarge),
-                          boxShadow: [TRShadows.raised],
-                        ),
-                        child: _card(context, blocks![index], index),
-                      ),
+                      child: TRSurface.lifted(card: true, child: _card(context, blocks![index], index)),
                     ),
                   ),
                   onReorderItem: _move,

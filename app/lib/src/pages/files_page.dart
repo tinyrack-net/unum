@@ -259,19 +259,12 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
   Set<_Filter> filters = {};
   late bool searching = widget.autofocus;
   final search = TextEditingController();
-  final popup = TRPopoverController();
   final _filterDraft = ValueNotifier(<_Filter>{});
-  void _syncFilterDraft() {
-    // The trigger can open through its own controller or keyboard activation.
-    if (popup.isOpen) _filterDraft.value = {...filters};
-  }
 
   @override
   void dispose() {
     scroll.dispose();
     search.dispose();
-    popup.removeListener(_syncFilterDraft);
-    popup.dispose();
     _filterDraft.dispose();
     super.dispose();
   }
@@ -320,35 +313,19 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         TRButton(intent: AppAction.commit, onPressed: apply, child: Text(l.commonApply)),
       ],
     );
-    Widget trigger(VoidCallback open) => TRIconButton(
-      appearance: AppAction.filter(filters.isNotEmpty),
-      label: filters.isEmpty ? l.filesFilters : '${l.filesFilters} ${filters.length}',
-      icon: const Icon(LucideIcons.listFilter),
-      onPressed: open,
-    );
-    if (MediaQuery.sizeOf(context).width < TRBreakpoints.compact) {
-      return trigger(() async {
-        FocusScope.of(context).unfocus();
-        _filterDraft.value = {...filters};
-        final result = await showTRDrawer<Set<_Filter>>(
-          context: context,
-          builder: (c) => TRDrawer(
-            title: Text(l.filesFilters),
-            content: _FilterPanel(_filterDraft),
-            actions: actions(() => Navigator.pop(c, _filterDraft.value)),
-          ),
-        );
-        if (mounted && result != null) updateFilters(result);
-      });
-    }
-    return TRPopover(
-      controller: popup,
+    return TRAdaptivePanel(
       placement: TRLayerPlacement.bottomEnd,
       title: Text(l.filesFilters),
-      trigger: trigger(popup.toggle),
-      content: _FilterPanel(_filterDraft),
-      actions: actions(() {
-        popup.close();
+      onOpen: () => _filterDraft.value = {...filters},
+      triggerBuilder: (_, toggle) => TRIconButton(
+        appearance: AppAction.filter(filters.isNotEmpty),
+        label: filters.isEmpty ? l.filesFilters : '${l.filesFilters} ${filters.length}',
+        icon: const Icon(LucideIcons.listFilter),
+        onPressed: toggle,
+      ),
+      contentBuilder: (_) => _FilterPanel(_filterDraft),
+      actionsBuilder: (_, close) => actions(() {
+        close();
         updateFilters(_filterDraft.value);
       }),
     );
@@ -520,7 +497,6 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
   @override
   void initState() {
     super.initState();
-    popup.addListener(_syncFilterDraft);
     if (widget.viewer) timeline = widget.session.queries.peek(Queries.fileTimeline);
     watchResources(widget.session, {'files'}, () async {
       if (busy) throw const RetryResource();

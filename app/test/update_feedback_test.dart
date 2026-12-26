@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -119,6 +120,11 @@ void main() {
         _ => l.updatePreparingRestart,
       };
       expect(find.text(progress), findsOneWidget);
+      // Neither Escape nor the backdrop may hide a running update.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text(progress), findsOneWidget);
       finish.complete();
       await pending;
       await tester.pumpAndSettle();
@@ -134,6 +140,28 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('a download that fails at once leaves no progress dialog', (tester) async {
+    final device = DeviceFeatures.inert();
+    final context = await mount(tester, device);
+    final l = context.l10n;
+    final pending = runUpdateCheck(
+      context,
+      device,
+      manual: true,
+      detect: () async => UpdateTarget.windowsSetup,
+      lookup: (_) async => UpdateRelease('2.0.0', Uri.parse('https://example.org/fixture'), 1, 'x'),
+      fetch: (_, _, _) => throw Exception(),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.updateInstallRestart));
+    await tester.pumpAndSettle();
+    await pending;
+    await tester.pumpAndSettle();
+    expect(find.byType(TRAlertDialog), findsNothing);
+    expect(find.text(l.updateDownloadFailed), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 class _Download extends Fake implements File {
