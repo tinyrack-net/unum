@@ -405,6 +405,14 @@ class DemoBackend implements LocalBackend {
                   flags.contains(DemoFlag.tools))
                 ...toolBatch,
               if (scenario == 'chat.agents') ...agentBatch(),
+              if (scenario == 'chat.thinking') ...const [
+                SummaryItem(
+                  'thinking',
+                  '**Checking the release**\n\nThe build is complete, so the remaining risk is the translations. '
+                      'I should compare each platform before I answer.\n\n- Web is ready\n- Mobile still needs a review',
+                ),
+                ThoughtItem(12),
+              ],
               if (scenario == 'chat.attachments')
                 const AssistantAttachmentItem(
                   ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),

@@ -323,6 +323,9 @@ async def provider_checks(c, token, h, llm):
                   f"{vendor} streamed function call and tool result")
             replay = await ch.open(created(events))
             check("PRIVATE_" not in json.dumps([events, replay]), f"{vendor} hides private continuation data")
+            thoughts = [i["text"] for i in replay["items"] if i["type"] == "summary"]
+            check(thoughts == (["Check environments"] if vendor == "gemini" else []),
+                  f"{vendor} replays only the reasoning text it returned")
             switched = await ch.turn("@say switched", selection={"mode":"pinned", "provider":initial, "model":llm["model"]})
             check(answer(switched) == "switched", f"{vendor} can switch back to chat completions")
         if vendor == 'anthropic':
@@ -2024,10 +2027,9 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(generating["tool"] == "capsule_list" and "arguments" not in generating, "only the tool name is previewed")
     async with Chat(token) as ch:
         replay = await ch.open(created(events))
-        check(replay["activity"] is None and "PRIVATE_TRACE" not in json.dumps([events, replay]),
-              "idle on reopen; private reasoning never reaches the client")
+        check(replay["activity"] is None, "idle on reopen")
         check([i["text"] for i in replay["items"] if i["type"] == "summary"] == ["Check the workspace first."],
-              "public summary deltas replay as one summary")
+              "raw and summarized reasoning replay as one entry")
 
     mixed, events = await chat(token, "@interleave test")
     async with Chat(token) as ch:

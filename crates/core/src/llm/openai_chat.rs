@@ -107,9 +107,11 @@ struct StreamChoice {
 
 #[derive(Deserialize, Default)]
 struct StreamDelta {
-    // Optional public summary deltas only. Never alias reasoning_content.
+    // Display only. Unlike reasoning_content, these are never sent back.
     #[serde(default)]
     reasoning_summary: Option<serde_json::Value>,
+    #[serde(default)]
+    reasoning: Option<serde_json::Value>,
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
@@ -147,7 +149,27 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct Choice {
     finish_reason: Option<String>,
+    message: ChoiceMessage,
+}
+
+#[derive(Deserialize)]
+struct ChoiceMessage {
+    #[serde(default)]
+    reasoning: Option<serde_json::Value>,
+    #[serde(flatten)]
     message: Message,
+}
+
+/// Gateways may repeat the same reasoning under several names. Show one.
+fn visible_reasoning<'a>(
+    summary: Option<&'a serde_json::Value>,
+    content: Option<&'a str>,
+    reasoning: Option<&'a serde_json::Value>,
+) -> Option<&'a str> {
+    [summary.and_then(|v| v.as_str()), content, reasoning.and_then(|v| v.as_str())]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
 }
 
 fn unexpected_eof() -> anyhow::Error {
@@ -260,12 +282,17 @@ impl LlmClient {
                 bail!("LLM returned an error");
             }
             let choice = body.choices.into_iter().next().context("LLM returned no choices")?;
-            let mut msg = choice.message;
+            let ChoiceMessage { reasoning, message: mut msg } = choice.message;
             if let Some(reason) = choice.finish_reason {
                 check_reason(&reason, !msg.tool_calls.is_empty())?;
             }
             validate_reply(msg.content.as_deref(), &mut msg.tool_calls)?;
             msg.continuation = msg.reasoning_content.as_ref().map(|_| self.continuation(vec![]));
+            if let Some(s) = visible_reasoning(None, msg.reasoning_content.as_deref(), reasoning.as_ref())
+                && !s.trim().is_empty()
+            {
+                on_summary(s);
+            }
             if let Some(text) = msg.content.as_deref() {
                 on_text(text);
             }
@@ -279,6 +306,7 @@ impl LlmClient {
         let mut finished = false;
         let mut content = String::new();
         let mut reasoning = String::new();
+        let mut thought = false;
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
@@ -349,17 +377,24 @@ impl LlmClient {
                         check_reason(&reason, !calls.is_empty() || !tool_calls.is_empty())?;
                         finished = true;
                     }
+                    if let Some(s) = visible_reasoning(
+                        d.reasoning_summary.as_ref(),
+                        d.reasoning_content.as_deref(),
+                        d.reasoning.as_ref(),
+                    ) {
+                        // Keep blank tokens between words, but never open a blank row.
+                        thought |= !s.trim().is_empty();
+                        if thought {
+                            on_summary(s);
+                        } else {
+                            on_progress(None);
+                        }
+                    }
                     if let Some(t) = d.content.filter(|t| !t.is_empty()) {
                         on_text(&t);
                         content.push_str(&t);
                     }
-                    if let Some(serde_json::Value::String(s)) = d.reasoning_summary
-                        && !s.trim().is_empty()
-                    {
-                        on_summary(&s);
-                    }
-                    if let Some(r) = d.reasoning_content.filter(|s| !s.is_empty()) {
-                        on_progress(None);
+                    if let Some(r) = d.reasoning_content {
                         reasoning.push_str(&r);
                     }
                     for tc in tool_calls {
@@ -483,6 +518,51 @@ mod tests {
                 error.downcast_ref::<std::io::Error>().unwrap().kind(),
                 std::io::ErrorKind::UnexpectedEof
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn reasoning_is_shown_once_under_any_name() {
+        let delta =
+            |d: serde_json::Value| format!("data: {}\n\n", serde_json::json!({"choices":[{"delta":d}]}));
+        for (body, replayed) in [
+            (
+                delta(serde_json::json!({"reasoning_content":"\n"}))
+                    + &delta(serde_json::json!({"reasoning_content":"a"}))
+                    + &delta(serde_json::json!({"reasoning_content":" "}))
+                    + &delta(serde_json::json!({"reasoning_content":"b"}))
+                    + TEXT
+                    + "data: [DONE]\n\n",
+                Some("\na b"),
+            ),
+            (
+                delta(serde_json::json!({"reasoning":"a b","reasoning_details":[{}]}))
+                    + TEXT
+                    + "data: [DONE]\n\n",
+                None,
+            ),
+            (
+                delta(serde_json::json!({"reasoning":"a b","reasoning_content":"a b"}))
+                    + TEXT
+                    + "data: [DONE]\n\n",
+                Some("a b"),
+            ),
+            (
+                r#"{"choices":[{"message":{"role":"assistant","content":"hello","reasoning":"a b"}}]}"#
+                    .into(),
+                None,
+            ),
+        ] {
+            let mime = if body.starts_with('{') { "application/json" } else { "text/event-stream" };
+            let response = axum::http::Response::builder().header("content-type", mime).body(body).unwrap();
+            let mut shown = String::new();
+            let (msg, _) = LlmClient::new("http://example.test".into(), None, "test".into())
+                .decode_chat(response.into(), |_| {}, |_| {}, |s| shown.push_str(s))
+                .await
+                .unwrap();
+            assert_eq!(shown, "a b");
+            assert_eq!(msg.content.as_deref(), Some("hello"));
+            assert_eq!(msg.reasoning_content.as_deref(), replayed);
         }
     }
 

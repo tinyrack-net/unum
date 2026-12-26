@@ -178,7 +178,6 @@ fn render(position: i64, item: TranscriptItem) -> Option<Value> {
             ("user", format!("{text}{files}"))
         }
         TranscriptItem::Assistant { text } => ("assistant", text),
-        TranscriptItem::Summary { text, .. } => ("summary", text),
         TranscriptItem::Compacted { checkpoint } => ("compacted", checkpoint.summary),
         TranscriptItem::Subagent { run } => {
             ("subagent", format!("{}: {}", run.task.title, run.result.unwrap_or_default()))
@@ -197,7 +196,10 @@ fn render(position: i64, item: TranscriptItem) -> Option<Value> {
         }
         TranscriptItem::Image { mime, .. } => ("image", format!("[{mime} image omitted]")),
         TranscriptItem::Error { message } => ("error", message),
-        TranscriptItem::Thought { .. } | TranscriptItem::Request { .. } => return None,
+        // Reasoning is display only. Never feed it back to a model.
+        TranscriptItem::Summary { .. } | TranscriptItem::Thought { .. } | TranscriptItem::Request { .. } => {
+            return None;
+        }
     };
     Some(json!({"position": position, "role": role, "text": text}))
 }
@@ -415,5 +417,6 @@ mod tests {
         let image = TranscriptItem::Image { mime: "image/jpeg".into(), data: "A".repeat(10000), size: None };
         assert_eq!(render(4, image).unwrap()["text"], "[image/jpeg image omitted]");
         assert!(render(5, TranscriptItem::Thought { seconds: 1 }).is_none());
+        assert!(render(6, TranscriptItem::Summary { id: Uuid::nil(), text: "hidden".into() }).is_none());
     }
 }

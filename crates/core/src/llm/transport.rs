@@ -152,6 +152,10 @@ impl Transport {
         self.request(reqwest::Method::GET, path)
     }
 
+    pub(super) fn has_extra(&self, key: &str) -> bool {
+        self.extra.contains_key(key)
+    }
+
     pub(super) fn inference_request(
         &self,
         path: &str,

@@ -62,10 +62,12 @@ impl LlmClient {
         mut summary: impl FnMut(&str),
     ) -> Result<(Message, Usage)> {
         let mut attempt = 0;
+        let mut summarized = false;
         loop {
-            // Never append a second generation to a visible answer or public summary.
+            let mut separate = summarized;
+            // Never append a second generation to a visible answer. Reasoning alone
+            // is not an answer: retry it and start a new paragraph.
             let mut emitted = false;
-            let mut summarized = false;
             let result = self
                 .chat_once(
                     messages,
@@ -77,13 +79,16 @@ impl LlmClient {
                     },
                     &mut progress,
                     |s| {
+                        if std::mem::take(&mut separate) {
+                            summary("\n\n");
+                        }
                         summarized |= !s.is_empty();
                         summary(s);
                     },
                 )
                 .await;
             let Err(error) = &result else { return result };
-            if (emitted || summarized) && max_tokens.is_none() {
+            if emitted && max_tokens.is_none() {
                 return result;
             }
             let Some(wait) = delay(error, attempt) else { return result };
@@ -163,6 +168,40 @@ mod integration {
             assert_eq!(count.load(Ordering::SeqCst), n);
         }
         assert_eq!(text, "okpartial");
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_reasoning_is_retried_in_a_new_paragraph() -> Result<()> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = LlmClient::new(format!("http://{}", listener.local_addr()?), None, "test".into());
+        let router = Router::new().route(
+            "/chat/completions",
+            post(move || {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let thought = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n";
+                    let answer = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                    let body = if n == 0 { thought.to_owned() } else { format!("{thought}{answer}") };
+                    ([("content-type", "text/event-stream")], body)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (mut text, mut shown) = (String::new(), String::new());
+        client
+            .chat_stream(
+                &[Message::user("test")],
+                &[],
+                None,
+                |s| text.push_str(s),
+                |_| {},
+                |s| shown.push_str(s),
+            )
+            .await?;
+        assert_eq!((text.as_str(), shown.as_str()), ("ok", "think\n\nthink"));
         server.abort();
         Ok(())
     }

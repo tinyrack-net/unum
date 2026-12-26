@@ -45,7 +45,7 @@ def reply(vendor, path, b):
         assert b['systemInstruction']['parts'][0]['text'] and b['tools'][0]['functionDeclarations']
         contents = b['contents']
         if len(contents) == 1:
-            parts = [{'thought': True, 'text': 'PRIVATE_TRACE'},
+            parts = [{'thought': True, 'text': 'Check environments'},
                      {'functionCall': {'name': 'env_list', 'args': {}}, 'thoughtSignature': 'PRIVATE_SIGNATURE'}]
         else:
             assert contents[-2]['parts'][0]['thoughtSignature'] == 'PRIVATE_SIGNATURE'

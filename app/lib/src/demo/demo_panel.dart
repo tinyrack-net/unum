@@ -51,6 +51,7 @@ class Scenario {
     Scenario('chat.new', '/', (l) => l.chatNewConversation),
     Scenario('chat.activity', '/c/demo', (l) => l.homeActivityDemo),
     Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
+    Scenario('chat.thinking', '/c/demo', (l) => l.chatThoughtProcess),
     Scenario('chat.long', '/c/demo', (l) => l.demoLong),
     Scenario('chat.browser', '/c/demo', (l) => l.browserLiveBrowserPage),
     Scenario('chat.streaming', '/c/demo', (l) => l.demoStream),
