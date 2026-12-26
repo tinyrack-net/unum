@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -126,13 +128,15 @@ void main() {
 
   testWidgets('bursts coalesce; terminal events flush once; disposal drops queued work', (tester) async {
     final writes = <String>[];
-    final buffer = ReplyFrameBuffer(writes.add);
+    final buffer = ReplyFrameBuffer(writes.add, sincePaint: tester.binding.clock.stopwatch());
     void add(String s) => buffer.add(s, length: 1024, reading: false);
     add('안');
     add('녕');
     expect(writes, isEmpty);
     await tester.pump();
     expect(writes, ['안녕']);
+    // Host time must not count toward the pacing interval under a fake clock.
+    sleep(const Duration(milliseconds: 40));
     add('👩‍');
     await tester.pump(const Duration(milliseconds: 8));
     add('💻');
@@ -145,7 +149,7 @@ void main() {
   });
   testWidgets('reading history does not schedule empty frames or delay a final flush', (tester) async {
     final writes = <String>[];
-    final buffer = ReplyFrameBuffer(writes.add);
+    final buffer = ReplyFrameBuffer(writes.add, sincePaint: tester.binding.clock.stopwatch());
     buffer.add('first', length: 20000, reading: true);
     expect(tester.binding.hasScheduledFrame, isFalse);
     await tester.pump(const Duration(milliseconds: 65));
@@ -158,7 +162,7 @@ void main() {
   });
   testWidgets('reading scroll defers queued frames until quiet or return to tail', (t) async {
     final writes = <String>[];
-    final buffer = ReplyFrameBuffer(writes.add);
+    final buffer = ReplyFrameBuffer(writes.add, sincePaint: t.binding.clock.stopwatch());
     addTearDown(buffer.dispose);
     buffer.add('one', length: 12000, reading: false);
     buffer.readingScroll();
@@ -177,7 +181,7 @@ void main() {
 
   testWidgets('continuous scrolling bounds latency and never delays terminal events', (t) async {
     final writes = <String>[];
-    final buffer = ReplyFrameBuffer(writes.add);
+    final buffer = ReplyFrameBuffer(writes.add, sincePaint: t.binding.clock.stopwatch());
     for (var i = 0; i < 10; i++) {
       buffer.readingScroll();
       buffer.add('$i', length: 8192, reading: true);
@@ -194,7 +198,7 @@ void main() {
   });
   testWidgets('very long replies pace frames without delaying a terminal flush', (tester) async {
     final writes = <String>[];
-    final buffer = ReplyFrameBuffer(writes.add);
+    final buffer = ReplyFrameBuffer(writes.add, sincePaint: tester.binding.clock.stopwatch());
     addTearDown(buffer.dispose);
     void add(String s) => buffer.add(s, length: 100000, reading: false);
     add('first');

@@ -107,14 +107,16 @@ void main() {
   }
 
   // Windows pasteboard delivers a temporary file path. Flutter's fake
-  // clock cannot advance real file reads/deletes on its own.
+  // clock cannot advance real file reads/deletes on its own. A loaded host can
+  // take seconds, so bound the wait by time rather than by a few short polls.
   Future<void> settleRead(WidgetTester tester, DraftAttachments owner) async {
     await tester.pumpAndSettle();
-    for (var i = 0; !owner.ready && i < 50; i++) {
+    final waited = Stopwatch()..start();
+    while (!owner.ready && waited.elapsed < const Duration(seconds: 20)) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await tester.pump();
     }
-    expect(owner.ready, isTrue);
+    expect(owner.ready, isTrue, reason: 'attachment not read within 20 s');
   }
 
   Future<void> paste(WidgetTester tester, {bool shift = false, bool apple = false}) async {

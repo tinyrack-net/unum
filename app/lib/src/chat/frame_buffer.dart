@@ -5,12 +5,13 @@ import 'package:flutter/scheduler.dart';
 /// Batch socket bursts at a frame boundary. Only schedule work while data
 /// is pending. Structural events drain synchronously before changing rows.
 class ReplyFrameBuffer {
-  ReplyFrameBuffer(this.emit);
+  /// Tests pass a stopwatch on the same clock as their timers and frames.
+  ReplyFrameBuffer(this.emit, {Stopwatch? sincePaint}) : _sincePaint = sincePaint ?? Stopwatch();
   final void Function(String) emit;
   final _pending = StringBuffer();
   int? _frame;
   Timer? _wake;
-  final _sincePaint = Stopwatch();
+  final Stopwatch _sincePaint;
 
   // Wheel events can each start and end a scroll in a single frame. Wait for
   // a quiet interval instead of relying on ScrollEndNotification. A long
