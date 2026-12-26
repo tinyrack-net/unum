@@ -62,11 +62,21 @@ def _environment(env, work):
     return service, child
 
 
+def _signal_group(proc, sig):
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS reports EPERM, not ESRCH, when only zombies remain in the group.
+        if proc.poll() is None:
+            raise
+
+
 def _stop(proc):
     # Include disposable runtime workers, not any other run's processes.
     if os.name == 'posix':
-        with suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
+        _signal_group(proc, signal.SIGTERM)
     elif proc.poll() is None:
         kill = Path(os.environ['SystemRoot']) / 'System32' / 'taskkill.exe'
         with suppress(OSError, subprocess.TimeoutExpired):
@@ -80,8 +90,7 @@ def _stop(proc):
         proc.kill()
         proc.wait()
     if os.name == 'posix':
-        with suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        _signal_group(proc, signal.SIGKILL)
 
 
 def _start(cleanup, work, env, label, argv, *, server=False):

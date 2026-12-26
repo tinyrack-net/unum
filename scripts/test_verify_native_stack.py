@@ -4,8 +4,10 @@ import http.client
 import io
 import os
 import socket
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -166,6 +168,37 @@ server.serve_forever()
             service, _ = native._environment(self.env, self.work)
             native._start(cleanup, self.work, service, 'fixture', [sys.executable, '-c', "print('private')"])
         self.assertNotIn('private', str(error.exception))
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
+    def test_stop_accepts_an_exited_unreaped_group(self):
+        def child(code):
+            proc = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE,
+                                    start_new_session=True)
+            self.addCleanup(proc.stdout.close)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            return proc
+
+        # Leave a real zombie: EOF means it is exiting, and nothing here reaps it.
+        proc = child('pass')
+        proc.stdout.read()
+        time.sleep(0.2)
+        self.assertIsNone(proc.returncode)
+        native._stop(proc)
+        self.assertEqual(proc.returncode, 0)
+
+        # Exercise the macOS error on every POSIX host.
+        proc = child('pass')
+        proc.stdout.read()
+        time.sleep(0.2)
+        with patch.object(os, 'killpg', side_effect=PermissionError):
+            native._stop(proc)
+        self.assertEqual(proc.returncode, 0)
+
+        # A live group that cannot be signalled is still an error.
+        proc = child('import time; time.sleep(60)')
+        with patch.object(os, 'killpg', side_effect=PermissionError), self.assertRaises(PermissionError):
+            native._stop(proc)
 
     def test_fail_closed(self):
         for name in ('browser', 'ui-browser', 'external', 'e2e'):
