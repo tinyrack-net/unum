@@ -464,7 +464,18 @@ async fn notify_only_committed_secret_changes() -> Result<()> {
 
 #[tokio::test]
 async fn drafts_are_unlisted_and_only_drafts_can_be_discarded() -> Result<()> {
-    let store = Store::connect("sqlite::memory:", Sealer::new([1; 32])).await?;
+    exercise_drafts("sqlite::memory:").await
+}
+
+#[tokio::test]
+#[ignore = "requires an empty disposable UNUM_TEST_POSTGRES_URL"]
+async fn drafts_postgres() -> Result<()> {
+    exercise_drafts(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
+}
+
+#[cfg(test)]
+async fn exercise_drafts(url: &str) -> Result<()> {
+    let store = Store::connect(url, Sealer::new([1; 32])).await?;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     assert!(store.on_change.set(Box::new(move |owner| tx.send(owner).unwrap())).is_ok());
     let member = store.scoped(Uuid::new_v4());

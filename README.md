@@ -1276,7 +1276,7 @@ scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
 scripts/test ui-mcp 'ui-requests*2'  # native server, mock envd for approval contracts
 scripts/test --quick flutter:chat_reconnect --tag chat_goal
 scripts/test --plan --observe-impact  # optional analyzer estimate; never drops tests
-scripts/test-migrations              # legacy conversation upgrade on disposable Postgres (Docker)
+scripts/test-migrations              # conversation, provider and Vault upgrades on disposable Postgres (Docker)
 scripts/test --profile external      # disposable Postgres restore and Moto S3
 scripts/test --full --with-docker    # legacy scripts/test.sh, including native suites
 scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)
