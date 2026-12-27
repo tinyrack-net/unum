@@ -76,6 +76,14 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'browser_popup' => (LucideIcons.externalLink, l.browserPopupLabel),
     'browser_open' => (LucideIcons.globe, l.activityOpenAWebsite),
     'browser_click' => (LucideIcons.mousePointerClick, l.activitySelectAnItemOnThePage),
+    'browser_dialog' => (
+      LucideIcons.globe,
+      switch (a['action']) {
+        'accept' => l.browserDialogAccept,
+        'dismiss' => l.browserDialogDismiss,
+        _ => l.browserDialogStatus,
+      },
+    ),
     'browser_select' => (LucideIcons.listChecks, l.activityChooseAnOptionOnThePage),
     'browser_wait' => (LucideIcons.clock, l.activityWaitForThePage),
     'browser_type' => (LucideIcons.textCursorInput, l.activityEnterInformationOnThePage),

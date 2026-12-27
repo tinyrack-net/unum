@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -12,6 +13,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../action_roles.dart';
 import '../core_client.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import '../l10n/localization.dart';
 import 'browser_input.dart';
@@ -113,6 +115,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     onLink: _onLink,
     onFrame: _onFrame,
     onPage: _onPage,
+    onDialog: _onDialog,
     onRefused: () {
       if (!mounted) return;
       setState(() {
@@ -209,8 +212,29 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
 
   void _send(String type, [Map<String, Object> fields = const {}]) => _stream.send(type, fields);
 
+  BrowserDialog? _dialog;
+  String _message = '';
+
+  void _onDialog(BrowserDialog? dialog, String message) {
+    if (!mounted) return;
+    if (dialog != null) {
+      _text.close();
+      _keyboard = false;
+      _fingers.clear();
+      _tap = null;
+      _move = null;
+      _wheel = Offset.zero;
+    }
+    setState(() {
+      _dialog = dialog;
+      _message = dialog == null ? '' : message;
+    });
+  }
+
   void _onLink(BrowserLink link) {
-    if (!mounted || link == _link) return;
+    if (!mounted) return;
+    if (link != BrowserLink.live && _dialog != null) _onDialog(null, '');
+    if (link == _link) return;
     if (link != BrowserLink.live) _frames.reset();
     if (_direct && link != BrowserLink.live) {
       _image?.dispose();
@@ -228,7 +252,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
       // Every connection is a new, empty tab.
       _shown = true;
       _opening = 0;
-      if (widget.addresses.isNotEmpty) _send('navigate', {'url': widget.addresses.first});
+      if (_dialog == null && widget.addresses.isNotEmpty) _send('navigate', {'url': widget.addresses.first});
     }
   }
 
@@ -244,7 +268,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
         page.editable != _page.editable || (tapped && page.editable && page.field != _page.field);
     setState(() {
       _page = page;
-      if (focusChanged && _touchLayout) _keyboard = page.editable;
+      if (_dialog == null && focusChanged && _touchLayout) _keyboard = page.editable;
     });
     _syncKeyboard();
   }
@@ -254,7 +278,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   void _syncKeyboard() {
     if (!mounted) return;
     final before = _text.attached;
-    if (_focus.hasFocus && (_keyboard || !_touchLayout)) {
+    if (_dialog == null && _focus.hasFocus && (_keyboard || !_touchLayout)) {
       final opened = _text.open(View.of(context).viewId, multiline: _page.multiline, private: _page.private);
       if (opened && _covered) {
         _settling?.cancel();
@@ -675,7 +699,8 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final ready = _link == BrowserLink.live && !_returning;
+    final dialog = _dialog;
+    final ready = dialog == null && _link == BrowserLink.live && !_returning;
     Widget command(String label, IconData icon, VoidCallback action, {bool enabled = true}) => TRIconButton(
       appearance: AppAction.auxiliary,
       label: label,
@@ -749,21 +774,28 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                     ),
                 ],
               ),
-              body: Stack(
-                fit: StackFit.expand,
-                children: [
-                  LayoutBuilder(builder: _pageView),
-                  ?_status(context),
-                  if (_addressBlocked)
-                    Align(
-                      alignment: Alignment.topCenter,
-                      child: Padding(
-                        padding: const EdgeInsets.all(TRLayoutGap.group),
-                        child: InlineError(l.directBrowserBlocked),
-                      ),
+              body: dialog != null
+                  ? _SiteDialog(
+                      key: ObjectKey(dialog),
+                      dialog: dialog,
+                      message: _message,
+                      answer: _stream.answer,
+                    )
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        LayoutBuilder(builder: _pageView),
+                        ?_status(context),
+                        if (_addressBlocked)
+                          Align(
+                            alignment: Alignment.topCenter,
+                            child: Padding(
+                              padding: const EdgeInsets.all(TRLayoutGap.group),
+                              child: InlineError(l.directBrowserBlocked),
+                            ),
+                          ),
+                      ],
                     ),
-                ],
-              ),
               // Every command keeps its place; one that cannot run is disabled.
               toolbar: !rail
                   ? null
@@ -794,6 +826,120 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                     ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// Replaces the remote surface (including its keyboard and semantics).
+/// A different dialog instance always starts with a fresh, empty controller.
+class _SiteDialog extends StatefulWidget {
+  const _SiteDialog({required this.dialog, required this.message, required this.answer, super.key});
+  final BrowserDialog dialog;
+  final String message;
+  final void Function(BrowserDialog, bool, String) answer;
+
+  @override
+  State<_SiteDialog> createState() => _SiteDialogState();
+}
+
+class _SiteDialogState extends State<_SiteDialog> {
+  final _input = TextEditingController();
+  bool _sent = false, _tooLong = false;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  void _reply(bool accept) {
+    if (_sent || !mounted) return;
+    // The hub ignores responses exceeding its UTF-8 limit. Never truncate.
+    if (accept && (_input.text.length > 8192 || utf8.encode(_input.text).length > 8192)) {
+      setState(() => _tooLong = true);
+      return;
+    }
+    setState(() => _sent = true);
+    final value = _input.text;
+    _input.clear();
+    widget.answer(widget.dialog, accept, value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final kind = widget.dialog.kind;
+    final (title, cancel, accept) = switch (kind) {
+      BrowserDialogKind.alert => (l.browserDialogAlert, l.requestDismiss, null),
+      BrowserDialogKind.confirm => (l.browserDialogConfirm, l.commonCancel, l.browserDialogOK),
+      BrowserDialogKind.prompt => (l.browserDialogPrompt, l.commonCancel, l.requestSend),
+      BrowserDialogKind.beforeunload => (
+        l.browserDialogLeaveTitle,
+        l.browserDialogStay,
+        l.browserDialogLeave,
+      ),
+    };
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(TRLayoutGap.surface),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
+          child: TRCard(
+            padding: TRCardPadding.lg,
+            child: TRFlowColumn.group(
+              children: [
+                TRFlowColumn.related(
+                  children: [
+                    AppText.dialogTitle(title),
+                    Text(widget.dialog.origin, textDirection: TextDirection.ltr),
+                  ],
+                ),
+                if (widget.message.isNotEmpty)
+                  TRAlert(
+                    title: Text(l.browserDialogMessage),
+                    description: Text(widget.message, maxLines: 8, overflow: TextOverflow.ellipsis),
+                  ),
+                if (kind == BrowserDialogKind.beforeunload) AppText.warning(l.browserDialogLeaveRisk),
+                if (kind == BrowserDialogKind.prompt)
+                  AutofillGroup(
+                    onDisposeAction: AutofillContextAction.cancel,
+                    child: TRTextField(
+                      controller: _input,
+                      enabled: !_sent,
+                      obscureText: true,
+                      label: l.browserDialogResponse,
+                      helperText: l.browserDialogPrivate,
+                      errorText: _tooLong ? l.browserDialogTooLong : null,
+                      onChanged: (_) {
+                        if (_tooLong) setState(() => _tooLong = false);
+                      },
+                    ),
+                  ),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: TRLayoutGap.action,
+                  runSpacing: TRLayoutGap.action,
+                  children: [
+                    TRButton(
+                      appearance: accept == null ? AppAction.submit : AppAction.cancel,
+                      onPressed: _sent ? null : () => _reply(false),
+                      child: Text(cancel),
+                    ),
+                    if (accept != null)
+                      TRButton(
+                        intent: kind == BrowserDialogKind.beforeunload
+                            ? AppAction.destructive
+                            : AppAction.commit,
+                        onPressed: _sent ? null : () => _reply(true),
+                        child: Text(accept),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

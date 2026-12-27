@@ -56,6 +56,9 @@ void main() {
     expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
     expect(describeAction('unknown_tool', {}).label, 'Work on your request');
     expect(describeAction('browser_select', {'value': 'private'}).label, 'Choose an option on the page');
+    expect(describeAction('browser_dialog', {}).label, 'Check for a browser dialog');
+    expect(describeAction('browser_dialog', {'action': 'accept'}).label, 'Accept a browser dialog');
+    expect(describeAction('browser_dialog', {'action': 'dismiss'}).label, 'Dismiss a browser dialog');
     expect(describeAction('browser_wait', {'text': 'private'}).label, 'Wait for the page');
     for (final name in ['browser_type', 'env_exec', 'capsule_edit', 'files_read', 'browser_open']) {
       expect(

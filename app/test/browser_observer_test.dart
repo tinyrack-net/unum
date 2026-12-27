@@ -345,6 +345,9 @@ void main() {
     stream.watch();
     await t.pump();
     stream.resize(320, 640, 2, touch: true);
+    api.sockets.single.emit('dialog'); // Not even parsed by a watcher.
+    await t.pump();
+    stream.send('dialog', {'accept': true});
     stream.send('return');
     stream.send('text', {'text': 'x'});
     expect(api.sockets.single.commands, ['watch']);

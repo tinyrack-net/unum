@@ -47,6 +47,21 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
   late final taskName = _approvalTarget(task['name']);
   late final file = _approvalTarget(a['file']);
   late final label = describeAction(tool, a, messages: l).label;
+  if (tool == 'browser_dialog') {
+    final answer = a['action'] == 'accept' || a['action'] == 'dismiss';
+    return _ApprovalDecision(
+      label,
+      l.settingsBrowser,
+      target: _approvalHost(a['origin']),
+      question: switch (a['action']) {
+        'accept' => l.browserDialogAskAccept,
+        'dismiss' => l.browserDialogAskDismiss,
+        _ => null,
+      },
+      description: answer ? l.browserDialogRisk : null,
+      button: l.requestAllowOnce,
+    );
+  }
   if (_approvalHost(a['origin']) case final String origin when tool.startsWith('browser_')) {
     final profile = _approvalTarget(a['profile']);
     final site = tool == 'browser_open' && a['scope'] == 'task';
@@ -397,6 +412,20 @@ Widget? _browserFacts(AppLocalizations l, String tool, Map args) {
   final lines = <Widget>[];
   void line(String label, Object value) => lines.add(AppText.selectableDetail('$label: $value'));
 
+  if (tool == 'browser_dialog') {
+    if (data['action'] == 'accept' || data['action'] == 'dismiss') data.remove('action');
+    final kind = switch (data['kind']) {
+      'alert' => l.browserDialogAlert,
+      'confirm' => l.browserDialogConfirm,
+      'prompt' => l.browserDialogPrompt,
+      'beforeunload' => l.browserDialogLeaveTitle,
+      _ => null,
+    };
+    if (kind != null) {
+      data.remove('kind');
+      line(l.browserDialogType, kind);
+    }
+  }
   if (args['scope'] != 'task' &&
       const {
         'browser_open',
@@ -468,7 +497,8 @@ class _ApprovalCard extends StatelessWidget {
     // if a historical client advertises an obsolete repeat flag.
     final shell = tool == 'env_exec' || tool == 'shell';
     final browser = tool.startsWith('browser_') && args is Map && _approvalHost(args['origin']) != null;
-    final scoped = !shell && !browser && (request.rememberChat || request.rememberService);
+    final scoped =
+        !shell && !browser && tool != 'browser_dialog' && (request.rememberChat || request.rememberService);
     // Consent to run files covers this chat, so repeated fixes stay unattended.
     final chatFirst = tool == 'file_preview' && scoped && request.rememberChat;
     final description = [

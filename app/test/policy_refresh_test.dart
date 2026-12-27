@@ -153,6 +153,15 @@ void main() {
     expect(canSavePermissions(t), isFalse);
   });
 
+  test('dialog approval cannot be skipped or override a click block', () {
+    String decision(Map<String, String> rules) =>
+        policyCatalog(ToolPolicy(mode: 'auto', rules: rules, revision: 1))
+            .singleWhere((t) => t.key == 'browser_dialog')
+            .global;
+    expect(decision({'browser_dialog': 'auto'}), 'ask');
+    expect(decision({'browser_click': 'deny', 'browser_dialog': 'auto'}), 'deny');
+  });
+
   testWidgets('every browser confirmation has its own permission', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'auto', rules: {}, revision: 3);
@@ -161,6 +170,7 @@ void main() {
     await pressPermission(t, 'Browser');
     for (final key in [
       'browser_click',
+      'browser_dialog',
       'browser_select',
       'browser_type',
       'browser_press',
@@ -193,6 +203,7 @@ void main() {
     await t.pumpAndSettle();
     await pressPermission(t, 'Browser');
     String inherited(String key) => permissionControl(t, key).items.first.label;
+    expect(inherited('browser_dialog'), contains('Deny'));
     expect(inherited('browser_select'), contains('Deny'));
     expect(inherited('browser_wait'), contains('Ask'));
     expect(inherited('browser_type'), isNot(contains('Deny')));

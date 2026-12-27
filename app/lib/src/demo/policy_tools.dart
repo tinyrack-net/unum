@@ -19,6 +19,7 @@ const _builtIn = {
     'browser_wait',
     'browser_click',
     'browser_select',
+    'browser_dialog',
     'browser_type',
     'browser_press',
     'browser_fill_secret',
@@ -96,11 +97,14 @@ List<Map<String, dynamic>> demoPolicyTools(
       'group': group,
       'description': description,
       'read_only': readOnly,
-      'global':
-          rules[key] ??
-          remembered ??
-          inherited ??
-          (policy.mode == 'auto' || readOnly || _reads.hasMatch(key) ? 'auto' : 'ask'),
+      // The catalog describes answers, not just status checks. A click
+      // block still wins even over an explicit dialog allow.
+      'global': key == 'browser_dialog'
+          ? (inherited == 'deny' || rules[key] == 'deny' ? 'deny' : 'ask')
+          : rules[key] ??
+                remembered ??
+                inherited ??
+                (policy.mode == 'auto' || readOnly || _reads.hasMatch(key) ? 'auto' : 'ask'),
     };
   }
 

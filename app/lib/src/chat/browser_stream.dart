@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:pinenacl/x25519.dart' as nacl;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../core_client.dart' show BrowserDialog, BrowserDialogKind;
+
 enum BrowserLink { connecting, live, elsewhere, failed, ended }
 
 class BrowserFrame {
@@ -41,6 +43,7 @@ class BrowserStream {
     required this.onLink,
     required this.onFrame,
     required this.onPage,
+    required this.onDialog,
     required this.onRefused,
     required this.origin,
   }) : onProtected = null;
@@ -55,6 +58,7 @@ class BrowserStream {
        onNavigationFailed = null,
        serverKey = const [],
        origin = '',
+       onDialog = null,
        onPage = _ignorePage,
        onRefused = _ignoreRefusal;
   static void _ignorePage(BrowserPageState _) {}
@@ -76,6 +80,23 @@ class BrowserStream {
   final void Function(BrowserFrame) onFrame;
   final void Function(BrowserPageState) onPage;
   final void Function() onRefused;
+  final void Function(BrowserDialog?, String)? onDialog;
+  BrowserDialog? _dialog;
+  bool _answered = false;
+
+  /// Match by instance, not just ID: stale controls cannot answer on a new connection.
+  void answer(BrowserDialog dialog, bool accept, String text) {
+    if (_observer || !_live || _answered || dialog != _dialog) return;
+    _answered = true;
+    _socket!.sink.add(
+      _seal('dialog', {
+        'origin': dialog.origin,
+        'id': dialog.id,
+        'accept': accept,
+        'text': accept && dialog.kind == BrowserDialogKind.prompt ? text : null,
+      }),
+    );
+  }
 
   /// The site shown now. The server drops input meant for another one.
   String origin;
@@ -100,6 +121,7 @@ class BrowserStream {
 
   void send(String type, [Map<String, Object> fields = const {}]) {
     if (_observer && (type != 'ack' || fields.isNotEmpty)) return;
+    if (type == 'dialog' || (_dialog != null && type != 'ack' && type != 'resize')) return;
     if (_live) _socket?.sink.add(_seal(type, fields));
   }
 
@@ -111,13 +133,14 @@ class BrowserStream {
   /// Completes once the peer has closed too, when the transport reports it.
   Future<void> close() {
     _closed = true;
+    _dialog = null;
     _live = false;
     _retry?.cancel();
     unawaited(_socket?.sink.close());
     return _running ?? Future.value();
   }
 
-  Uint8List _seal(String type, Map<String, Object> fields) => Uint8List.fromList(
+  Uint8List _seal(String type, Map<String, Object?> fields) => Uint8List.fromList(
     _box!.encrypt(utf8.encode(jsonEncode({'seq': ++_seq, 'origin': origin, 'type': type, ...fields}))),
   );
 
@@ -125,6 +148,7 @@ class BrowserStream {
     if (_closed) return;
     _retry?.cancel();
     final attempt = ++_attempt;
+    _dialog = null;
     _live = false;
     unawaited(_socket?.sink.close());
     onLink(BrowserLink.connecting);
@@ -176,6 +200,7 @@ class BrowserStream {
     }
     if (_closed || attempt != _attempt) return;
     _live = false;
+    _dialog = null;
     unawaited(socket?.sink.close());
     switch (socket?.closeCode) {
       case 4000 || 4001:
@@ -198,6 +223,17 @@ class BrowserStream {
     final head = ByteData.sublistView(plain).getUint32(0);
     final event = jsonDecode(utf8.decode(Uint8List.sublistView(plain, 4, 4 + head))) as Map<String, dynamic>;
     switch (event['type']) {
+      case 'dialog':
+        if (_observer) return;
+        final data = event['dialog'] as Map<String, dynamic>?;
+        final next = data == null ? null : BrowserDialog.fromJson(data);
+        if (next?.id == _dialog?.id) return;
+        _dialog = next;
+        _answered = false;
+        // A modal can block the first frame. Do not start sign-in navigation.
+        final message = event['message'] as String;
+        final bounded = String.fromCharCodes(message.runes.take(2048));
+        onDialog!(next, bounded.length < message.length ? '$bounded…' : bounded);
       case 'frame':
         _failures = 0;
         onLink(BrowserLink.live);
