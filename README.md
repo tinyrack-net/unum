@@ -487,9 +487,10 @@ compaction, goals, continuation, background work and attachments (`prompts/refer
 Custom instructions always come last. Each agent uses either the account's global
 instructions or its own text, never both (`global_instructions` and each agent's
 `inherit_instructions` in `GET`/`PUT /api/agents`). The system prompt names
-the current agent, its role and its instruction source; `agent_read` reports all agents, and
-`instructions_write` edits the global text or any agent's own. Any agent may edit
-any text whose `agent_edit` switch is on, subject to tool permissions (`agent_read` follows
+the current agent, its role and its instruction source; `agent_read` reports all agents and
+the text each one follows. `instructions_write` edits the global text or the own text of an
+agent that uses it, and never changes which one an agent uses. Any agent may edit
+any such text whose `agent_edit` switch is on, subject to tool permissions (`agent_read` follows
 rules saved for the former `instructions_read`). Scheduled and delegated runs never get
 these tools. The global text has no on/off switch: clear it, or let an agent use its own.
 Editing a text never changes tools,

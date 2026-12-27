@@ -38,11 +38,11 @@ impl Tool {
     pub(super) fn spec(self) -> ToolSpec {
         let (description, parameters) = match self {
             Self::Read => (
-                "Read agent settings. Without arguments: the global instructions and every agent's role, model and instruction source, with the current agent marked. With agent (a name): that agent's own instructions and permission limits too.",
+                "Read agent settings. Without arguments: the global instructions and every agent's role, model and instruction source, with the current agent marked. With agent (a name): the instructions that agent follows, the instructions_write scope that edits them, and its permission limits.",
                 json!({"type":"object","properties":{"agent":{"type":"string"}},"additionalProperties":false}),
             ),
             Self::Write => (
-                "Edit custom instructions. scope global: the text shared by every agent whose instruction source is global. scope agent: the own text of the named agent, current or not; it replaces the global text for that agent, which stops using global. Only texts agent_read reports as editable can change. Pass the text's revision from agent_read and either content (replace all) or old and new (replace one exact, unique passage). Up to 16000 characters. Applies from the next user message.",
+                "Edit custom instructions. scope global: the text shared by every agent whose instruction source is global. scope agent: the own text of a named agent, current or not, whose instruction source is own. Only the user can change an agent's source, in Settings. Only texts agent_read reports as editable can change. Pass the text's revision from agent_read and either content (replace all) or old and new (replace one exact, unique passage). Up to 16000 characters. Applies from the next user message.",
                 json!({"type":"object","properties":{
                     "scope":{"type":"string","enum":["global","agent"]},
                     "agent":{"type":"string","description":"Agent name; required for scope agent"},
@@ -96,8 +96,9 @@ fn describe(profiles: &AgentProfiles, current: Uuid, name: Option<&str>) -> Resu
     };
     let agent = named_agent(profiles, name)?;
     let mut value = summary(profiles, agent, current);
-    value["own_instructions"] = text(&agent.own_instructions());
-    value["own_instructions"]["in_use"] = json!(agent.enabled && !agent.inherits());
+    // Only the text in effect: an unused own text would look like the one to edit.
+    value["instructions"] = text(&profiles.instructions(agent));
+    value["instructions"]["edit_scope"] = json!(if agent.inherits() { "global" } else { "agent" });
     value["permission_limits"] = json!(agent.permissions);
     Ok(value)
 }
@@ -218,10 +219,16 @@ mod tests {
         );
         assert!(!all.to_string().contains("Be strict."));
         let one = describe(&profiles, other.id, Some("reviewer"))?;
-        assert_eq!(one["own_instructions"]["content"], "Be strict.");
-        assert_eq!(one["own_instructions"]["in_use"], true);
+        assert_eq!(one["instructions"]["content"], "Be strict.");
+        assert_eq!(one["instructions"]["edit_scope"], "agent");
         assert_eq!(one["permission_limits"], json!({"env_exec":"deny"}));
         assert!(describe(&profiles, other.id, Some("missing")).is_err());
+        profiles.agents[1].inherit_instructions = Some(true);
+        profiles.global_instructions.as_mut().unwrap().content = "Shared.".into();
+        let one = describe(&profiles, other.id, Some("reviewer"))?;
+        assert_eq!(one["instructions"]["content"], "Shared.");
+        assert_eq!(one["instructions"]["edit_scope"], "global");
+        assert!(!one.to_string().contains("Be strict."));
         Ok(())
     }
 }

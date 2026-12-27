@@ -495,12 +495,12 @@ class _InstructionsPageState extends State<InstructionsPage>
                         : null,
                     onChanged: (_) => setState(() {}),
                   ),
+                toggle(
+                  inherit == null && !loading ? l.instructionsAgentEdit : l.instructionsAgentEditOwn,
+                  enabled && agentEdit,
+                  enabled ? (v) => setState(() => agentEdit = v) : null,
+                ),
               ],
-              toggle(
-                inherit == null && !loading ? l.instructionsAgentEdit : l.instructionsAgentEditOwn,
-                (inherit == true || enabled) && agentEdit,
-                inherit == true || enabled ? (v) => setState(() => agentEdit = v) : null,
-              ),
             ]),
           ),
           Section(

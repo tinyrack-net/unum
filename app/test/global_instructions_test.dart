@@ -76,12 +76,13 @@ void main() {
     final session = await _open(t, '/settings/agents/a', _profiles);
     expect(find.text('own text'), findsNothing);
     expect(find.text('Use custom instructions'), findsNothing);
-    expect(find.text("Let Unum edit this agent's instructions"), findsOneWidget);
+    expect(find.text("Let Unum edit this agent's instructions"), findsNothing);
     final source = t.widget<TRSelect<bool>>(find.byType(TRSelect<bool>));
     source.onValueChange!(false);
     await t.pumpAndSettle();
     expect(find.text('own text'), findsOneWidget);
     expect(find.text('Use custom instructions'), findsOneWidget);
+    expect(find.text("Let Unum edit this agent's instructions"), findsOneWidget);
     await _tap(t, 'Save');
     final saved = await session.api.agents();
     expect(saved.agents.single.inheritInstructions, isFalse);
