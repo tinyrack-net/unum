@@ -91,13 +91,14 @@ impl Browsers {
         if name != "browser_request_help" {
             self.check_dialog(turn, &session, revision, pending.as_ref()).await?;
         }
-        let result = action.await;
+        // Preserve cancellation, expiry and access failures on a handoff.
+        // For other actions an error can itself be caused by a new modal.
+        let result = match action.await {
+            Err(error) if name == "browser_request_help" => return Err(error),
+            result => result,
+        };
         if name == "browser_request_help" {
             // Handing control back is not evidence about the interrupted action.
-            // Preserve cancellation, expiry and access failures as such.
-            if result.is_err() {
-                return result;
-            }
             if let Some(d) = &pending
                 && session.dialog_revision() == revision
                 && session.dialog().is_none()
