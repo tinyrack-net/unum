@@ -49,11 +49,22 @@ impl Session {
     /// the future stops it.
     pub async fn wait(&self, page: Target, wanted: WaitFor, timeout: Duration) -> Result<(PageView, bool)> {
         ensure!(timeout <= WAIT_MAX, "wait at most {} ms", WAIT_MAX.as_millis());
+        tokio::select! { biased;
+            _ = self.interrupted(page.dialog_revision) => bail!("browser dialog interrupted wait"),
+            result = self.wait_page(&page, &wanted, timeout) => result,
+        }
+    }
+    async fn wait_page(
+        &self,
+        page: &Target,
+        wanted: &WaitFor,
+        timeout: Duration,
+    ) -> Result<(PageView, bool)> {
         let deadline = Instant::now() + timeout;
         loop {
             let last = Instant::now() >= deadline;
             let limit = if last { deadline + GRACE } else { deadline };
-            match tokio::time::timeout_at(limit, self.poll(&page, &wanted, last)).await {
+            match tokio::time::timeout_at(limit, self.poll(page, wanted, last)).await {
                 Ok(poll) => match poll? {
                     Poll::Done(view, matched) => return Ok((view, matched)),
                     Poll::Unreadable(e) if last && Instant::now() + INTERVAL >= limit => return Err(e),

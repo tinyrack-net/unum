@@ -281,6 +281,7 @@ impl Profile {
 }
 
 struct Shared {
+    dialogs: cdp::Dialogs,
     id: Uuid,
     profile: Arc<Profile>,
     cdp: Cdp,
@@ -292,6 +293,7 @@ struct Shared {
     generation: std::sync::atomic::AtomicU64,
 }
 
+mod dialog;
 mod document;
 mod embedded;
 mod file_preview;
@@ -332,6 +334,7 @@ impl ElementRegistry {
 }
 
 pub struct Session {
+    dialog_key: StdMutex<(u64, Uuid)>,
     viewer: Mutex<Option<viewer::Lease>>,
     observers: StdMutex<Option<stream::Observers>>,
     private_documents: StdMutex<HashSet<String>>,
@@ -363,6 +366,7 @@ impl Session {
         let (page, cdp) = profile.page().await?;
         let id = Uuid::new_v4();
         let shared = Arc::new(Shared {
+            dialogs: cdp.track_dialogs(),
             id,
             profile: profile.clone(),
             cdp: cdp.clone(),
@@ -414,6 +418,7 @@ impl Session {
             used: StdMutex::new(Instant::now()),
             busy: Mutex::default(),
             closed: tokio::sync::watch::Sender::new(false),
+            dialog_key: Default::default(),
             viewer: Mutex::default(),
             observers: StdMutex::default(),
         })
@@ -464,8 +469,11 @@ impl Session {
         if self.closed.send_replace(true) {
             return Ok(());
         }
+        self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
+        self.shared.direct.store(false, std::sync::atomic::Ordering::Release);
+        self.shared.dialogs.revoke();
         let mut saved = Ok(());
-        self.stop_observing().await;
+        self.observers.lock().unwrap().take();
         if save
             && self.viewer.lock().await.as_ref().is_none_or(|lease| lease.direct)
             && let Err(e) = self.shared.save().await
@@ -500,7 +508,14 @@ impl Session {
 
     pub async fn agent_url(&self) -> Result<String> {
         let _busy = self.agent_lock().await?;
-        self.frame_value("url").await
+        self.current_url().await
+    }
+    async fn current_url(&self) -> Result<String> {
+        if let Some(url) = self.pending_url() {
+            return Ok(url);
+        }
+        let url = self.frame_value("url").await;
+        self.pending_url().map(Ok).unwrap_or(url)
     }
     pub async fn popup(&self) -> Result<String> {
         let _guard = self.agent_lock().await?;
@@ -621,25 +636,35 @@ impl Session {
     async fn navigate(&self, url: &str) -> Result<()> {
         let cdp = &self.shared.cdp;
         self.shared.profile.load(url, true).await?;
+        let revision = self.dialog_revision();
         let mut events = cdp.events();
         let r = cdp.call("Page.navigate", json!({"url": url})).await?;
         if let Some(err) = r.get("errorText").and_then(Value::as_str) {
             bail!("could not open page: {err}");
         }
-        let _ = tokio::time::timeout(Duration::from_secs(20), async {
+        let loaded = async {
             while let Ok(ev) = events.recv().await {
                 if ev.get("method").and_then(Value::as_str) == Some("Page.loadEventFired") {
                     break;
                 }
             }
-        })
-        .await;
+        };
+        tokio::select! {
+            _ = self.interrupted(revision) => bail!("browser dialog interrupted navigation"),
+            _ = tokio::time::timeout(Duration::from_secs(20), loaded) => {}
+        }
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok(())
     }
 
     /// Waits for a navigation or page update an action may have started.
     async fn settle(&self) {
+        tokio::select! { biased;
+            _ = self.interrupted(self.dialog_revision()) => (),
+            _ = self.settle_page() => (),
+        }
+    }
+    async fn settle_page(&self) {
         tokio::time::sleep(Duration::from_millis(400)).await;
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
@@ -818,14 +843,17 @@ impl Session {
     }
 
     pub async fn origin(&self) -> Result<String> {
-        origin_of(&self.frame_value("url").await?).context("open a website first")
+        origin_of(&self.current_url().await?).context("open a website first")
     }
 
     async fn mark_private(&self) -> Result<()> {
         let loader = self.frame_value("loaderId").await?;
+        self.protect_loader(loader);
+        Ok(())
+    }
+    fn protect_loader(&self, loader: String) {
         self.private_documents.lock().unwrap().insert(loader);
         self.hide_observed_page();
-        Ok(())
     }
 
     async fn focus(&self, node: u64, kind: &str, url: Option<&str>) -> Result<()> {

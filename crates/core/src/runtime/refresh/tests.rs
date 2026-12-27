@@ -692,7 +692,8 @@ async fn consent_follows_the_profile_id_not_its_name() -> Result<()> {
 
 #[tokio::test]
 async fn deleting_the_profile_stops_a_running_refresh() -> Result<()> {
-    let test = TestApp::new().await?;
+    // Cancellation may replace the only SQLite connection; keep the schema across reconnects.
+    let test = TestApp::on_disk(None).await?;
     let (app, r) = (&test.app, &test.app.runtime);
     let work = add_profile(app, "Work").await;
     let refresh = json!({"tool":"collect","browser":{"profile":work,"origins":["https://a.test"]}});

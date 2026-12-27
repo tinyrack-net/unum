@@ -2,8 +2,11 @@ use super::*;
 use tokio::time::timeout;
 
 fn command(seal: &SalsaBox, seq: u64, input: StreamInput) -> Vec<u8> {
+    at_origin(seal, seq, input, "")
+}
+fn at_origin(seal: &SalsaBox, seq: u64, input: StreamInput, origin: &str) -> Vec<u8> {
     let nonce = SalsaBox::generate_nonce(&mut OsRng);
-    let body = serde_json::to_vec(&StreamCommand { seq, input, origin: String::new() }).unwrap();
+    let body = serde_json::to_vec(&StreamCommand { seq, input, origin: origin.into() }).unwrap();
     [nonce.as_slice(), &seal.encrypt(&nonce, body.as_slice()).unwrap()].concat()
 }
 
@@ -38,7 +41,7 @@ async fn only_ack_can_release_the_latest_frame() -> Result<()> {
     send(4);
     tx.send(command(&seal, 2, StreamInput::Ack)).await?;
     assert_eq!(event(&seal, &mut rx).await?.1, [4]);
-    tx.send(command(&seal, 3, StreamInput::Return)).await?;
+    tx.send(command(&seal, 3, StreamInput::Dialog { id: Uuid::new_v4(), accept: true, text: None })).await?;
     assert!(task.await?.is_err());
     Ok(())
 }
@@ -118,5 +121,91 @@ async fn chromium_observer() -> Result<()> {
     assert!(resumed.borrow().is_none());
     session.discard().await;
     assert!(timeout(Duration::from_secs(4), resumed.wait_for(|_| false)).await?.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated Chrome TEST_CDP"]
+async fn chromium_dialog_control() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use unum_proto::browser::Action;
+    let site = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", site.local_addr()?);
+    let url = format!("{origin}/private-path");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = site.accept().await {
+            tokio::spawn(async move {
+                let _ = stream.read(&mut [0; 4096]).await;
+                let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<body><script>const input=prompt('question','hidden-default');document.title=input;document.body.textContent=input</script>").await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir()?;
+    let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let services = Arc::new(crate::Services::new(std::env::var("TEST_CDP")?, vault.profile(Uuid::new_v4())));
+    let short = Duration::from_secs(4);
+    for direct in [false, true] {
+        let tab = Arc::new(Session::open(services.clone()).await?);
+        let server = if direct {
+            tab.direct_control().await?
+        } else {
+            assert!(timeout(short, tab.act(Action::Navigate { url: url.clone() })).await?.is_err());
+            timeout(short, tab.handoff()).await??.public_key
+        };
+        let (tx, input) = mpsc::channel(8);
+        let (out, mut rx) = mpsc::channel(8);
+        let copy = tab.clone();
+        let task = tokio::spawn(async move { copy.stream(Uuid::new_v4(), input, out).await });
+        let key = SecretKey::generate(&mut OsRng);
+        let seal = SalsaBox::new(&PublicKey::from(server), &key);
+        let resize = StreamInput::Resize { width: 640, height: 480, scale: 1., touch: false };
+        tx.send([key.public_key().as_bytes().as_slice(), &command(&seal, 1, resize)].concat()).await?;
+        if direct {
+            tx.send(command(&seal, 2, StreamInput::Navigate { url: url.clone() })).await?;
+        }
+        let dialog = timeout(short, async {
+            loop {
+                if let StreamEvent::Dialog { dialog: Some(d), message, .. } = event(&seal, &mut rx).await?.0 {
+                    ensure!(
+                        message == "question" && d.origin == origin && d.kind == "prompt",
+                        "invalid owner message"
+                    );
+                    break Ok::<_, anyhow::Error>(d);
+                }
+            }
+        })
+        .await??;
+        assert!(tab.answer_dialog(dialog.id, false).await.is_err());
+        let answer = |id, text: &str| StreamInput::Dialog { id, accept: true, text: Some(text.into()) };
+        tx.send(at_origin(&seal, 3, answer(dialog.id, "wrong-site"), "https://wrong.test")).await?;
+        tx.send(at_origin(&seal, 4, answer(Uuid::new_v4(), "wrong-id"), &origin)).await?;
+        tx.send(at_origin(&seal, 5, answer(dialog.id, "private-answer"), &origin)).await?;
+        timeout(short, async {
+            loop {
+                if let StreamEvent::Dialog { dialog: None, message, .. } = event(&seal, &mut rx).await?.0 {
+                    ensure!(message.is_empty(), "unexpected message");
+                    break Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+        assert!(tab.dialog().is_none());
+        assert!(tab.shared.cdp.eval("document.title==='private-answer'").await? == true);
+        if direct {
+            tx.send(command(&seal, 6, StreamInput::Reload)).await?;
+            timeout(short, tab.interrupted(1)).await?;
+            assert_eq!(tab.dialog_revision(), 2);
+            assert_ne!(tab.dialog().unwrap().id, dialog.id);
+            timeout(short, tab.discard()).await?;
+            assert!(timeout(short, task).await??.is_err());
+        } else {
+            tx.send(command(&seal, 6, StreamInput::Return)).await?;
+            assert!(timeout(short, task).await???);
+            assert!(tab.preview().await.is_err() && tab.document().await.is_err());
+            let view = tab.act(Action::Snapshot).await?;
+            assert!(!format!("{view:?}").contains("private-answer"));
+            tab.discard().await;
+        }
+    }
     Ok(())
 }

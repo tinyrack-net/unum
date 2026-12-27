@@ -172,6 +172,7 @@ impl Session {
 pub struct Target {
     session: Uuid,
     generation: u64,
+    pub(super) dialog_revision: u64,
     loader: String,
     url: String,
     node: Option<u64>,
@@ -339,6 +340,7 @@ impl Session {
         );
         Ok(Target {
             session: self.id,
+            dialog_revision: self.dialog_revision(),
             generation: self.shared.generation.load(std::sync::atomic::Ordering::Acquire),
             loader: frame["loaderId"].as_str().context("missing document")?.to_owned(),
             url,
