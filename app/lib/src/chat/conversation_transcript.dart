@@ -170,8 +170,19 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   /// Interim prose this long is likely a report, not a progress note.
   static const _longProse = 600;
 
-  static bool _compact(_Item? item) =>
-      item is _ToolItem || item is _RunItem || item is _SummaryItem || item is _WorkItem;
+  bool _answered(_Item? item) =>
+      item is _RequestItem && (widget.responder == null || item.state is! RequestPending);
+
+  /// One-line rows that stack at one pitch, whatever they stand for.
+  bool _compact(_Item? item) =>
+      item is _ToolItem || item is _RunItem || item is _SummaryItem || item is _WorkItem || _answered(item);
+
+  /// Surfaces with an edge of their own. They need air on both sides.
+  bool _framed(_Item? item) =>
+      item is _ErrorItem ||
+      item is _AttachmentItem ||
+      item is _ImageItem ||
+      item is _RequestItem && !_answered(item);
 
   @override
   void didUpdateWidget(_ConversationTranscript oldWidget) {
@@ -991,12 +1002,17 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   double _gap(_Item previous, _Item? next) {
     if (next is _TaskItem || previous is _TaskItem) return ChatLayout.taskOrRequestGap;
     if (next is _UserItem) return ChatLayout.betweenTurnsGap;
-    if (previous is _RequestItem || next is _RequestItem) return ChatLayout.taskOrRequestGap;
-    // Compact rows own their clearance. So do the progress row (null) and the
-    // notice that replaces it, which must not move the messages above.
-    if (_compact(previous) || _compact(next) || next == null || next is _NoticeItem) return 0;
-    if (previous is _UserItem) return ChatLayout.withinTurnGap;
-    return ChatLayout.withinTurnGap;
+    if (next == null || next is _NoticeItem) return _framed(previous) ? ChatLayout.withinTurnGap : 0;
+    final compact = _compact(previous), follows = _compact(next);
+    if (compact && follows) return 0;
+    if (_framed(previous) || _framed(next)) {
+      // A compact row already brings part of the distance.
+      return compact || follows ? ChatLayout.withinTurnGap : ChatLayout.taskOrRequestGap;
+    }
+    // Activity rows own their clearance to messages. An answered request has
+    // no touch target to extend, so its clearance is a gap.
+    if (_answered(previous) || _answered(next)) return ChatLayout.withinTurnGap;
+    return compact || follows ? 0 : ChatLayout.withinTurnGap;
   }
 
   bool _thinking(_Item? item) =>

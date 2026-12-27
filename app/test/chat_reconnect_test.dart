@@ -1324,7 +1324,7 @@ void main() {
         .map((w) => w.controller)
         .whereType<TranscriptController>()
         .single;
-    final jump = find.byKey(const ValueKey('jump-to-latest'));
+    final jump = find.byType(TRChatJumpButton);
     expect(scroll.atTail, isTrue);
     final reply = find.byType(ReplyActions).last;
     final tail = tester.getRect(reply);
@@ -1366,10 +1366,10 @@ void main() {
     scroll.position.pointerScroll(-280);
     await settle();
     final before = scroll.offset;
-    expect(jump.hitTestable(), findsOneWidget);
-    expect(tester.getCenter(jump).dy, tester.getCenter(find.byType(QueuePanel)).dy);
-    expect(tester.getRect(jump).bottom, lessThanOrEqualTo(editor.top));
-    expect(tester.getRect(jump).right, lessThan(tester.getRect(_queuePill).left));
+    expect(tester.widget<TRChatJumpButton>(jump).visible, isTrue);
+    final arrow = tester.getRect(find.descendant(of: jump, matching: find.byType(TRIconButton)));
+    expect(arrow.center.dx, closeTo(editor.center.dx, 0.5));
+    expect(arrow.bottom, lessThanOrEqualTo(tester.getTopLeft(find.byType(QueuePanel)).dy));
     expect(tester.getRect(find.byType(TRChatComposer)), editor);
     await tester.tap(_queuePill);
     await settle();
@@ -1954,7 +1954,7 @@ void main() {
         .map((w) => w.controller)
         .whereType<TranscriptController>()
         .single;
-    bool visible() => find.byKey(const ValueKey('jump-to-latest')).evaluate().isNotEmpty;
+    bool visible() => tester.widget<TRChatJumpButton>(find.byType(TRChatJumpButton)).visible;
     final header = tester.getCenter(find.byType(TRChatToolDisclosure));
     expect(visible(), isFalse);
     await tester.tapAt(header);
