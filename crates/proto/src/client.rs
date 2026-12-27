@@ -1216,6 +1216,9 @@ pub struct SaveConnection {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchLlmProvider {
+    /// Empty restores the server default. Explicit null is not a version.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_string")]
+    pub codex_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1228,9 +1231,19 @@ pub struct PatchLlmProvider {
     pub draft_id: Option<Uuid>,
 }
 
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 /// The transport fields are the effective ones, resolved by the server.
 #[derive(Serialize, Deserialize)]
 pub struct LlmProviderView {
+    /// Saved override, not the effective value.
+    #[serde(default)]
+    pub codex_version: Option<String>,
+    /// Only Codex accounts advertise version support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_default_version: Option<String>,
     pub id: Uuid,
     pub name: String,
     pub kind: LlmKind,

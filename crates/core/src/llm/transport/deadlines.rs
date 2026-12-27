@@ -38,6 +38,7 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
             credential: Some(key.id),
             bearer: true,
             header_names: vec![],
+            codex_version: None,
             binding_key: None,
         };
         Transport::provider(&provider, provider.endpoint(), &vault, uuid::Uuid::new_v4(), "mock".into())

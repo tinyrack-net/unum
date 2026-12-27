@@ -31,9 +31,12 @@ async fn upstream() -> Upstream {
         // The account vendors' own list.
         .route(
             "/models",
-            get(move || async move {
+            get(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
                 let status = StatusCode::from_u16(status.load(SeqCst)).unwrap();
-                (status, Json(json!({"models":[{"slug":"account-model"}],"error":SECRET})))
+                let version = headers["version"].to_str().unwrap();
+                assert_eq!(uri.query().unwrap(), format!("client_version={version}"));
+                let slug = if version == "0.180.0" { "account-model" } else { version };
+                (status, Json(json!({"models":[{"slug":slug,"context_window":123456}],"error":SECRET})))
             }),
         )
         .route(
@@ -514,6 +517,7 @@ async fn a_failed_change_leaves_the_connection_and_credential_intact() {
     let saved = s.ok("POST", PROVIDERS, &token, json!({"draft_id":draft,"default_model":"model-a"})).await;
     let id = saved["providers"][0]["id"].as_str().unwrap().to_owned();
     let path = format!("{PROVIDERS}/{id}");
+    assert!(saved["providers"][0]["codex_default_version"].is_null());
     let credential = s.credentials().await;
     let edits =
         json!({"name":"Mine","model_overrides":{"m":{"context_window":2048}},"model_efforts":{"m":"high"}});
@@ -540,6 +544,8 @@ async fn a_failed_change_leaves_the_connection_and_credential_intact() {
     let switch = s.callback(&token, Value::Null).await;
     s.fails("POST", CHECK, &token, replace(switch, false), 400, "invalid").await;
     for (body, code) in [
+        (json!({"codex_version":"1.2.3"}), 400),
+        (json!({"codex_version":""}), 400),
         (json!({"name":""}), 400),
         (json!({"model_overrides":{" m":{"context_window":2048}}}), 400),
         (json!({"model_overrides":{"m":{"context_window":1023}}}), 400),
@@ -649,5 +655,57 @@ async fn a_configured_window_wins_without_hiding_the_reported_one() {
         assert!(usage.budget < expected && usage.budget > expected / 2);
     }
     assert_eq!(app.models.for_provider(&p, "claude-x", None), (200_000, Known));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn codex_version_is_per_connection_and_survives_reauthentication() {
+    let s = Server::new().await;
+    let token = s.setup().await;
+    for _ in 0..2 {
+        let draft = s.check(&token, s.callback(&token, Value::Null).await).await;
+        s.ok("POST", PROVIDERS, &token, json!({"draft_id":draft["draft_id"]})).await;
+    }
+    let saved = s.ok("GET", PROVIDERS, &token, Value::Null).await;
+    let p = &saved["providers"][0];
+    assert_eq!(p.get("codex_version"), Some(&Value::Null));
+    assert_eq!(p["codex_default_version"], "0.180.0");
+    let id = p["id"].as_str().unwrap();
+    let path = format!("{PROVIDERS}/{id}");
+    for bad in [
+        "1",
+        "1.2",
+        "1..3",
+        "1.2.3.4",
+        "1.2.3-beta",
+        "01.2.3",
+        "0.00.1",
+        "0.1.02",
+        "1.2.100000",
+        " 1.2.3",
+        "1.2.3\n",
+        "+1.2.3",
+    ] {
+        s.fails("PATCH", &path, &token, json!({"codex_version":bad}), 400, "invalid").await;
+    }
+    for bad in [Value::Null, json!(123)] {
+        assert_eq!(s.call("PATCH", &path, &token, json!({"codex_version":bad})).await.0, 422);
+    }
+    let version = "99999.0.12345";
+    let edited = s
+        .ok("PATCH", &path, &token, json!({"codex_version":version,"model_efforts":{"account-model":"high"}}))
+        .await;
+    assert_ne!(edited["providers"][0]["automatic_windows"]["account-model"]["window_source"], "provider");
+    assert_eq!(edited["providers"][1], saved["providers"][1]);
+    let s = s.restart().await;
+    assert_eq!(s.ok("GET", &format!("{path}/models"), &token, Value::Null).await, json!([version]));
+    let connection = s.callback(&token, Value::Null).await;
+    let draft = s.ok("POST", CHECK, &token, json!({"replace":id,"connection":connection})).await;
+    assert_eq!(draft["models"], json!([version]));
+    let updated = s.ok("PATCH", &path, &token, json!({"draft_id":draft["draft_id"]})).await;
+    assert_eq!(updated["providers"][0]["codex_version"], version);
+    let reset = s.ok("PATCH", &path, &token, json!({"codex_version":""})).await;
+    assert_eq!(reset["providers"][0].get("codex_version"), Some(&Value::Null));
+    assert_eq!(s.ok("GET", &format!("{path}/models"), &token, Value::Null).await, json!(["account-model"]));
     s.finish().await;
 }

@@ -1782,6 +1782,8 @@
   "providerAddress": "주소",
   "providerKeyOptional": "API 키(선택)",
   "providerKeyMissing": "API 키를 입력하세요.",
+  "providerCodexVersion": "Codex 클라이언트 버전",
+  "providerCodexVersionInvalid": "버전 형식: 0.180.0",
   "providerSwitchCustom": "직접 설정으로 전환",
   "providerOpenSignIn": "로그인 페이지 열기",
   "providerSignInMissing": "로그인 결과를 붙여넣으세요.",

@@ -42,6 +42,12 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   LlmProviderView get saved => widget.provider;
   late final name = TextEditingController(text: saved.name);
   late ConnectionForm form = ConnectionForm.saved(saved, custom: widget.custom);
+  String? get versionDefault =>
+      form.kind == ConnectionKind.account && saved.preset == 'codex' ? saved.codexDefaultVersion : null;
+  late final version = TextEditingController(text: saved.codexVersion);
+  static final _versionPattern = RegExp(r'^(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}$');
+  bool get invalidVersion =>
+      versionDefault != null && version.text.isNotEmpty && !_versionPattern.hasMatch(version.text);
   late final windows = {...saved.modelOverrides};
   late final efforts = {...saved.modelEfforts};
   ConnectionIssue? issue;
@@ -55,6 +61,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   void dispose() {
     form.dispose();
     name.dispose();
+    version.dispose();
     super.dispose();
   }
 
@@ -130,7 +137,12 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   }
 
   Future<void> save() async {
-    if (_closing || commandBusy) return;
+    if (_closing || commandBusy || invalidVersion) return;
+    final codexVersion = versionDefault == null || version.text == (saved.codexVersion ?? '')
+        ? null
+        : version.text;
+    final providerId = saved.id;
+    final queries = widget.session.queries;
     final l = context.l10n;
     LlmConnection? connection;
     if (draft == null && (form.changed || form.signIn != null)) {
@@ -149,7 +161,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
         final api = widget.session.api;
         try {
           if (connection != null) {
-            draft = await api.checkConnection(connection, replace: saved.id, keepCredentials: keep);
+            draft = await api.checkConnection(connection, replace: providerId, keepCredentials: keep);
           }
         } on ApiException catch (e) {
           return _failed(e);
@@ -162,12 +174,14 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
         final title = name.text.trim();
         try {
           final result = await api.updateProvider(
-            saved.id,
+            providerId,
             name: title.isEmpty || title == saved.name ? null : title,
             modelOverrides: mapEquals(windows, saved.modelOverrides) ? null : windows,
             modelEfforts: mapEquals(efforts, saved.modelEfforts) ? null : efforts,
             draftId: draft?.id,
+            codexVersion: codexVersion,
           );
+          if (codexVersion != null) queries.refreshModels(providerId);
           _close(result);
         } on ApiException catch (e) {
           await _failed(e, checked: true);
@@ -227,7 +241,11 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           // Returning from Custom keeps the name and model settings.
           (!leaving &&
               (!mapEquals(windows, saved.modelOverrides) || !mapEquals(efforts, saved.modelEfforts))),
-      fields: {if (!leaving) name: saved.name, ...form.fields},
+      fields: {
+        if (!leaving) name: saved.name,
+        if (versionDefault != null) version: saved.codexVersion ?? '',
+        ...form.fields,
+      },
       content: TRFlowColumn.pageGroups(
         children: [
           ConnectionFields(
@@ -241,6 +259,23 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
             onSignIn: signIn,
             signingIn: commandActive(_signIn),
           ),
+          if (versionDefault case final defaultValue?)
+            TRSettingsForm(
+              children: [
+                TRTextField(
+                  key: const ValueKey('provider-codex-version'),
+                  label: l.providerCodexVersion,
+                  controller: version,
+                  enabled: !busy,
+                  placeholder: defaultValue,
+                  inlineValue: true,
+                  errorText: invalidVersion ? l.providerCodexVersionInvalid : null,
+                  textInputAction: TextInputAction.done,
+                  onChanged: (_) => setState(() => issue = null),
+                  onSubmitted: (_) => save(),
+                ),
+              ],
+            ),
           ModelTuningSection(windows: windows, efforts: efforts, busy: busy, onEdit: editModel),
           if (preset)
             TRSettingsGroup(
@@ -269,7 +304,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       primaryAction: TRButton(
         intent: AppAction.commit,
         loading: commandRunning(_mutation) && !_removing,
-        onPressed: busy ? null : save,
+        onPressed: busy || invalidVersion ? null : save,
         child: Text(
           issue?.retry ?? false
               ? l.routerRetry

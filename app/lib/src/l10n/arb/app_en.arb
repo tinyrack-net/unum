@@ -2583,6 +2583,8 @@
   "providerAddress": "Address",
   "providerKeyOptional": "API key (optional)",
   "providerKeyMissing": "Enter the API key.",
+  "providerCodexVersion": "Codex client version",
+  "providerCodexVersionInvalid": "Version format: 0.180.0",
   "providerSwitchCustom": "Switch to Custom",
   "providerOpenSignIn": "Open sign-in page",
   "providerSignInMissing": "Paste the sign-in result.",
