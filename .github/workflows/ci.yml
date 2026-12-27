@@ -23,8 +23,8 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              github.event.before == 'ffb14eb9ad5afd0614fb8aae0bc3bc54c0342f67' &&
-              github.event.head_commit.message == 'Release v0.1.21 without macOS after runner timeout (51619248445-2)' &&
+              github.event.before == '972b7ac793b99df4ffd9ce0f79e2e74561c46e31' &&
+              github.event.head_commit.message == 'Release v0.1.30 without macOS after runner timeout (52113060433)' &&
               '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
