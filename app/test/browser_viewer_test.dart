@@ -164,6 +164,69 @@ void main() {
     expect(hub.of('return'), isEmpty);
   });
 
+  testWidgets('sign-in opens the approved address, falls back once and reports after closing', (t) async {
+    final hub = _Hub();
+    final reports = <bool>[];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: BrowserViewer.signIn(
+            profile: 'Work',
+            addresses: const ['https://store.test/account', 'https://store.test'],
+            api: _Api(),
+            connect: () => hub..incoming.add(hub.key.publicKey.toList()),
+            onClosed: reports.add,
+          ),
+        ),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 10));
+    await t.pump();
+    hub.frame();
+    await t.pump();
+    expect(hub.of('navigate').map((c) => c['url']), ['https://store.test/account']);
+    expect(find.byType(EditableText), findsNothing, reason: 'no free address entry');
+    hub.event({'type': 'navigation_failed', 'seq': 2});
+    await t.pump();
+    expect(hub.of('navigate').last['url'], 'https://store.test');
+    hub.event({'type': 'navigation_failed', 'seq': 3});
+    await t.pump();
+    expect(hub.of('navigate'), hasLength(2));
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump();
+    expect(reports, isEmpty, reason: 'the server is still closing the session');
+    await hub.incoming.close();
+    await t.pump();
+    expect(reports, [true]);
+  });
+
+  testWidgets('a refused sign-in says so and reports that no page was shown', (t) async {
+    final reports = <bool>[];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: BrowserViewer.signIn(
+            profile: 'Work',
+            addresses: const [],
+            api: _Api(),
+            connect: () => null,
+            onClosed: reports.add,
+          ),
+        ),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 10));
+    await t.pump();
+    expect(find.textContaining('Your saved data is unchanged'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump();
+    expect(reports, [false]);
+  });
+
   testWidgets('the panel sizes the page and the mouse acts on it directly', (t) async {
     final hub = await _open(t);
     final box = t.getRect(page);

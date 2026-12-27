@@ -15,13 +15,11 @@ async fn execute(
         return Ok(cancelled());
     }
     let deadline = timeout(d.timeout_minutes)?;
-    let project = match d.project_id {
-        Some(pid) => match app.projects.get(pid).await? {
-            Some(p) => Some(p),
-            None => return Ok(("blocked", "Project no longer exists".into())),
-        },
-        None => None,
-    };
+    if let Some(id) = d.project_id
+        && app.projects.get(id).await?.is_none()
+    {
+        return Ok(("blocked", "Project no longer exists".into()));
+    }
     let (text, model, script) = match &d.action {
         Action::Reminder { message } => return Ok(("succeeded", message.clone())),
         Action::Agent { prompt, model } => (prompt.clone(), model.clone(), None),
@@ -42,8 +40,6 @@ async fn execute(
     let own_model = model.is_none() && script.is_none() && profile.model.is_some();
     anyhow::ensure!(own_model || settings.selected().is_some(), "Configure a default model");
     let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
-    let mut policy = app.store.policy().await?;
-    crate::policy::restrict(&mut policy, &profile.permissions);
     let llm = if model.is_none() && script.is_none() {
         crate::api::profile_llm(app, profile, conv.id).await?
     } else {
@@ -64,27 +60,7 @@ async fn execute(
         context_window: None,
         effort: None,
     };
-    let deps = chat::TurnDeps {
-        session: None,
-        agent_id: profile.id,
-        identity: crate::prompts::Identity::of(profile),
-        instructions: profiles.instructions(profile),
-        prompts: app.store.prompts().await?,
-        server: app.clone(),
-        hub: app.hub.clone(),
-        llm,
-        runtime: app.runtime.clone(),
-        store: app.store.clone(),
-        policy,
-        skills: app.skills.clone(),
-        skill_access: app.store.skill_access().await,
-        mcp: app.mcp.clone(),
-        mcp_access: app.store.mcp_access().await,
-        browsers: app.browsers.clone(),
-        vault: app.vault.clone(),
-        devices: app.devices.clone(),
-        project,
-    };
+    let deps = crate::api::turn_deps(app, &conv, llm, Some(profile.id)).await?;
     if !app.is_active() || active.has_changed()? {
         return Ok(cancelled());
     }

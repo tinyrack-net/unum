@@ -1,7 +1,24 @@
 const [op] = args;
+const selecting = typeof op.select === 'string';
+// Failures are fixed messages; page text never leaves this world through them.
+const choose = () => {
+  if (!(this instanceof HTMLSelectElement)) return {error:'not a native select; pass the ref of the <select> itself'};
+  if (this.matches(':disabled')) return {error:'the select is disabled'};
+  const normal = s => s.replace(/\s+/g, ' ').trim();
+  const wanted = normal(op.select);
+  const found = Array.from(this.options).filter(o =>
+    (normal(o.label) === wanted || o.value === op.select) && getComputedStyle(o).display !== 'none');
+  if (!found.length) return {error:'no option has this label or value; read the page again'};
+  if (found.length > 1) return {error:'ambiguous option: several match this label or value; pass a value only one option has'};
+  const [option] = found;
+  if (option.matches(':disabled')) return {error:'the option is disabled'};
+  return {option:option.label, optionValue:option.value, optionIndex:option.index, selectedIndex:this.selectedIndex};
+};
 const inspect = () => {
-  if (location.href !== op.url || !this.isConnected || this.ownerDocument !== document || top !== window ||
-      this.matches('iframe,frame,object,embed,:disabled') || this.closest('[inert],[aria-disabled=true]')) return null;
+  if (location.href !== op.url || !this.isConnected || this.ownerDocument !== document || top !== window) return null;
+  const choice = selecting ? choose() : {};
+  if (choice.error) return choice;
+  if (this.matches('iframe,frame,object,embed,:disabled') || this.closest('[inert],[aria-disabled=true]')) return null;
   const a = this.closest('a[href]');
   const control = this.closest('button,input,select,textarea') || this;
   const form = control.form;
@@ -12,7 +29,8 @@ const inspect = () => {
   if (form && (!(elements instanceof HTMLFormControlsCollection) || elements.length > 512)) return null;
   const fields = form ? Array.from(elements) : [];
   const submit = fields.find(e => e.type === 'submit' || e.type === 'image');
-  const sender = ['submit','image'].includes(control.type) ? control : submit;
+  // A change handler submits the form itself, not through its first button.
+  const sender = selecting ? undefined : ['submit','image'].includes(control.type) ? control : submit;
   const action = sender?.hasAttribute('formaction') ? sender.formAction : formAttr('action');
   const target = a?.target || sender?.formTarget || formAttr('target') || document.querySelector('base[target]')?.target || '';
   if (form && (typeof action !== 'string' || typeof target !== 'string')) return null;
@@ -42,13 +60,13 @@ const inspect = () => {
     tag:this.localName, type:control.type, role:this.getAttribute('role'), name:control.name, id:this.id,
     method:sender?.getAttribute('formmethod') || formAttr('method'), form:form && Object.getOwnPropertyDescriptor(Element.prototype, 'id').get.call(form), action,
     download:a?.hasAttribute('download'), accept:this.accept, multiple:this.multiple,
-    submitter:sender?.name, checked:control.checked};
+    submitter:sender?.name, checked:control.checked, ...choice};
   // Fail closed on oversized metadata.
   return JSON.stringify(info).length <= 16384 ? info : null;
 };
 const info = inspect();
 if (!op.click) return info;
-if (!info || typeof this.click !== 'function') return false;
+if (!info || info.error || typeof this.click !== 'function') return false;
 this.scrollIntoView({block:'center',inline:'center'});
 const b = this.getBoundingClientRect();
 const hit = this.getRootNode().elementFromPoint(b.left+b.width/2, b.top+b.height/2);
@@ -56,5 +74,11 @@ if (!hit || !this.contains(hit) || !this.checkVisibility({opacityProperty:true,v
 const now = inspect();
 if (!now || Object.keys(JSON.parse(JSON.stringify(now))).length !== Object.keys(op.click).length ||
     Object.keys(op.click).some(k => op.click[k] !== now[k])) return false;
-this.click();
+if (!selecting) this.click();
+// Like a user's choice, picking the current option again changes nothing.
+else if (this.selectedIndex !== now.optionIndex || this.selectedOptions.length !== 1) {
+  this.selectedIndex = now.optionIndex;
+  this.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+  this.dispatchEvent(new Event('change', {bubbles:true}));
+}
 return true;

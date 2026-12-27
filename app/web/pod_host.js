@@ -15,7 +15,31 @@
       }
       const pending = new Map();
       let id = 0;
+      // The page learns only what the host sends. Hold the latest state until
+      // its own scripts have run and could register a listener.
+      let refreshing, settle, state, listening = false;
+      const announce = () => {
+        if (listening && state) dispatchEvent(new CustomEvent('unum:refresh', {detail:state}));
+      };
+      const refresh = event.data.capture === true ?
+        async () => ({state:'idle', finishedAt:null, message:null}) :
+        () => refreshing ??= new Promise(resolve => {
+          settle = resolve;
+          port.postMessage('refresh');
+        });
+      // Replaceable, so capsules with their own global of this name still run.
+      window.unum = Object.freeze({refresh});
       port.onmessage = ({data}) => {
+        if (!Array.isArray(data)) {
+          if (data.requested) {
+            settle?.(data.requested);
+            refreshing = settle = undefined;
+          } else {
+            state = data.refresh;
+            announce();
+          }
+          return;
+        }
         const [seq, status, type, text] = data;
         const resolve = pending.get(seq);
         if (!resolve) return;
@@ -109,11 +133,16 @@
       style.textContent = event.data.css;
       document.head.append(style);
       run(event.data.js);
+      listening = true;
+      announce();
+      if (event.data.capture !== true) port.postMessage('loaded');
       ready();
     });
   }
 
-  window.unumMountPod = (frame, bundle, invoke, stopped, captureReady, inspect) => {
+  // hooks: loaded() once the page's scripts ran, refresh() resolving to a
+  // status as JSON. Omitted by captures, which never refresh.
+  window.unumMountPod = (frame, bundle, invoke, stopped, captureReady, inspect, hooks) => {
     const payload = JSON.parse(bundle);
     const capture = typeof captureReady === 'function';
     payload.capture = capture;
@@ -123,6 +152,11 @@
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), x=>x.toString(16).padStart(2,'0')).join('');
     let active = true, loaded = false, queued = 0, last = 0;
     let start = performance.now(), calls = 0, chain = Promise.resolve();
+    let announced = false, refreshing = false;
+    function status(text) {
+      const {state, finishedAt, message} = JSON.parse(text);
+      return {state, finishedAt, message};
+    }
     function dispose() {
       active = false;
       frame.onload = null;
@@ -152,7 +186,24 @@
       }
       if (capture && active && data === null) return captureReady();
       if (performance.now() - start > 10000) { calls = 0; start = performance.now(); }
-      if (!active || typeof data !== 'string' || data.length > 70000 || ++queued > 8 || ++calls > 60) return stop();
+      if (!active || typeof data !== 'string' || data.length > 70000 || ++calls > 60) return stop();
+      // Not queued behind page requests: a backend read may take minutes.
+      if (data === 'loaded') {
+        if (announced) return stop();
+        announced = true;
+        hooks?.loaded();
+        return;
+      }
+      if (data === 'refresh') {
+        if (capture || refreshing) return stop();
+        refreshing = true;
+        Promise.resolve(hooks ? hooks.refresh() : '{"state":"idle","finishedAt":null,"message":null}').then(text => {
+          refreshing = false;
+          if (active && frame.isConnected) port1.postMessage({requested:status(text)});
+        }).catch(stop);
+        return;
+      }
+      if (++queued > 8) return stop();
       chain = chain.then(async () => {
         if (!active || !frame.isConnected) return stop();
         const packet = JSON.parse(data);
@@ -169,6 +220,10 @@
     };
     const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'`;
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${csp}"><script nonce="${nonce}">(${boot.toString()})(${inspect ? inspect.toString() : ''});</script></head><body></body></html>`;
+    // The owner's side reports a state change to this view only.
+    dispose.refreshed = text => {
+      if (active && !capture) port1.postMessage({refresh:status(text)});
+    };
     return dispose;
   };
 })();

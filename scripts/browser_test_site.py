@@ -17,6 +17,7 @@ Pages (http://127.0.0.1:8810 by default):
   /account     needs the session cookie; shows "Signed in as ada" and saves a
                token in localStorage
   /app         client-side app: signed in only when localStorage has the token
+  /lines       a native select that reloads its figures after a delay
   /echo        shows whatever was typed into its field (and its password
                field, to prove masking)
   /stats       JSON: how many sign-ins happened (to tell restored sessions
@@ -106,6 +107,17 @@ class H(http.server.BaseHTTPRequestHandler):
                 if(e.target.matches('.pick')) document.body.innerText='Selected '+e.target.previousElementSibling.textContent;
                 if(e.target.matches('button')) document.body.insertAdjacentHTML('beforeend','<section><h2>Green</h2><div class=pick>Select</div></section>');
               })</script>"""))
+        if path == "/lines":
+            # Shows zeros until the chosen line has loaded, like many dashboards.
+            return self.send(page("Lines", '''<select><option value=a>Line 1</option><option value=b>Line 2</option>
+              <option value=c disabled>Line 3</option></select><p id=usage></p><p id=state></p><script>
+              const pick = document.querySelector('select');
+              function load() {
+                usage.textContent = 'Used 0 GB'; state.textContent = 'Loading';
+                setTimeout(() => { usage.textContent = 'Used '+(pick.value==='b' ? 7 : 3)+' GB'; state.textContent = ''; }, 1200);
+              }
+              pick.addEventListener('change', load); load();
+            </script>'''))
         if path == "/custom":
             return self.send(page("Custom", '''<div id="host"></div><script>
               const root = document.querySelector('#host').attachShadow({mode:'open'});

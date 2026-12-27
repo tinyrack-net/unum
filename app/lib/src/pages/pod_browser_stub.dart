@@ -2,12 +2,15 @@ import 'package:flutter/widgets.dart';
 
 import '../core_client.dart';
 import '../queries.dart';
+import 'capsule_refresh.dart';
 
 class PodBrowser extends StatelessWidget {
   const PodBrowser({
     required SessionQueries queries,
     required PodSummary pod,
     required VoidCallback onFailure,
+    CapsuleRefresh? refresh,
+    VoidCallback? onLoaded,
     super.key,
   });
   @override

@@ -9,17 +9,39 @@ import 'package:web/web.dart' as web;
 
 import '../core_client.dart';
 import '../queries.dart';
+import 'capsule_refresh.dart';
+import 'pod_bridge.dart';
 
 @JS('unumMountPod')
-external JSFunction _mount(
+external _Mounted _mount(
   web.HTMLIFrameElement frame,
   JSString bundle,
   JSFunction invoke,
   JSFunction stopped,
+  JSAny? captureReady,
+  JSAny? inspect,
+  _Hooks hooks,
 );
 
+extension type _Hooks._(JSObject _) implements JSObject {
+  external factory _Hooks({JSFunction loaded, JSFunction refresh});
+}
+
+extension type _Mounted(JSFunction close) implements JSFunction {
+  external void refreshed(JSString status);
+}
+
 class PodBrowser extends StatefulWidget {
-  const PodBrowser({required this.queries, required this.pod, required this.onFailure, super.key});
+  const PodBrowser({
+    required this.queries,
+    required this.pod,
+    required this.onFailure,
+    this.refresh,
+    this.onLoaded,
+    super.key,
+  });
+  final CapsuleRefresh? refresh;
+  final VoidCallback? onLoaded;
   final SessionQueries queries;
   final PodSummary pod;
   final VoidCallback onFailure;
@@ -28,9 +50,9 @@ class PodBrowser extends StatefulWidget {
 }
 
 class _PodBrowserState extends State<PodBrowser> {
-  JSFunction? _close;
+  _Mounted? _view;
   Timer? _timer;
-  int _generation = 0;
+  late final _bridge = PodBridge(queries: widget.queries, pod: widget.pod, refresh: widget.refresh);
   bool _active = true;
   bool _checking = false;
   @override
@@ -42,8 +64,14 @@ class _PodBrowserState extends State<PodBrowser> {
   void _shutdown() {
     _active = false;
     _timer?.cancel();
-    _close?.callAsFunction();
-    _close = null;
+    widget.refresh?.pageStatus.removeListener(_announce);
+    _view?.callAsFunction();
+    _view = null;
+  }
+
+  void _announce() {
+    final status = widget.refresh?.pageStatus.value;
+    if (_active && status != null) _view?.refreshed(PodBridge.pageJson(status).toJS);
   }
 
   void _fail() {
@@ -56,8 +84,7 @@ class _PodBrowserState extends State<PodBrowser> {
     if (!_active || _checking) return;
     _checking = true;
     try {
-      final allowed = await widget.queries.checkPodBrowserAccess(widget.pod);
-      if (!allowed) {
+      if (!await _bridge.allowed()) {
         _fail();
       }
     } catch (_) {
@@ -69,24 +96,14 @@ class _PodBrowserState extends State<PodBrowser> {
 
   Future<JSString> _invoke(JSString data) async {
     if (!_active || !mounted) throw StateError('Closed capsule');
-    final parts = jsonDecode(data.toDart) as List;
-    final pod = widget.pod;
-    final result = await widget.queries.api.podHttp(
-      pod.id,
-      revision: pod.revision,
-      generation: _generation,
-      browser: true,
-      request: PodRequest(
-        method: parts[1] as String,
-        path: parts[2] as String,
-        body: parts[3] as String?,
-        contentType: parts[4] as String?,
-      ),
-    );
-    if (!_active || result.revision != pod.revision) throw StateError('Stale capsule');
-    _generation = result.generation;
-    final r = result.response;
-    return jsonEncode([r.status, r.contentType, r.body]).toJS;
+    final reply = await _bridge.request(jsonDecode(data.toDart));
+    if (!_active) throw StateError('Closed capsule');
+    return jsonEncode(reply).toJS;
+  }
+
+  Future<JSString> _refresh() async {
+    if (!_active || !mounted) throw StateError('Closed capsule');
+    return (await _bridge.requestRefresh()).toJS;
   }
 
   Future<void> _start(Object element) async {
@@ -97,8 +114,8 @@ class _PodBrowserState extends State<PodBrowser> {
       if (!widget.pod.canRunBrowser) return _fail();
       final bundle = await widget.queries.api.podBundle(widget.pod);
       if (!_active || !mounted) return;
-      _generation = bundle.generation;
-      _close = _mount(
+      _bridge.generation = bundle.generation;
+      _view = _mount(
         frame,
         jsonEncode({
           'html': bundle.html,
@@ -109,7 +126,12 @@ class _PodBrowserState extends State<PodBrowser> {
         }).toJS,
         ((JSString data) => _invoke(data).toJS).toJS,
         _fail.toJS,
+        null,
+        null,
+        _Hooks(loaded: (() => widget.onLoaded?.call()).toJS, refresh: (() => _refresh().toJS).toJS),
       );
+      widget.refresh?.pageStatus.addListener(_announce);
+      _announce();
       _timer = Timer.periodic(const Duration(seconds: 15), (_) => _check());
     } catch (_) {
       _fail();

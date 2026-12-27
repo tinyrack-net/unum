@@ -138,6 +138,32 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+  testWidgets('choosing an option names the action, the option and the control', (t) async {
+    final l = lookupAppLocalizations(const Locale('en'));
+    final card = await _show(
+      t,
+      const ApprovalRequest(
+        tool: 'browser_select',
+        summary: '',
+        arguments: {
+          'origin': 'https://shop.example',
+          'scope': 'once',
+          'profile': 'default',
+          'tab': 'main',
+          'control': 'Line 2 · select',
+          'ref': 2,
+        },
+      ),
+    );
+    expect(card.eyebrow, 'https://shop.example');
+    expect(card.description, l.browserActionRisk);
+    expect(
+      find.text('${l.scheduleAction}: ${l.activityChooseAnOptionOnThePage}', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.text('${l.browserControlLabel}: Line 2 · select', findRichText: true), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
   testWidgets('download keeps link, authenticated access and unknown details without server prose', (
     t,
   ) async {

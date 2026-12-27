@@ -48,7 +48,6 @@ pub(super) async fn call(
 ) -> Result<Value> {
     ensure!(write && name.starts_with("mcp__"), UNAVAILABLE);
     let raw = args.to_string();
-    ensure!(raw.len() <= 64 * 1024, "tool arguments too large");
     let turn = mcp_tools::prepare(&app.mcp, McpAccess::Use).await;
     let (server, tool) = turn.routes.get(name).context(UNAVAILABLE)?;
     let key = agent::service_key(&turn, name).context(UNAVAILABLE)?;
@@ -95,7 +94,6 @@ pub(super) async fn call(
         .call_tool(live, tool, args, None)
         .await
         .map_err(|_| anyhow!("service call failed; do not repeat writes"))?;
-    ensure!(output.len() <= 512 * 1024, "tool result too large; do not repeat writes");
     Ok(serde_json::from_str(&output).unwrap_or(Value::String(output)))
 }
 

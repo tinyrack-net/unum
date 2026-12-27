@@ -177,10 +177,23 @@ pub struct Target {
     node: Option<u64>,
     focused: bool,
     edit: bool,
+    select: Option<String>,
     description: String,
     details: Value,
 }
 impl Target {
+    /// Whether access to this page also covers `url`, as a scope would decide.
+    pub(super) fn covers(&self, url: &str) -> bool {
+        self.origin().is_ok_and(|o| web_origin(url).is_ok_and(|u| u == o))
+            && (!sensitive(url) || sensitive(&self.url))
+    }
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// Label of the option a select target resolved to.
+    pub fn option(&self) -> Option<&str> {
+        self.details["option"].as_str()
+    }
     pub fn origin(&self) -> Result<String> {
         web_origin(&self.url)
     }
@@ -271,7 +284,13 @@ impl Session {
         remote.id = object["objectId"].as_str().context("element unavailable")?.to_owned();
         Ok(remote)
     }
-    async fn inspect_control(&self, r: Option<u32>, focused: bool, edit: bool) -> Result<Target> {
+    async fn inspect_control(
+        &self,
+        r: Option<u32>,
+        focused: bool,
+        edit: bool,
+        select: Option<&str>,
+    ) -> Result<Target> {
         let mut target = self.inspect_page().await?;
         if r.is_some() || focused {
             let node = match r {
@@ -289,13 +308,23 @@ impl Session {
                             .context("no keyboard target")?
                     }
                 };
-            let details = remote.invoke(INSPECT, json!({"url":target.url,"edit":edit})).await?;
+            let details =
+                remote.invoke(INSPECT, json!({"url":target.url,"edit":edit,"select":select})).await?;
             anyhow::ensure!(details.is_object(), "unavailable target");
+            if let Some(error) = details["error"].as_str() {
+                bail!("{error}");
+            }
             target.node = Some(id);
             target.focused = focused;
             target.details = details;
             target.edit = edit;
+            target.select = select.map(str::to_owned);
             target.description = self.mask(target.details["label"].as_str().unwrap_or_default());
+            if let Some(option) = target.option() {
+                // The choice comes first: approvals shorten long descriptions.
+                let option: String = self.mask(option).chars().take(60).collect();
+                target.description = format!("{option} · {}", target.description);
+            }
             anyhow::ensure!(target.loader == self.frame_value("loaderId").await?, "page changed");
         }
         Ok(target)
@@ -316,12 +345,13 @@ impl Session {
             node: None,
             focused: false,
             edit: false,
+            select: None,
             description: String::new(),
             details: Value::Null,
         })
     }
     async fn inspect(&self, r: Option<u32>) -> Result<Target> {
-        self.inspect_control(r, false, false).await
+        self.inspect_control(r, false, false, None).await
     }
     pub async fn target(&self, r: Option<u32>) -> Result<Target> {
         let _busy = self.agent_lock().await?;
@@ -329,11 +359,19 @@ impl Session {
     }
     pub async fn edit_target(&self, r: u32) -> Result<Target> {
         let _busy = self.agent_lock().await?;
-        self.inspect_control(Some(r), false, true).await
+        self.inspect_control(Some(r), false, true, None).await
+    }
+    /// The approval covers this option, not just the control.
+    pub async fn select_target(&self, r: u32, value: &str) -> Result<Target> {
+        let _busy = self.agent_lock().await?;
+        self.inspect_select(r, value).await
+    }
+    pub(super) async fn inspect_select(&self, r: u32, value: &str) -> Result<Target> {
+        self.inspect_control(Some(r), false, false, Some(value)).await
     }
     pub async fn keyboard_target(&self) -> Result<Target> {
         let _busy = self.agent_lock().await?;
-        self.inspect_control(None, true, false).await
+        self.inspect_control(None, true, false, None).await
     }
     pub async fn validate_page(&self, target: &Target) -> Result<()> {
         let _busy = self.agent_lock().await?;
@@ -349,25 +387,30 @@ impl Session {
     pub async fn perform(&self, action: Action, r: Option<u32>, target: Target) -> Result<PageView> {
         let _busy = self.agent_lock().await?;
         anyhow::ensure!(
-            self.inspect_control(r, target.focused, target.edit).await? == target,
+            self.inspect_control(r, target.focused, target.edit, target.select.as_deref()).await? == target,
             "page changed; approval expired"
         );
         let destination = target.destination().filter(|_| {
-            matches!(action, Action::Click { .. } | Action::Type { submit: true, .. } | Action::Press { .. })
+            matches!(
+                action,
+                Action::Click { .. }
+                    | Action::Select { .. }
+                    | Action::Type { submit: true, .. }
+                    | Action::Press { .. }
+            )
         });
         let post = target.details["method"].as_str().is_some_and(|m| m.eq_ignore_ascii_case("post"));
         let _scope = self.scope(std::iter::once(target.url()).chain(destination), destination, post)?;
         match action {
             Action::Click { .. } => {
-                self.verification.lock().unwrap().take();
-                let remote = self.isolated(target.node).await?;
-
-                anyhow::ensure!(
-                    remote.invoke(INSPECT, json!({"url":target.url,"click":target.details})).await? == true,
-                    "target changed, disabled or obscured"
-                );
-                self.settle().await;
+                self.activate(&target).await?;
                 self.record_action("click");
+                self.result().await
+            }
+            Action::Select { value, .. } => {
+                anyhow::ensure!(target.select.as_ref() == Some(&value), "option approval required");
+                self.activate(&target).await?;
+                self.record_action("select");
                 self.result().await
             }
             Action::Type { text, submit, .. } => {
@@ -388,8 +431,18 @@ impl Session {
             _ => self.act_locked(action).await,
         }
     }
+    /// Click the inspected control, or choose the inspected option, only if
+    /// nothing about it changed.
+    pub(super) async fn activate(&self, target: &Target) -> Result<()> {
+        self.verification.lock().unwrap().take();
+        let remote = self.isolated(target.node).await?;
+        let args = json!({"url":target.url,"click":target.details,"select":target.select});
+        anyhow::ensure!(remote.invoke(INSPECT, args).await? == true, "target changed, disabled or obscured");
+        self.settle().await;
+        Ok(())
+    }
     async fn check_focus(&self, target: &Target) -> Result<()> {
-        let mut current = self.inspect_control(None, true, target.edit).await?;
+        let mut current = self.inspect_control(None, true, target.edit, None).await?;
         current.focused = false;
         anyhow::ensure!(current == *target, "keyboard target changed; verify outcome");
         Ok(())

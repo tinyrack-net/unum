@@ -325,7 +325,8 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   Sensitive URL detection is heuristic. **Allow all**
   runs every browser operation without confirmation, including ones that may
   send data or pay. Settings → Permissions can set each to allow, ask or deny:
-  clicks (including links), typing, keys, Back, popups, uploads, downloads,
+  clicks (including links), choosing options (`browser_select`, which follows the
+  click rule until it has its own), typing, keys, Back, popups, uploads, downloads,
   model screenshots (`browser_share`), sensitive sites (`browser_site`),
   recognized action URLs (`browser_action_url`) and first use of a Vault login
   in a profile (`browser_link`). Other modes ask unless a rule allows it.
@@ -357,9 +358,19 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   access. Interactive inline code declaring `browser_snapshot` can use
   `await browser.document()` to explore a detached projection in
   QuickJS. Only Browser Hub reads Chromium's DOM snapshot. It retains structural
-  attributes, sanitized HTTP(S) links and form controls, not field values,
+  attributes, sanitized HTTP(S) links and form controls, not field values
+  (except the selected labels of a native `<select>`),
   subframes or private input. All projected elements share stable `.ref` numbers
   with the accessibility view; pass them to browser tools for real actions.
+  `browser_select({ref, value})` chooses an enabled option of a native `<select>`
+  by its exact label or value and dispatches `input` and `change`; the approval
+  covers that option. `browser_wait({text?, gone?, timeout_ms?})` reads the page
+  until its text matches (10 s by default, 30 s at most), following the
+  `browser_snapshot` permission. The result starts with `Matched: true` or
+  `Matched: false`. It releases the tab between checks, so the live viewer keeps
+  working; stopping the turn, closing the tab or taking control ends the wait.
+  Page views show `selected: "label"` after a native select, never the value of
+  another field or of a private, one-time-code or payment-card select.
   Browser tools stay in the catalog. Opening or closing a page does not change
   the system prompt or the tool schemas sent to the model. `browser_snapshot` with `format: "dom"` shows parent
   refs and structural attributes without running code. A returned document serializes as a list of nodes (parent
@@ -456,8 +467,8 @@ four capsule levels; cycles are rejected. Tool arguments are bounded at 256 KiB,
 responses at 8 MiB each and 64 MiB in aggregate. Each of four worker slots
 allows 256 MiB of QuickJS allocations (not a process RSS cap), 2 MiB stack,
 30 s active time excluding host waits, 16 MiB IPC frames and 4 MiB serialized
-JS output. Agent live exchanges have a 600 s deadline. Capsule UI calls retain
-separate permissions and request limits. Dry runs consume only `tool_results`
+JS output. Live exchanges have a 600 s deadline. Capsule views, schedules and
+refreshes use the same loop and limits; only their permissions differ. Dry runs consume only `tool_results`
 queues and cannot request live access.
 
 The system prompt describes environments without embedding live device lists or
@@ -948,7 +959,7 @@ Capsules → ⋯ → Permissions shows only applicable permissions. No manifest 
   Never allow public execution with this permission. No permanent lock or
   access history: disabling it does not undo changes or erase copies.
 
-The two optional grants start off for interactive capsules, can coexist and reset on source replacement. A frontend
+The optional grants start off for interactive capsules, can coexist and reset on source replacement. A frontend
 gets only the responses implemented by its backend, not credentials, a tool
 bridge or `env`. Never forward arbitrary tool names from the client. Return
 only necessary fields. A trusted backend can still disclose data or send it
@@ -962,7 +973,39 @@ committing capsule storage, and calling authorized remote MCP tools (including
 writes). No shell, local environment MCP, credential API, agent turn, management
 or arbitrary nested calls. No interactive approval fallback. A failure aborts
 the run, but earlier external effects are not rolled back; never retry blindly.
-Preview has no live access. Each run permits four host calls at most.
+Preview has no live access. Views have the same time, call and size limits as chat
+(see code mode above). A read that names no `generation` always gets the current
+data; a POST must name the exact current one.
+
+* **Refresh** lets a capsule with a view run one declared tool by itself when it is
+  opened. `capsule.json` may add
+  `"refresh":{"tool":"collect","args":{},"minIntervalSeconds":60,"browser":{"profile":"PROFILE_ID","origins":["https://www.example.com"]}}`.
+  `browser` is required if the tool or a capsule it calls uses `browser_*`; origins
+  are exact HTTPS origins (at most 8). `profile` is the profile ID from `browser_tabs`,
+  required and never a name, as in browser tool arguments. Off by default and independent of the other
+  grants. Consent stores a digest of the source, every called capsule tool, the
+  arguments, profile ID and origins. Any change to them voids it. Renaming the profile
+  keeps it. A deleted profile voids it, also if one with the same name is created.
+
+A refresh runs on an unsaved, unattended conversation that needs no model and is never
+listed. The grant replaces only default prompts: Ask rules end it as `needs_attention`,
+Block rules and agent limits still apply. Browser tools work only while the page, the
+control's destination and any navigation stay within the approved origins and profile.
+Vault logins, codes, uploads, downloads and handing over control are unavailable. One
+run at a time per capsule; nothing retries by itself. Editing, revoking, deleting or
+suspending the account stops it and closes its tabs. If a view writes meanwhile, the
+view's data stays and the refresh fails.
+
+`POST /api/capsules/{id}/refresh` with `{"revision":2,"force":false}` starts a run,
+joins a running one or returns the recent result within `minIntervalSeconds`; `force`
+skips the interval. `GET` and `DELETE` with `?revision=2` read the state and stop it.
+409 means another revision, 403 no valid grant. A tool reports a lost sign-in by
+throwing `Error('LOGIN_REQUIRED https://www.example.com/login')`. For that case
+`/ws/direct-browser/{profile}?capsule={id}&revision={n}` opens the approved profile
+without developer diagnostics and closes when the grant or capsule changes. A
+following refresh waits (30 s at most) until closed tabs of the profile have saved
+their site data. It does not wait for, or see unsaved changes of, tabs still in use.
+It never replaces site data that another session saved while it was running.
 Old feed files are retained as inert source only, with no grants or snapshots.
 
 ## Agent file access

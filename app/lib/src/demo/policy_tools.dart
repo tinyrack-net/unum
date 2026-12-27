@@ -16,7 +16,9 @@ const _builtIn = {
     'browser_open',
     'browser_tabs',
     'browser_snapshot',
+    'browser_wait',
     'browser_click',
+    'browser_select',
     'browser_type',
     'browser_press',
     'browser_fill_secret',
@@ -87,7 +89,7 @@ List<Map<String, dynamic>> demoPolicyTools(
 }) {
   Map<String, dynamic> tool(String key, String group, {String description = '', bool readOnly = false}) {
     final rules = policy.rules;
-    final inherited = rules[group] ?? rules['*'];
+    final inherited = rules[extendedPermissions[key]] ?? rules[group] ?? rules['*'];
     final remembered = readOnly && inherited != 'deny' && rules['read:$key'] == 'auto' ? 'auto' : null;
     return {
       'key': key,

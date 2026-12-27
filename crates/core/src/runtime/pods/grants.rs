@@ -1,12 +1,16 @@
 //! The Capsule worker has no agent turn. Only explicitly authorized backend operations can leave it.
-use super::super::{Script, execution_code};
-use super::{Changed, Resources, Snapshot, Worker, can_fetch, https};
+use super::super::{
+    Script,
+    exchange::{self, Budget, Host, Reply},
+    execution_code,
+};
+use super::{Changed, Resources, Snapshot, can_fetch, https};
 use super::{personal, services};
 use crate::policy::{self, Decision, Policy};
 use anyhow::{Context, Result, bail, ensure};
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use std::time::Duration;
-use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
+use unum_proto::runtime::{Execution, Frame, Output};
 
 fn permitted(policy: &Policy, name: &str) -> bool {
     ["runtime_run", "capsule_list", name]
@@ -33,7 +37,7 @@ async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write:
     let source = r.snapshot(id).await?;
     let script = source.script(Some(entry), &args, false)?;
     ensure!(isolated(&script), "capsule requires host access");
-    ensure!(args.is_object() && serde_json::to_vec(&args)?.len() <= 65536, "invalid capsule input");
+    ensure!(args.is_object(), "invalid capsule input");
     // No nested host grants. Only a POST may commit capsule storage.
     let req = Execution {
         live: false,
@@ -57,7 +61,6 @@ async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write:
             && out.binary_files.is_empty(),
         "capsule failed"
     );
-    ensure!(serde_json::to_vec(&out.result)?.len() <= 65536, "result too large");
     if out.storage != source.storage || out.pod_db.is_some() {
         r.commit_capsule(id, &source.generation, &out.storage, out.pod_db.as_deref()).await?;
     } else {
@@ -100,77 +103,94 @@ async fn search(
         .collect::<Vec<_>>();
     Ok(json!({"matches":matches}))
 }
+/// A view backend has no conversation: only owner grants, Auto tools and POST writes.
+struct View<'a> {
+    app: &'a crate::UserScope,
+    id: &'a str,
+    s: &'a mut Snapshot,
+    budget: Budget,
+}
+impl Host for View<'_> {
+    fn budget(&mut self) -> &mut Budget {
+        &mut self.budget
+    }
+    fn call(&mut self, frame: Frame) -> BoxFuture<'_, Result<Reply>> {
+        Box::pin(self.authorized(frame))
+    }
+}
+impl View<'_> {
+    async fn authorized(&mut self, frame: Frame) -> Result<Reply> {
+        let Self { app, id, s, .. } = self;
+        let r: &Resources = &app.runtime;
+        let write = !s.read_only;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4",
+        )
+        .bind(r.db.owner.to_string())
+        .bind(*id)
+        .bind(s.revision)
+        .bind(s.generation)
+        .fetch_one(&r.db.pool)
+        .await?;
+        ensure!(active == 1 && app.is_active(), Changed);
+        let policy = app.store.policy().await?;
+        Ok(match frame {
+            Frame::Fetch(f) if s.internet && can_fetch(&policy) => {
+                ensure!(
+                    f.method == "GET"
+                        && f.headers.is_empty()
+                        && f.body.is_none()
+                        && !f.binary
+                        && f.credential.is_none(),
+                    "only public JSON GET supported"
+                );
+                let (status, body) = https::get(&f.url).await?;
+                Reply::Data(json!({"status":status,"body":body}))
+            }
+            Frame::Search(q) if s.personal_data => {
+                Reply::Tool(search(app, &policy, write, q, id).await?.to_string())
+            }
+            Frame::Tool { name, arguments } if s.personal_data => {
+                ensure!(arguments.is_object(), "invalid arguments");
+                // Remote tools and other capsules can mutate state even if their
+                // names suggest reads. Only known personal reads are exempt.
+                if write && !personal::is_read(&name) {
+                    r.claim_external_write(id, s).await?;
+                }
+                let value = if name.starts_with("capsule__") {
+                    ensure!(target(&name)?.0 != *id, "use a shared module inside the same capsule");
+                    capsule(r, &name, arguments, &policy, write).await?
+                } else if name.starts_with("mcp__") {
+                    services::call(app, &policy, write, &name, arguments).await?
+                } else {
+                    personal::call(app, &policy, write, &name, arguments).await?
+                };
+                Reply::Tool(value.to_string())
+            }
+            _ => bail!("unavailable Capsule operation"),
+        })
+    }
+}
+
 pub(super) async fn execute(
     app: &crate::UserScope,
     id: &str,
     s: &mut Snapshot,
     mut req: Execution,
 ) -> Result<Output> {
-    let r: &Resources = &app.runtime;
-    let write = !s.read_only;
-    if !s.internet && !s.personal_data {
-        return super::execute(req).await;
-    }
+    req.live = s.internet || s.personal_data;
+    exchange::live(&mut View { app, id, s, budget: Budget::default() }, req).await
+}
 
-    req.live = true;
-    tokio::time::timeout(Duration::from_secs(18), async {
-        let mut worker = Worker::start(req).await?;
-        for n in 0..=4 {
-            let frame = match worker.next().await? {
-                WorkerMessage::Done(out) => return Ok(*out),
-                WorkerMessage::Call(frame) => frame,
-            };
-            ensure!(n < 4, "Capsule call limit");
-            let active: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4",
-            ).bind(r.db.owner.to_string())
-            .bind(id)
-            .bind(s.revision)
-            .bind(s.generation)
-            .fetch_one(&r.db.pool)
-            .await?;
-            ensure!(active == 1 && app.is_active(), Changed);
-            let policy = app.store.policy().await?;
-            let reply = match frame {
-                Frame::Fetch(f) if s.internet && can_fetch(&policy) => {
-                    ensure!(
-                        f.method == "GET"
-                            && f.headers.is_empty()
-                            && f.body.is_none()
-                            && !f.binary
-                            && f.credential.is_none(),
-                        "only public JSON GET supported"
-                    );
-                    let (status, body) = https::get(&f.url).await?;
-                    json!({"status":status,"body":body})
-                }
-                Frame::Search(q) if s.personal_data => json!({"value":search(app,&policy,write,q,id).await?}),
-                Frame::Tool { name, arguments } if s.personal_data => {
-                    ensure!(
-                        arguments.is_object() && serde_json::to_vec(&arguments)?.len() <= 65536,
-                        "invalid arguments"
-                    );
-                    // Remote tools and other capsules can mutate state even if their
-                    // names suggest reads. Only known personal reads are exempt.
-                    if write && !personal::is_read(&name) {
-                        r.claim_external_write(id, s).await?;
-                    }
-                    let value = if name.starts_with("capsule__") {
-                        ensure!(target(&name)?.0 != id, "use a shared module inside the same capsule");
-                        capsule(r, &name, arguments, &policy, write).await?
-                    } else if name.starts_with("mcp__") {
-                        services::call(app, &policy, write, &name, arguments).await?
-                    } else {
-                        personal::call(app, &policy, write, &name, arguments).await?
-                    };
-                    ensure!(serde_json::to_vec(&value)?.len() <= 512 * 1024, "result too large");
-                    json!({"value":value})
-                }
-                _ => bail!("unavailable Capsule operation"),
-            };
-            worker.send(serde_json::to_vec(&reply)?).await?;
-        }
-        bail!("Capsule call limit")
-    })
-    .await?
+#[cfg(test)]
+pub(super) async fn assert_shared_limits(app: &crate::UserScope, id: &str, s: &mut Snapshot) {
+    let mut host = View { app, id, s, budget: Budget::default() };
+    let read = || Frame::Tool { name: "notes_search".into(), arguments: json!({"query":"none"}) };
+    exchange::tests::assert_limits(&mut host, read).await;
+    // Views never get browser tools, whatever else is granted.
+    let mut host = View { budget: Budget::default(), ..host };
+    for name in ["browser_open", "browser_snapshot", "env_exec"] {
+        let frame = Frame::Tool { name: name.into(), arguments: json!({}) };
+        assert!(host.call(frame).await.is_err(), "{name}");
+    }
 }

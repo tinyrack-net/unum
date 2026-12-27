@@ -438,7 +438,9 @@ List<PermissionGroup> _tools(
       {
         'browser_open': l.activityOpenAWebsite,
         'browser_snapshot': l.activityReadThePage,
+        'browser_wait': l.activityWaitForThePage,
         'browser_click': l.activitySelectAnItemOnThePage,
+        'browser_select': l.activityChooseAnOptionOnThePage,
         'browser_type': l.activityEnterInformationOnThePage,
         'browser_press': l.activityPressAKey,
         'browser_fill_secret': l.activitySignInToTheWebsite,

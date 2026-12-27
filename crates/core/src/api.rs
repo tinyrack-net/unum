@@ -138,6 +138,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/capsules/{name}/permissions", put(pod_permission))
         .route("/capsules/{name}/browser", get(pod_browser).post(pod_browser_http))
         .route("/capsules/{name}/http", post(pod_http))
+        .route("/capsules/{name}/refresh", post(start_refresh).get(refresh_status).delete(cancel_refresh))
         .route("/capsules/{name}/run", post(run_pod))
         .route("/capsules", get(list_capsules))
         .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
@@ -1885,6 +1886,8 @@ async fn list_pods(
 fn pod_error(e: anyhow::Error) -> ApiError {
     if e.is::<crate::runtime::pods::Changed>() {
         ApiError::new(StatusCode::CONFLICT, "Capsule changed; reload")
+    } else if e.is::<crate::runtime::refresh::NotGranted>() {
+        ApiError::new(StatusCode::FORBIDDEN, "Refresh not permitted")
     } else {
         ApiError::new(StatusCode::BAD_REQUEST, "Capsule unavailable or operation not permitted")
     }
@@ -1983,6 +1986,36 @@ async fn pod_http(
             .await
             .map_err(pod_error)?,
     ))
+}
+
+async fn start_refresh(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::RefreshStart>,
+) -> ApiResult<unum_proto::pods::RefreshStatus> {
+    let status = crate::runtime::refresh::start(&app, &id, input.revision, input.force).await;
+    Ok(Json(status.map_err(pod_error)?))
+}
+
+async fn refresh_status(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodRevisionQuery>,
+) -> Result<Response, ApiError> {
+    let status = crate::runtime::refresh::status(&app, &id, query.revision).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(status)).into_response())
+}
+
+async fn cancel_refresh(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodRevisionQuery>,
+) -> Result<StatusCode, ApiError> {
+    crate::runtime::refresh::cancel(&app, &id, query.revision).await.map_err(pod_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn run_pod(
@@ -2465,6 +2498,8 @@ async fn update_browser_profile(
     Json(body): Json<UpdateProfile>,
 ) -> Result<StatusCode, ApiError> {
     app.browsers.update_profile(id, &body).await?;
+    // Capsules that refresh with this profile show its name.
+    app.runtime.changed();
     Ok(StatusCode::NO_CONTENT)
 }
 async fn unlink_browser_login(
@@ -2491,9 +2526,14 @@ async fn remove_browser_profile(
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    tokio::spawn(async move { app.browsers.remove_profile(id).await })
-        .await
-        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "profile removal failed"))??;
+    tokio::spawn(async move {
+        app.browsers.remove_profile(id).await?;
+        // Stops refreshes and sign-in viewers approved for it.
+        app.runtime.changed();
+        Ok::<_, ApiError>(())
+    })
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "profile removal failed"))??;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn browser_profiles(Extension(app): Extension<AppState>, _: Authed) -> ApiResult<Vec<ProfileInfo>> {

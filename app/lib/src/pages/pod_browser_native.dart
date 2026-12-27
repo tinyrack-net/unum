@@ -10,6 +10,8 @@ import 'package:flutter/widgets.dart';
 import 'capture_renderer.dart';
 import '../core_client.dart';
 import '../queries.dart';
+import 'capsule_refresh.dart';
+import 'pod_bridge.dart';
 
 const _type = 'net.tinyrack.unum/capsule';
 const _desktop = MethodChannel('$_type-desktop');
@@ -51,16 +53,31 @@ String podShell(String host, PodBundle bundle, {bool internet = false}) {
   const decode = s => new TextDecoder().decode(Uint8Array.from(atob(s), c=>c.charCodeAt(0)));
   const channel = window.UnumCapsule || window.chrome?.webview || window.webkit?.messageHandlers?.UnumCapsule;
   let pending;
+  // Replies are arrays. Refresh messages are objects and may arrive while a
+  // page request is still waiting for its reply.
+  let mounted, requested;
   window.unumCapsuleReply = data => {
+    const text = decode(data);
+    if (text.startsWith('{')) {
+      const message = JSON.parse(text);
+      if (!message.requested) return mounted.refreshed(JSON.stringify(message.refresh));
+      const answer = requested;
+      requested = null;
+      answer?.(JSON.stringify(message.requested));
+      return;
+    }
     const resolve = pending;
     pending = null;
-    if (resolve) resolve(decode(data));
+    if (resolve) resolve(text);
   };
   window.chrome?.webview?.addEventListener('message', e=>window.unumCapsuleReply(e.data));
   const send = data => new Promise(resolve=>{pending=resolve;channel.postMessage(data)});
   const frame = document.createElement('iframe');
   const stop = () => channel.postMessage('stopped');
-  window.unumMountPod(frame, decode('$data'), send, stop);
+  mounted = window.unumMountPod(frame, decode('$data'), send, stop, undefined, undefined, {
+    loaded: () => channel.postMessage('loaded'),
+    refresh: () => new Promise(resolve=>{requested=resolve;channel.postMessage('refresh')}),
+  });
   document.body.append(frame);
   channel.postMessage('ready');
 })();
@@ -133,7 +150,16 @@ class _StaticHtmlSurfaceState extends _NativeSurfaceState<StaticHtmlSurface> {
 }
 
 class PodBrowser extends StatefulWidget {
-  const PodBrowser({required this.queries, required this.pod, required this.onFailure, super.key});
+  const PodBrowser({
+    required this.queries,
+    required this.pod,
+    required this.onFailure,
+    this.refresh,
+    this.onLoaded,
+    super.key,
+  });
+  final CapsuleRefresh? refresh;
+  final VoidCallback? onLoaded;
   final SessionQueries queries;
   final PodSummary pod;
   final VoidCallback onFailure;
@@ -143,8 +169,9 @@ class PodBrowser extends StatefulWidget {
 
 class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
   Timer? _watch;
-  bool _busy = false, _checking = false;
-  int _generation = 0, _sequence = 0;
+  bool _busy = false, _checking = false, _loaded = false, _refreshing = false;
+  int _sequence = 0;
+  late final _bridge = PodBridge(queries: widget.queries, pod: widget.pod, refresh: widget.refresh);
   final _window = Stopwatch()..start();
   int _calls = 0;
 
@@ -155,7 +182,7 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
     final bundle = await widget.queries.api.podBundle(pod);
     final host = await rootBundle.loadString('web/pod_host.js');
     if (!_active) return null;
-    _generation = bundle.generation;
+    _bridge.generation = bundle.generation;
     return podShell(host, bundle, internet: pod.internet);
   }
 
@@ -165,10 +192,32 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
   @override
   void _ready() {
     _watch = Timer.periodic(const Duration(seconds: 15), (_) => _check());
+    widget.refresh?.pageStatus.addListener(_announce);
+    _announce();
+  }
+
+  void _announce() {
+    final status = widget.refresh?.pageStatus.value;
+    if (status != null) unawaited(_push('refresh', PodBridge.pageJson(status)));
+  }
+
+  Future<void> _push(String kind, String status) async {
+    try {
+      await _reply('{"$kind":$status}');
+    } catch (e) {
+      _failure(e);
+    }
+  }
+
+  Future<void> _reply(String text) async {
+    if (!_active) return;
+    final payload = base64Encode(utf8.encode(text));
+    await _channel!.invokeMethod<void>('reply', _overlay ? {'id': _id, 'data': payload} : payload);
   }
 
   @override
   void _shutdown() {
+    widget.refresh?.pageStatus.removeListener(_announce);
     _watch?.cancel();
     super._shutdown();
   }
@@ -182,8 +231,7 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
     if (!_active || _checking) return;
     _checking = true;
     try {
-      final allowed = await widget.queries.checkPodBrowserAccess(widget.pod);
-      if (!allowed) {
+      if (!await _bridge.allowed()) {
         _stop();
       }
     } catch (e) {
@@ -199,42 +247,27 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
       _window.reset();
       _calls = 0;
     }
-    if (_watch == null || _busy || ++_calls > 60) return _stop();
+    if (_watch == null || ++_calls > 60) return _stop();
+    if (data == 'loaded') {
+      if (_loaded) return _stop();
+      _loaded = true;
+      widget.onLoaded?.call();
+      return;
+    }
+    if (data == 'refresh') {
+      if (_refreshing) return _stop();
+      _refreshing = true;
+      final status = await _bridge.requestRefresh();
+      _refreshing = false;
+      return _push('requested', status);
+    }
+    if (_busy) return _stop();
     _busy = true;
     final packet = jsonDecode(data);
     if (packet is! List || packet.length != 5 || packet.first != ++_sequence) return _stop();
-    final path = packet[2] as String;
-    final method = packet[1] as String;
-    final external =
-        widget.pod.internet &&
-        path.startsWith('https://') &&
-        method == 'GET' &&
-        packet[3] == null &&
-        packet[4] == null;
-    if ((!external && !path.startsWith('/api/')) || path.length > 2048 || !{'GET', 'POST'}.contains(method)) {
-      return _stop();
-    }
-    final pod = widget.pod;
-    final result = await widget.queries.api
-        .podHttp(
-          pod.id,
-          revision: pod.revision,
-          generation: _generation,
-          browser: true,
-          request: PodRequest(
-            method: method,
-            path: path,
-            body: packet[3] as String?,
-            contentType: packet[4] as String?,
-          ),
-        )
-        .timeout(const Duration(seconds: 20));
-    if (!_active || result.revision != pod.revision) return _stop();
-    _generation = result.generation;
-    final r = result.response;
-    final payload = base64Encode(utf8.encode(jsonEncode([r.status, r.contentType, r.body])));
+    final reply = await _bridge.request(packet);
     _busy = false;
-    await _channel!.invokeMethod<void>('reply', _overlay ? {'id': _id, 'data': payload} : payload);
+    await _reply(jsonEncode(reply));
   }
 }
 

@@ -20,7 +20,7 @@ fn get() -> String {
     "GET".into()
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

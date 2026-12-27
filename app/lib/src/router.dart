@@ -1,6 +1,8 @@
 import 'action_roles.dart';
 import 'text_roles.dart';
 
+import 'dart:convert';
+import 'dart:math';
 import 'dart:ui' show FlutterView;
 
 import 'package:flutter/services.dart';
@@ -531,6 +533,7 @@ GoRouter buildRouter(AppSession session) {
   return GoRouter(
     observers: overlayHistory(),
     refreshListenable: session,
+    extraCodec: RouteExtras(),
     initialLocation: session.initialRoute ?? Routes.chat,
     overridePlatformDefaultLocation: session.initialRoute != null,
     redirect: (context, state) {
@@ -954,6 +957,47 @@ class _UnreachableState extends State<_Unreachable> {
       },
     );
   }
+}
+
+/// The router encodes and restores `extra` on every session update. Without this
+/// a launch was dropped, which replaced the opening capsule with its details.
+///
+/// Only a token enters browser history. A reload forgets the launch, so an old
+/// entry can never start a capsule.
+class RouteExtras extends Codec<Object?, Object?> {
+  final _launches = <String, CapsuleLaunch>{};
+  final _tokens = Expando<String>();
+  final _run = Random.secure().nextInt(1 << 30);
+
+  @override
+  late final Converter<Object?, Object?> encoder = _ExtraConverter((extra) {
+    if (extra is CapsuleLaunch) {
+      final token = _tokens[extra] ??= '$_run.${_launches.length}';
+      _launches[token] = extra;
+      return {'launch': token};
+    }
+    try {
+      return jsonEncode(extra);
+    } on JsonUnsupportedObjectError {
+      return null;
+    }
+  });
+
+  @override
+  late final Converter<Object?, Object?> decoder = _ExtraConverter(
+    (saved) => switch (saved) {
+      {'launch': final String token} => _launches[token],
+      final String json => jsonDecode(json),
+      _ => null,
+    },
+  );
+}
+
+class _ExtraConverter extends Converter<Object?, Object?> {
+  const _ExtraConverter(this._convert);
+  final Object? Function(Object?) _convert;
+  @override
+  Object? convert(Object? input) => _convert(input);
 }
 
 // An explicit user click, never a URL flag or a restored deep link.

@@ -8,12 +8,18 @@ import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' show parseFragment;
+import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../chat/activity.dart' show describeAction;
+import '../chat/browser_viewer.dart';
 import '../chat/capsule_source_review.dart';
 import '../core_client.dart';
+import '../demo/capsule_refresh.dart';
+import '../demo/demo_session.dart' show DemoActions;
 import '../editor.dart' show AppEditor;
 import '../files/actions.dart';
 import '../files/source.dart';
@@ -29,10 +35,12 @@ import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart';
 import 'asset_documents.dart';
+import 'capsule_refresh.dart';
 import 'pod_browser.dart';
 
 part 'capsule_grid.dart';
 part 'capsule_create.dart';
+part 'capsule_refresh_view.dart';
 part 'pods_page.dart';
 part 'pod_management.dart';
 

@@ -32,6 +32,8 @@ mod skill_tools;
 mod skills;
 mod store;
 mod subagents;
+#[cfg(test)]
+mod test_app;
 mod tools;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -131,7 +133,8 @@ impl App {
         hub.on_owner_change(move |owner| env_events.scoped(owner).changed("envs"));
         let vault_events = db.clone();
         vault.on_owner_change(move |owner| vault_events.scoped(owner).changed("vault"));
-        let runtime = Arc::new(runtime::Resources::new(&args.data_dir, db.clone()).await?);
+        let runtime =
+            Arc::new(runtime::Resources::new(&args.data_dir, db.clone(), browser_vault.clone()).await?);
         Ok(Arc::new(App {
             accounts,
             diagnostics: Default::default(),

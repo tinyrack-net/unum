@@ -22,7 +22,17 @@ void afterOverlayPop(NavigatorState navigator, VoidCallback navigate) {
 /// arguments enter browser history. A rejected pop re-arms the entry.
 class _OverlayHistory extends NavigatorObserver {
   final _routes = <Route<dynamic>>{};
-  late final JSFunction _listener = _back.toJS;
+  _OverlayHistory() {
+    if (_installed) return;
+    _installed = true;
+    web.window.addEventListener('popstate', ((web.Event event) => _listening?._back(event)).toJS, true.toJS);
+  }
+
+  // Chromium runs window listeners in registration order, even capturing ones.
+  // Register once, before the engine reads its first route: otherwise the
+  // router handles the synthetic Back too and rebuilds the page underneath.
+  static bool _installed = false;
+  static _OverlayHistory? _listening;
   bool _armed = false;
   bool _returning = false;
   String? _url;
@@ -46,12 +56,12 @@ class _OverlayHistory extends NavigatorObserver {
     _url = window.location.href;
     window.history.pushState(window.history.state, '');
     _armed = true;
-    window.addEventListener('popstate', _listener, true.toJS);
+    _listening = this;
   }
 
   void _back(web.Event event) {
     final window = web.window;
-    window.removeEventListener('popstate', _listener, true.toJS);
+    _listening = null;
     _armed = false;
     final returning = _returning;
     _returning = false;
@@ -80,7 +90,7 @@ class _OverlayHistory extends NavigatorObserver {
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     if (!_routes.remove(route) || _routes.isNotEmpty || !_armed) return;
-    web.window.removeEventListener('popstate', _listener, true.toJS);
+    if (identical(_listening, this)) _listening = null;
     _armed = false;
     _returning = false;
   }

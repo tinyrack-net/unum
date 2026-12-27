@@ -488,6 +488,16 @@ impl Conversations {
         draft
     }
 
+    /// An unsaved, unlisted conversation nobody can answer in: a request stops it.
+    pub(crate) fn unattended_draft(&self) -> Conversation {
+        let draft = self.draft(None);
+        draft.with(|st| {
+            st.begin();
+            st.unattended = true;
+        });
+        draft
+    }
+
     pub async fn create(&self, first_message: &str, project: Option<Uuid>) -> Result<Arc<Conversation>> {
         self.create_run(first_message, project, false).await
     }
@@ -2183,6 +2193,7 @@ impl TurnDeps {
             vault: &self.vault,
             devices: &self.devices,
             project: self.project.as_ref(),
+            refresh: None,
         }
     }
 }

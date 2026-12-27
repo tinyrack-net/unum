@@ -31,6 +31,9 @@ function noClick() {
 function noInput() {
   throw Error(`Detached DOM: no input sent. Use browser_type with {ref:${this.ref},text} for ordinary text, never secrets.`);
 }
+function noSelect() {
+  throw Error(`Detached DOM: no option chosen. Use browser_select with {ref:${this.ref},value}.`);
+}
 function hideValue() { return ''; }
 
 // No page markup is parsed. Text that resembles HTML stays a literal text node.
@@ -45,7 +48,7 @@ export function documentFromRows(rows) {
     if (ref != null) {
       Object.defineProperties(node, {ref: {value: ref}, click: {value: noClick}});
       if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-        Object.defineProperty(node, 'value', {get: hideValue, set: noInput});
+        Object.defineProperty(node, 'value', {get: hideValue, set: tag === 'select' ? noSelect : noInput});
       }
     }
     (parent === -1 ? doc : nodes[parent]).appendChild(node);

@@ -11,7 +11,9 @@ use tokio::{
 use unum_proto::runtime::{Execution, WorkerMessage};
 
 use unum_runtime::limits::{self, IPC as LIMIT, IPC_TIMEOUT};
-static SLOTS: Semaphore = Semaphore::const_new(limits::WORKERS);
+static SLOTS: Semaphore =
+    // Unit tests share one process and must not see each other as load.
+    Semaphore::const_new(if cfg!(test) { 64 } else { limits::WORKERS });
 
 pub(super) struct Worker {
     child: Child,
@@ -27,8 +29,12 @@ impl Worker {
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        #[cfg(not(test))]
+        command.arg("runtime");
+        // The unit-test executable is not unum-server; it hosts the same worker as a test.
+        #[cfg(test)]
+        command.args(["runtime::worker::child", "--exact", "--ignored", "--nocapture"]);
         let mut child = command
-            .arg("runtime")
             .env_clear()
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -58,6 +64,12 @@ impl Worker {
         timeout(IPC_TIMEOUT, async {
             let mut bytes = Vec::new();
             (&mut self.output).take((LIMIT + 1) as u64).read_until(b'\n', &mut bytes).await?;
+            // Skip the harness's own lines before the first message.
+            #[cfg(test)]
+            while !bytes.is_empty() && !bytes.starts_with(b"{") {
+                bytes.clear();
+                (&mut self.output).take((LIMIT + 1) as u64).read_until(b'\n', &mut bytes).await?;
+            }
             if bytes.last() != Some(&b'\n') {
                 ensure!(
                     bytes.len() <= LIMIT,
@@ -75,4 +87,13 @@ impl Worker {
         .await
         .map_err(|_| limits::timeout("worker response", start, IPC_TIMEOUT))?
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "worker process of the other tests"]
+fn child() {
+    println!();
+    let done = unum_runtime::worker().is_ok();
+    std::process::exit(i32::from(!done));
 }

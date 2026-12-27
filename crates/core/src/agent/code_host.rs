@@ -3,33 +3,11 @@ use super::*;
 use anyhow::ensure;
 use unum_runtime::limits;
 
-#[derive(Default)]
-struct Budget {
-    calls: usize,
-    bytes: usize,
-}
-impl Budget {
-    fn charge(&mut self, args: usize) -> Result<()> {
-        limits::check("code tool call", self.calls + 1, limits::TOOL_CALLS)?;
-        limits::check("tool argument bytes", args, limits::TOOL_ARGS)?;
-        self.calls += 1;
-        Ok(())
-    }
-    fn record(&mut self, size: usize) -> Result<()> {
-        limits::check("tool response bytes", size, limits::TOOL_RESPONSE)
-            .and_then(|_| {
-                limits::check("cumulative tool response bytes", self.bytes + size, limits::TOOL_TOTAL)
-            })
-            .map_err(|e| anyhow::anyhow!("{e}; narrow the request; do not repeat writes"))?;
-        self.bytes += size;
-        Ok(())
-    }
-}
-
 pub(crate) struct CodeHost<'a> {
     runner: &'a Runner<'a>,
     stack: Vec<String>,
-    budget: Budget,
+    /// Charged by the exchange loop, shared with nested capsules.
+    pub(crate) budget: crate::runtime::Budget,
     pub(crate) tool_media: Vec<crate::llm::MediaPart>,
     pub(crate) pins: Option<std::collections::BTreeMap<String, String>>,
 }
@@ -55,7 +33,7 @@ impl Drop for CodeHost<'_> {
 
 impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
-        Self { runner, tool_media: vec![], pins: None, stack: vec![], budget: Budget::default() }
+        Self { runner, tool_media: vec![], pins: None, stack: vec![], budget: Default::default() }
     }
     pub(crate) fn enter(&mut self, name: &str) -> Result<()> {
         ensure!(!self.stack.iter().any(|s| s == name), "recursive capsule");
@@ -63,16 +41,11 @@ impl<'a> CodeHost<'a> {
         self.stack.push(name.to_owned());
         Ok(())
     }
-    fn result(&mut self, output: String) -> Result<Value> {
-        self.budget.record(output.len())?;
-        Ok(serde_json::from_str(&output).unwrap_or(Value::String(output)))
-    }
-    pub(crate) async fn search(&mut self, query: &Value) -> Result<Value> {
-        self.budget.charge(query.to_string().len())?;
+    pub(crate) async fn search(&mut self, query: &Value) -> Result<String> {
         let r = self.runner;
         ensure!(r.specs.iter().any(|s| s.function.name == "tool_search"), "tool_search unavailable");
         authorize(r.turn, r.mcp, "tool_search", query, r.worker).await?;
-        self.result(self.runner.catalog.search(query)?)
+        self.runner.catalog.search(query)
     }
     pub(crate) fn validate(&self, calls: &[String]) -> Result<()> {
         for name in calls.iter().map(String::as_str) {
@@ -101,10 +74,12 @@ impl<'a> CodeHost<'a> {
         }
         Ok(())
     }
-    pub(crate) async fn invoke(&mut self, name: &str, args: Value) -> Result<Value> {
+    pub(crate) async fn invoke(&mut self, name: &str, args: Value) -> Result<String> {
         let r = self.runner;
         let raw = args.to_string();
-        self.budget.charge(raw.len())?;
+        if let Some(approval) = r.turn.refresh {
+            approval.tool(name)?;
+        }
         let (_, mut args) = r.catalog.resolve(r.specs, name, &raw)?;
         if let Some(project) = r.turn.project {
             crate::projects::apply_defaults(project, name, &mut args);
@@ -120,16 +95,15 @@ impl<'a> CodeHost<'a> {
             authorize(r.turn, r.mcp, name, &args, r.worker).await?;
             // Only authorized, declared calls from inline code. A child can forge
             // any frame, but cannot set the parent's capsule stack or turn mode.
-            let out = if name == "browser_snapshot" && args["document"] == true {
+            if name == "browser_snapshot" && args["document"] == true {
                 ensure!(
                     self.stack.is_empty() && r.worker.is_none() && !conv.unattended(),
                     "browser.document requires interactive inline code"
                 );
-                r.turn.browsers.select(&args).await?.document(r.turn).await?
+                r.turn.browsers.select(&args).await?.document(r.turn).await
             } else {
-                self.dispatch(name, &args).await?
-            };
-            self.result(out)
+                self.dispatch(name, &args).await
+            }
         }
         .await;
         let summary = match &result {
@@ -188,27 +162,4 @@ impl<'a> CodeHost<'a> {
             super::dispatch(turn, r.features, r.mcp, name, args).await
         }
     }
-}
-
-#[test]
-fn shared_code_budget_boundaries() -> Result<()> {
-    let mut budget = Budget::default();
-    assert!(budget.charge(256 * 1024 + 1).unwrap_err().to_string().contains("actual=262145 limit=262144"));
-    for _ in 0..256 {
-        budget.charge(256 * 1024)?;
-    }
-    assert!(budget.charge(0).unwrap_err().to_string().contains("actual=257 limit=256"));
-    assert!(
-        budget.record(8 * limits::MIB + 1).unwrap_err().to_string().contains("actual=8388609 limit=8388608")
-    );
-    for _ in 0..8 {
-        budget.record(8 * limits::MIB)?;
-    }
-    let error = budget.record(1).unwrap_err().to_string();
-    assert!(
-        error.contains("cumulative")
-            && error.contains("actual=67108865 limit=67108864")
-            && error.contains("do not repeat writes")
-    );
-    Ok(())
 }

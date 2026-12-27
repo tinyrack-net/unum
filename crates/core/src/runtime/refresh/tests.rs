@@ -1,0 +1,706 @@
+use super::*;
+use crate::{policy::Policy, test_app::TestApp};
+use unum_proto::pods::{PodExport, PodInput, PodManage, PodPermission, PodRequest};
+
+mod browser;
+
+const NO_BROWSER: Value = Value::Null;
+
+fn files(body: &str, calls: Value, refresh: Value) -> pods::Files {
+    let mut manifest = json!({"tools":{"collect":{
+        "description":"Collect","entry":"collect.js","calls":calls,
+        "inputSchema":{"type":"object","properties":{"n":{"type":"number"}},"additionalProperties":false}
+    }}});
+    if !refresh.is_null() {
+        manifest["refresh"] = refresh;
+    }
+    let server = "export default {async fetch(r,e){\
+        if(r.method==='POST')await e.storage.set('n',Number(await r.text()));\
+        return Response.json(await e.storage.get('n')??null)}}";
+    pods::Files::from([
+        ("capsule.json".into(), manifest.to_string()),
+        ("collect.js".into(), format!("export default async (args,{{storage,tools}})=>{{{body}}}")),
+        ("server.js".into(), server.into()),
+        ("public/app.html".into(), "<main></main>".into()),
+        ("public/app.js".into(), String::new()),
+        ("public/app.css".into(), String::new()),
+    ])
+}
+
+fn source(id: &str, files: pods::Files) -> PodSource {
+    PodSource {
+        id: id.into(),
+        title: "Demo".into(),
+        description: None,
+        icon: None,
+        color: None,
+        revision: 0,
+        code: String::new(),
+        files,
+    }
+}
+
+fn permission(revision: i64, refresh: Option<bool>) -> PodPermission {
+    PodPermission { revision, internet: false, browser: Some(true), personal_data: false, refresh }
+}
+
+async fn summary(r: &Resources, id: &str) -> PodSummary {
+    r.pods().await.unwrap().into_iter().find(|p| p.id == id).unwrap()
+}
+
+/// Saves and grants. The capsule is at revision 2.
+async fn granted(app: &UserScope, id: &str, body: &str, calls: Value, refresh: Value) -> Result<()> {
+    app.runtime.put_pod(source(id, files(body, calls, refresh)), false).await?;
+    app.runtime.set_pod_permission(id, permission(1, Some(true)), &Policy::default()).await
+}
+
+async fn finished(app: &UserScope, id: &str, revision: i64) -> RefreshStatus {
+    for _ in 0..1500 {
+        let s = status(app, id, revision).await.unwrap();
+        if s.state != RefreshState::Running {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("refresh did not finish");
+}
+
+async fn idle(app: &UserScope, id: &str) {
+    for _ in 0..500 {
+        if app.runtime.refreshes.get(&(app.owner, id.into())).is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("refresh still running");
+}
+
+const COUNT: &str = "await storage.set('n',(await storage.get('n')??0)+1);";
+/// Blocks inside the worker, which only the parent can end.
+const SLOW: &str = "const t=Date.now()+20000;while(Date.now()<t){}";
+
+/// The profile every new account starts with.
+async fn first_profile(app: &UserScope) -> Uuid {
+    app.browsers.profile_settings(&app.vault).await.unwrap()[0].id
+}
+
+async fn add_profile(app: &UserScope, name: &str) -> Uuid {
+    let new = unum_proto::browser::NewProfile { name: name.into(), description: String::new() };
+    app.browsers.add_profile(new).await.unwrap().id
+}
+
+fn minimal() -> Value {
+    json!({"tool":"collect"})
+}
+
+#[test]
+fn declarations_are_strict() {
+    let check = |calls: Value, refresh: Value| declaration(&files("", calls, refresh));
+    let id = Uuid::from_u128(1);
+    let browser = |origins: Value| json!({"tool":"collect","browser":{"profile":id,"origins":origins}});
+    assert!(check(json!([]), Value::Null).unwrap().is_none());
+    let d = check(json!([]), minimal()).unwrap().unwrap();
+    assert_eq!((d.min_interval_seconds, d.args), (60, json!({})));
+    let ok =
+        check(json!(["browser_open"]), browser(json!(["https://www.example.com", "https://a.test:444"])));
+    assert_eq!(ok.unwrap().unwrap().browser.unwrap().profile, id);
+    for (calls, refresh) in [
+        (json!([]), json!({"tool":"missing"})),
+        (json!([]), json!({"tool":"collect","args":{"n":"x"}})),
+        (json!([]), json!({"tool":"collect","args":{"other":1}})),
+        (json!([]), json!({"tool":"collect","minIntervalSeconds":86401})),
+        (json!([]), json!({"tool":"collect","minIntervalSeconds":-1})),
+        (json!([]), json!({"tool":"collect","interval":1})),
+        (json!([]), json!("collect")),
+        (json!(["browser_open"]), minimal()),
+        (json!(["browser_fill_secret"]), browser(json!(["https://www.example.com"]))),
+        (json!(["browser_request_help"]), browser(json!(["https://www.example.com"]))),
+        (json!(["browser_enter_code"]), browser(json!(["https://www.example.com"]))),
+        (json!(["browser_upload"]), browser(json!(["https://www.example.com"]))),
+        (json!(["browser_download"]), browser(json!(["https://www.example.com"]))),
+        (json!(["request_credential"]), minimal()),
+        (json!([]), browser(json!([]))),
+        (json!([]), browser(json!(["https://a.test", "https://a.test"]))),
+        (json!([]), browser(json!((0..9).map(|i| format!("https://a{i}.test")).collect::<Vec<_>>()))),
+        // As in tool arguments: the ID is required and a name is never one.
+        (json!([]), json!({"tool":"collect","browser":{"origins":["https://a.test"]}})),
+        (json!([]), json!({"tool":"collect","browser":{"profile":"Browser","origins":["https://a.test"]}})),
+    ] {
+        assert!(check(calls.clone(), refresh.clone()).is_err(), "{calls} {refresh}");
+    }
+    for origin in [
+        "http://www.example.com",
+        "https://www.example.com/",
+        "https://www.example.com/path",
+        "https://*.example.com",
+        "https://user@www.example.com",
+        "https://WWW.example.com",
+        "https://www.example.com:443",
+        "www.example.com",
+        "",
+    ] {
+        assert!(check(json!([]), browser(json!([origin]))).is_err(), "{origin}");
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_refresh_is_refused_on_save_but_never_hides_tools() -> Result<()> {
+    let test = TestApp::new().await?;
+    let r = &test.app.runtime;
+    let bad = files("", json!([]), json!({"tool":"missing"}));
+    assert!(r.put_pod(source("site", bad.clone()), false).await.is_err());
+    r.manage("capsule_create", &json!({"capsule":"auto"})).await?;
+    for path in ["collect.js", "capsule.json"] {
+        r.manage("capsule_write", &json!({"capsule":"auto","path":path,"content":bad[path]})).await?;
+    }
+    assert_eq!(r.capsule_specs().await?[0].function.name, "capsule__auto__collect");
+    let report = r.manage("capsule_validate", &json!({"capsule":"auto"})).await?;
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["errors"].as_object().unwrap().keys().collect::<Vec<_>>(), ["capsule.json refresh"]);
+    // A nested capsule may not bring browser access its caller did not declare.
+    let nested = json!({"tools":{"open":{"description":"o","entry":"o.js","inputSchema":{"type":"object"},"calls":["browser_open"]}}});
+    r.manage("capsule_create", &json!({"capsule":"nav"})).await?;
+    for (path, content) in [("capsule.json", nested.to_string()), ("o.js", "export default ()=>1".into())] {
+        r.manage("capsule_write", &json!({"capsule":"nav","path":path,"content":content})).await?;
+    }
+    let mut save = json!(source("outer", files("", json!(["capsule__nav__open"]), minimal())));
+    assert!(r.prepare_save(&save).await.is_err());
+    let scoped = |id: Uuid| json!({"tool":"collect","browser":{"profile":id,"origins":["https://a.test"]}});
+    save["files"] = json!(files("", json!(["capsule__nav__open"]), scoped(Uuid::new_v4())));
+    let unknown = r.prepare_save(&save).await.err().unwrap();
+    assert!(format!("{unknown:#}").contains("unknown browser profile ID"), "{unknown:#}");
+    let scoped = scoped(first_profile(&test.app).await);
+    save["files"] = json!(files("", json!(["capsule__nav__open"]), scoped));
+    r.prepare_save(&save).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn consent_is_off_by_default_and_bound_to_the_reviewed_source() -> Result<()> {
+    let test = TestApp::new().await?;
+    let (app, r) = (&test.app, &test.app.runtime);
+    r.manage("capsule_create", &json!({"capsule":"lib"})).await?;
+    let lib = json!({"tools":{"get":{"description":"g","entry":"g.js","inputSchema":{"type":"object"},"calls":["time_now"],"fetch":[{"url":"https://api.example.com/","methods":["GET"]}]}}});
+    let write = |path: &str, content: String| json!({"capsule":"lib","path":path,"content":content});
+    r.manage("capsule_write", &write("capsule.json", lib.to_string())).await?;
+    r.manage("capsule_write", &write("g.js", "export default ()=>1".into())).await?;
+    let profile = first_profile(app).await;
+    let refresh = json!({"tool":"collect","minIntervalSeconds":5,"browser":{"profile":profile,"origins":["https://a.test"]}});
+    let src = source("site", files("", json!(["capsule__lib__get", "browser_open"]), refresh));
+    let card = r.put_pod(src, false).await?;
+    let request = card.refresh_request.unwrap();
+    assert!(!card.refresh);
+    assert_eq!(request.calls, ["browser_open", "capsule__lib__get", "time_now"]);
+    assert_eq!(request.fetch[0].url, "https://api.example.com/");
+    assert_eq!((request.profile, request.profile_name.as_deref()), (Some(profile), Some("Browser")));
+    assert_eq!((request.origins.len(), request.min_interval_seconds), (1, 5));
+    assert!(start(app, "site", 1, false).await.unwrap_err().is::<NotGranted>());
+    // Other grants never imply this one, and leaving it out keeps it.
+    let policy = Policy::default();
+    let all = PodPermission { internet: true, personal_data: true, ..permission(1, None) };
+    r.set_pod_permission("site", all, &policy).await?;
+    assert!(!summary(r, "site").await.refresh);
+    r.set_pod_permission("site", permission(2, Some(true)), &policy).await?;
+    let card = summary(r, "site").await;
+    assert!(card.refresh && !card.internet && !card.personal_data);
+    r.set_pod_permission("site", permission(3, None), &policy).await?;
+    assert!(summary(r, "site").await.refresh);
+    let rename = PodManage::Rename { revision: 4, generation: 0, title: "New".into() };
+    assert!(r.manage_pod("site", rename, false).await?.unwrap().refresh);
+    // A changed dependency voids it without touching this capsule.
+    r.manage("capsule_write", &write("g.js", "export default ()=>2".into())).await?;
+    let card = summary(r, "site").await;
+    assert!(!card.refresh && card.refresh_request.is_some() && card.revision == 5);
+    assert!(r.refresh_approval("site", 5).await.is_err_and(|e| e.is::<NotGranted>()));
+    assert!(r.refresh_approval("site", 4).await.is_err_and(|e| e.is::<Changed>()));
+    r.set_pod_permission("site", permission(5, Some(true)), &policy).await?;
+    assert!(summary(r, "site").await.refresh);
+    // Copies and new or restored source start without it.
+    let copy = PodManage::Duplicate { revision: 6, generation: 0, title: None };
+    assert!(!r.manage_pod("site", copy, true).await?.unwrap().refresh);
+    let current = r.pod_source("site").await?;
+    let export = PodExport::Project {
+        format: "unum-capsule-v1".into(),
+        title: "Import".into(),
+        description: None,
+        icon: None,
+        color: None,
+        files: current.files.clone(),
+    };
+    assert!(!r.import_pod(export, true).await?.refresh);
+    assert!(!r.put_pod(current, true).await?.refresh);
+    let stored: String = sqlx::query_scalar("SELECT refresh_digest FROM capsule_projects WHERE id='site'")
+        .fetch_one(&r.db.pool)
+        .await?;
+    assert!(stored.is_empty());
+    r.set_pod_permission("site", permission(7, Some(true)), &policy).await?;
+    let restore = PodManage::Restore { revision: 8, generation: 0, source_revision: 6 };
+    assert!(!r.manage_pod("site", restore, true).await?.unwrap().refresh);
+    r.set_pod_permission("site", permission(9, Some(true)), &policy).await?;
+    r.set_pod_permission("site", permission(10, Some(false)), &policy).await?;
+    assert!(!summary(r, "site").await.refresh);
+    Ok(())
+}
+
+#[tokio::test]
+async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()> {
+    // Point REFRESH_TEST_DB at an empty disposable PostgreSQL database to cover it too.
+    let database = std::env::var("REFRESH_TEST_DB").unwrap_or("sqlite::memory:".into());
+    let test = TestApp::open(&database, None).await?;
+    let app = &test.app;
+    // Ask mode prompts for every run in a chat. The grant replaces that default.
+    app.store.set_policy(Policy { mode: Mode::Ask, ..Default::default() }).await?;
+    let body = format!(
+        "await tools.call('time_now',{{}});if(await storage.get('n')===2)throw Error('page text secret');{COUNT}"
+    );
+    granted(app, "site", &body, json!(["time_now"]), minimal()).await?;
+    let before = status(app, "site", 2).await?;
+    assert_eq!((before.state, before.last_success_at), (RefreshState::Idle, None));
+    let first = start(app, "site", 2, false).await?;
+    assert_eq!((first.state, first.finished_at), (RefreshState::Running, None));
+    let done = finished(app, "site", 2).await;
+    assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
+    assert_eq!((done.run.clone(), done.generation), (first.run, 1));
+    assert_eq!(done.last_success_at, done.finished_at);
+    assert!(app.conversations.list().await?.is_empty());
+    let saved: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM conversations").fetch_one(&app.store.db.pool).await?;
+    assert_eq!(saved, 0);
+    // Within the interval the recent result is returned; force runs again.
+    assert_eq!(start(app, "site", 2, false).await?.run, done.run);
+    assert_ne!(start(app, "site", 2, true).await?.run, done.run);
+    let second = finished(app, "site", 2).await;
+    assert_eq!((second.state, second.generation), (RefreshState::Succeeded, 2));
+    start(app, "site", 2, true).await?;
+    let failed = finished(app, "site", 2).await;
+    assert_eq!((failed.state, failed.generation), (RefreshState::Failed, 2));
+    assert_eq!(failed.last_success_at, second.finished_at);
+    assert!(!failed.message.unwrap().contains("secret"));
+    // As after a restart: nothing in memory, the interval still holds.
+    let fresh = Resources {
+        store: app.runtime.store.clone(),
+        db: app.runtime.db.clone(),
+        refreshes: Default::default(),
+        profiles: app.runtime.profiles.clone(),
+    };
+    let last = fresh.refresh_finished("site").await?.unwrap();
+    assert_eq!((last.status.run, last.status.last_success_at), (failed.run.clone(), second.finished_at));
+    assert_eq!(start(app, "site", 2, false).await?.run, failed.run);
+    sqlx::query("UPDATE capsule_refreshes SET finished_at=finished_at-60001")
+        .execute(&app.store.db.pool)
+        .await?;
+    assert_ne!(start(app, "site", 2, false).await?.run, failed.run);
+    finished(app, "site", 2).await;
+    // A source edit forgets the result but not the last success. Deletion does.
+    let r = &app.runtime;
+    let mut changed = r.pod_source("site").await?;
+    changed.files.insert("note.js".into(), "// new".into());
+    r.put_pod(changed, false).await?;
+    r.set_pod_permission("site", permission(3, Some(true)), &Policy::default()).await?;
+    let edited = status(app, "site", 4).await?;
+    assert_eq!((edited.state, edited.last_success_at), (RefreshState::Idle, second.finished_at));
+    let generation = edited.generation;
+    r.manage_pod("site", PodManage::Delete { revision: 4, generation }, false).await?;
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM capsule_refreshes").fetch_one(&r.db.pool).await?;
+    assert_eq!(rows, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_run_at_a_time_and_every_revocation_stops_it() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let r = &app.runtime;
+    granted(app, "site", SLOW, json!([]), minimal()).await?;
+    let (a, b) = tokio::join!(start(app, "site", 2, false), start(app, "site", 2, true));
+    let (a, b) = (a?, b?);
+    assert!(a.run.is_some() && a.run == b.run);
+    assert_eq!(status(app, "site", 2).await?.state, RefreshState::Running);
+    assert!(cancel(app, "site", 1).await.unwrap_err().is::<Changed>());
+    cancel(app, "site", 2).await?;
+    let stopped = status(app, "site", 2).await?;
+    assert_eq!((stopped.state, stopped.generation), (RefreshState::Cancelled, 0));
+    cancel(app, "site", 2).await?;
+    let policy = Policy::default();
+    // Turning the permission off.
+    start(app, "site", 2, true).await?;
+    r.set_pod_permission("site", permission(2, Some(false)), &policy).await?;
+    idle(app, "site").await;
+    // Editing the source. The next start does not join the old run.
+    r.set_pod_permission("site", permission(3, Some(true)), &policy).await?;
+    let old = start(app, "site", 4, true).await?;
+    r.put_pod(r.pod_source("site").await?, false).await?;
+    r.set_pod_permission("site", permission(5, Some(true)), &policy).await?;
+    let new = start(app, "site", 6, true).await?;
+    assert_ne!(old.run, new.run);
+    // Suspending the account, even briefly.
+    app.disable();
+    app.enable();
+    idle(app, "site").await;
+    assert_eq!(status(app, "site", 6).await?.state, RefreshState::Cancelled);
+    start(app, "site", 6, true).await?;
+    r.manage_pod("site", PodManage::Delete { revision: 6, generation: 0 }, false).await?;
+    idle(app, "site").await;
+    assert!(status(app, "site", 6).await.unwrap_err().is::<Changed>());
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_rules_and_agent_limits_win() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let body = format!("await tools.call('time_now',{{}});{COUNT}");
+    granted(app, "site", &body, json!(["time_now"]), minimal()).await?;
+    let run = async |rules: &[(&str, Decision)]| {
+        let mut policy = app.store.policy().await.unwrap();
+        policy.mode = Mode::Auto;
+        policy.rules = rules.iter().map(|(k, d)| (k.to_string(), *d)).collect();
+        app.store.set_policy(policy).await.unwrap();
+        start(app, "site", 2, true).await.unwrap();
+        finished(app, "site", 2).await
+    };
+    for name in ["time_now", "runtime_run", "capsule__site__collect"] {
+        let ask = run(&[(name, Decision::Ask)]).await;
+        assert_eq!((ask.state, ask.generation), (RefreshState::NeedsAttention, 0), "{name}");
+        let deny = run(&[(name, Decision::Deny)]).await;
+        assert_eq!((deny.state, deny.generation), (RefreshState::Failed, 0), "{name}");
+        assert!(deny.message.unwrap().contains("blocked by your permissions"), "{name}");
+    }
+    // An agent profile can only narrow what the owner approved.
+    let approval = app.runtime.refresh_approval("site", 2).await?;
+    let mut policy = Policy { mode: Mode::Smart, ..Default::default() };
+    crate::policy::restrict(
+        &mut policy,
+        &BTreeMap::from([("env_*".into(), Decision::Deny), ("time_now".into(), Decision::Ask)]),
+    );
+    policy.rules.insert("browser_click".into(), Decision::Ask);
+    approval.apply(&mut policy);
+    let decide = |name: &str| crate::policy::decide(&policy, name, None, false, &Value::Null);
+    assert_eq!((decide("env_exec"), decide("time_now")), (Decision::Deny, Decision::Ask));
+    assert_eq!(crate::policy::browser_consent(&policy, "browser_click"), Decision::Ask);
+    assert_eq!(crate::policy::browser_consent(&policy, "browser_type"), Decision::Auto);
+    for tool in
+        ["browser_fill_secret", "browser_request_help", "browser_tabs", "browser_new_tool", "ask_user"]
+    {
+        assert!(approval.tool(tool).is_err(), "{tool}");
+    }
+    for (tool, class) in [
+        ("browser_click", BrowserUse::Act),
+        ("browser_select", BrowserUse::Act),
+        ("browser_snapshot", BrowserUse::Read),
+        ("browser_wait", BrowserUse::Read),
+    ] {
+        assert_eq!(browser_use(tool), Some(class));
+        approval.tool(tool)?;
+    }
+    // Every browser tool this build offers is either classified or known to need the owner.
+    for spec in crate::browser::specs() {
+        let name = spec.function.name.as_str();
+        let owner = matches!(
+            name,
+            "browser_upload"
+                | "browser_download"
+                | "browser_tabs"
+                | "browser_screenshot"
+                | "browser_fill_secret"
+                | "browser_enter_code"
+                | "browser_request_help"
+        );
+        assert_eq!(browser_use(name).is_none(), owner, "{name}");
+    }
+    assert_eq!(run(&[]).await.state, RefreshState::Succeeded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_required_only_links_to_approved_sites() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let profile = first_profile(app).await;
+    let browser = json!({"tool":"collect","browser":{"profile":profile,"origins":["https://a.test"]}});
+    for (i, (text, state, url)) in [
+        ("LOGIN_REQUIRED", RefreshState::LoginRequired, None),
+        ("LOGIN_REQUIRED https://a.test/in?x=1", RefreshState::LoginRequired, Some("https://a.test/in?x=1")),
+        ("LOGIN_REQUIRED https://b.test/in", RefreshState::LoginRequired, None),
+        ("LOGIN_REQUIRED https://u:p@a.test/", RefreshState::LoginRequired, None),
+        ("LOGIN_REQUIRED javascript:1", RefreshState::LoginRequired, None),
+        ("LOGIN_REQUIRED_SOON", RefreshState::Failed, None),
+        ("not LOGIN_REQUIRED https://a.test/", RefreshState::Failed, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("site{i}");
+        granted(app, &id, &format!("throw Error({})", json!(text)), json!([]), browser.clone()).await?;
+        start(app, &id, 2, false).await?;
+        let done = finished(app, &id, 2).await;
+        assert_eq!((done.state, done.login_url.as_deref()), (state, url), "{text}");
+        assert!(!done.message.unwrap().contains("test/"));
+    }
+    Ok(())
+}
+
+fn request(method: &str, body: Option<&str>) -> PodRequest {
+    PodRequest {
+        method: method.into(),
+        path: "/api/n".into(),
+        body: body.map(Into::into),
+        content_type: None,
+    }
+}
+
+#[tokio::test]
+async fn views_survive_a_refresh_and_their_writes_are_never_overwritten() -> Result<()> {
+    use unum_proto::pods::PodHttpInput;
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let r = &app.runtime;
+    granted(app, "site", COUNT, json!([]), minimal()).await?;
+    let call = |id: &'static str, generation, request| {
+        r.pod_http(app, id, PodHttpInput { revision: 2, generation, request }, pods::Access::Browser)
+    };
+    start(app, "site", 2, true).await?;
+    assert_eq!(finished(app, "site", 2).await.generation, 1);
+    // A view opened at generation 0 reads on, and learns the new generation.
+    let read = call("site", None, request("GET", None)).await?;
+    assert_eq!((read.generation, read.response.body.as_str()), (1, "1"));
+    let form = PodInput { revision: 2, generation: None, fields: Default::default() };
+    assert_eq!(r.prepare_pod_generation("site", form).await?, 1);
+    for (generation, req) in [
+        (Some(0), request("GET", None)),
+        (Some(0), request("POST", Some("7"))),
+        (None, request("POST", Some("7"))),
+    ] {
+        assert!(call("site", generation, req).await.is_err());
+    }
+    // External resources still name the exact current generation.
+    let external = || PodRequest { path: "https://127.0.0.1/".into(), ..request("GET", None) };
+    r.set_pod_permission("site", PodPermission { internet: true, ..permission(2, None) }, &Policy::default())
+        .await?;
+    let fetch = |generation| {
+        r.pod_http(
+            app,
+            "site",
+            PodHttpInput { revision: 3, generation, request: external() },
+            pods::Access::Browser,
+        )
+    };
+    assert!(fetch(None).await.is_err());
+    assert!(fetch(Some(0)).await.unwrap_err().is::<Changed>());
+    assert_eq!(fetch(Some(1)).await?.response.status, 502);
+
+    let slow = format!("const t=Date.now()+2500;while(Date.now()<t){{}}{COUNT}");
+    granted(app, "busy", &slow, json!([]), minimal()).await?;
+    start(app, "busy", 2, true).await?;
+    // Let the refresh read its snapshot first.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(call("busy", Some(0), request("POST", Some("7"))).await?.generation, 1);
+    let lost = finished(app, "busy", 2).await;
+    assert_eq!((lost.state, lost.generation), (RefreshState::Failed, 1), "{lost:?}");
+    assert!(lost.message.unwrap().contains("data changed during the refresh"));
+    assert_eq!(call("busy", None, request("GET", None)).await?.response.body, "7");
+    Ok(())
+}
+
+#[tokio::test]
+async fn waits_for_a_sign_in_that_is_still_being_saved() -> Result<()> {
+    // The browser is unreachable: getting past the wait shows as another failure.
+    let test = TestApp::open("sqlite::memory:", Some("http://127.0.0.1:9".into())).await?;
+    let app = &test.app;
+    let (first, work) = (first_profile(app).await, add_profile(app, "Work").await);
+    let refresh = json!({"tool":"collect","browser":{"profile":first,"origins":["https://a.test"]}});
+    let body = format!("await tools.call('browser_open',{{profile:'{first}',url:'https://a.test/'}})");
+    granted(app, "site", &body, json!(["browser_open"]), refresh).await?;
+    let other = app.browsers.hold_close(work);
+    for (saved, expected) in [(true, "The refresh failed."), (false, "could not be saved")] {
+        let done = app.browsers.hold_close(first);
+        start(app, "site", 2, true).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(status(app, "site", 2).await?.state, RefreshState::Running);
+        done(saved);
+        let result = finished(app, "site", 2).await;
+        assert_eq!(result.state, RefreshState::Failed);
+        assert!(result.message.as_deref().unwrap().contains(expected), "{result:?}");
+    }
+    // The wait itself can be cancelled.
+    let done = app.browsers.hold_close(first);
+    start(app, "site", 2, true).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let begun = std::time::Instant::now();
+    cancel(app, "site", 2).await?;
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    assert_eq!(status(app, "site", 2).await?.state, RefreshState::Cancelled);
+    done(true);
+    other(true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_contract() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    app.runtime.put_pod(source("site", files(COUNT, json!([]), minimal())), false).await?;
+    app.runtime.put_pod(source("plain", files(COUNT, json!([]), NO_BROWSER)), false).await?;
+    let (_, token) = test.root.store.create_session("test", None).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let router = crate::api::router(test.root.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let base = format!("http://{address}/api/capsules");
+    let post = |id: &str, body: Value| http.post(format!("{base}/{id}/refresh")).json(&body);
+    let site = format!("{base}/site/refresh?revision=");
+    assert_eq!(post("site", json!({"revision":1,"force":false})).send().await?.status(), 401);
+    let send = async |req: reqwest::RequestBuilder| req.bearer_auth(&token).send().await.unwrap();
+    for id in ["site", "plain"] {
+        assert_eq!(send(post(id, json!({"revision":1,"force":false}))).await.status(), 403);
+    }
+    assert_eq!(send(post("site", json!({"revision":9}))).await.status(), 409);
+    assert_eq!(send(post("absent", json!({"revision":1}))).await.status(), 409);
+    let grant = http.put(format!("{base}/plain/permissions")).json(&json!({"revision":1,"refresh":true}));
+    assert_eq!(send(grant).await.status(), 400);
+    let grant = http.put(format!("{base}/site/permissions")).json(&json!({"revision":1,"refresh":true}));
+    assert_eq!(send(grant).await.status(), 204);
+    let library: Value = send(http.get(format!("{base}/-/library"))).await.json().await?;
+    let row = |id: &str| library.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+    assert_eq!(row("site")["refresh"], true);
+    assert_eq!(
+        row("site")["refresh_request"],
+        json!({"tool":"collect","calls":[],"fetch":[],"profile":null,"profile_name":null,"origins":[],"min_interval_seconds":60})
+    );
+    assert_eq!((&row("plain")["refresh"], &row("plain")["refresh_request"]), (&json!(false), &Value::Null));
+    let idle: Value = send(http.get(format!("{site}2"))).await.json().await?;
+    assert_eq!(
+        idle,
+        json!({"state":"idle","run":null,"started_at":null,"finished_at":null,"last_success_at":null,
+            "generation":0,"message":null,"login_url":null})
+    );
+    let started: Value = send(post("site", json!({"revision":2,"force":false}))).await.json().await?;
+    assert_eq!(started["state"], "running");
+    finished(app, "site", 2).await;
+    let done: Value = send(http.get(format!("{site}2"))).await.json().await?;
+    assert_eq!((&done["state"], &done["run"]), (&json!("succeeded"), &started["run"]));
+    assert_eq!(send(http.delete(format!("{site}1"))).await.status(), 409);
+    assert_eq!(send(http.delete(format!("{site}2"))).await.status(), 204);
+    // Another account sees neither the capsule nor its runs.
+    assert_eq!(send(http.get(format!("{site}1"))).await.status(), 409);
+
+    // The sign-in browser needs developer diagnostics or this exact consent.
+    let direct = async |query: &str, profile: &str| {
+        let url = format!("ws://{address}/ws/direct-browser/{profile}?token={token}{query}");
+        match tokio_tungstenite::connect_async(url).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) => r.status().as_u16(),
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let (first, work) = (first_profile(app).await, add_profile(app, "Work").await);
+    let (id, work) = (first.to_string(), work.to_string());
+    // A name does not address a profile.
+    assert_eq!(direct("", "Browser").await, 400);
+    assert_eq!(direct("", &id).await, 403);
+    // Granted, but without browser access there is no approved profile.
+    assert_eq!(direct("&capsule=site&revision=2", &id).await, 403);
+    assert_eq!(direct("&capsule=site&revision=1", &id).await, 409);
+    assert_eq!(direct("&capsule=site", &id).await, 400);
+    let scoped = json!({"tool":"collect","browser":{"profile":first,"origins":["https://a.test"]}});
+    granted(app, "web", "", json!([]), scoped).await?;
+    assert_eq!(direct("&capsule=web&revision=2", &work).await, 403);
+    // Accepted; this server has no browser.
+    assert_eq!(direct("&capsule=web&revision=2", &id).await, 503);
+    app.runtime.set_pod_permission("web", permission(2, Some(false)), &Policy::default()).await?;
+    assert_eq!(direct("&capsule=web&revision=3", &id).await, 403);
+    // The routes that rename and delete a profile tell open refreshes about it.
+    app.runtime.set_pod_permission("web", permission(3, Some(true)), &Policy::default()).await?;
+    let profile = format!("http://{address}/api/browser/profiles/{first}");
+    let labels = json!({"name":"Home","description":"","previous_name":"Browser","previous_description":""});
+    assert_eq!(send(http.put(&profile).json(&labels)).await.status(), 204);
+    let card = summary(&app.runtime, "web").await;
+    assert_eq!((card.refresh, card.refresh_request.unwrap().profile_name.as_deref()), (true, Some("Home")));
+    let revoked = app.runtime.refresh_revoked("web", 4);
+    tokio::pin!(revoked);
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut revoked).await.is_err());
+    assert_eq!(send(http.delete(&profile)).await.status(), 204);
+    tokio::time::timeout(Duration::from_secs(5), revoked).await?;
+    assert_eq!(direct("&capsule=web&revision=4", &id).await, 403);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn consent_follows_the_profile_id_not_its_name() -> Result<()> {
+    let test = TestApp::new().await?;
+    let (app, r) = (&test.app, &test.app.runtime);
+    let policy = Policy::default();
+    let work = add_profile(app, "Work").await;
+    let scoped = |id: Uuid| json!({"tool":"collect","browser":{"profile":id,"origins":["https://a.test"]}});
+    granted(app, "site", COUNT, json!([]), scoped(work)).await?;
+    let digest = r.refresh_digest("site", 2).await?;
+    let label = |old: &str, new: &str| unum_proto::browser::UpdateProfile {
+        name: new.into(),
+        description: String::new(),
+        previous_name: old.into(),
+        previous_description: String::new(),
+    };
+    // Renamed, even with its old name given to another profile: same consent.
+    app.browsers.update_profile(work, &label("Work", "Company")).await?;
+    let other = add_profile(app, "Work").await;
+    let card = summary(r, "site").await;
+    let request = card.refresh_request.unwrap();
+    assert_eq!((card.refresh, request.profile), (true, Some(work)));
+    assert_eq!(request.profile_name.as_deref(), Some("Company"));
+    assert_eq!(r.refresh_digest("site", 2).await?, digest);
+    let approval = r.refresh_approval("site", 2).await?;
+    let url = reqwest::Url::parse("https://a.test/")?;
+    approval.page(Some(work), &url)?;
+    assert!(approval.uses_profile(work) && !approval.uses_profile(other));
+    for wrong in [Some(other), None] {
+        assert!(approval.page(wrong, &url).unwrap_err().is::<Blocked>());
+    }
+    start(app, "site", 2, true).await?;
+    assert_eq!(finished(app, "site", 2).await.state, RefreshState::Succeeded);
+    // Deleted and recreated with the same name: nothing is inherited.
+    app.browsers.remove_profile(work).await?;
+    let again = add_profile(app, "Company").await;
+    assert_ne!(again, work);
+    let card = summary(r, "site").await;
+    let request = card.refresh_request.unwrap();
+    assert_eq!((card.refresh, request.profile, request.profile_name), (false, Some(work), None));
+    assert!(start(app, "site", 2, true).await.unwrap_err().is::<NotGranted>());
+    assert!(r.refresh_approval("site", 2).await.is_err_and(|e| e.is::<NotGranted>()));
+    // Nor can it be granted while the profile does not resolve.
+    assert!(r.set_pod_permission("site", permission(2, Some(true)), &policy).await.is_err());
+    assert_eq!(summary(r, "site").await.revision, 2);
+    let report = r.manage("capsule_validate", &json!({"capsule":"site"})).await?;
+    assert!(report["errors"]["capsule.json refresh"].as_str().unwrap().contains("unknown browser profile"));
+    // Naming the new profile is a source change, which needs a new decision.
+    let mut changed = r.pod_source("site").await?;
+    changed.files = files(COUNT, json!([]), scoped(again));
+    assert!(!r.put_pod(changed, false).await?.refresh);
+    r.set_pod_permission("site", permission(3, Some(true)), &policy).await?;
+    assert_ne!(r.refresh_digest("site", 4).await?, digest);
+    // Another account's profile ID is as unknown as a deleted one.
+    let theirs = app.browsers.scoped(Uuid::new_v4());
+    let foreign = theirs.profile_settings(&app.vault).await?[0].id;
+    let bad = r.put_pod(source("foreign", files(COUNT, json!([]), scoped(foreign))), false).await?;
+    assert_eq!(bad.refresh_request.unwrap().profile_name, None);
+    assert!(r.set_pod_permission("foreign", permission(1, Some(true)), &policy).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_the_profile_stops_a_running_refresh() -> Result<()> {
+    let test = TestApp::new().await?;
+    let (app, r) = (&test.app, &test.app.runtime);
+    let work = add_profile(app, "Work").await;
+    let refresh = json!({"tool":"collect","browser":{"profile":work,"origins":["https://a.test"]}});
+    granted(app, "site", &format!("{SLOW}{COUNT}"), json!([]), refresh).await?;
+    start(app, "site", 2, true).await?;
+    app.browsers.remove_profile(work).await?;
+    add_profile(app, "Work").await;
+    r.changed();
+    idle(app, "site").await;
+    let last = r.refresh_finished("site").await?.unwrap().status;
+    assert_eq!((last.state, last.generation), (RefreshState::Cancelled, 0));
+    Ok(())
+}
