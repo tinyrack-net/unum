@@ -100,6 +100,36 @@ void main() {
       }
     });
 
+    testWidgets('dialog answers never offer standing approval ($tag)', (t) async {
+      final locale = Locale(tag);
+      final l = lookupAppLocalizations(locale);
+      for (final action in ['accept', 'dismiss']) {
+        final card = await _show(
+          t,
+          ApprovalRequest(
+            tool: 'browser_dialog',
+            summary: '',
+            rememberChat: true,
+            rememberService: true,
+            arguments: {
+              'action': action,
+              'origin': 'https://studio.test',
+              'profile': 'Studio',
+              'tab': 'main',
+              'scope': 'once',
+              'kind': 'confirm',
+              'id': 'bee2dd08-e8ce-4f3d-b66a-000000000010',
+            },
+          ),
+          locale: locale,
+        );
+        expect(card.title, action == 'accept' ? l.browserDialogAskAccept : l.browserDialogAskDismiss);
+        expect(card.eyebrow, 'https://studio.test');
+        expect(find.text(l.requestAllowOnce), findsOneWidget);
+        expect(find.byType(TRMenu), findsNothing);
+      }
+    });
+
     testWidgets('browser confirmation fits a phone and preserves the target ($tag)', (t) async {
       t.view
         ..physicalSize = const Size(360, 800)

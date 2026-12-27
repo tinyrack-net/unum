@@ -34,6 +34,8 @@ use browser_hub::{HANDOFF_IDLE, Services, Session, WAIT_DEFAULT, WAIT_MAX, WaitF
 mod backend;
 pub(crate) mod bounded;
 mod closing;
+mod dialog;
+pub(crate) use dialog::Interrupted;
 mod workspace;
 use backend::Backend;
 pub(crate) use backend::Mode;
@@ -244,6 +246,9 @@ impl Browsers {
         Ok((session, replaced))
     }
     pub(crate) async fn outline(&self, turn: &Turn<'_>) -> Result<String> {
+        self.watch_dialog(turn, "browser_snapshot", self.outline_page(turn)).await
+    }
+    async fn outline_page(&self, turn: &Turn<'_>) -> Result<String> {
         let conv = turn.conv;
         let session = self.existing(conv.id).await?;
         let page = session.target(None).await?;
@@ -253,6 +258,9 @@ impl Browsers {
         render_outline(&rows)
     }
     pub(crate) async fn document(&self, turn: &Turn<'_>) -> Result<String> {
+        self.watch_dialog(turn, "browser_snapshot", self.document_page(turn)).await
+    }
+    async fn document_page(&self, turn: &Turn<'_>) -> Result<String> {
         let conv = turn.conv;
         let session = self.existing(conv.id).await?;
         let page = session.target(None).await?;
@@ -264,8 +272,10 @@ impl Browsers {
     async fn help(&self, turn: &Turn<'_>) -> Result<String> {
         let conv = turn.conv;
         let session = self.existing(conv.id).await.context("open a website first")?;
+        let revision = session.dialog_revision();
+        let had_dialog = session.dialog().is_some();
         let h = session.handoff().await?;
-        let result = self.run_handoff(turn, &session, h).await;
+        let result = self.run_handoff(turn, &session, h, revision, had_dialog).await;
         if result.is_err() {
             // The idle reaper may already have removed or replaced this session.
             let key = self.key(conv.id);
@@ -291,6 +301,8 @@ impl Browsers {
         turn: &Turn<'_>,
         session: &Arc<Session>,
         h: unum_proto::browser::Handoff,
+        revision: u64,
+        had_dialog: bool,
     ) -> Result<String> {
         let conv = turn.conv;
         let request =
@@ -310,6 +322,12 @@ impl Browsers {
         // Never reinterpret losing the original session as success.
         let current = self.existing(conv.id).await?;
         anyhow::ensure!(Arc::ptr_eq(session, &current), "browser closed");
+        if had_dialog || revision != session.dialog_revision() || session.dialog().is_some() {
+            // watch_dialog reports the resolution (or a replacement dialog).
+            // Do not read the page just because a private prompt was answered.
+            self.access(turn, &session.agent_url().await?).await?;
+            return Ok("Control returned. Verify the outcome; do not retry the action.".into());
+        }
         let page = session.target(None).await?;
         self.access(turn, page.url()).await?;
         let v = session.perform(Action::Snapshot, None, page).await?;
@@ -393,6 +411,14 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}),
         ),
         spec(
+            "browser_dialog",
+            "Check a pending JavaScript dialog (status by default; id, kind and untrusted origin only). Accept or dismiss one matching id with explicit owner approval. No text; use browser_request_help for prompt input. Never retry interrupted actions or assume success.",
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "id":{"type":"string","format":"uuid"},
+                "action":{"type":"string","enum":["status","accept","dismiss"]}
+            },"anyOf":[{"properties":{"action":{"const":"status"}}},{"required":["id"]}]}),
+        ),
+        spec(
             "browser_click",
             "Click a live element by ref from the page or detached DOM.",
             json!({"type": "object", "properties": {"ref": r}, "required": ["ref"]}),
@@ -433,7 +459,7 @@ pub fn specs() -> Vec<ToolSpec> {
         spec("browser_back", "Go back to the previous page.", json!({"type": "object", "properties": {}})),
         spec(
             "browser_snapshot",
-            "Read the page. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
+            "Read the page. A dialog interruption returns metadata instead; do not repeat the action. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
             json!({"type": "object", "properties": {"format":{"type":"string","enum":["text","dom"]}}}),
         ),
         spec(
@@ -545,6 +571,7 @@ pub(crate) fn confirms(name: &str) -> bool {
     matches!(
         name,
         "browser_click"
+            | "browser_dialog"
             | "browser_select"
             | "browser_type"
             | "browser_press"
@@ -576,6 +603,14 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
     if browsers.background && name == "browser_open" && browsers.existing(conv.id).await.is_err() {
         browsers.sign_ins_saved().await?;
     }
+    if name == "browser_dialog" {
+        return browsers.dialog(turn, args).await;
+    }
+    browsers.watch_dialog(turn, name, perform(browsers, turn, name, args)).await
+}
+
+async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
+    let conv = turn.conv;
     if !matches!(name, "browser_open" | "browser_close") {
         let active = browsers.existing(conv.id).await?;
         browsers.access(turn, &active.agent_url().await?).await?;
@@ -600,10 +635,15 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
         source.validate_page(&page).await?;
         anyhow::ensure!(dest.existing(conv.id).await.is_err(), "destination already open");
         let (session, _) = dest.session(conv.id).await?;
+        if let Some(approval) = turn.refresh {
+            approval.watch(&session);
+        }
         let blank = session.target(None).await?;
         anyhow::ensure!(blank.url() == "about:blank", "destination already open");
         source.validate_page(&page).await?;
-        return Ok(render(&session.open_approved(url, blank).await?, false));
+        let result = session.open_approved(url, blank).await;
+        dest.check_dialog(turn, &session, 0, None).await?;
+        return Ok(render(&result?, false));
     }
     let r = || serde_json::from_value::<u32>(args["ref"].clone()).context("ref is required");
     let action = match name {
@@ -684,6 +724,10 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
             .await?;
         }
         let (session, replaced) = browsers.session(conv.id).await?;
+        if let Some(approval) = turn.refresh {
+            approval.watch(&session);
+        }
+        let fresh = previous.is_none();
         let source = match previous {
             Some(p) => p,
             None => {
@@ -692,7 +736,11 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
                 blank
             }
         };
-        (session.open_approved(url.clone(), source).await?, replaced)
+        let result = session.open_approved(url.clone(), source).await;
+        if fresh {
+            browsers.check_dialog(turn, &session, 0, None).await?;
+        }
+        (result?, replaced)
     } else {
         let session = browsers.existing(conv.id).await?;
         let reference = match action {

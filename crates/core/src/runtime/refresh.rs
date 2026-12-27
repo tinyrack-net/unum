@@ -36,6 +36,7 @@ impl std::fmt::Display for NotGranted {
 }
 impl std::error::Error for NotGranted {}
 
+const DIALOG: &str = "A website dialog interrupted the refresh. Run the tool from chat.";
 const OUTSIDE: &str = "The page is outside the sites approved for this refresh.";
 
 /// Browser tools by what they do. A new tool is refused until it is classified:
@@ -194,10 +195,107 @@ pub(crate) struct Approval {
     /// Digest and pins of the tool, verified again when it starts.
     reviewed: String,
     declared: Declaration,
+    // A fresh conversation owns every tab. Keep even closed/replaced tabs
+    // until the final check: an alert can disappear between two calls.
+    tabs: Mutex<Vec<Arc<browser_hub::Session>>>,
+    writes: Mutex<BTreeMap<String, Pending>>,
 }
+
+struct Pending {
+    stamp: String,
+    state: BTreeMap<String, Value>,
+    image: Option<String>,
+    changed_keys: bool,
+}
+
 impl Approval {
+    pub(crate) fn watch(&self, tab: &Arc<browser_hub::Session>) {
+        let mut tabs = self.tabs.lock().unwrap();
+        if !tabs.iter().any(|t| Arc::ptr_eq(t, tab)) {
+            tabs.push(tab.clone());
+        }
+    }
+
+    pub(crate) fn check_dialogs(&self) -> Result<()> {
+        ensure!(
+            self.tabs.lock().unwrap().iter().all(|t| t.dialog_revision() == 0 && t.dialog().is_none()),
+            Blocked(DIALOG)
+        );
+        Ok(())
+    }
+
+    // A nested tool can finish before another tab opens a dialog. Stage all
+    // writes of browser refreshes together, without holding SQL locks over JS.
+    pub(super) fn overlay(&self, name: &str, snapshot: &mut Snapshot) -> Result<()> {
+        if let Some(w) = self.writes.lock().unwrap().get(name) {
+            ensure!(w.stamp == snapshot.generation, Overtaken);
+            snapshot.storage.clone_from(&w.state);
+            if let Some(image) = &w.image {
+                snapshot.db_image.clone_from(image);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage(
+        &self,
+        name: &str,
+        stamp: &str,
+        state: &BTreeMap<String, Value>,
+        image: Option<&str>,
+        changed_keys: bool,
+    ) -> Result<()> {
+        self.check_dialogs()?;
+        let mut writes = self.writes.lock().unwrap();
+        let w = writes.entry(name.into()).or_insert_with(|| Pending {
+            stamp: stamp.into(),
+            state: Default::default(),
+            image: None,
+            changed_keys: false,
+        });
+        ensure!(w.stamp == stamp, Overtaken);
+        ensure!(
+            serde_json::to_vec(state)?.len() <= 1024 * 1024 && image.is_none_or(|i| i.len() <= 349528),
+            "storage too large"
+        );
+        w.state.clone_from(state);
+        if let Some(image) = image {
+            w.image = Some(image.into());
+        }
+        w.changed_keys |= changed_keys;
+        Ok(())
+    }
+
+    pub(super) fn browser_run(&self) -> bool {
+        self.declared.browser.is_some()
+    }
+
+    async fn commit(&self, turn: &Turn<'_>) -> Result<()> {
+        self.check_dialogs()?;
+        // Stop all page activity before checking revisions for the last time.
+        // No newly opened tab can race this: the outer worker is finished.
+        let (browsers, tabs) = (turn.browsers.in_background(), turn.conv.id);
+        tokio::spawn(async move { browsers.close(tabs).await }).await?;
+        self.check_dialogs()?;
+        self.check(turn).await?;
+        let writes = std::mem::take(&mut *self.writes.lock().unwrap());
+        let mut tx = turn.runtime.db.pool.begin().await?;
+        let mut changed = false;
+        for (name, w) in writes {
+            turn.runtime.write_capsule(&mut tx, &name, &w.stamp, &w.state, w.image.as_deref()).await?;
+            changed |= w.changed_keys;
+        }
+        self.check_dialogs()?;
+        tx.commit().await?;
+        if changed {
+            turn.runtime.changed();
+        }
+        Ok(())
+    }
+
     /// Before every call: the same consent for the same source, on an active account.
     pub(crate) async fn check(&self, turn: &Turn<'_>) -> Result<()> {
+        self.check_dialogs()?;
         let r = turn.runtime;
         let current: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND refresh_digest=$4 AND has_view=1",
@@ -357,7 +455,15 @@ impl Resources {
         let Ok(Some((declared, review))) = self.refresh_review(&s).await else { bail!(NotGranted) };
         let digest = declared.digest(&review);
         ensure!(digest == s.refresh_digest && self.refresh_profile(&declared).await.is_ok(), NotGranted);
-        Ok(Approval { id: id.into(), revision, digest, reviewed: review.digest, declared })
+        Ok(Approval {
+            id: id.into(),
+            revision,
+            digest,
+            reviewed: review.digest,
+            declared,
+            tabs: Default::default(),
+            writes: Default::default(),
+        })
     }
 
     /// Resolves when the consent no longer holds.
@@ -538,6 +644,12 @@ async fn drive(app: Arc<UserScope>, approval: Approval, slot: Occupied) {
     let (browsers, tabs) = (app.browsers.in_background(), conv.id);
     let closing = tokio::spawn(async move { browsers.close(tabs).await });
     let _ = tokio::time::timeout(TAB_WAIT, closing).await;
+    // A failed call or timeout may still have left a tab running until cleanup.
+    let outcome = if approval.check_dialogs().is_err() {
+        Outcome::new(RefreshState::NeedsAttention, DIALOG)
+    } else {
+        outcome
+    };
     tracing::info!(capsule = %approval.id, state = ?outcome.state, "capsule refresh finished");
     // Fails harmlessly when the capsule was deleted meanwhile.
     if let Err(e) = app.runtime.store_refresh(&approval, &slot.job, &outcome).await {
@@ -586,8 +698,18 @@ async fn execute(app: &Arc<UserScope>, approval: &Approval, conv: &Conversation)
     approval.apply(&mut deps.policy);
     let turn = Turn { refresh: Some(approval), ..deps.turn(conv) };
     let d = &approval.declared;
-    crate::agent::scheduled(&turn, &approval.id, Some(d.tool.clone()), d.args.clone(), &approval.reviewed)
-        .await
+    let output = crate::agent::scheduled(
+        &turn,
+        &approval.id,
+        Some(d.tool.clone()),
+        d.args.clone(),
+        &approval.reviewed,
+    )
+    .await?;
+    if approval.browser_run() {
+        approval.commit(&turn).await?;
+    }
+    Ok(output)
 }
 
 const TIMED_OUT: &str = "The refresh took too long and was stopped.";

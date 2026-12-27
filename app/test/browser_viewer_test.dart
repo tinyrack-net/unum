@@ -64,6 +64,15 @@ class _Hub implements WebSocketChannel {
     incoming.add(Uint8List.fromList(box!.encrypt(plain.toBytes())));
   }
 
+  void dialog(String? kind, {int seq = 10, String message = 'Example'}) => event({
+    'type': 'dialog',
+    'seq': seq,
+    'dialog': kind == null
+        ? null
+        : {'id': 'bee2dd08-e8ce-4f3d-b66a-0000000000$seq', 'origin': 'https://frame.test', 'kind': kind},
+    'message': message,
+  });
+
   void frame() =>
       event({'type': 'frame', 'seq': 1, 'width': 10, 'height': 10, 'sharp': false}, kTransparentImage);
   void page({
@@ -110,6 +119,7 @@ Future<_Hub> _open(
   Locale locale = const Locale('en'),
   double scale = 1,
   bool direct = false,
+  bool frame = true,
 }) async {
   t.view
     ..physicalSize = size
@@ -140,6 +150,7 @@ Future<_Hub> _open(
   );
   await t.pump(const Duration(milliseconds: 10));
   await t.pump();
+  if (!frame) return hub;
   hub
     ..frame()
     ..page();
@@ -152,6 +163,78 @@ void main() {
   setUpAll(loadCaptureFonts);
   TestWidgetsFlutterBinding.ensureInitialized();
   final page = find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Live browser page');
+
+  testWidgets('a prompt before the first frame sends one sealed answer only to its origin', (t) async {
+    final hub = await _open(t, frame: false, size: const Size(390, 844));
+    hub.dialog('prompt', message: '🦊' * 3000);
+    await t.pump();
+    await t.pump();
+    expect(find.text('https://frame.test'), findsOneWidget);
+    expect(find.text('${'🦊' * 2048}…'), findsOneWidget);
+    final field = find.byType(EditableText);
+    final input = t.widget<EditableText>(field);
+    expect(input.obscureText, isTrue);
+    expect(input.controller.text, isEmpty);
+    await t.enterText(field, 'Demo');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    hub
+      ..frame()
+      ..page(editable: true)
+      ..dialog('prompt');
+    await t.pump();
+    expect(page, findsNothing);
+    expect(hub.of('dialog'), isEmpty);
+    expect(hub.of('text'), isEmpty);
+    await t.ensureVisible(find.text('Send'));
+    await t.tap(find.text('Send'));
+    await t.tap(find.text('Cancel'));
+    await t.pump();
+    expect(input.controller.text, isEmpty);
+    expect(hub.of('dialog').single, containsPair('text', 'Demo'));
+    expect(hub.of('dialog').single['origin'], 'https://frame.test');
+    expect(hub.of('dialog').single['id'], 'bee2dd08-e8ce-4f3d-b66a-000000000010');
+    expect(hub.of('dialog').single['accept'], isTrue);
+    hub.dialog(null, seq: 11);
+    await t.pump();
+    await t.pump();
+    expect(field, findsNothing);
+    expect(page, findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('direct dialog replacement drops private input and disposal never answers', (t) async {
+    final hub = await _open(t, direct: true);
+    hub.dialog('prompt');
+    await t.pump();
+    await t.pump();
+    final field = find.byType(EditableText).last;
+    await t.enterText(field, 'Demo');
+    hub.dialog('prompt', seq: 11);
+    await t.pump();
+    await t.pump();
+    expect(t.widget<EditableText>(field).controller.text, isEmpty);
+    await t.enterText(field, '가' * 2800);
+    await t.tap(find.text('Send'));
+    await t.pump();
+    expect(find.textContaining('This response is too long'), findsOneWidget);
+    expect(hub.of('dialog'), isEmpty);
+    await t.enterText(field, 'Draft');
+    await t.tap(find.text('Cancel'));
+    expect(hub.of('dialog').single['accept'], isFalse);
+    expect(hub.of('dialog').single['text'], isNull);
+    hub.dialog('beforeunload', seq: 12);
+    await t.pump();
+    await t.pump();
+    expect(find.text('Stay'), findsOneWidget);
+    await t.tap(find.text('Leave'));
+    expect(hub.of('dialog').last['accept'], isTrue);
+    expect(hub.of('dialog').last['text'], isNull);
+    hub.dialog('confirm', seq: 13);
+    await t.pump();
+    expect(find.text('Confirm'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    expect(hub.of('dialog'), hasLength(2));
+  });
 
   testWidgets('developer tab seals navigation and has no return action', (t) async {
     final hub = await _open(t, direct: true, size: const Size(390, 844));
@@ -188,6 +271,15 @@ void main() {
     await t.pump();
     expect(hub.of('navigate').map((c) => c['url']), ['https://store.test/account']);
     expect(find.byType(EditableText), findsNothing, reason: 'no free address entry');
+    hub.dialog('alert');
+    await t.pump();
+    await t.pump();
+    expect(hub.of('dialog'), isEmpty);
+    await t.tap(find.text('Dismiss'));
+    expect(hub.of('dialog').single['accept'], isFalse);
+    expect(hub.of('dialog').single['text'], isNull);
+    hub.dialog(null, seq: 11);
+    await t.pump();
     hub.event({'type': 'navigation_failed', 'seq': 2});
     await t.pump();
     expect(hub.of('navigate').last['url'], 'https://store.test');

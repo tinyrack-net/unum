@@ -49,6 +49,7 @@ extension LocalizedMessages on AppLocalizations {
 
   // Older servers only return English messages. Preserve unknown diagnostics.
   String serverError(String message) => switch (message) {
+    "A website dialog interrupted the refresh. Run the tool from chat." => capsuleRefreshErrorDialog,
     "Your permissions ask before a step of this refresh. Run it from a chat to answer." =>
       capsuleRefreshErrorAsk,
     "The refresh took too long and was stopped." => capsuleRefreshErrorTimeout,

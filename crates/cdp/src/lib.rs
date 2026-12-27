@@ -20,7 +20,23 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+mod dialogs;
 mod page_pipe;
+use dialogs::Guard;
+pub use dialogs::{DialogState, Dialogs};
+
+struct Command {
+    id: u64,
+    text: String,
+    guard: Option<Guard>,
+}
+impl Command {
+    // Cancellation (including stream revocation) drops Waiting. Do not
+    // dispatch a queued command after its caller or modal has gone away.
+    fn current(&self, pending: &Pending) -> bool {
+        self.guard.as_ref().is_none_or(|g| pending.lock().unwrap().contains_key(&self.id) && g.current())
+    }
+}
 
 struct Request {
     session: Option<String>,
@@ -38,11 +54,11 @@ impl Drop for Waiting<'_> {
 
 #[derive(Clone)]
 enum Outbound {
-    Socket(mpsc::UnboundedSender<String>),
-    Page(mpsc::Sender<String>, tokio::task::AbortHandle),
+    Socket(mpsc::UnboundedSender<Command>),
+    Page(mpsc::Sender<Command>, tokio::task::AbortHandle),
 }
 
-fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, mut v: Value) {
+fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, dialogs: &Dialogs, mut v: Value) {
     if let Some(id) = v.get("id").and_then(Value::as_u64) {
         let mut pending = pending.lock().unwrap();
         if let Some(request) = pending.get(&id)
@@ -58,7 +74,7 @@ fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, mut v: Value) 
             };
             let _ = tx.send(result);
         }
-    } else {
+    } else if !dialogs.update(&v) {
         let _ = events.send(v);
     }
 }
@@ -66,6 +82,7 @@ fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, mut v: Value) 
 #[derive(Clone)]
 pub struct Cdp {
     tx: Outbound,
+    dialogs: Dialogs,
     pending: Pending,
     next: Arc<AtomicU64>,
     events: broadcast::WeakSender<Value>,
@@ -82,11 +99,16 @@ impl Cdp {
             .context("connect to the browser timed out")?
             .context("connect to the browser")?;
         let (mut sink, mut stream) = ws.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Command>();
         let pending: Pending = Arc::default();
         let (events, _) = broadcast::channel(1024);
+        let queue = pending.clone();
         let writer = tokio::spawn(async move {
-            while let Some(text) = rx.recv().await {
+            while let Some(cmd) = rx.recv().await {
+                if !cmd.current(&queue) {
+                    continue;
+                }
+                let text = cmd.text;
                 if sink.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
@@ -94,13 +116,15 @@ impl Cdp {
             let _ = sink.close().await;
         });
         let p = pending.clone();
+        let dialogs = Dialogs::default();
+        let tracker = dialogs.clone();
         let ev = events;
         let events = ev.downgrade();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-                dispatch(&p, &ev, v);
+                dispatch(&p, &ev, &tracker, v);
             }
             writer.abort();
             // The socket closed: fail everything still waiting.
@@ -108,7 +132,7 @@ impl Cdp {
                 let _ = tx.reply.send(Err(anyhow!("the browser connection closed")));
             }
         });
-        Ok(Self { tx: Outbound::Socket(tx), pending, next: Arc::new(AtomicU64::new(1)), events })
+        Ok(Self { dialogs, tx: Outbound::Socket(tx), pending, next: Arc::new(AtomicU64::new(1)), events })
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -116,11 +140,11 @@ impl Cdp {
     }
 
     pub async fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.send(None, method, params, timeout).await
+        self.send(None, method, params, timeout, None).await
     }
     /// Flattened child target on this page websocket (out-of-process iframe).
     pub async fn child_call(&self, session: &str, method: &str, params: Value) -> Result<Value> {
-        self.send(Some(session), method, params, TIMEOUT).await
+        self.send(Some(session), method, params, TIMEOUT, None).await
     }
     async fn send(
         &self,
@@ -128,7 +152,10 @@ impl Cdp {
         method: &str,
         params: Value,
         timeout: Duration,
+        answer: Option<u64>,
     ) -> Result<Value> {
+        let guard = self.dialogs.guard(method, answer)?;
+        let mut changed = self.dialogs.subscribe();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, Request { session: session.map(str::to_owned), reply: tx });
@@ -138,15 +165,17 @@ impl Cdp {
             msg["sessionId"] = json!(session);
         }
         let text = msg.to_string();
+        let cmd = Command { id, text, guard: guard.clone() };
         match &self.tx {
-            Outbound::Socket(tx) => tx.send(text).map_err(|_| anyhow!("the browser connection closed"))?,
+            Outbound::Socket(tx) => tx.send(cmd).map_err(|_| anyhow!("the browser connection closed"))?,
             Outbound::Page(tx, _) => {
-                anyhow::ensure!(text.len() < page_pipe::LIMIT, "oversized page command");
-                tx.try_send(text).map_err(|e| anyhow!("cannot send page command: {e}"))?;
+                anyhow::ensure!(cmd.text.len() < page_pipe::LIMIT, "oversized page command");
+                tx.try_send(cmd).map_err(|e| anyhow!("cannot send page command: {e}"))?;
             }
         }
         tokio::select! {
             biased;
+            _ = changed.wait_for(|d| guard.as_ref().is_some_and(|g| g.interrupted(d))), if guard.is_some() => bail!("browser dialog interrupted the operation"),
             r = rx => r.context("the browser connection closed")?.with_context(|| method.to_string()),
             _ = self.closed() => bail!("the browser connection closed"),
             _ = tokio::time::sleep(timeout) => {

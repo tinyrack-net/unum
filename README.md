@@ -322,8 +322,20 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   this can reject legitimate files and cannot detect transformed secrets or
   arbitrary private content. Only approve files you trust and intend to share.
   `browser_popup` opens queued links without opener state.
-  Sensitive URL detection is heuristic. **Allow all**
-  runs every browser operation without confirmation, including ones that may
+  A JavaScript alert, confirmation, prompt or before-unload dialog interrupts a
+  page operation. The tool reports `interrupted` instead of a stale page or a
+  successful action. Even a dismissed alert does not establish what happened.
+  Do not replay the action. `browser_dialog({profile, tab?})` reports `pending`
+  and `dialog` (null or an opaque `id`, `kind` and untrusted `origin`). It never
+  shows the message or prompt value. In a foreground chat, `action: "accept"`
+  or `"dismiss"` requires that exact `id` and a separate, single-use owner
+  approval, even under **Allow all**. Blocking clicks also blocks this tool.
+  The agent cannot accept prompts or send dialog text; `browser_request_help`
+  gives the owner private control. Check the page again after control returns.
+  The dialog tool is not available to code, capsules, delegates or schedules.
+
+  Sensitive URL detection is heuristic. Apart from dialog responses, **Allow all**
+  can run browser operations without confirmation, including ones that may
   send data or pay. Settings → Permissions can set each to allow, ask or deny:
   clicks (including links), choosing options (`browser_select`, which follows the
   click rule until it has its own), typing, keys, Back, popups, uploads, downloads,
@@ -998,7 +1010,11 @@ A refresh runs on an unsaved, unattended conversation that needs no model and is
 listed. The grant replaces only default prompts: Ask rules end it as `needs_attention`,
 Block rules and agent limits still apply. Browser tools work only while the page, the
 control's destination and any navigation stay within the approved origins and profile.
-Vault logins, codes, uploads, downloads and handing over control are unavailable. One
+Vault logins, codes, uploads, downloads and handing over control are unavailable.
+Any website dialog during refresh, even one that disappears immediately, ends it
+as `needs_attention`. Browser refreshes stage capsule storage and SQL changes,
+including those of nested tools, until all tabs have closed without a dialog.
+This cannot undo requests already sent to websites. One
 run at a time per capsule; nothing retries by itself. Editing, revoking, deleting or
 suspending the account stops it and closes its tabs. If a view writes meanwhile, the
 view's data stays and the refresh fails.

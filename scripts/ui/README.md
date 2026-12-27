@@ -36,6 +36,24 @@ animations and dynamic data can differ without a regression.
   Native build hooks can make a cold run slower than cached web rendering.
   Widget screenshots do not verify browser behavior.
 
+## Browser dialogs
+
+Use the normal app profile build, not the demo build, for the sealed viewer.
+Playwright intercepts the chat and viewer sockets and uses synthetic keys and
+site text. It checks all four kinds before a frame, including an obscured prompt,
+explicit decisions and the origin and ID of each encrypted reply. The separate
+approval scenario uses the demo backend.
+
+```bash
+(cd app && flutter build web --profile --no-web-resources-cdn --no-wasm-dry-run -o build/dialog-after)
+uv run scripts/ui/browser_dialog.py out/dialog-after
+uv run scripts/ui/capture.py chat.request.dialog
+```
+
+For a baseline use `--before --web app/build/dialog-before` with an unmodified
+profile build and a separate output folder. The original viewer stays on its
+connecting screen when a dialog blocks the first frame.
+
 ## Goal controls
 
 Run from the repository root. Use the normal app entry point, not the demo

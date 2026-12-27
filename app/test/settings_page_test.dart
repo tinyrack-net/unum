@@ -492,7 +492,9 @@ void main() {
     expect(find.textContaining('each capsule'), findsOneWidget);
     expect(find.textContaining('unless a rule requires approval or blocks'), findsOneWidget);
     expect(
-      find.textContaining('Running capsules in the browser and schedule changes still require consent'),
+      find.textContaining(
+        'Browser dialog responses, running capsules in the browser and schedule changes still require consent',
+      ),
       findsOneWidget,
     );
     await tester.ensureVisible(find.text('Smart'));

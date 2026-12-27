@@ -67,6 +67,7 @@ impl<'a> CodeHost<'a> {
                             | "ask_user"
                             | "request_credential"
                             | "browser_request_help"
+                            | "browser_dialog"
                     )
                     && (!crate::runtime::is_tool(name) || name.starts_with("capsule__")),
                 "not callable from code: {name}"
@@ -119,6 +120,9 @@ impl<'a> CodeHost<'a> {
     }
     pub(super) async fn dispatch(&mut self, name: &str, args: &Value) -> Result<String> {
         let r = self.runner;
+        if name == "browser_dialog" {
+            ensure!(self.stack.is_empty() && r.worker.is_none(), "dialog requires interactive owner");
+        }
         if name == "browser_snapshot" && args["format"] == "dom" {
             ensure!(
                 self.stack.is_empty() && r.worker.is_none() && !r.turn.conv.unattended(),

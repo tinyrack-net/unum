@@ -105,6 +105,7 @@ impl Session {
                 let safe=cdp.eval(r#"!Array.from(document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],[data-unum-filled]')).some(e=>e.value && e.getClientRects().length)"#).await?;
                 ensure!(safe == true, "finish signing in or clear private fields before returning control");
                 self.shared.save().await?;
+                ensure!(self.dialog().is_none(), "browser dialog pending");
                 self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
                 *state = None;
                 return Ok(ViewerReply { ciphertext: String::new(), returned: true });

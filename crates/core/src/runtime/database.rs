@@ -308,12 +308,24 @@ impl Resources {
         state: &State,
         image: Option<&str>,
     ) -> Result<()> {
+        let mut conn = self.db.pool.acquire().await?;
+        self.write_capsule(&mut conn, name, expected, state, image).await
+    }
+    pub(super) async fn write_capsule(
+        &self,
+        conn: &mut sqlx::AnyConnection,
+        name: &str,
+        expected: &str,
+        state: &State,
+        image: Option<&str>,
+    ) -> Result<()> {
         let data = serde_json::to_string(state)?;
         ensure!(data.len() <= 1024 * 1024 && image.is_none_or(|i| i.len() <= 349528), "storage too large");
         let updated=sqlx::query("UPDATE capsule_projects SET storage=$2,db_image=COALESCE($3,db_image),generation=generation+1 WHERE owner_id=$1 AND id=$4 AND (epoch || ':' || revision || ':' || generation)=$5 AND (has_view=0 OR $6<=262144)").bind(self.db.owner.to_string())
-            .bind(&data).bind(image).bind(name).bind(expected).bind(data.len() as i64).execute(&self.db.pool).await?;
+            .bind(&data).bind(image).bind(name).bind(expected).bind(data.len() as i64).execute(&mut *conn).await?;
         if updated.rows_affected() != 1 {
-            ensure!(self.check_capsule_stamp(name, expected).await.is_ok(), Overtaken);
+            let current:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND (epoch || ':' || revision || ':' || generation)=$3").bind(self.db.owner.to_string()).bind(name).bind(expected).fetch_one(conn).await?;
+            ensure!(current == 1, Overtaken);
             bail!("storage limit exceeded");
         }
         Ok(())

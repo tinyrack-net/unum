@@ -83,6 +83,7 @@ struct Live {
     frames: Semaphore,
     /// Focus, cursor or address may have changed.
     probe: Notify,
+    deferred_resize: StdMutex<Option<(u32, u32, f64, bool)>>,
     size: StdMutex<(u32, u32, f64)>,
     point: StdMutex<(f64, f64)>,
     typed: StdMutex<Typed>,
@@ -134,6 +135,7 @@ impl Session {
                 channel,
                 frames: Semaphore::new(IN_FLIGHT),
                 probe: Notify::new(),
+                deferred_resize: Default::default(),
                 size: StdMutex::new((0, 0, 1.)),
                 point: StdMutex::new((0., 0.)),
                 typed: StdMutex::default(),
@@ -152,10 +154,11 @@ impl Session {
             resized?;
             tokio::select! { biased;
                 _ = turn.changed() => Err(anyhow!("viewer opened elsewhere")),
+                _ = self.wait_closed() => Err(anyhow!("browser closed")),
+                r = self.push_dialogs(&live) => r.map(|()|false),
                 r = self.read_input(&live, device, key, last, &mut input) => r,
                 r = self.push_frames(&live, events) => r.map(|()| false),
                 r = self.push_page(&live) => r.map(|()| false),
-                _ = self.wait_closed() => Err(anyhow!("browser closed")),
             }
         }
         .await;
@@ -166,6 +169,31 @@ impl Session {
             let _ = self.shared.cdp.call("Page.stopScreencast", json!({})).await;
         }
         result
+    }
+
+    // Independent of screencast ACKs and renderer probes. A reconnect always
+    // receives the pending instance, even if it opened before the lease.
+    async fn push_dialogs(&self, live: &Live) -> Result<()> {
+        let mut changes = self.shared.dialogs.subscribe();
+        let mut previous = None;
+        loop {
+            let (dialog, message) = {
+                let state = changes.borrow_and_update();
+                if self.disconnected() {
+                    return Err(anyhow!("browser closed"));
+                }
+                let dialog = if state.pending { self.dialog_identity(&state) } else { None };
+                (dialog, state.message.clone())
+            };
+            let next = dialog.as_ref().map(|d| d.id);
+            if previous != next {
+                let seq = live.channel.next();
+                live.channel.send(&StreamEvent::Dialog { seq, dialog, message }, &[]).await?;
+                previous = next;
+                live.probe.notify_one();
+            }
+            changes.changed().await?;
+        }
     }
 
     async fn read_input(
@@ -210,10 +238,15 @@ impl Session {
                 );
                 lease.owner = Some((device, key, last, Instant::now()));
             }
+            ensure!(self.idle_for() < super::HANDOFF_IDLE, "handoff expired");
             if matches!(command.input, StreamInput::Return) {
                 ensure!(!live.direct, "not a handoff");
-                if self.hand_back(live).await? {
-                    return Ok(true);
+                if self.dialog().is_none() {
+                    match self.hand_back(live).await {
+                        Ok(true) => return Ok(true),
+                        Err(e) if self.dialog().is_none() => return Err(e),
+                        _ => (),
+                    }
                 }
                 drop(_busy);
                 live.channel.send(&StreamEvent::ReturnRefused { seq: live.channel.next() }, &[]).await?;
@@ -245,6 +278,9 @@ impl Session {
         cdp.call("Emulation.setTouchEmulationEnabled", json!({"enabled":false})).await?;
         cdp.call("Emulation.clearDeviceMetricsOverride", json!({})).await?;
         self.shared.save().await?;
+        if self.dialog().is_some() {
+            return Ok(false);
+        }
         self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
         *self.viewer.lock().await = None;
         Ok(true)
@@ -252,6 +288,64 @@ impl Session {
 
     /// Input the page cannot take is not an error: the user sees the page and retries.
     async fn apply(&self, live: &Live, command: StreamCommand) -> Result<()> {
+        if let StreamInput::Dialog { id, accept, text } = command.input {
+            self.owner_answer(&command.origin, id, accept, text).await?;
+            live.probe.notify_one();
+            return self.resume_resize(live).await;
+        }
+        let revision = self.dialog_revision();
+        if let StreamInput::Resize { width, height, scale, touch } = command.input {
+            *live.deferred_resize.lock().unwrap() = Some((width, height, scale, touch));
+            return self.resume_resize(live).await;
+        }
+        if !matches!(command.input, StreamInput::Ack) && self.dialog().is_some() {
+            return Ok(());
+        }
+        let result = self.apply_page(live, command).await;
+        if self.dialog_revision() != revision {
+            return Ok(());
+        }
+        result
+    }
+
+    // Layout configuration, not page input. A pending modal can precede the
+    // handshake and Chromium won't service Emulation until it is answered.
+    async fn resume_resize(&self, live: &Live) -> Result<()> {
+        if self.dialog().is_some() {
+            return Ok(());
+        }
+        let resize = live.deferred_resize.lock().unwrap().take();
+        let Some((width, height, scale, touch)) = resize else { return Ok(()) };
+        let cdp = &self.shared.cdp;
+        let result: Result<()> = async {
+            let (width, height) = (width.clamp(240, 4096), height.clamp(160, 4096));
+            let scale = if scale.is_finite() { scale.clamp(1., 3.) } else { 1. };
+            cdp.call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width":width,"height":height,"deviceScaleFactor":scale,"mobile":touch}),
+            )
+            .await?;
+            cdp.call(
+                "Emulation.setTouchEmulationEnabled",
+                json!({"enabled":touch,"maxTouchPoints":if touch {5} else {1}}),
+            )
+            .await?;
+            *live.size.lock().unwrap() = (width, height, scale);
+            // Restarting always yields a frame, even when nothing moves.
+            let _ = cdp.call("Page.stopScreencast", json!({})).await;
+            cdp.call("Page.startScreencast", json!({"format":"jpeg","quality":72})).await?;
+            Ok(())
+        }
+        .await;
+        if self.dialog().is_some() {
+            *live.deferred_resize.lock().unwrap() = resize;
+            return Ok(());
+        }
+        live.probe.notify_one();
+        result
+    }
+
+    async fn apply_page(&self, live: &Live, command: StreamCommand) -> Result<()> {
         let cdp = &self.shared.cdp;
         let (w, h, _) = *live.size.lock().unwrap();
         let at = |x: f64, y: f64| (x.clamp(0., 1.) * w as f64, y.clamp(0., 1.) * h as f64);
@@ -293,26 +387,9 @@ impl Session {
                 }
                 return Ok(());
             }
-            StreamInput::Watch => return Err(anyhow!("invalid viewer action")),
+            StreamInput::Watch | StreamInput::Dialog { .. } => return Err(anyhow!("invalid viewer action")),
             StreamInput::Return => return Ok(()),
-            StreamInput::Resize { width, height, scale, touch } => {
-                let (width, height) = (width.clamp(240, 4096), height.clamp(160, 4096));
-                let scale = if scale.is_finite() { scale.clamp(1., 3.) } else { 1. };
-                cdp.call(
-                    "Emulation.setDeviceMetricsOverride",
-                    json!({"width":width,"height":height,"deviceScaleFactor":scale,"mobile":touch}),
-                )
-                .await?;
-                cdp.call(
-                    "Emulation.setTouchEmulationEnabled",
-                    json!({"enabled":touch,"maxTouchPoints":if touch {5} else {1}}),
-                )
-                .await?;
-                *live.size.lock().unwrap() = (width, height, scale);
-                // Restarting always yields a frame, even when nothing moves.
-                let _ = cdp.call("Page.stopScreencast", json!({})).await;
-                cdp.call("Page.startScreencast", json!({"format":"jpeg","quality":72})).await?;
-            }
+            StreamInput::Resize { .. } => unreachable!(),
             StreamInput::Pointer { phase, x, y, button, clicks, modifiers } => {
                 if phase == PointerPhase::Down {
                     self.remember_typed(live, true).await;
@@ -402,7 +479,9 @@ impl Session {
             StreamInput::Navigate { url } => {
                 ensure!(live.direct, "not a standalone tab");
                 self.remember_typed(live, true).await;
-                if direct_address(&url).is_err() || self.navigate(&url).await.is_err() {
+                if (direct_address(&url).is_err() || self.navigate(&url).await.is_err())
+                    && self.dialog().is_none()
+                {
                     live.channel
                         .send(&StreamEvent::NavigationFailed { seq: live.channel.next() }, &[])
                         .await?;
@@ -631,7 +710,7 @@ impl Session {
     async fn push_page(&self, live: &Live) -> Result<()> {
         let mut last = None;
         loop {
-            let origin = self.frame_value("url").await.ok().and_then(|u| origin_of(&u)).unwrap_or_default();
+            let origin = self.current_url().await.ok().and_then(|u| origin_of(&u)).unwrap_or_default();
             let (x, y) = *live.point.lock().unwrap();
             let script = format!(
                 r#"(() => {{ {ACTIVE}

@@ -633,7 +633,11 @@ class ToolPolicy {
 
 /// Tools that follow another tool's exact rule until they have their own, as on
 /// the server.
-const extendedPermissions = {'browser_select': 'browser_click', 'browser_wait': 'browser_snapshot'};
+const extendedPermissions = {
+  'browser_dialog': 'browser_click',
+  'browser_select': 'browser_click',
+  'browser_wait': 'browser_snapshot',
+};
 
 /// One entry of the server's permission catalog. [key] is the exact rule key,
 /// [group] its wildcard and [global] the decision of the saved global policy.
@@ -1254,6 +1258,19 @@ class BrowserProfile {
   /// The user's own note on when to use this profile.
   final String description;
   final List<ProfileLogin> logins;
+}
+
+/// Safe identity only. Message and prompt input belong to the sealed viewer.
+enum BrowserDialogKind { alert, confirm, prompt, beforeunload }
+
+class BrowserDialog {
+  BrowserDialog.fromJson(Map<String, dynamic> data)
+    : id = data['id'] as String,
+      origin = data['origin'] as String,
+      kind = BrowserDialogKind.values.byName(data['kind'] as String);
+
+  final String id, origin;
+  final BrowserDialogKind kind;
 }
 
 class BrowserTab {

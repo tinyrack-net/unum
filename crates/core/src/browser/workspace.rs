@@ -336,10 +336,20 @@ impl Browsers {
         args: &Value,
         media: &mut Vec<crate::llm::MediaPart>,
     ) -> Result<String> {
+        let selected = self.select(args).await?;
+        selected.watch_dialog(turn, name, selected.transfer_page(turn, name, args, media)).await
+    }
+    async fn transfer_page(
+        &self,
+        turn: &Turn<'_>,
+        name: &str,
+        args: &Value,
+        media: &mut Vec<crate::llm::MediaPart>,
+    ) -> Result<String> {
         use base64::{Engine, engine::general_purpose::STANDARD};
+        let selected = self;
         let task = turn.conv.browser_turn();
         let active = || task == turn.conv.browser_turn() && !*turn.conv.stop_signal().borrow();
-        let selected = self.select(args).await?;
         let session = selected.existing(turn.conv.id).await?;
         let files = &turn.server.attachments;
         let visual = name == "browser_screenshot";

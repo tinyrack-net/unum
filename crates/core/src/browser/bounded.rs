@@ -7,7 +7,10 @@ use super::*;
 pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     let Some(approval) = turn.refresh else { return super::call(turn, name, args).await };
     approval.tool(name)?;
-    let output = super::call(turn, name, args).await?;
+    approval.check_dialogs()?;
+    let output = super::call(turn, name, args).await;
+    approval.check_dialogs()?;
+    let output = output?;
     if name != "browser_close" {
         let mut tab = args.clone();
         if name == "browser_popup" {
@@ -17,5 +20,6 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
         let url = browsers.existing(turn.conv.id).await?.agent_url().await?;
         approval.page(browsers.profile, &reqwest::Url::parse(&url)?)?;
     }
+    approval.check_dialogs()?;
     Ok(output)
 }

@@ -15,11 +15,13 @@ impl Drop for Pipe {
 impl BrowserContext {
     /// The context, not cloned page handles, owns both halves of the connection.
     pub fn open_page_pipe<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(io: T) -> (Self, Cdp) {
-        let (tx, mut rx) = mpsc::channel::<String>(128);
+        let (tx, mut rx) = mpsc::channel::<Command>(128);
         let pending = Pending::default();
         let replies = pending.clone();
         let (events, _) = broadcast::channel(256);
         let weak = events.downgrade();
+        let dialogs = Dialogs::default();
+        let tracker = dialogs.clone();
         let task = tokio::spawn(async move {
             let (read, mut write) = tokio::io::split(io);
             let reader = async {
@@ -29,7 +31,7 @@ impl BrowserContext {
                     // A capsule's sandboxed srcdoc may live in a separate renderer.
                     if let Some(id) = message.get("sessionId") {
                         if iframe.is_some() && id.as_str() == iframe.as_deref() {
-                            dispatch(&replies, &events, message);
+                            dispatch(&replies, &events, &tracker, message);
                         }
                         continue;
                     }
@@ -48,11 +50,15 @@ impl BrowserContext {
                     ) {
                         break;
                     }
-                    dispatch(&replies, &events, message);
+                    dispatch(&replies, &events, &tracker, message);
                 }
             };
             let writer = async {
-                while let Some(mut msg) = rx.recv().await {
+                while let Some(cmd) = rx.recv().await {
+                    if !cmd.current(&replies) {
+                        continue;
+                    }
+                    let mut msg = cmd.text;
                     msg.push('\0');
                     write.write_all(msg.as_bytes()).await?;
                     write.flush().await?;
@@ -62,6 +68,7 @@ impl BrowserContext {
             tokio::select! { _ = reader => (), _ = writer => () }
         });
         let page = Cdp {
+            dialogs,
             tx: Outbound::Page(tx, task.abort_handle()),
             pending,
             next: Arc::new(AtomicU64::new(1)),

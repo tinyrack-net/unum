@@ -122,16 +122,24 @@ class Host final : public CefApp, public CefBrowserProcessHandler,
     cb->Cancel();
     return true;
   }
-  bool OnJSDialog(CefRefPtr<CefBrowser>, const CefString&, JSDialogType,
-                  const CefString&, const CefString&, CefRefPtr<CefJSDialogCallback>,
+  // Chromium also notifies the attached Page handler. Hold the native
+  // callback instead of presenting UI or racing CDP with a default answer.
+  // The control page and offline captures never have a dialog owner.
+  bool OnJSDialog(CefRefPtr<CefBrowser> browser, const CefString&, JSDialogType,
+                  const CefString&, const CefString&, CefRefPtr<CefJSDialogCallback> cb,
                   bool& suppress) override {
+    if (HoldDialog(browser, cb)) return true;
     suppress = true;
     return false;
   }
-  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser>, const CefString&, bool,
+  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser, const CefString&, bool,
                             CefRefPtr<CefJSDialogCallback> cb) override {
-    cb->Continue(true, "");
+    if (!HoldDialog(browser, cb)) cb->Continue(false, "");
     return true;
+  }
+  void OnResetDialogState(CefRefPtr<CefBrowser> browser) override {
+    auto it = pages_.find(browser->GetIdentifier());
+    if (it != pages_.end()) it->second.dialog = nullptr;
   }
   void OnDownloadUpdated(CefRefPtr<CefBrowser>, CefRefPtr<CefDownloadItem>,
                          CefRefPtr<CefDownloadItemCallback> cb) override {
@@ -204,7 +212,15 @@ class Host final : public CefApp, public CefBrowserProcessHandler,
     std::string prefix;
     CefRefPtr<CefBrowserHost> host;
     CefRefPtr<CefRegistration> observer;
+    CefRefPtr<CefJSDialogCallback> dialog = nullptr;
   };
+  bool HoldDialog(CefRefPtr<CefBrowser> browser, CefRefPtr<CefJSDialogCallback> cb) {
+    auto it = pages_.find(browser->GetIdentifier());
+    if (stopping_ || OfflineCapture() || it == pages_.end() ||
+        it->second.prefix.empty() || !it->second.observer) return false;
+    it->second.dialog = cb;
+    return true;
+  }
   bool Create(const std::string& prefix) {
     CefWindowInfo window;
     window.SetAsWindowless(0);

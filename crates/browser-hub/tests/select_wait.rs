@@ -75,6 +75,19 @@ async fn fixture(mut stream: TcpStream) -> Result<()> {
     let request = String::from_utf8_lossy(&buf[..n]).into_owned();
     let path = request.split_whitespace().nth(1).unwrap_or_default();
     let body = match path.split('?').next().unwrap_or_default() {
+        "/modal" => {
+            r#"<!doctype html><link rel=icon href=data:,><title>Test</title>
+            <button onclick="this.textContent=confirm('private-message')?'Accepted':'Cancelled'">Ask</button>
+            <button onclick="confirm('one');prompt('two','private-default')">Chain</button>
+            <select aria-label=Line onchange="sessionStorage.changes=Number(sessionStorage.changes||0)+1;location.reload()"><option>A<option>B</select>
+            <script>if(sessionStorage.changes)setTimeout(()=>{alert('private-alert');document.title='Changes '+sessionStorage.changes},1350)</script>"#
+        }
+        "/leave" => {
+            r#"<!doctype html><button onclick="window.onbeforeunload=e=>{e.preventDefault();e.returnValue=''}">Arm</button>"#
+        }
+        "/early" => {
+            "<!doctype html><title>Test</title><script>prompt('private-message','private-default')</script>"
+        }
         "/form" => FORM,
         "/reload" => RELOAD,
         "/stored" => {
@@ -349,5 +362,94 @@ async fn text_keeps_the_reading_order_of_nested_tags() -> Result<()> {
     site.finish().await;
     assert!(matched, "{text}");
     assert_eq!(text, "Used 42 GB Left 5 GB");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "dedicated TEST_CDP"]
+async fn dialog_delayed_after_same_address_reload_interrupts_wait() -> Result<()> {
+    let site = Site::new().await?;
+    let session = &site.session;
+    let view = site.open("/modal").await?;
+    site.select(named(&view, "Line").r#ref, "B").await?;
+    let result = tokio::time::timeout(Duration::from_secs(4), site.wait(Some("never"), None, 30000)).await?;
+    assert!(result.is_err());
+    let dialog = session.dialog().context("missing reload alert")?;
+    assert_eq!(dialog.kind, "alert");
+    assert_eq!(session.dialog_revision(), 1);
+    assert_eq!(session.agent_url().await?, format!("{}/modal", site.origin));
+    let after = session.answer_dialog(dialog.id, false).await?;
+    assert_eq!(after.title, "Changes 1");
+    assert_eq!(session.last_dialog(), Some(dialog.clone()));
+    assert!(session.dialog().is_none());
+    assert!(session.answer_dialog(dialog.id, false).await.is_err());
+    site.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "dedicated TEST_CDP"]
+async fn dialog_stops_navigation_and_click_and_never_crosses_tabs() -> Result<()> {
+    let site = Site::new().await?;
+    let session = &site.session;
+    let view = site.open("/modal?private-path").await?;
+    let sibling = session.sibling().await?;
+    let short = Duration::from_secs(4);
+    assert!(
+        tokio::time::timeout(short, sibling.act(Action::Navigate { url: format!("{}/early", site.origin) }))
+            .await?
+            .is_err()
+    );
+    let prompt = sibling.dialog().context("missing load prompt")?;
+    assert_eq!(prompt.kind, "prompt");
+    assert!(sibling.answer_dialog(prompt.id, true).await.is_err());
+    for label in ["Ask", "Chain"] {
+        let r = named(&view, label).r#ref;
+        let target = session.target(Some(r)).await?;
+        let clicked =
+            tokio::time::timeout(short, session.perform(Action::Click { r#ref: r }, Some(r), target)).await?;
+        assert!(clicked.is_err());
+        let d = session.dialog().context("missing click dialog")?;
+        assert_eq!(d.kind, "confirm");
+        assert_eq!(d.origin, site.origin);
+        assert!(!format!("{d:?} {clicked:?}").contains("private-"));
+        assert!(session.answer_dialog(prompt.id, false).await.is_err());
+        assert!(sibling.answer_dialog(d.id, true).await.is_err());
+        assert!(tokio::time::timeout(short, session.act(Action::Snapshot)).await?.is_err());
+        let result = tokio::time::timeout(short, session.answer_dialog(d.id, false)).await?;
+        if label == "Ask" {
+            named(&result?, "Cancelled");
+        } else {
+            assert!(result.is_err());
+            let next = session.dialog().context("missing chained prompt")?;
+            assert_eq!(next.kind, "prompt");
+            assert_eq!(session.dialog_revision(), 3);
+            assert!(session.answer_dialog(d.id, true).await.is_err());
+            assert_eq!(session.dialog(), Some(next));
+        }
+    }
+    assert_eq!(sibling.dialog(), Some(prompt));
+    tokio::time::timeout(short, sibling.close_saved()).await??;
+    assert!(sibling.dialog().is_none());
+    tokio::time::timeout(short, session.discard()).await?;
+    assert!(session.dialog().is_none());
+    site.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "dedicated TEST_CDP"]
+async fn dialog_beforeunload_does_not_approve_navigation() -> Result<()> {
+    let site = Site::new().await?;
+    let view = site.open("/leave").await?;
+    let session = &site.session;
+    session.act(Action::Click { r#ref: named(&view, "Arm").r#ref }).await?;
+    assert!(tokio::time::timeout(Duration::from_secs(4), site.open("/idle")).await?.is_err());
+    let d = session.dialog().context("missing beforeunload")?;
+    assert_eq!(d.kind, "beforeunload");
+    assert_eq!(session.agent_url().await?, format!("{}/leave", site.origin));
+    session.answer_dialog(d.id, false).await?;
+    assert_eq!(session.agent_url().await?, format!("{}/leave", site.origin));
+    site.finish().await;
     Ok(())
 }
