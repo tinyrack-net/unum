@@ -89,6 +89,9 @@ def check(page, origin, folder, scene):
                f'off-row or small {node}: {r}')
         return r
 
+    # This form can fit a full window. Its body must overflow to test scrolling.
+    if scene == 'agents.edit':
+        page.set_viewport_size(dict(width=width, height=500))
     page.mouse.move(1, 1)
     page.goto(f'{origin}/?scene={scene}&lang=ko')
     page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
@@ -263,6 +266,7 @@ def main(web, output):
             for scene in ('chat.history', 'settings.agents', 'model.edit', 'settings.policy',
                           'settings.search', 'agents.edit', 'chat.long', 'settings.mcp'):
                 try:
+                    page.set_viewport_size(dict(width=width, height=height))
                     check(page, origin, folder, scene)
                 except Exception as error:
                     failures.append(f'{folder.name} {scene}: {error}')

@@ -199,7 +199,7 @@ class BrowseTools {
               label: edit.label,
               icon: Icon(edit.saveIcon),
               intent: AppAction.commit,
-              appearance: TRAppearance.solid,
+              appearance: AppAction.submit,
               loading: edit.loading,
               onPressed: edit.onSave,
             ),
