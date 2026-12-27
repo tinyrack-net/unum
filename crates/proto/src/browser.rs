@@ -13,6 +13,16 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Safe identity of a single modal instance. Never put the message, default
+/// value, prompt input or URL path in this type. A new opening gets a new ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserDialog {
+    pub id: Uuid,
+    pub kind: String,
+    pub origin: String,
+}
+
 /// Only browser-hub and the controlling app decrypt the viewer channel.
 #[derive(Serialize, Deserialize)]
 pub struct ViewerPacket {
@@ -94,6 +104,12 @@ pub enum PointerButton {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamInput {
+    /// Sealed owner channel only. Text is allowed only for an accepted prompt.
+    Dialog {
+        id: Uuid,
+        accept: bool,
+        text: Option<String>,
+    },
     /// First on the read-only socket after the hub sends its ephemeral public key.
     Watch,
     /// First on a control socket; also sent when the panel changes size.
@@ -150,6 +166,12 @@ pub enum StreamInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    /// Only to the controlling viewer. A null dialog clears the previous one.
+    Dialog {
+        seq: u64,
+        dialog: Option<BrowserDialog>,
+        message: String,
+    },
     /// No address or browser error text in the reply.
     NavigationFailed {
         seq: u64,
@@ -338,4 +360,32 @@ pub struct BrowserTab {
     pub origin: String,
     pub manual: bool,
     pub activity: Vec<String>,
+}
+
+#[cfg(test)]
+mod dialog_wire_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn control_dialog_is_bound_to_one_instance_and_has_no_prompt_default() {
+        let id = Uuid::new_v4();
+        let origin = "https://example.test";
+        let dialog = BrowserDialog { id, kind: "prompt".into(), origin: origin.into() };
+        let identity = json!({"id":id,"kind":"prompt","origin":origin});
+        assert_eq!(json!(dialog), identity);
+        let opened = StreamEvent::Dialog { seq: 2, dialog: Some(dialog), message: "Question".into() };
+        assert_eq!(json!(opened), json!({"type":"dialog","seq":2,"dialog":identity,"message":"Question"}));
+        let closed = StreamEvent::Dialog { seq: 3, dialog: None, message: String::new() };
+        assert_eq!(json!(closed), json!({"type":"dialog","seq":3,"dialog":null,"message":""}));
+        let mut answer =
+            json!({"seq":4,"origin":origin,"type":"dialog","id":id,"accept":true,"text":"example"});
+        let command: StreamCommand = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(json!(command), answer);
+        for key in ["id", "accept", "seq", "origin"] {
+            let value = answer.as_object_mut().unwrap().remove(key).unwrap();
+            assert!(serde_json::from_value::<StreamCommand>(answer.clone()).is_err());
+            answer[key] = value;
+        }
+    }
 }

@@ -61,6 +61,7 @@ class Carrier:
     def __init__(self):
         self.sessions, self.loads, self.month, self.delay = set(), 0, 1, .9
         self.serial = 0
+        self.interrupt = False
 
     def used(self, line):
         return self.month * 10 + line + 1
@@ -78,12 +79,16 @@ input,button{position:absolute;left:10%;width:80%;height:9%;box-sizing:border-bo
 #u{top:20%}#p{top:34%}button{top:48%;background:#2747b8;color:white}</style>'''
 LOGIN = STYLE + '''<title>Sample Mobile sign-in</title><h1>Sample Mobile</h1><form method=post action=/login>
 <input id=u name=user placeholder="Demo ID" autocomplete=username><input id=p name=pass type=password placeholder="Password">
-<button>Sign in</button></form>'''
+<button>Sign in</button></form>
+<script>document.querySelector('form').onsubmit=()=>confirm('Continue to Sample Mobile?');</script>'''
 USAGE = '''<!doctype html><link rel=icon href="data:,"><title>Usage</title><h1>Data usage</h1>
 <select aria-label="Line">%s</select><p>Used <b id=used>0</b> GB</p><p id=state>Loading usage</p><script>
 const pick=document.querySelector('select'); pick.value=localStorage.line??'0';
 pick.onchange=()=>{localStorage.line=pick.value;location.reload()};
-fetch('/api/usage?line='+pick.value).then(r=>r.json()).then(d=>{used.textContent=d.used;state.remove()});
+fetch('/api/usage?line='+pick.value).then(r=>r.json()).then(d=>{
+  if(d.interrupted){alert('Synthetic carrier notice');return;}
+  used.textContent=d.used;state.remove();
+});
 </script>''' % ''.join(f'<option value={i}>{line}</option>' for i, line in enumerate(LINES))
 
 
@@ -117,8 +122,10 @@ def handler(carrier):
                 carrier.loads += 1
                 return self.answer(USAGE)
             if url.path == '/api/usage':
-                time.sleep(carrier.delay)
                 line = int(parse_qs(url.query)['line'][0])
+                time.sleep(carrier.delay)
+                if carrier.interrupt and line == 1:
+                    return self.answer('{"interrupted":true}', kind='application/json')
                 return self.answer(json.dumps({'used': carrier.used(line)}), kind='application/json')
             self.answer('Not found', 404)
 
@@ -332,6 +339,9 @@ class App:
         await self.page.keyboard.type('sample-pass', delay=40)
         await self.page.wait_for_timeout(400)
         await self.page.keyboard.press('Enter')
+        await self.notice('Continue to Sample Mobile?', timeout=10000)
+        await self.shot('05b-sign-in-dialog')
+        await self.button('확인').click(timeout=5000)
 
     async def close(self):
         check(not self.errors, f'{self.device} {self.theme}: no page errors {self.errors}')
@@ -425,9 +435,25 @@ async def edges(app, api, carrier, capsule):
         raise AssertionError('refresh did not start')
 
     carrier.month += 1
-    running = await begin(forced['run'])
+    # A late JavaScript alert after selecting the second line used to block
+    # Page.getFrameTree. It must not publish partial rows or an error message
+    # from the site. A later, explicit run must still be able to use the profile.
+    prior = capsule.data()
+    carrier.interrupt = True
+    try:
+        await begin(forced['run'])
+        interrupted = await asyncio.wait_for(capsule.finished(forced['run']), timeout=18)
+        check(interrupted['state'] == 'needs_attention' and capsule.data() == prior
+              and interrupted['last_success_at'] == forced['last_success_at']
+              and 'Synthetic carrier notice' not in json.dumps(interrupted),
+              'late dialog stops collection promptly and preserves the last complete result')
+    finally:
+        carrier.interrupt = False
+    await app.button('다시 시도').wait_for(timeout=10000)
+    await app.shot('09-dialog-interrupted')
+    running = await begin(interrupted['run'])
     await app.leave()
-    done = await capsule.finished(forced['run'])
+    done = await capsule.finished(interrupted['run'])
     check(done['run'] == running['run'] and done['state'] == 'succeeded' and capsule.data()['rows'] == fresh(carrier),
           'closing the view does not stop the run')
     await app.library()
