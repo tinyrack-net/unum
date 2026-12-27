@@ -220,13 +220,15 @@ mod tests {
     #[test]
     fn model_sees_refs_and_detached_action_errors() -> Result<()> {
         let rows = json!([[-1,"html",null,1],[0,"body",null,2],[1,"article",null,7,{"class":"card"}],
-          [2,"button",null,44],[3,"#text","<Pick>",null],[2,"input",null,58]]);
+          [2,"button",null,44],[3,"#text","<Pick>",null],[2,"input",null,58],[2,"select",null,59,{"selected":"Two"}]]);
         let req = json!({"tool_results":{"browser_snapshot":[rows]},"code":r#"
             const doc=await browser.document(), button=doc.querySelector('button'), input=doc.querySelector('input');
             const errors=[];
             try { button.click() } catch(e) { errors.push(e.message) }
             try { input.value='ordinary' } catch(e) { errors.push(e.message) }
-            return {doc,button,errors,form:input.value};
+            const select=doc.querySelector('select');
+            try { select.value='One' } catch(e) { errors.push(e.message) }
+            return {doc,button,errors,form:input.value,choice:[select.value,select.getAttribute('selected')]};
         "#});
         let out = run(serde_json::from_value(req)?, |_| panic!("must not call browser"));
         assert_eq!(out.error, None);
@@ -238,6 +240,8 @@ mod tests {
         assert_eq!(result["form"], "");
         assert!(result["errors"][0].as_str().unwrap().contains("browser_click with {ref:44}"));
         assert!(result["errors"][1].as_str().unwrap().contains("browser_type with {ref:58"));
+        assert!(result["errors"][2].as_str().unwrap().contains("browser_select with {ref:59,value}"));
+        assert_eq!(result["choice"], json!(["", "Two"]));
         Ok(())
     }
 

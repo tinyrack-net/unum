@@ -200,6 +200,16 @@ async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
     Ok(())
 }
 
+/// Another writer committed first. Nothing was overwritten.
+#[derive(Debug)]
+pub(super) struct Overtaken;
+impl std::fmt::Display for Overtaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("capsule changed; nothing was saved")
+    }
+}
+impl std::error::Error for Overtaken {}
+
 type State = BTreeMap<String, Value>;
 pub(super) struct Snapshot {
     pub files: BTreeMap<String, String>,
@@ -209,6 +219,8 @@ pub(super) struct Snapshot {
     pub revision: i64,
     pub db_image: String,
     pub has_view: bool,
+    /// Digest the owner approved for refreshes, or empty.
+    pub refresh_digest: String,
 }
 impl Snapshot {
     pub fn legacy(&self) -> Result<Script> {
@@ -250,7 +262,7 @@ impl Resources {
         sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,files,storage,epoch,has_view) VALUES($1,$2,$2,'',$3,$4,$5,0) ON CONFLICT(owner_id,id) DO NOTHING").bind(self.db.owner.to_string())
         .bind(name).bind(json!({"script.json":serde_json::to_string(script)?}).to_string()).bind(serde_json::to_string(state)?).bind(generation()).execute(&mut *tx).await?;
         tx.commit().await?;
-        self.db.changed("capsules");
+        self.changed();
         Ok(())
     }
     pub async fn capsule_names(&self) -> Result<Vec<String>> {
@@ -271,7 +283,7 @@ impl Resources {
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
     pub(super) async fn snapshot(&self, name: &str) -> Result<Snapshot> {
-        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,epoch,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string()).bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
+        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,refresh_digest,epoch,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string()).bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
         Ok(Snapshot {
             epoch: row.try_get("epoch")?,
             generation: row.try_get("stamp")?,
@@ -280,6 +292,7 @@ impl Resources {
             files: serde_json::from_str(row.try_get("files")?)?,
             db_image: row.try_get("db_image")?,
             has_view: row.try_get::<i64, _>("has_view")? == 1,
+            refresh_digest: row.try_get("refresh_digest")?,
         })
     }
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
@@ -299,7 +312,10 @@ impl Resources {
         ensure!(data.len() <= 1024 * 1024 && image.is_none_or(|i| i.len() <= 349528), "storage too large");
         let updated=sqlx::query("UPDATE capsule_projects SET storage=$2,db_image=COALESCE($3,db_image),generation=generation+1 WHERE owner_id=$1 AND id=$4 AND (epoch || ':' || revision || ':' || generation)=$5 AND (has_view=0 OR $6<=262144)").bind(self.db.owner.to_string())
             .bind(&data).bind(image).bind(name).bind(expected).bind(data.len() as i64).execute(&self.db.pool).await?;
-        ensure!(updated.rows_affected() == 1, "capsule changed or storage limit exceeded");
+        if updated.rows_affected() != 1 {
+            ensure!(self.check_capsule_stamp(name, expected).await.is_ok(), Overtaken);
+            bail!("storage limit exceeded");
+        }
         Ok(())
     }
     pub async fn remove_capsule(&self, name: &str, reset: bool) -> Result<()> {
@@ -312,7 +328,7 @@ impl Resources {
         let result =
             sqlx::query(stmt).bind(self.db.owner.to_string()).bind(name).execute(&self.db.pool).await?;
         ensure!(result.rows_affected() == 1, "automation not found");
-        self.db.changed("capsules");
+        self.changed();
         Ok(())
     }
 }

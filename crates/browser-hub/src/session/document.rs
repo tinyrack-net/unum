@@ -2,6 +2,7 @@
 use super::{ElementRegistry, Session};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use reqwest::Url;
 
@@ -38,7 +39,7 @@ fn attributes(
     let mut out = json!({});
     for pair in attrs.as_array().unwrap().as_chunks::<2>().0 {
         let key = string(strings, &pair[0]).unwrap().to_ascii_lowercase();
-        let value = string(strings, &pair[1]).unwrap();
+        let value = attribute_value(strings, &pair[1]).unwrap();
         match key.as_str() {
             "id" | "class" | "role" | "title" | "alt" | "lang" | "dir" | "for" | "name" | "type"
             | "placeholder" | "rel" | "target" | "disabled" | "required" | "readonly" | "multiple"
@@ -95,7 +96,8 @@ fn public_attributes(attrs: &Value, strings: &Value) -> bool {
     let Some(attrs) = attrs.as_array() else { return false };
     attrs.len() % 2 == 0
         && attrs.as_chunks::<2>().0.iter().all(|pair| {
-            let (Some(key), Some(value)) = (string(strings, &pair[0]), string(strings, &pair[1])) else {
+            let (Some(key), Some(value)) = (string(strings, &pair[0]), attribute_value(strings, &pair[1]))
+            else {
                 return false;
             };
             match key.to_ascii_lowercase().as_str() {
@@ -114,8 +116,86 @@ fn public_attributes(attrs: &Value, strings: &Value) -> bool {
         })
 }
 
+/// Chromium reports an empty value, as in `required` or a scoped-style marker,
+/// as index -1.
+fn attribute_value<'a>(strings: &'a Value, index: &Value) -> Option<&'a str> {
+    if index == -1 { Some("") } else { string(strings, index) }
+}
+
 fn string<'a>(strings: &'a Value, index: &Value) -> Option<&'a str> {
     strings.get(usize::try_from(index.as_u64()?).ok()?)?.as_str()
+}
+
+/// Selected option labels by the node index of each native select. Selects
+/// inside private regions, or for codes and payment cards, are left out.
+pub(super) fn selections(snapshot: &Value) -> BTreeMap<usize, Vec<String>> {
+    let strings = &snapshot["strings"];
+    let nodes = &snapshot["documents"][0]["nodes"];
+    let chosen: Vec<usize> = nodes["optionSelected"]["index"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.as_u64().map(|i| i as usize))
+        .collect();
+    let mut out: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    if chosen.is_empty() {
+        return out;
+    }
+    let private = |i: usize| {
+        let Some(attrs) = nodes["attributes"][i].as_array() else { return false };
+        attrs.as_chunks::<2>().0.iter().any(|pair| {
+            let key = string(strings, &pair[0]).unwrap_or_default().to_ascii_lowercase();
+            let value = string(strings, &pair[1]).unwrap_or_default().to_ascii_lowercase();
+            matches!(key.as_str(), "data-unum-filled" | "data-unum-private" | "data-private")
+                || (key == "autocomplete"
+                    && value.split_ascii_whitespace().any(|v| v == "one-time-code" || v.starts_with("cc-")))
+        })
+    };
+    #[derive(Clone, Copy, Default)]
+    struct Inside {
+        select: Option<usize>,
+        option: Option<usize>,
+        private: bool,
+    }
+    // Parents always precede their children.
+    let count = nodes["parentIndex"].as_array().map_or(0, Vec::len);
+    let mut inside: Vec<Inside> = Vec::with_capacity(count);
+    let mut text: BTreeMap<usize, String> = BTreeMap::new();
+    for i in 0..count {
+        let parent = nodes["parentIndex"][i].as_u64().and_then(|p| inside.get(p as usize));
+        let mut at = parent.copied().unwrap_or_default();
+        if nodes["nodeType"][i] == 1 {
+            at.private |= private(i);
+            if string(strings, &nodes["nodeName"][i]) == Some("SELECT") {
+                at.select = Some(i);
+            }
+            if chosen.binary_search(&i).is_ok() {
+                at.option = Some(i);
+            }
+        } else if nodes["nodeType"][i] == 3
+            && let Some(option) = at.option
+        {
+            text.entry(option)
+                .or_default()
+                .push_str(string(strings, &nodes["nodeValue"][i]).unwrap_or_default());
+        }
+        inside.push(at);
+    }
+    for i in chosen {
+        let Some(&Inside { select: Some(select), private: false, .. }) = inside.get(i) else { continue };
+        let label = nodes["attributes"][i].as_array().and_then(|attrs| {
+            attrs
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .find(|pair| string(strings, &pair[0]) == Some("label"))
+                .and_then(|pair| string(strings, &pair[1]))
+                .filter(|label| !label.is_empty())
+        });
+        let label = label.or(text.get(&i).map(String::as_str)).unwrap_or_default();
+        out.entry(select).or_default().push(label.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    out
 }
 
 fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> String) -> Result<Value> {
@@ -152,6 +232,7 @@ fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> 
     let mut output = vec![None; parents.len()];
     let mut rows = vec![json!([-1, "html", null, null]), json!([0, "body", null, null])];
     let mut root = None;
+    let selected = selections(snapshot);
     for (i, parent) in parents.iter().enumerate() {
         let Some(j) = rendered[i] else { continue };
         let Some(p) = parent.as_u64().map(|p| p as usize).filter(|p| *p < i) else { continue };
@@ -216,7 +297,15 @@ fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> 
             if !matches!(tag.as_str(), "textarea" | "input" | "select") {
                 output[i] = Some(rows.len());
             }
-            let attrs = attributes(&tag, &nodes["attributes"][i], strings, base.as_ref(), &mask);
+            let mut attrs = attributes(&tag, &nodes["attributes"][i], strings, base.as_ref(), &mask);
+            // Not a page attribute: those are allowlisted above.
+            if let Some(labels) = selected.get(&i) {
+                let labels: Vec<_> = labels.iter().map(|label| mask(label)).collect();
+                attrs["selected"] = match labels.as_slice() {
+                    [one] => json!(one),
+                    many => json!(json!(many).to_string()),
+                };
+            }
             let mut row = vec![json!(parent), json!(tag), Value::Null, json!(reference)];
             if attrs != json!({}) {
                 row.push(attrs);
@@ -299,7 +388,47 @@ mod tests {
             json!({"id": "item", "class": "card"})
         );
         assert!(!public_attributes(&json!([0, 1, 2]), &strings));
+        // Empty values are ordinary, but never hide a private marker.
+        assert!(public_attributes(&json!([0, -1]), &strings));
+        assert_eq!(attributes("div", &json!([0, -1]), &strings, None, &str::to_owned), json!({"id": ""}));
+        assert!(!public_attributes(&json!([4, -1]), &strings));
+        assert!(!public_attributes(&json!([0, 99]), &strings));
         assert!(!public_attributes(&json!([0, 1, 4, 3]), &strings));
+    }
+
+    #[test]
+    fn only_native_selects_expose_a_selection() -> Result<()> {
+        // html > body > select > option > "hello", selected.
+        let mut s = fixture();
+        s["strings"][2] = json!("SELECT");
+        let strings = s["strings"].as_array_mut().unwrap();
+        strings.extend([json!("OPTION"), json!("  Line\n two "), json!("autocomplete"), json!("cc-exp")]);
+        let nodes = &mut s["documents"][0]["nodes"];
+        nodes["parentIndex"] = json!([-1, 0, 1, 2, 3, 4]);
+        nodes["nodeName"] = json!([-1, 0, 1, 2, 11, 3]);
+        nodes["nodeType"] = json!([9, 1, 1, 1, 1, 3]);
+        nodes["nodeValue"] = json!([-1, -1, -1, -1, -1, 12]);
+        nodes["backendNodeId"] = json!([1, 2, 3, 4, 5, 6]);
+        nodes["attributes"] = json!([[], [], [], [], [], []]);
+        nodes["optionSelected"] = json!({"index": [4]});
+        s["documents"][0]["layout"] = json!({"nodeIndex": [1, 2, 3], "bounds": [[], [], []], "text": [-1, -1, -1],
+            "styles": [[4, 5, 4, 6, 7], [4, 5, 4, 6, 7], [4, 5, 4, 6, 7]]});
+        assert_eq!(selections(&s), BTreeMap::from([(3, vec!["Line two".to_owned()])]));
+        let rows = project(&s, &mut ElementRegistry::default(), |v| v.replace("two", "••••"))?;
+        assert_eq!(rows[2], json!([1, "select", null, 3, {"selected": "Line ••••"}]));
+        let mut private = s.clone();
+        private["documents"][0]["nodes"]["attributes"][3] = json!([13, 14]);
+        assert!(selections(&private).is_empty());
+        for marker in ["data-unum-filled", "data-private"] {
+            let mut private = s.clone();
+            private["strings"][8] = json!(marker);
+            // On an ancestor.
+            private["documents"][0]["nodes"]["attributes"][2] = json!([8, -1]);
+            assert!(selections(&private).is_empty());
+        }
+        s["strings"][2] = json!("DIV");
+        assert!(selections(&s).is_empty());
+        Ok(())
     }
 
     #[test]
@@ -350,7 +479,7 @@ mod tests {
                 .innerHTML = '<p>private</p>';
             true
         "#).await?;
-        let view = session.view().await?;
+        let view = session.view(true).await?;
         let original = session.node(view.elements[0].r#ref).await?;
         session.secrets.lock().unwrap().push("secret".into());
         let rows = session.document().await?;
@@ -377,7 +506,7 @@ mod tests {
         session.shared.cdp.eval(r#"
           document.body.innerHTML = '<button>go</button>'.repeat(200) + '<div></div>'.repeat(4100) + '<p>' + 'x'.repeat(70000) + 'END</p>'; true
         "#).await?;
-        let view = session.view().await?;
+        let view = session.view(true).await?;
         assert_eq!(view.elements.len(), 200);
         let full = session.document().await?;
         let rows = full.as_array().unwrap();

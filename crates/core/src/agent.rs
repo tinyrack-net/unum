@@ -57,6 +57,8 @@ pub struct Turn<'a> {
     pub devices: &'a crate::devices::Devices,
     /// The project of a project conversation; None for a global one.
     pub project: Option<&'a unum_proto::client::Project>,
+    /// Owner consent for a capsule refreshing itself. It bounds every call.
+    pub refresh: Option<&'a crate::runtime::refresh::Approval>,
 }
 
 pub(crate) fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -109,6 +111,10 @@ impl Turn<'_> {
         let profile = profiles.agents.iter().find(|a| a.id == self.agent_id).context("Agent removed")?;
         anyhow::ensure!(p.delegated_by.is_none() || profile.allow_subagent, "Delegated agent unavailable");
         crate::policy::restrict(&mut p, &profile.permissions);
+        if let Some(approval) = self.refresh {
+            approval.check(self).await?;
+            approval.apply(&mut p);
+        }
         Ok(p)
     }
 
@@ -138,6 +144,11 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
 
 #[test]
 fn foreground_tools_are_owner_only() {
+    // Like clicking and reading, for scheduled capsules and workers too.
+    for name in ["browser_click", "browser_select", "browser_snapshot", "browser_wait"] {
+        assert!(available_in_context(name, true, false, false));
+        assert!(available_in_context(name, false, true, false));
+    }
     assert!(!available_in_context("file_send", false, true, false));
     for tool in crate::subagents::controls().into_iter().chain([
         crate::subagents::spec(),
@@ -1193,7 +1204,7 @@ async fn dispatch(
         n if crate::devices::Devices::is_device_tool(n) => {
             turn.devices.call(n, args, &turn.current_policy().await?).await
         }
-        n if crate::browser::is_browser_tool(n) => crate::browser::call(turn, n, args).await,
+        n if crate::browser::is_browser_tool(n) => crate::browser::bounded::call(turn, n, args).await,
         n if skill_tools::is_skill_tool(n) => {
             let policy = turn.current_policy().await?;
             skill_tools::Permissions::new(&policy, turn.store.skill_access().await)

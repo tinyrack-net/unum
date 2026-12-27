@@ -76,6 +76,8 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'browser_popup' => (LucideIcons.externalLink, l.browserPopupLabel),
     'browser_open' => (LucideIcons.globe, l.activityOpenAWebsite),
     'browser_click' => (LucideIcons.mousePointerClick, l.activitySelectAnItemOnThePage),
+    'browser_select' => (LucideIcons.listChecks, l.activityChooseAnOptionOnThePage),
+    'browser_wait' => (LucideIcons.clock, l.activityWaitForThePage),
     'browser_type' => (LucideIcons.textCursorInput, l.activityEnterInformationOnThePage),
     'browser_press' => (LucideIcons.keyboard, l.activityPressAKey),
     'browser_scroll' => (LucideIcons.arrowDownUp, l.activityScrollThroughThePage),

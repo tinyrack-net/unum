@@ -1722,6 +1722,89 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
           "viewer requires a signed-in device and a live request")
 
 
+async def browser_select_checks(c: httpx.AsyncClient, token: str, h: dict):
+    """browser_select and browser_wait from the model, a saved capsule and a schedule."""
+    async def policy(mode, rules):
+        saved = (await c.get(f'{BASE}/api/settings/policy', headers=h)).raise_for_status().json()
+        body = {**saved, 'mode': mode, 'rules': rules}
+        (await c.put(f'{BASE}/api/settings/policy', headers=h, json=body)).raise_for_status()
+        return saved
+    original = await policy('auto', {})
+    source = """export default async (_,ctx)=>{
+      const page=await ctx.tools.call('browser_snapshot',{});
+      const ref=Number(page.match(/^\\[(\\d+)\\] combobox /m)[1]);
+      const rows=[];
+      for (const line of ['Line 1','Line 2']) {
+        await ctx.tools.call('browser_select',{ref,value:line});
+        const out=await ctx.tools.call('browser_wait',{text:'Used',gone:'Loading'});
+        rows.push([out.split('\\n')[0], out.match(/selected: "(.*)"/)[1], out.match(/Used \\d+ GB/)[0]]);
+      }
+      return rows;
+    }"""
+    manifest = {'tools':{'read':dict(description='Read each line',entry='main.js',inputSchema={'type':'object'},
+        calls=['browser_snapshot','browser_select','browser_wait'])}}
+    cid, ev = await chat(token, script(execute('capsule_create',{'capsule':'lines'}),
+        execute('capsule_write',dict(capsule='lines',path='main.js',content=source)),
+        execute('capsule_write',dict(capsule='lines',path='capsule.json',content=json.dumps(manifest))),
+        execute('browser_open',{'url':f'{SITE}/lines'}), '@say {{last}}'))
+    check('combobox "" selected: "Line 1"' in answer(ev), 'page view shows the selected option')
+    _, ev = await chat(token, script(execute('capsule__lines__read'), '@say {{last}}'), cid)
+    check('[["Matched: true","Line 1","Used 3 GB"],["Matched: true","Line 2","Used 7 GB"]]' in answer(ev),
+          f'a saved capsule selects and waits: {answer(ev)[:300]}')
+    check(all('value' not in e['arguments'] and 'text' not in e['arguments'] for e in ev
+              if e['type']=='tool_call' and e['name'].startswith('browser_')), 'activity omits choices and waited text')
+    for args, expected in [({'gone':'Lines','timeout_ms':300}, 'Matched: false'),
+                           ({}, 'INVALID_ARGUMENTS'), ({'text':'a','timeout_ms':30001}, 'INVALID_ARGUMENTS')]:
+        _, ev = await chat(token, script(execute('browser_wait',args), '@say {{last}}'), cid)
+        check(answer(ev).startswith(expected) or expected in answer(ev)[:60], f'browser_wait {args}')
+
+    # Stopping the turn ends a wait at once and leaves the tab usable.
+    async with Chat(token) as chat_socket:
+        await chat_socket.open(cid)
+        await chat_socket.ws.send(json.dumps({'type':'user_message',
+            'text':script(execute('browser_wait',{'text':'never','timeout_ms':30000}), '@say no')}))
+        while (await chat_socket.recv())['type'] != 'tool_call':
+            pass
+        began = time.monotonic()
+        await chat_socket.ws.send(json.dumps({'type':'stop'}))
+        while (await chat_socket.recv())['type'] != 'turn_done':
+            pass
+        check(time.monotonic()-began < 5, 'stop cancels browser_wait')
+    _, ev = await chat(token, script(execute('browser_snapshot'), '@say {{last}}'), cid)
+    check('Used 7 GB' in answer(ev), 'the tab survives a stopped wait')
+
+    ref = int(answer(ev).split('] combobox')[0].rsplit('[',1)[1])
+    select = script(execute('browser_select',{'ref':ref,'value':'Line 1'}), '@say {{last}}')
+    asked = []
+    def approve(e):
+        asked.append(e['request'])
+        return {'type':'approve'}
+    await policy('smart', {})
+    _, ev = await chat(token, select, cid, on_request=approve)
+    check([r['tool'] for r in asked] == ['browser_select'] and asked[0]['arguments']['control'].startswith('Line 1 · ')
+          and 'selected: "Line 1"' in answer(ev), 'one confirmation names the option')
+    _, ev = await chat(token, script(execute('browser_wait',{'text':'Lines'}), '@say {{last}}'), cid)
+    check(not any(e['type']=='request' for e in ev) and answer(ev).startswith('Matched: true'), 'waiting asks nothing')
+    await policy('auto', {'browser_click':'deny','browser_snapshot':'deny'})
+    for step in (select, script(execute('browser_wait',{'text':'Lines'}), '@say {{last}}')):
+        _, ev = await chat(token, step, cid)
+        check('TOOL_NOT_FOUND' in answer(ev), 'click and snapshot blocks also cover select and wait')
+
+    await policy('auto', {})
+    prompt = script(execute('browser_open',{'url':f'{SITE}/lines'}), execute('browser_wait',{'gone':'Loading'}), '@say {{last}}')
+    trigger = dict(frequency='weekly',weekdays=[1],date='2026-01-01',time='09:00',timezone='UTC')
+    task = (await c.post(f'{BASE}/api/schedules', headers=h, json=dict(name='Lines',notify='never',trigger=trigger,
+        action=dict(type='agent',prompt=prompt)))).raise_for_status().json()
+    (await c.post(f'{BASE}/api/schedules/{task}', headers=h, json=dict(operation='run',revision=1))).raise_for_status()
+    for _ in range(100):
+        runs = (await c.get(f'{BASE}/api/schedules/{task}', headers=h)).json()
+        if runs and runs[0]['state'] not in ('queued','running'):
+            break
+        await asyncio.sleep(.2)
+    check(runs[0]['state']=='succeeded' and 'Matched: true' in runs[0]['result'], 'an unattended run can wait')
+    await policy(original['mode'], original['rules'])
+
+
 async def browser_permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     # Changes the shared policy, so never run it alongside other sections.
     policy_url = f'{BASE}/api/settings/policy'
@@ -2637,6 +2720,7 @@ async def main():
             if isinstance(res, BaseException):
                 check(False, f"section crashed: {type(res).__name__}: {res}")
         await browser_permission_checks(c, token, h)
+        await browser_select_checks(c, token, h)
         await deny_list_checks(c, token, h)
         await permission_checks(c, token, h)
         url = f"{BASE}/api/envs/{ENV}"

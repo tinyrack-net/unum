@@ -62,8 +62,11 @@ class BrowserStream {
   final void Function()? onProtected;
   bool get _observer => onProtected != null;
   void watch() {
-    if (_observer) unawaited(_open());
+    if (_observer) unawaited(_run());
   }
+
+  Future<void>? _running;
+  Future<void> _run() => _running = _open();
 
   final bool direct;
   final void Function()? onNavigationFailed;
@@ -89,7 +92,7 @@ class BrowserStream {
     final first = _size == null;
     _size = {'width': width, 'height': height, 'scale': scale, 'touch': touch};
     if (first) {
-      unawaited(_open());
+      unawaited(_run());
     } else {
       send('resize', _size!);
     }
@@ -102,14 +105,16 @@ class BrowserStream {
 
   void retry() {
     _failures = 0;
-    unawaited(_open());
+    unawaited(_run());
   }
 
-  void close() {
+  /// Completes once the peer has closed too, when the transport reports it.
+  Future<void> close() {
     _closed = true;
     _live = false;
     _retry?.cancel();
     unawaited(_socket?.sink.close());
+    return _running ?? Future.value();
   }
 
   Uint8List _seal(String type, Map<String, Object> fields) => Uint8List.fromList(
@@ -158,7 +163,9 @@ class BrowserStream {
             ? messages.moveNext().timeout(const Duration(seconds: 15))
             : messages.moveNext())) {
           first = false;
-          if (_closed || attempt != _attempt) return;
+          if (attempt != _attempt) return;
+          // Keep reading until the peer closes; discard what still arrives.
+          if (_closed) continue;
           _receive(messages.current as List<int>);
         }
       } finally {
@@ -180,7 +187,7 @@ class BrowserStream {
           onLink(BrowserLink.failed);
         } else {
           onLink(BrowserLink.connecting);
-          _retry = Timer(Duration(milliseconds: 300 * _failures), _open);
+          _retry = Timer(Duration(milliseconds: 300 * _failures), _run);
         }
     }
   }

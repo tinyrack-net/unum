@@ -128,7 +128,7 @@ pub(super) async fn call(
     args: Value,
 ) -> Result<Value> {
     ensure!(permitted(policy, write, name, &args), UNAVAILABLE);
-    ensure!(args.is_object() && args.to_string().len() <= 64 * 1024, "invalid personal tool arguments");
+    ensure!(args.is_object(), "invalid personal tool arguments");
     let db = &app.store.db;
     let current = app.store.policy().await?;
     ensure!(permitted(&current, write, name, &args), UNAVAILABLE);

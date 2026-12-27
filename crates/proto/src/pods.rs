@@ -36,6 +36,62 @@ pub struct PodPermission {
     pub internet: bool,
     #[serde(default)]
     pub personal_data: bool,
+    /// Absent leaves the refresh grant unchanged.
+    #[serde(default)]
+    pub refresh: Option<bool>,
+}
+
+/// Everything a refresh grant covers, including capsules the tool calls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshRequest {
+    pub tool: String,
+    pub calls: Vec<String>,
+    pub fetch: Vec<crate::runtime::Grant>,
+    /// Null without browser access.
+    pub profile: Option<uuid::Uuid>,
+    /// The profile's current name, for display. Null if it no longer exists.
+    pub profile_name: Option<String>,
+    pub origins: Vec<String>,
+    pub min_interval_seconds: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshStart {
+    pub revision: i64,
+    /// Skips the declared interval, never a running refresh.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshState {
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+    LoginRequired,
+    NeedsAttention,
+    Cancelled,
+}
+
+/// Times are Unix milliseconds.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshStatus {
+    pub state: RefreshState,
+    pub run: Option<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    /// Survives later failures and source edits.
+    pub last_success_at: Option<i64>,
+    /// Current data generation of the capsule.
+    pub generation: i64,
+    /// Fixed server text, never page content, arguments or tool errors.
+    pub message: Option<String>,
+    pub login_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +126,12 @@ pub struct PodSummary {
     pub internet: bool,
     #[serde(default)]
     pub personal_data: bool,
+    /// Granted by the owner for exactly the current declaration.
+    #[serde(default)]
+    pub refresh: bool,
+    /// What the capsule asks for; null when it declares no valid refresh.
+    #[serde(default)]
+    pub refresh_request: Option<RefreshRequest>,
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

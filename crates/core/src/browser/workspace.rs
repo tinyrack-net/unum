@@ -33,7 +33,7 @@ impl Browsers {
     }
     // Registered for reset, deletion and suspend, but deliberately not indexed
     // by a conversation slot. Only the creating socket holds a strong handle.
-    pub(crate) async fn direct(&self, profile: Uuid) -> Result<Arc<Session>> {
+    pub(super) async fn direct(&self, profile: Uuid) -> Result<Arc<Session>> {
         let _guard = self.barrier.lock().await;
         let selected = self.select(&json!({"profile":profile})).await?;
         let services = selected.services().context("browser disabled")?;
@@ -299,6 +299,9 @@ impl Browsers {
                 && parsed.password().is_none(),
             "invalid browser URL"
         );
+        if let Some(approval) = turn.refresh {
+            approval.page(self.profile, &parsed)?;
+        }
         if !browser_hub::sensitive(url) {
             return Ok(());
         }

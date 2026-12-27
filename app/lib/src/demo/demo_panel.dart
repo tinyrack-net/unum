@@ -13,6 +13,7 @@ import '../product_layout.dart';
 import '../router.dart';
 import '../session.dart';
 import '../text_roles.dart';
+import 'capsule_refresh.dart';
 import 'demo_files.dart';
 import 'demo_session.dart';
 import 'controls.dart';
@@ -75,6 +76,12 @@ class Scenario {
     Scenario('settings.capsules', Routes.capsules, (l) => l.settingsCapsules),
     Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
+    for (final id in ['capsules.refresh.details', ...demoRefreshScenes])
+      Scenario(
+        id,
+        Routes.capsule('sales'),
+        (l) => '${l.settingsCapsules} · ${l.capsuleRefresh} · ${id.split('.').last}',
+      ),
     Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
     Scenario('agents.own', '/settings/agents/writer', (l) => l.instructionsUseOwn),
     Scenario(

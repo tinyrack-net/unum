@@ -161,6 +161,7 @@ void main() {
     await pressPermission(t, 'Browser');
     for (final key in [
       'browser_click',
+      'browser_select',
       'browser_type',
       'browser_press',
       'browser_back',
@@ -179,6 +180,29 @@ void main() {
     await savePermissions(t);
     expect(session.api.writes.single.rules, {'browser_action_url': 'ask', 'browser_upload': 'deny'});
     expect(session.api.writes.single.mode, 'auto');
+  });
+
+  testWidgets('choosing and waiting show the click and read rules they follow', (t) async {
+    final session = _Session();
+    session.api.current = ToolPolicy(
+      mode: 'auto',
+      rules: {'browser_click': 'deny', 'browser_snapshot': 'ask'},
+      revision: 3,
+    );
+    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpAndSettle();
+    await pressPermission(t, 'Browser');
+    String inherited(String key) => permissionControl(t, key).items.first.label;
+    expect(inherited('browser_select'), contains('Deny'));
+    expect(inherited('browser_wait'), contains('Ask'));
+    expect(inherited('browser_type'), isNot(contains('Deny')));
+    await setPermission(t, 'browser_select', 'ask');
+    await savePermissions(t);
+    expect(session.api.writes.single.rules, {
+      'browser_click': 'deny',
+      'browser_snapshot': 'ask',
+      'browser_select': 'ask',
+    });
   });
 
   for (final fails in [false, true]) {

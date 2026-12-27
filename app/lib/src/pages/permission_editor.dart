@@ -185,7 +185,8 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   String _limit(String value, bool readOnly) => readOnly && value == 'auto' ? 'ask' : value;
   String _outer(Map<String, String> rules) => (widget.service == null ? null : rules['*']) ?? widget.fallback;
   String _default(Map<String, String> rules) => rules[_root] ?? _outer(rules);
-  String _inherited(PermissionGroup group, Map<String, String> rules) => rules[group.key] ?? _default(rules);
+  String _inherited(PermissionGroup group, Map<String, String> rules, [PermissionItem? item]) =>
+      rules[extendedPermissions[item?.key]] ?? rules[group.key] ?? _default(rules);
 
   /// The item's own rule. Like the server, a remembered read yields to an exact
   /// rule and to an inherited block.
@@ -207,14 +208,14 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   /// The global decision when it is stricter than the profile's draft.
   String? _cap(PermissionGroup group, PermissionItem item, Map<String, String> rules) {
     if (!widget.profile || !item.enabled) return null;
-    final draft = _rank(_own(group, item, rules) ?? _inherited(group, rules));
+    final draft = _rank(_own(group, item, rules) ?? _inherited(group, rules, item));
     return _rank(item.global) > (item.readOnly && draft == 0 ? 1 : draft) ? item.global : null;
   }
 
   String _effective(PermissionGroup group, PermissionItem item, Map<String, String> rules) => !item.enabled
       ? 'deny'
       : _cap(group, item, rules) ??
-            _limit(_own(group, item, rules) ?? _inherited(group, rules), item.readOnly);
+            _limit(_own(group, item, rules) ?? _inherited(group, rules, item), item.readOnly);
 
   void _edit(VoidCallback change) {
     setState(change);
@@ -340,7 +341,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   Widget _itemRow(PermissionGroup group, PermissionItem item) => _row(
     item.key,
     item.label,
-    _inherited(group, _rules),
+    _inherited(group, _rules, item),
     readOnly: item.readOnly,
     enabled: item.enabled,
     own: _own(group, item, _rules),

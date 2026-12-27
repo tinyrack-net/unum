@@ -199,6 +199,10 @@ pub struct Element {
     pub r#ref: u32,
     pub role: String,
     pub name: String,
+    /// Labels of the selected options of a native select. Never the value of
+    /// any other field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
 }
 
 /// What browser-hub returns after every action.
@@ -231,6 +235,11 @@ pub enum Action {
     },
     Press {
         key: String,
+    },
+    /// Chooses an option of a native select by its label or value.
+    Select {
+        r#ref: u32,
+        value: String,
     },
     Scroll {
         #[serde(default)]

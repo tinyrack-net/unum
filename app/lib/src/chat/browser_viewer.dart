@@ -26,11 +26,30 @@ class BrowserViewer extends StatefulWidget {
     required this.api,
     @visibleForTesting this.connect,
     super.key,
-  }) : profile = null;
+  }) : profile = null,
+       addresses = const [],
+       onClosed = null;
   const BrowserViewer.direct({required String this.profile, required this.api, super.key})
     : request = null,
       id = '',
+      addresses = const [],
+      onClosed = null,
       connect = null;
+
+  /// Sign in to one approved profile. Opens the first address the server
+  /// accepts. [onClosed] says whether a page was shown, once the session
+  /// has closed and its sign-in could be saved.
+  const BrowserViewer.signIn({
+    required String this.profile,
+    required this.addresses,
+    required this.api,
+    required WebSocketChannel? Function() this.connect,
+    required void Function(bool shown) this.onClosed,
+    super.key,
+  }) : request = null,
+       id = '';
+  final List<String> addresses;
+  final void Function(bool shown)? onClosed;
   final String? profile;
   final BrowserHelpRequest? request;
   final String id;
@@ -42,10 +61,17 @@ class BrowserViewer extends StatefulWidget {
 
 class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserver {
   bool get _direct => widget.profile != null;
+  bool get _signIn => widget.onClosed != null;
+  int _opening = 0;
+  bool _shown = false;
   final _address = TextEditingController();
   final _editing = FocusNode();
   bool _addressBlocked = false;
   void _failedNavigation() {
+    if (_signIn && _opening + 1 < widget.addresses.length) {
+      _send('navigate', {'url': widget.addresses[++_opening]});
+      return;
+    }
     if (mounted) setState(() => _addressBlocked = true);
   }
 
@@ -146,7 +172,11 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     }
     _text.close();
     _frames.reset();
-    _stream.close();
+    final closed = _stream.close();
+    if (widget.onClosed case final report?) {
+      final shown = _shown;
+      unawaited(closed.whenComplete(() => report(shown)));
+    }
     _address.dispose();
     _editing.dispose();
     _focus.dispose();
@@ -194,6 +224,12 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
       _link = link;
       if (link != BrowserLink.live) _returning = false;
     });
+    if (_signIn && link == BrowserLink.live) {
+      // Every connection is a new, empty tab.
+      _shown = true;
+      _opening = 0;
+      if (widget.addresses.isNotEmpty) _send('navigate', {'url': widget.addresses.first});
+    }
   }
 
   void _onFrame(BrowserFrame frame) => _frames.add(frame);
@@ -562,7 +598,11 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
       ),
       BrowserLink.elsewhere => (l.browserOpenElsewhere, LucideIcons.monitorSmartphone, l.browserUseHere),
       BrowserLink.failed => (
-        _direct ? l.directBrowserUnavailable : l.browserCouldNotReadTheProtectedPage,
+        _signIn
+            ? l.capsuleSignInUnavailable
+            : _direct
+            ? l.directBrowserUnavailable
+            : l.browserCouldNotReadTheProtectedPage,
         LucideIcons.wifiOff,
         l.routerRetry,
       ),
@@ -662,7 +702,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                   onPressed: _returning ? null : () => Navigator.of(context).pop(),
                 ),
                 title: TRPaneTitle.custom(
-                  _direct
+                  _direct && !_signIn
                       ? TRTextField(
                           controller: _address,
                           focusNode: _editing,
@@ -687,7 +727,13 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                         icon: icon,
                         onPressed: ready ? action : null,
                       ),
-                  if (_direct)
+                  if (_signIn)
+                    TRPaneAction(
+                      label: l.capsuleSignInDone,
+                      intent: AppAction.commit,
+                      onPressed: ready ? () => Navigator.of(context).pop() : null,
+                    )
+                  else if (_direct)
                     TRPaneAction(
                       iconOnly: true,
                       label: l.directBrowserGo,

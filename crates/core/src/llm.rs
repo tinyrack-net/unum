@@ -289,7 +289,10 @@ impl LlmClient {
             model,
         }
     }
-    #[cfg(test)]
+    /// For runs that never generate: there is no endpoint to reach.
+    pub(crate) fn unconfigured() -> Self {
+        Self::new(String::new(), None, "none".into())
+    }
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
         Self {
             binding: binding(&base_url, "bifrost", None),

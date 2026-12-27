@@ -61,6 +61,18 @@ controls while Stop is still visible. No `/goal`, reopen or `turn_done` is
 needed. Compare `agent-running`, `agent-pill` and `agent-active` PNGs for each
 viewport and theme. Use `--web <path>` to select a current profile build.
 
+## Capsule live refresh
+
+`capsule_refresh.py` checks the page bridge and demo screens. The live check
+builds the server and web app and runs them with temporary data, Chromium and a
+synthetic signed-in https site. It needs no Docker and leaves the https-only
+rule in place. Run it by hand after changing refreshes; it takes a few minutes
+and is not part of a named suite.
+
+```bash
+uv run scripts/ui/capsule_refresh_live.py out/capsule-refresh-live
+```
+
 ## Optional manual server (not a completion step)
 
 The Flutter web build is driven with Playwright through Flutter's semantics

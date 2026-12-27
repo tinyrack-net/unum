@@ -49,6 +49,15 @@ extension LocalizedMessages on AppLocalizations {
 
   // Older servers only return English messages. Preserve unknown diagnostics.
   String serverError(String message) => switch (message) {
+    "Your permissions ask before a step of this refresh. Run it from a chat to answer." =>
+      capsuleRefreshErrorAsk,
+    "The refresh took too long and was stopped." => capsuleRefreshErrorTimeout,
+    "The page is outside the sites approved for this refresh." => capsuleRefreshErrorOutside,
+    "The capsule's data changed during the refresh. The new data was kept and the result was not saved." =>
+      capsuleRefreshErrorConflict,
+    "Unum is busy with other programs. Try again later." => capsuleRefreshErrorBusy,
+    "A tool this refresh needs is unavailable or blocked by your permissions." => capsuleRefreshErrorTool,
+    "The refresh failed. Run its tool from a chat to see details." => capsuleRefreshErrorRun,
     'No goal to change.' || 'No goal to change' => goalMissing,
     'No goal to resume.' || 'No goal to resume' => goalNoResume,
     'Clear the existing goal first' => goalExists,

@@ -257,6 +257,60 @@ void main() {
     });
   }
 
+  for (final (push, updates) in [(false, 0), (false, 3), (true, 0), (true, 3)]) {
+    testWidgets('$updates session updates keep a capsule just launched open: push=$push', (t) async {
+      final session = _Session()
+        ..stage = AppStage.ready
+        ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+        ..projects = []
+        ..conversations = [];
+      final router = buildRouter(session)..go(Routes.capsules);
+      addTearDown(router.dispose);
+      await t.pumpWidget(
+        MaterialApp.router(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          routerConfig: router,
+        ),
+      );
+      await t.pumpAndSettle();
+      if (push) {
+        unawaited(router.push<void>(Routes.capsule('counter'), extra: CapsuleLaunch('counter', 1)));
+      } else {
+        await t.tap(find.text('Counter'));
+      }
+      // The first list of chats arrives after the tap, as right after startup.
+      for (var i = 0; i < 3; i++) {
+        await t.pump(const Duration(milliseconds: 20));
+        if (i < updates) session.notifyListeners();
+      }
+      await t.pumpAndSettle();
+      expect(find.text('Open capsule'), findsNothing);
+      expect(find.text('Internet access'), findsNothing);
+      expect(find.text('1'), findsOneWidget);
+      // Closing it leaves, and nothing launches it again.
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Back').last);
+      await t.pumpAndSettle();
+      expect(find.text('Counter'), findsOneWidget);
+      expect(router.routeInformationProvider.value.uri.path, Routes.capsules);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('a launch survives a session update but never a reload', () {
+    final extras = RouteExtras();
+    final launch = CapsuleLaunch('counter', 1);
+    final saved = extras.encode(launch);
+    expect(extras.decode(saved), same(launch));
+    expect(extras.encode(launch), saved);
+    expect(extras.encode(CapsuleLaunch('counter', 1)), isNot(saved));
+    expect(jsonEncode(saved), isNot(contains('counter')));
+    expect(RouteExtras().decode(saved), isNull);
+    expect(extras.decode(extras.encode(true)), true);
+    expect(extras.decode(extras.encode(null)), isNull);
+    expect(extras.decode(extras.encode(Object())), isNull);
+  });
+
   testWidgets('sidebar knows its full range before scrolling past a tall project group', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1280, 480);

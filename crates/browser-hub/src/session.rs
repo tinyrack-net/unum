@@ -42,14 +42,20 @@ enum Backend {
 pub struct Services {
     backend: Backend,
     vault: vault::BrowserVault,
+    yields: bool,
 }
 impl Services {
+    /// Never replace a site's state that another session saved after this one read it.
+    pub fn yielding(mut self, yields: bool) -> Self {
+        self.yields = yields;
+        self
+    }
     pub fn new(cdp_url: String, vault: vault::BrowserVault) -> Self {
-        Self { backend: Backend::External(cdp_url), vault }
+        Self { backend: Backend::External(cdp_url), vault, yields: false }
     }
     /// Opt in to a bundled, trusted host fixed by the operator.
     pub fn embedded(executable: PathBuf, vault: vault::BrowserVault) -> Self {
-        Self { backend: Backend::Embedded(executable), vault }
+        Self { backend: Backend::Embedded(executable), vault, yields: false }
     }
     async fn open_page(
         &self,
@@ -72,6 +78,15 @@ impl Services {
     }
     async fn state(&self, site: &str) -> Result<BrowserState> {
         Ok(self.vault.get_state(site).await?)
+    }
+    /// Only what belongs to the site, as restored into a page and compared on save.
+    async fn own_state(&self, site: &str) -> Result<BrowserState> {
+        let mut state = self.state(site).await?;
+        state.cookies.retain(|c| cookie_site(c).as_deref() == Some(site));
+        state.local_storage.retain(|o, _| {
+            origin_of(o).as_ref() == Some(o) && host_of(o).and_then(|h| site_of(&h)).as_deref() == Some(site)
+        });
+        Ok(state)
     }
     async fn save_state(&self, site: &str, state: &BrowserState) -> Result<()> {
         Ok(self.vault.put_state(SiteState { site: site.into(), state: state.clone() }).await?)
@@ -284,7 +299,9 @@ pub use file_preview::FileViewport;
 mod pod_capture;
 mod stream;
 mod viewer;
+mod wait;
 pub use viewer::HANDOFF_IDLE;
+pub use wait::{WAIT_DEFAULT, WAIT_MAX, WaitFor};
 
 /// Shared by AX and detached DOM. Never recycle a number inside a session,
 /// even if Chromium reuses backend ids after navigation.
@@ -416,12 +433,17 @@ impl Session {
 
     /// Save the shared state, close this target and dispose on last tab.
     pub async fn close(&self) {
-        self.finish(true).await;
+        let _ = self.close_saved().await;
+    }
+
+    /// Like `close`, but reports whether the sign-in state reached the vault.
+    pub async fn close_saved(&self) -> Result<()> {
+        self.finish(true).await
     }
 
     /// Revoke the session without flushing any state during a browser reset.
     pub async fn discard(&self) {
-        self.finish(false).await;
+        let _ = self.finish(false).await;
     }
 
     /// Wake requests waiting for user input even if the session is already closed.
@@ -429,27 +451,30 @@ impl Session {
         let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
     }
 
-    async fn finish(&self, save: bool) {
+    async fn finish(&self, save: bool) -> Result<()> {
         let _busy = self.busy.lock().await;
-        self.finish_locked(save).await;
+        self.finish_locked(save).await
     }
-    pub async fn close_by_agent(&self) -> Result<()> {
+    /// Whether the sign-in state was saved.
+    pub async fn close_by_agent(&self) -> Result<bool> {
         let _guard = self.agent_lock().await?;
-        self.finish_locked(true).await;
-        Ok(())
+        Ok(self.finish_locked(true).await.is_ok())
     }
-    async fn finish_locked(&self, save: bool) {
+    async fn finish_locked(&self, save: bool) -> Result<()> {
         if self.closed.send_replace(true) {
-            return;
+            return Ok(());
         }
+        let mut saved = Ok(());
         self.stop_observing().await;
         if save
             && self.viewer.lock().await.as_ref().is_none_or(|lease| lease.direct)
             && let Err(e) = self.shared.save().await
         {
             warn!(id = %self.id, "could not save browser state: {e:#}");
+            saved = Err(e);
         }
         self.shared.close().await;
+        saved
     }
 
     fn mask(&self, s: &str) -> String {
@@ -466,6 +491,9 @@ impl Session {
         v.text = self.mask(&v.text);
         for e in &mut v.elements {
             e.name = self.mask(&e.name);
+            for label in &mut e.selected {
+                *label = self.mask(label);
+            }
         }
         v
     }
@@ -494,7 +522,13 @@ impl Session {
         let _scope = self.scope(
             [url.as_str()],
             Some(&url),
-            matches!(action, Action::Click { .. } | Action::Press { .. } | Action::Type { submit: true, .. }),
+            matches!(
+                action,
+                Action::Click { .. }
+                    | Action::Select { .. }
+                    | Action::Press { .. }
+                    | Action::Type { submit: true, .. }
+            ),
         )?;
         self.act_locked(action).await
     }
@@ -508,6 +542,7 @@ impl Session {
             Action::Click { .. } => "click",
             Action::Type { .. } => "type",
             Action::Press { .. } => "key",
+            Action::Select { .. } => "select",
             Action::Scroll { .. } => "scroll",
             Action::Back => "back",
             Action::Snapshot => "read",
@@ -544,6 +579,10 @@ impl Session {
                 self.key(&key).await?;
                 self.settle().await;
             }
+            Action::Select { r#ref, value } => {
+                let target = self.inspect_select(r#ref, &value).await?;
+                self.activate(&target).await?;
+            }
             Action::Scroll { down } => {
                 let dy = if down { "0.8" } else { "-0.8" };
                 cdp.eval(&format!("window.scrollBy(0, window.innerHeight * {dy})")).await?;
@@ -568,7 +607,7 @@ impl Session {
     }
 
     async fn result(&self) -> Result<PageView> {
-        let view = self.view().await?;
+        let view = self.view(true).await?;
         anyhow::ensure!(
             self.shared.allowed.lock().unwrap().permits(&view.url),
             "page changed; access required"
@@ -674,10 +713,25 @@ impl Session {
         anyhow::ensure!(!xy.is_null(), "element detached, disabled or obscured; read the page again");
         Ok(serde_json::from_value(xy)?)
     }
-    async fn view(&self) -> Result<PageView> {
+    /// `selections` adds the selected options of native selects.
+    async fn view(&self, selections: bool) -> Result<PageView> {
         let loader = self.frame_value("loaderId").await?;
         let tree = self.shared.cdp.call("Accessibility.getFullAXTree", json!({})).await?;
         let nodes = tree["nodes"].as_array().context("no accessibility tree")?;
+        // The tree cannot tell a native select from an ARIA widget or a text
+        // input with suggestions, whose value must stay private.
+        let mut selected = HashMap::new();
+        if selections
+            && nodes.iter().any(|n| matches!(n["role"]["value"].as_str(), Some("combobox" | "listbox")))
+        {
+            let snapshot =
+                self.shared.cdp.call("DOMSnapshot.captureSnapshot", json!({"computedStyles": []})).await?;
+            for (i, labels) in document::selections(&snapshot) {
+                if let Some(node) = snapshot["documents"][0]["nodes"]["backendNodeId"][i].as_u64() {
+                    selected.insert(node, labels);
+                }
+            }
+        }
         let url = self.frame_value("url").await?;
         anyhow::ensure!(loader == self.frame_value("loaderId").await?, "document changed during capture");
         let mut refs = self.refs.lock().unwrap();
@@ -702,7 +756,7 @@ impl Session {
             }
             let name = n["name"]["value"].as_str().unwrap_or_default();
             if role == "StaticText" {
-                lines.push(name);
+                lines.push((n["nodeId"].as_str().unwrap_or_default(), name));
                 continue;
             }
             if role == "RootWebArea"
@@ -717,10 +771,20 @@ impl Session {
                 continue;
             }
             let Some(node) = n["backendDOMNodeId"].as_u64() else { continue };
-            elements.push(Element { r#ref: refs.register(node)?, role: role.into(), name: name.to_owned() });
+            elements.push(Element {
+                r#ref: refs.register(node)?,
+                role: role.into(),
+                name: name.to_owned(),
+                selected: selected.remove(&node).unwrap_or_default(),
+            });
         }
         let title = nodes.first().and_then(|n| n["name"]["value"].as_str()).unwrap_or_default().to_owned();
-        Ok(PageView { url, title, elements, text: lines.join("\n") })
+        // Chromium lists the tree level by level. Read text as the page does, or a
+        // number in its own tag ends up away from its label.
+        let order = reading_order(nodes);
+        lines.sort_by_key(|(id, _)| order.get(id).copied().unwrap_or(usize::MAX));
+        let text = lines.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join("\n");
+        Ok(PageView { url, title, elements, text })
     }
 
     // Passive observation must never extend a session's idle lifetime.
@@ -863,6 +927,23 @@ impl Session {
     }
 }
 
+/// Depth-first position of each accessibility node.
+fn reading_order(nodes: &[Value]) -> HashMap<&str, usize> {
+    let children: HashMap<&str, &Value> =
+        nodes.iter().filter_map(|n| Some((n["nodeId"].as_str()?, &n["childIds"]))).collect();
+    let mut order = HashMap::new();
+    let mut stack: Vec<&str> = nodes.first().and_then(|n| n["nodeId"].as_str()).into_iter().collect();
+    while let Some(id) = stack.pop() {
+        if order.contains_key(id) {
+            continue;
+        }
+        order.insert(id, order.len());
+        let below = children.get(id).and_then(|c| c.as_array());
+        stack.extend(below.into_iter().flatten().rev().filter_map(Value::as_str));
+    }
+    order
+}
+
 struct Verification {
     key: crypto_box::SecretKey,
     url: String,
@@ -963,12 +1044,7 @@ impl Profile {
         let mut p = self.state.lock().await;
         if let std::collections::hash_map::Entry::Vacant(entry) = p.saved.entry(site) {
             let site = entry.key();
-            let mut state = self.services.state(site).await?;
-            state.cookies.retain(|c| cookie_site(c).as_ref() == Some(site));
-            state.local_storage.retain(|o, _| {
-                origin_of(o).as_ref() == Some(o)
-                    && host_of(o).and_then(|h| site_of(&h)).as_ref() == Some(site)
-            });
+            let state = self.services.own_state(site).await?;
             if !state.cookies.is_empty() {
                 let cookies: Vec<_> = state.cookies.iter().map(cookie_param).collect();
                 self.control.call("Network.setCookies", json!({"cookies":cookies})).await?;
@@ -1033,6 +1109,12 @@ impl Profile {
             let state = by_site.remove(site).unwrap_or_default();
             let j = serde_json::to_string(&state)?;
             if *saved != j {
+                if self.services.yields
+                    && serde_json::to_string(&self.services.own_state(site).await?)? != *saved
+                {
+                    debug!("kept browser state saved by another session");
+                    continue;
+                }
                 self.services.save_state(site, &state).await?;
                 *saved = j;
             }

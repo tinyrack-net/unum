@@ -237,11 +237,13 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
         danger: remove,
       );
     case 'browser_click':
+    case 'browser_select':
     case 'browser_type':
     case 'browser_press':
       return _ApprovalDecision(
         switch (tool) {
           'browser_click' => l.requestClickOnThePage,
+          'browser_select' => l.activityChooseAnOptionOnThePage,
           'browser_press' => l.requestSendAKeystroke,
           _ => a['submit'] == true ? l.approvalTypeSubmit : l.requestEnterTextOnThePage,
         },
@@ -251,6 +253,7 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
     case 'browser_open':
     case 'browser_back':
     case 'browser_snapshot':
+    case 'browser_wait':
     case 'browser_screenshot':
     case 'browser_scroll':
     case 'browser_close':
@@ -398,6 +401,7 @@ Widget? _browserFacts(AppLocalizations l, String tool, Map args) {
       const {
         'browser_open',
         'browser_click',
+        'browser_select',
         'browser_back',
         'browser_press',
         'browser_type',

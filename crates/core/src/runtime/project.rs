@@ -36,20 +36,26 @@ fn path(s: &str) -> Result<&str> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Definition {
+pub(super) struct Definition {
     description: String,
     entry: String,
     export: Option<String>,
-    input_schema: Value,
+    pub input_schema: Value,
     tests: Option<String>,
     #[serde(default)]
-    read: Vec<String>,
+    pub read: Vec<String>,
     #[serde(default)]
-    write: Vec<String>,
+    pub write: Vec<String>,
     #[serde(default)]
-    fetch: Vec<Grant>,
+    pub fetch: Vec<Grant>,
     #[serde(default)]
-    calls: Vec<String>,
+    pub calls: Vec<String>,
+}
+/// A tool and every capsule tool it can reach, pinned to their current source.
+pub(super) struct Review {
+    pub digest: String,
+    pub pins: BTreeMap<String, String>,
+    pub scripts: Vec<Script>,
 }
 impl Snapshot {
     pub(super) fn digest(&self, tool: Option<&str>) -> Result<String> {
@@ -67,7 +73,7 @@ pub(super) fn manifest(files: &BTreeMap<String, String>) -> Result<BTreeMap<Stri
     ensure!(tools.len() <= 32, "too many tools (max 32)");
     Ok(tools)
 }
-fn definition(files: &BTreeMap<String, String>, name: &str, value: Value) -> Result<Definition> {
+pub(super) fn definition(files: &BTreeMap<String, String>, name: &str, value: Value) -> Result<Definition> {
     ensure!(ident(name), "invalid tool name");
     let d: Definition = serde_json::from_value(value)?;
     ensure!(
@@ -128,7 +134,7 @@ impl Snapshot {
     pub(super) fn modules(&self) -> BTreeMap<String, String> {
         self.files.iter().filter(|(p, _)| p.ends_with(".js")).map(|(p, s)| (p.clone(), s.clone())).collect()
     }
-    async fn validate(&self) -> Result<Value> {
+    async fn validate(&self, r: &Resources) -> Result<Value> {
         let mut errors = BTreeMap::new();
         for name in manifest(&self.files)?.keys() {
             let check = async {
@@ -146,6 +152,10 @@ impl Snapshot {
             if let Err(e) = check {
                 errors.insert(name.clone(), format!("{e:#}"));
             }
+        }
+        // Reported apart from the tools, which keep working without it.
+        if let Err(e) = r.validate_refresh(self).await {
+            errors.insert("capsule.json refresh".into(), format!("{e:#}"));
         }
         Ok(json!({"ok":errors.is_empty(),"errors":errors}))
     }
@@ -172,7 +182,7 @@ impl Resources {
             s.files = files;
             check_sources(&s.files)?;
             // Check every entry point in disposable workers, before acquiring a write lock.
-            let result = s.validate().await?;
+            let result = s.validate(self).await?;
             ensure!(result["ok"] == true, "{}", result["errors"]);
         } else {
             let mut script = s.legacy()?;
@@ -189,27 +199,23 @@ impl Resources {
         let changed=sqlx::query("UPDATE capsule_projects SET files=$2,revision=revision+1 WHERE owner_id=$1 AND id=$3 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$4").bind(self.db.owner.to_string())
         .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&self.db.pool).await?;
         ensure!(changed.rows_affected() == 1, "capsule changed; read again");
-        self.db.changed("capsules");
+        self.changed();
         Ok(())
     }
 
     pub async fn schedule_digest(&self, name: &str, tool: Option<&str>, args: &Value) -> Result<String> {
         let snapshot = self.snapshot(name).await?;
         let script = snapshot.script(tool, args, false)?;
-        Ok(self.review(&snapshot, tool, &script).await?.0)
+        Ok(self.review(&snapshot, tool, script).await?.digest)
     }
 
     // Pin transitive capsule programs as well as the scheduled entry point.
     // Preserve existing schedule digests when no other capsule is called.
-    pub(super) async fn review(
-        &self,
-        root: &Snapshot,
-        tool: Option<&str>,
-        script: &Script,
-    ) -> Result<(String, BTreeMap<String, String>)> {
+    pub(super) async fn review(&self, root: &Snapshot, tool: Option<&str>, script: Script) -> Result<Review> {
         let root_digest = root.digest(tool)?;
         let mut pins = BTreeMap::new();
         let mut todo = script.calls.clone();
+        let mut scripts = vec![script];
         while let Some(target) = todo.pop() {
             let Some((name, entry)) = target.strip_prefix("capsule__").and_then(|s| s.split_once("__"))
             else {
@@ -221,12 +227,13 @@ impl Resources {
             ensure!(pins.len() < 32, "too many capsule dependencies");
             let dependency = self.snapshot(name).await?;
             let child = dependency.script(Some(entry), &Value::Null, true)?;
-            todo.extend(child.calls);
+            todo.extend(child.calls.iter().cloned());
+            scripts.push(child);
             let digest = dependency.digest(Some(entry))?;
             pins.insert(target, digest);
         }
         let digest = if pins.is_empty() { root_digest } else { script_digest(&json!([root_digest, pins])) };
-        Ok((digest, pins))
+        Ok(Review { digest, pins, scripts })
     }
     pub async fn capsule_specs(&self) -> Result<Vec<ToolSpec>> {
         self.specs_filtered(false).await
@@ -275,7 +282,7 @@ impl Resources {
         let created=sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,files,epoch,has_view) SELECT $1,$2,$2,'',$3,$4,0 WHERE NOT EXISTS(SELECT 1 FROM capsule_ids WHERE owner_id=$1 AND id=$2)").bind(self.db.owner.to_string())
                 .bind(name).bind(serde_json::to_string(&initial_files())?).bind(epoch).execute(&self.db.pool).await?;
         ensure!(created.rows_affected() == 1, "reserved capsule name");
-        self.db.changed("capsules");
+        self.changed();
         Ok(json!({"revision":1}))
     }
     pub(super) async fn manage(&self, op: &str, args: &Value) -> Result<Value> {
@@ -293,7 +300,7 @@ impl Resources {
             if s.has_view && !s.files.contains_key("capsule.json") {
                 return Ok(json!({"ok":true,"tools":[],"hint":"Use capsule_preview for request handlers"}));
             }
-            return s.validate().await;
+            return s.validate(self).await;
         }
         Self::apply_file(&mut s, op, args)?;
         self.write_automation(name, &s).await?;
@@ -350,5 +357,6 @@ pub(super) fn view_tools(files: &BTreeMap<String, String>) -> Result<Vec<String>
         jsonschema::validator_for(&d.input_schema)?;
         names.push(name);
     }
+    refresh::declaration(files).context("invalid refresh in capsule.json")?;
     Ok(names)
 }

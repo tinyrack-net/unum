@@ -58,7 +58,7 @@ impl TryFrom<CapsuleLibraryQuery> for LibraryRequest {
     }
 }
 
-const SELECT: &str = "SELECT id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
+const SELECT: &str = "SELECT id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest,
     CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history h WHERE h.owner_id=$1 AND h.id=capsule_projects.id) THEN 1 ELSE 0 END AS has_history FROM capsule_projects WHERE owner_id=$1";
 
 impl Resources {
@@ -97,7 +97,8 @@ impl Resources {
             }
             items.push(summary(row)?);
         }
-        Ok(CapsulePage { items, next_cursor })
+        drop(rows);
+        Ok(CapsulePage { items: self.resolve_refreshes(items).await?, next_cursor })
     }
 
     pub(crate) async fn pods(&self) -> Result<Vec<PodSummary>> {
@@ -124,7 +125,8 @@ impl Resources {
                 items.push(item);
             }
         }
-        Ok(items)
+        drop(rows);
+        self.resolve_refreshes(items).await
     }
 }
 

@@ -2,63 +2,29 @@
 //! (without custom instructions). Never regenerate it from the current code.
 use super::*;
 use crate::{
-    Args, PRIMARY, UserScope,
+    UserScope,
     chat::{Conversation, TurnDeps},
     llm::LlmClient,
     policy::Decision,
+    test_app::TestApp,
 };
-use clap::Parser;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 use unum_proto::{client::TurnModel, prompts::PutPromptBlock};
 
 struct Fixture {
     root: Arc<crate::App>,
     app: Arc<UserScope>,
     browser: crate::browser::Browsers,
-    _dir: tempfile::TempDir,
+    _test: TestApp,
 }
 
 impl Fixture {
     async fn new() -> Result<Self> {
-        let dir = tempfile::tempdir()?;
-        let data = dir.path();
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
-        let store = crate::store::Store::new(db.clone());
-        let auth = crate::api::oidc::Auth::load()?;
-        let (vault, browser_vault) = vault::Vault::open(data.join("vault"), None, None).await?;
-        let runtime = Arc::new(crate::runtime::Resources::new(data, db.clone()).await?);
-        let browsers = |url: Option<String>| {
-            let mode = if url.is_some() { crate::browser::Mode::Cdp } else { crate::browser::Mode::Disabled };
-            crate::browser::Browsers::from_config(
-                Some(mode),
-                false,
-                url,
-                browser_vault.clone(),
-                Duration::from_secs(60),
-            )
-        };
-        let browser = browsers(Some("http://127.0.0.1:9".into()));
-        let app = Arc::new(crate::App {
-            accounts: crate::Accounts::load(&store, &auth).await?,
-            diagnostics: Default::default(),
-            drafts: Default::default(),
-            auth: Arc::new(auth),
-            models: crate::llm::catalog::Catalog::load(db.clone()).await?,
-            hub: env_hub::Environments::open(data.join("environments"), None).await?,
-            vault: vault.clone(),
-            store,
-            conversations: crate::chat::Conversations::load(db.clone()).await?,
-            attachments: crate::attachments::Attachments::new(db.clone(), runtime.store.clone()),
-            runtime,
-            skills: Arc::new(crate::skills::Skills::new(db.clone())),
-            mcp: crate::mcp::Mcp::new(db.clone(), vault),
-            devices: Default::default(),
-            browsers: browsers(None),
-            setup_code: "TEST".into(),
-            args: Arc::new(Args::parse_from(["unum-server"])),
-        });
-        Ok(Self { app: app.for_owner(PRIMARY), root: app, browser, _dir: dir })
+        let test = TestApp::new().await?;
+        let browser =
+            crate::test_app::browsers(Some("http://127.0.0.1:9".into()), test.browser_vault.clone());
+        Ok(Self { app: test.app.clone(), root: test.root.clone(), browser, _test: test })
     }
 
     async fn deps(&self, conv: &Conversation) -> Result<TurnDeps> {

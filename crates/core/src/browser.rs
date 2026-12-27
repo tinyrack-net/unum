@@ -30,8 +30,10 @@ use crate::{
     llm::{FunctionSpec, ToolSpec},
 };
 
-use browser_hub::{HANDOFF_IDLE, Services, Session};
+use browser_hub::{HANDOFF_IDLE, Services, Session, WAIT_DEFAULT, WAIT_MAX, WaitFor};
 mod backend;
+pub(crate) mod bounded;
+mod closing;
 mod workspace;
 use backend::Backend;
 pub(crate) use backend::Mode;
@@ -92,6 +94,9 @@ pub struct Browsers {
     vault: ::vault::BrowserVault,
     sessions: Arc<std::sync::Mutex<Sessions>>,
     barrier: Arc<Mutex<()>>,
+    closings: closing::Closings,
+    /// A background run must not replace sign-ins saved while it was running.
+    background: bool,
 }
 impl Browsers {
     fn new(backend: Option<Backend>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
@@ -104,10 +109,13 @@ impl Browsers {
             vault,
             sessions: Default::default(),
             barrier: Default::default(),
+            closings: Default::default(),
+            background: false,
         };
         if this.configured() {
             let sessions = this.sessions.clone();
             let barrier = this.barrier.clone();
+            let closings = this.closings.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
@@ -117,10 +125,10 @@ impl Browsers {
                         .unwrap()
                         .active
                         .extract_if(|_, s| s.idle_for() > idle || s.disconnected())
-                        .map(|(_, s)| s)
+                        .map(|(slot, s)| (closings.begin(slot.0, slot.2), s))
                         .collect();
-                    for s in stale {
-                        s.close().await;
+                    for (closing, s) in stale {
+                        closing.finish(&s).await;
                     }
                     sessions.lock().unwrap().live.retain(|(_, _, s)| s.strong_count() > 0);
                 }
@@ -136,10 +144,11 @@ impl Browsers {
     fn services(&self) -> Option<Services> {
         // Offline renderers use no profile and cannot reach site data.
         let vault = self.profile.map_or_else(|| self.vault.clone(), |id| self.vault.profile(id));
-        Some(match self.backend.as_deref()? {
+        let services = match self.backend.as_deref()? {
             Backend::Cdp(url) => Services::new(url.clone(), vault),
             Backend::Embedded(host) => Services::embedded(host.clone(), vault),
-        })
+        };
+        Some(services.yielding(self.background))
     }
     fn detach(&self, sessions: &mut Sessions) -> Vec<Arc<Session>> {
         if sessions.opening == Some(self.owner) {
@@ -270,7 +279,8 @@ impl Browsers {
             };
             if removed.is_some() {
                 // Finish disposal even if the turn is stopped during close.
-                let _ = tokio::spawn(async move { session.close().await }).await;
+                let closing = self.closing(self.profile);
+                let _ = tokio::spawn(async move { closing.finish(&session).await }).await;
             }
         }
         result
@@ -323,20 +333,23 @@ impl Browsers {
             .unwrap()
             .active
             .extract_if(|k, _| k.0 == self.owner && k.1 == conv)
-            .map(|(_, s)| s)
+            .map(|(k, s)| (self.closing(k.2), s))
             .collect();
-        for s in closed {
-            s.close().await;
+        for (closing, s) in closed {
+            closing.finish(&s).await;
         }
     }
     async fn close_tab(&self, conv: Uuid) -> Result<()> {
         let guard = self.barrier.clone().lock_owned().await;
         let current = self.existing(conv).await?;
         let sessions = self.sessions.clone();
+        let closing = self.closing(self.profile);
         // Once revoked, finish the final save and removal even on turn cancellation.
         tokio::spawn(async move {
             let _guard = guard;
-            current.close_by_agent().await?;
+            let saved = current.close_by_agent().await;
+            closing.done(!matches!(saved, Ok(false)));
+            saved?;
             sessions.lock().unwrap().active.retain(|_, s| s.id != current.id);
             Ok(())
         })
@@ -395,6 +408,22 @@ pub fn specs() -> Vec<ToolSpec> {
             "browser_press",
             "Press a key: Enter, Tab, Escape, Backspace, Space, ArrowUp/Down/Left/Right, PageUp, PageDown.",
             json!({"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}),
+        ),
+        spec(
+            "browser_select",
+            "Choose an option of a native <select> by its visible label or option value, replacing the current selection. ref is the select element, not an option. Page change handlers run and may load a new page.",
+            json!({"type": "object", "properties": {
+                "ref": r, "value": {"type": "string", "description": "Exact label (whitespace is normalized) or value attribute of one enabled option"}
+            }, "required": ["ref", "value"]}),
+        ),
+        spec(
+            "browser_wait",
+            "Wait until the page text contains text and no longer contains gone, then read the page. Pass either or both; both must hold at once. Case-sensitive; whitespace is normalized; field values and select options are not page text. The result starts with \"Matched: true\" or, after the timeout, \"Matched: false\".",
+            json!({"type": "object", "properties": {
+                "text": {"type": "string", "minLength": 1, "description": "Text that must be on the page"},
+                "gone": {"type": "string", "minLength": 1, "description": "Text that must no longer be on the page"},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": WAIT_MAX.as_millis() as u64, "description": "Defaults to 10000"}
+            }, "anyOf": [{"required": ["text"]}, {"required": ["gone"]}]}),
         ),
         spec(
             "browser_scroll",
@@ -487,6 +516,10 @@ fn render(v: &PageView, reopened: bool) -> String {
     out.push_str("\nElements (numbers in brackets are ref):\n");
     for e in &v.elements {
         out.push_str(&format!("[{}] {} \"{}\"", e.r#ref, e.role, e.name));
+        for (i, label) in e.selected.iter().enumerate() {
+            out.push_str(if i == 0 { " selected: " } else { ", " });
+            out.push_str(&json!(label).to_string());
+        }
         out.push('\n');
     }
     out.push_str("\nText:\n");
@@ -512,6 +545,7 @@ pub(crate) fn confirms(name: &str) -> bool {
     matches!(
         name,
         "browser_click"
+            | "browser_select"
             | "browser_type"
             | "browser_press"
             | "browser_back"
@@ -534,7 +568,14 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
             .collect();
         return Ok(json!({"profiles":profiles,"tabs":browsers.tabs(conv.id).await}).to_string());
     }
-    let browsers = &browsers.select(args).await?;
+    let mut browsers = browsers.select(args).await?;
+    if turn.refresh.is_some() {
+        browsers = browsers.in_background();
+    }
+    let browsers = &browsers;
+    if browsers.background && name == "browser_open" && browsers.existing(conv.id).await.is_err() {
+        browsers.sign_ins_saved().await?;
+    }
     if !matches!(name, "browser_open" | "browser_close") {
         let active = browsers.existing(conv.id).await?;
         browsers.access(turn, &active.agent_url().await?).await?;
@@ -578,6 +619,11 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
         "browser_press" => Action::Press {
             key: args.get("key").and_then(Value::as_str).context("key is required")?.to_string(),
         },
+        "browser_select" => Action::Select {
+            r#ref: r()?,
+            value: args.get("value").and_then(Value::as_str).context("value is required")?.to_string(),
+        },
+        "browser_wait" => return wait(browsers, turn, args).await,
         "browser_scroll" => {
             Action::Scroll { down: args.get("down").and_then(Value::as_bool).unwrap_or(true) }
         }
@@ -650,12 +696,15 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
     } else {
         let session = browsers.existing(conv.id).await?;
         let reference = match action {
-            Action::Click { r#ref } | Action::Type { r#ref, .. } => Some(r#ref),
+            Action::Click { r#ref } | Action::Type { r#ref, .. } | Action::Select { r#ref, .. } => {
+                Some(r#ref)
+            }
             _ => None,
         };
-        let target = match action {
+        let target = match &action {
             Action::Press { .. } => session.keyboard_target().await?,
-            Action::Type { r#ref, .. } => session.edit_target(r#ref).await?,
+            Action::Type { r#ref, .. } => session.edit_target(*r#ref).await?,
+            Action::Select { r#ref, value } => session.select_target(*r#ref, value).await?,
             _ => session.target(reference).await?,
         };
         let origin = target.origin()?;
@@ -704,7 +753,42 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
 // Any link, key or input can have delegated listeners. Never infer a safe
 // activation from a label, URL, missing onclick attribute or submit=false.
 fn requires_execution_approval(action: &Action) -> bool {
-    matches!(action, Action::Click { .. } | Action::Type { .. } | Action::Press { .. } | Action::Back)
+    matches!(
+        action,
+        Action::Click { .. }
+            | Action::Select { .. }
+            | Action::Type { .. }
+            | Action::Press { .. }
+            | Action::Back
+    )
+}
+
+/// Reads like a snapshot. Stopping the turn drops the wait.
+async fn wait(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<String> {
+    let (wanted, timeout) = wait_arguments(args)?;
+    let session = browsers.existing(turn.conv.id).await?;
+    let page = session.target(None).await?;
+    browsers.access(turn, page.url()).await?;
+    let (view, matched) = session.wait(page, wanted, timeout).await?;
+    Ok(render_wait(&view, matched))
+}
+
+fn wait_arguments(args: &Value) -> Result<(WaitFor, Duration)> {
+    #[derive(Deserialize)]
+    struct A {
+        text: Option<String>,
+        gone: Option<String>,
+        timeout_ms: Option<u64>,
+    }
+    let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
+    let timeout = a.timeout_ms.map_or(WAIT_DEFAULT, Duration::from_millis);
+    anyhow::ensure!(timeout <= WAIT_MAX, "timeout_ms can be at most {}", WAIT_MAX.as_millis());
+    Ok((WaitFor::new(a.text.as_deref(), a.gone.as_deref())?, timeout))
+}
+
+/// The first line is ours; page text cannot precede it.
+fn render_wait(v: &PageView, matched: bool) -> String {
+    format!("Matched: {matched}\n{}", render(v, false))
 }
 
 async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<String> {
@@ -1033,6 +1117,9 @@ mod tests {
             assert!(requires_execution_approval(&Action::Type { r#ref: 1, text: "test".into(), submit }));
         }
         assert!(requires_execution_approval(&Action::Click { r#ref: 1 }));
+        assert!(requires_execution_approval(&Action::Select { r#ref: 1, value: "a".into() }));
+        assert!(confirms("browser_click") && confirms("browser_select"));
+        assert!(!confirms("browser_snapshot") && !confirms("browser_wait"));
         assert!(!requires_execution_approval(&Action::Snapshot));
     }
     #[test]
@@ -1042,12 +1129,43 @@ mod tests {
             title: "X".into(),
             text: "Hello".into(),
             elements: vec![
-                Element { r#ref: 1, role: "textbox".into(), name: "Email".into() },
-                Element { r#ref: 2, role: "button".into(), name: "Go".into() },
+                Element { r#ref: 1, role: "textbox".into(), name: "Email".into(), selected: vec![] },
+                Element { r#ref: 2, role: "button".into(), name: "Go".into(), selected: vec![] },
+                Element {
+                    r#ref: 3,
+                    role: "combobox".into(),
+                    name: "".into(),
+                    selected: vec!["Line \"2\"".into()],
+                },
+                Element {
+                    r#ref: 4,
+                    role: "listbox".into(),
+                    name: "Days".into(),
+                    selected: vec!["Mon".into(), "Tue".into()],
+                },
             ],
         };
         let s = render(&v, false);
         assert!(s.contains("[1] textbox \"Email\""));
         assert!(s.contains("[2] button \"Go\"\n"));
+        assert!(s.contains("[3] combobox \"\" selected: \"Line \\\"2\\\"\"\n"));
+        assert!(s.contains("[4] listbox \"Days\" selected: \"Mon\", \"Tue\"\n"));
+        assert_eq!(render_wait(&v, false), format!("Matched: false\n{s}"));
+        assert!(render_wait(&v, true).starts_with("Matched: true\nURL: https://x.com/\n"));
+    }
+
+    #[test]
+    fn wait_is_bounded_and_needs_a_condition() {
+        assert_eq!(wait_arguments(&json!({"text":"a"})).unwrap().1, Duration::from_secs(10));
+        assert_eq!(wait_arguments(&json!({"gone":"a","timeout_ms":30000})).unwrap().1, WAIT_MAX);
+        for args in [
+            json!({}),
+            json!({"text":" "}),
+            json!({"text":1}),
+            json!({"text":"a","timeout_ms":30001}),
+            json!({"text":"a","timeout_ms":-1}),
+        ] {
+            assert!(wait_arguments(&args).is_err(), "{args}");
+        }
     }
 }

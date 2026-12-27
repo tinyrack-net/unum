@@ -199,6 +199,7 @@ fn browser_files(files: &Files) -> Option<(&str, &str, &str)> {
     Some((files.get("public/app.html")?, files.get("public/app.js")?, files.get("public/app.css")?))
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Access<'a> {
     Owner(&'a crate::policy::Policy),
     Browser,
@@ -425,6 +426,7 @@ fn check_title(title: &str) -> Result<()> {
     Ok(())
 }
 
+// The refresh fields are provisional until Resources::resolve_refresh.
 fn summary(row: sqlx::any::AnyRow) -> Result<PodSummary> {
     let files: Files = serde_json::from_str(row.try_get("files")?)?;
     let has_view = row.try_get::<i64, _>("has_view")? == 1;
@@ -441,6 +443,8 @@ fn summary(row: sqlx::any::AnyRow) -> Result<PodSummary> {
         has_browser: has_view && browser_files(&files).is_some(),
         internet: row.try_get::<i64, _>("internet")? == 1,
         personal_data: row.try_get::<i64, _>("personal_data")? == 1,
+        refresh: !row.try_get::<String, _>("refresh_digest")?.is_empty(),
+        refresh_request: super::refresh::declaration(&files).ok().flatten().map(|d| d.request(&[])),
         id: row.try_get("id")?,
         title: row.try_get("title")?,
         description: card_field(&row, "description")?,
@@ -494,7 +498,7 @@ async fn create(
     summary(
         sqlx::query(
             "INSERT INTO capsule_projects(owner_id,id,title,code,files,browser,description,icon,color) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
+        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest",
         ).bind(owner)
         .bind(source.id)
         .bind(source.title)
@@ -551,7 +555,7 @@ async fn update_card(
     summary(sqlx::query(
         "UPDATE capsule_projects SET title=$2,description=COALESCE($4,description),
         icon=COALESCE($5,icon),color=COALESCE($6,color),revision=revision+1 WHERE owner_id=$1 AND id=$3
-        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
+        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest,
         CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history WHERE owner_id=$1 AND id=$3) THEN 1 ELSE 0 END AS has_history",
     ).bind(owner)
     .bind(title)
@@ -612,8 +616,8 @@ async fn replace(
     .await?;
     summary(
         sqlx::query(
-            "UPDATE capsule_projects SET title=$2,code=$3,files=$4,has_view=$6,description=COALESCE($8,description),icon=COALESCE($9,icon),color=COALESCE($10,color),internet=0,browser=$7,personal_data=0,revision=revision+1
-        WHERE owner_id=$1 AND id=$5 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
+            "UPDATE capsule_projects SET title=$2,code=$3,files=$4,has_view=$6,description=COALESCE($8,description),icon=COALESCE($9,icon),color=COALESCE($10,color),internet=0,browser=$7,personal_data=0,refresh_digest='',revision=revision+1
+        WHERE owner_id=$1 AND id=$5 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest",
         ).bind(owner)
         .bind(source.title)
         .bind(source.code)
@@ -625,6 +629,15 @@ async fn replace(
         .fetch_one(conn)
         .await?,
     )
+}
+
+/// A read that names no generation asks for the current data. If a commit such as a
+/// refresh lands while it runs, read once more instead of failing the view.
+async fn current_read<T, F: Future<Output = Result<T>>>(current: bool, read: impl Fn() -> F) -> Result<T> {
+    match read().await {
+        Err(e) if current && e.is::<Changed>() => read().await,
+        result => result,
+    }
 }
 
 impl Resources {
@@ -736,6 +749,7 @@ impl Resources {
             source
         };
         validate_source(&source.code, &source.files)?;
+        self.check_refresh(&source).await?;
         Ok((source, before, epoch))
     }
 
@@ -775,8 +789,8 @@ impl Resources {
             replace(&owner, &mut tx, source, true, consent).await?
         };
         tx.commit().await?;
-        self.db.changed("capsules");
-        Ok(saved)
+        self.changed();
+        self.resolve_refresh(saved).await
     }
 
     pub(crate) async fn manage_pod(
@@ -858,8 +872,11 @@ impl Resources {
             }
         };
         tx.commit().await?;
-        self.db.changed("capsules");
-        Ok(result)
+        self.changed();
+        Ok(match result {
+            Some(summary) => Some(self.resolve_refresh(summary).await?),
+            None => None,
+        })
     }
 
     pub(crate) async fn pod_history(&self, id: &str) -> Result<Vec<PodRevision>> {
@@ -931,18 +948,25 @@ impl Resources {
             ensure!(source.revision == change.revision, Changed);
             ensure!(browser_files(&source.files).is_some(), "missing browser files");
         }
+        // Consent binds to the reviewed digest. A later change of any part voids it.
+        let refresh = match change.refresh {
+            Some(true) => Some(self.refresh_digest(id, change.revision).await?),
+            Some(false) => Some(String::new()),
+            None => None,
+        };
         let result = sqlx::query(
-            "UPDATE capsule_projects SET internet=$2,browser=COALESCE($3,browser),personal_data=$4,revision=revision+1 WHERE owner_id=$1 AND id=$5 AND revision=$6 AND has_view=1",
+            "UPDATE capsule_projects SET internet=$2,browser=COALESCE($3,browser),personal_data=$4,refresh_digest=COALESCE($7,refresh_digest),revision=revision+1 WHERE owner_id=$1 AND id=$5 AND revision=$6 AND has_view=1",
         ).bind(self.db.owner.to_string())
         .bind(i64::from(change.internet))
         .bind(change.browser.map(i64::from))
         .bind(i64::from(change.personal_data))
         .bind(id)
         .bind(change.revision)
+        .bind(refresh)
         .execute(&self.db.pool)
         .await?;
         ensure!(result.rows_affected() == 1, Changed);
-        self.db.changed("capsules");
+        self.changed();
         Ok(())
     }
 
@@ -981,14 +1005,23 @@ impl Resources {
         policy: &crate::policy::Policy,
     ) -> Result<PodView> {
         self.check_scope(app)?;
-        let (mut snapshot, req) = self.prepare_pod_with_policy(id, input, policy).await?;
-        let out = grants::execute(app, id, &mut snapshot, req).await?;
-        self.finish_pod(id, snapshot, out).await
+        let current = input.generation.is_none() && input.fields.is_empty();
+        current_read(current, || async {
+            let (mut snapshot, req) = self.prepare_pod_with_policy(id, input.clone(), policy).await?;
+            let out = grants::execute(app, id, &mut snapshot, req).await?;
+            self.finish_pod(id, snapshot, out).await
+        })
+        .await
     }
 
     #[cfg(test)]
     async fn prepare_pod(&self, id: &str, input: PodInput) -> Result<(Snapshot, Execution)> {
         self.prepare_pod_with_policy(id, input, &Default::default()).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn prepare_pod_generation(&self, id: &str, input: PodInput) -> Result<i64> {
+        Ok(self.prepare_pod(id, input).await?.0.generation)
     }
 
     async fn prepare_pod_with_policy(
@@ -1049,11 +1082,15 @@ impl Resources {
             self.check_internet(id, revision, generation).await?;
             return Ok(PodHttpOutput { revision, generation, response });
         }
-        let (mut snapshot, req) = self
-            .prepare_action(id, input.revision, input.generation, Action::Http(input.request), access)
-            .await?;
-        let out = grants::execute(app, id, &mut snapshot, req).await?;
-        self.finish_http(id, snapshot, out).await
+        let current = input.generation.is_none() && input.request.method == "GET";
+        current_read(current, || async {
+            let action = Action::Http(input.request.clone());
+            let (mut snapshot, req) =
+                self.prepare_action(id, input.revision, input.generation, action, access).await?;
+            let out = grants::execute(app, id, &mut snapshot, req).await?;
+            self.finish_http(id, snapshot, out).await
+        })
+        .await
     }
     async fn finish_http(&self, id: &str, mut snapshot: Snapshot, mut out: Output) -> Result<PodHttpOutput> {
         let response = checked_response(&out)?;
@@ -1455,7 +1492,13 @@ mod tests {
         assert_eq!(saved.generation, 1);
         r.set_pod_permission(
             "a",
-            PodPermission { revision: 3, internet: true, browser: Some(false), personal_data: false },
+            PodPermission {
+                revision: 3,
+                internet: true,
+                browser: Some(false),
+                personal_data: false,
+                refresh: None,
+            },
             &Default::default(),
         )
         .await?;
@@ -1506,7 +1549,13 @@ mod tests {
         assert_eq!(r.pod_revision("a", 3).await?.code, "// edit 2");
         r.set_pod_permission(
             "a",
-            PodPermission { revision: 12, internet: true, browser: Some(false), personal_data: true },
+            PodPermission {
+                revision: 12,
+                internet: true,
+                browser: Some(false),
+                personal_data: true,
+                refresh: None,
+            },
             &Default::default(),
         )
         .await?;
@@ -1622,8 +1671,13 @@ mod tests {
         assert!(!src.internet && !src.personal_data);
         let (old, req) = r.prepare_pod("a", submit(0)).await?;
         assert!(req.args.get("names").is_none());
-        let change =
-            PodPermission { revision: 1, internet: true, browser: Some(false), personal_data: false };
+        let change = PodPermission {
+            revision: 1,
+            internet: true,
+            browser: Some(false),
+            personal_data: false,
+            refresh: None,
+        };
         let mut policy = crate::policy::Policy::default();
         policy.rules.insert("fetch".into(), crate::policy::Decision::Deny);
         assert!(r.set_pod_permission("a", change.clone(), &policy).await.is_err());
@@ -1781,8 +1835,13 @@ mod tests {
             ("public/app.html".into(), "<p>test</p>".into()),
             ("public/app.js".into(), "// exact\n".into()),
         ]);
-        let mut grant =
-            PodPermission { revision: 1, internet: true, browser: Some(true), personal_data: false };
+        let mut grant = PodPermission {
+            revision: 1,
+            internet: true,
+            browser: Some(true),
+            personal_data: false,
+            refresh: None,
+        };
         assert!(!r.put_pod(src.clone(), false).await?.has_browser);
         assert!(r.set_pod_permission("site", grant.clone(), &policy).await.is_err());
         src.files.insert("public/app.css".into(), String::new());
@@ -1892,7 +1951,13 @@ mod tests {
         r.put_pod(src, false).await?;
         r.set_pod_permission(
             "site",
-            PodPermission { revision: 1, internet: false, browser: Some(true), personal_data: true },
+            PodPermission {
+                revision: 1,
+                internet: false,
+                browser: Some(true),
+                personal_data: true,
+                refresh: None,
+            },
             &Default::default(),
         )
         .await?;
@@ -1965,6 +2030,33 @@ mod tests {
         r.claim_external_write("site", &mut clean).await?;
         let unchanged = Output { storage: Default::default(), ..output() };
         assert_eq!(r.commit_pod("site", clean, unchanged).await?, (2, 4));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn views_share_chat_limits_and_still_need_grants() -> Result<()> {
+        let test = crate::test_app::TestApp::new().await?;
+        let r = &test.app.runtime;
+        let mut src = source("many");
+        src.code = "export default async (f,ctx)=>{const n=Number(f.n??5);for(let i=0;i<n;i++)await ctx.UNUM.call('notes_search',{query:'none'});return '<p>'+n+'</p>'}".into();
+        r.put_pod(src, false).await?;
+        let policy = crate::policy::Policy::default();
+        let read = |revision| PodInput { revision, generation: None, fields: BTreeMap::new() };
+        assert!(r.run_pod(&test.app, "many", read(1), &policy).await.is_err());
+        let grant =
+            PodPermission { revision: 1, internet: false, browser: None, personal_data: true, refresh: None };
+        r.set_pod_permission("many", grant, &policy).await?;
+        // More than the four calls views used to be limited to.
+        assert_eq!(r.run_pod(&test.app, "many", read(2), &policy).await?.html, "<p>5</p>");
+        let post = PodInput {
+            revision: 2,
+            generation: Some(0),
+            fields: BTreeMap::from([("n".into(), "257".into())]),
+        };
+        let error = r.run_pod(&test.app, "many", post, &policy).await.unwrap_err().to_string();
+        assert!(error.contains("code tool call limit exceeded: actual=257 limit=256"), "{error}");
+        let (mut snapshot, _) = r.prepare_pod("many", read(2)).await?;
+        grants::assert_shared_limits(&test.app, "many", &mut snapshot).await;
         Ok(())
     }
 

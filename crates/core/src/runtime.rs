@@ -6,26 +6,33 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures::TryStreamExt;
+use futures::{TryStreamExt, future::BoxFuture};
 use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, path::Path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use unum_proto::{
     client::RequestKind,
-    runtime::{Execution, Fetch, Frame, Grant, Output, WorkerMessage},
+    runtime::{Execution, Fetch, Frame, Grant, WorkerMessage},
 };
 
 mod database;
+mod exchange;
 pub(crate) mod pods;
 mod project;
+pub(crate) mod refresh;
 mod worker;
+pub(crate) use exchange::Budget;
+use exchange::{Host, Reply};
 use unum_runtime::limits;
 use worker::Worker;
 
 pub struct Resources {
     pub(crate) store: Arc<dyn ObjectStore>,
     db: crate::db::Db,
+    refreshes: Arc<refresh::Refreshes>,
+    /// Names and existence of browser profiles, never their site data.
+    profiles: Option<::vault::BrowserVault>,
 }
 fn key(area: &str, name: &str) -> Result<Path> {
     ensure!(
@@ -40,7 +47,11 @@ fn key(area: &str, name: &str) -> Result<Path> {
     Ok(Path::from(format!("unum/{area}/{}", hex::encode(name))))
 }
 impl Resources {
-    pub async fn new(data: &std::path::Path, db: crate::db::Db) -> Result<Self> {
+    pub async fn new(
+        data: &std::path::Path,
+        db: crate::db::Db,
+        profiles: ::vault::BrowserVault,
+    ) -> Result<Self> {
         ensure!(db.owner == crate::PRIMARY, "expected primary database");
         let store: Arc<dyn ObjectStore> = if let Ok(bucket) = std::env::var("CORE_FILES_S3_BUCKET") {
             Arc::new(AmazonS3Builder::from_env().with_bucket_name(bucket).build()?)
@@ -49,13 +60,18 @@ impl Resources {
             std::fs::create_dir_all(&root)?;
             Arc::new(LocalFileSystem::new_with_prefix(root)?)
         };
-        let r = Self { store, db };
+        let r = Self { store, db, refreshes: Default::default(), profiles: Some(profiles) };
         r.import_capsules().await?;
         Ok(r)
     }
 
     pub fn scoped(&self, owner: uuid::Uuid) -> Self {
-        Self { store: self.store.clone(), db: self.db.scoped(owner) }
+        Self {
+            store: self.store.clone(),
+            db: self.db.scoped(owner),
+            refreshes: self.refreshes.clone(),
+            profiles: self.profiles.as_ref().map(|p| p.scoped(owner)),
+        }
     }
 
     // Legacy capsule objects predate accounts. Only the primary account may
@@ -72,7 +88,7 @@ impl Resources {
     async fn memory() -> Result<Self> {
         let db = crate::db::Db::connect("sqlite::memory:").await?;
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        Ok(Self { store, db })
+        Ok(Self { store, db, refreshes: Default::default(), profiles: None })
     }
 
     #[cfg(test)]
@@ -86,6 +102,12 @@ impl Resources {
         .execute(&self.db.pool)
         .await?;
         Ok(self.scoped(id))
+    }
+
+    /// Call after a commit. Running refreshes and sign-in viewers recheck their grant.
+    pub(crate) fn changed(&self) {
+        self.db.changed("capsules");
+        self.refreshes.recheck();
     }
 
     async fn list(&self, area: &str) -> Result<Vec<String>> {
@@ -648,30 +670,32 @@ async fn input_path(turn: &Turn<'_>, name: &str) -> Result<Path> {
     turn.server.attachments.key(file.id).await
 }
 
-async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
+/// An agent turn, a schedule or a refresh: declared grants under tool policy.
+struct Chat<'a, 'h> {
+    host: &'a mut CodeHost<'h>,
+    turn: &'a Turn<'a>,
+    script: &'a Script,
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
-    let mut sensitive =
-        !s.read.is_empty() || !req.storage.is_empty() || req.pod_db.as_ref().is_some_and(|db| !db.is_empty());
-    let mut worker = Worker::start(req).await?;
-    let mut other_calls = 0;
-    loop {
-        let frame = match worker.next().await? {
-            WorkerMessage::Done(out) => return Ok(*out),
-            WorkerMessage::Call(frame) => frame,
-        };
+    sensitive: bool,
+}
+impl Host for Chat<'_, '_> {
+    fn budget(&mut self) -> &mut Budget {
+        &mut self.host.budget
+    }
+    fn call(&mut self, frame: Frame) -> BoxFuture<'_, Result<Reply>> {
+        Box::pin(self.authorized(frame))
+    }
+}
+impl Chat<'_, '_> {
+    async fn authorized(&mut self, frame: Frame) -> Result<Reply> {
+        let (turn, s) = (self.turn, self.script);
         check_turn(turn)?;
-        // Search and Tool share CodeHost's budget across nested capsules.
-        if matches!(frame, Frame::Read { .. } | Frame::Fetch(_)) {
-            other_calls += 1;
-            limits::check("file/fetch calls", other_calls, 64)?;
-        }
-        let reply = match frame {
-            Frame::Search(query) => json!({"value":host.search(&query).await?}),
+        Ok(match frame {
+            Frame::Search(query) => Reply::Tool(self.host.search(&query).await?),
             Frame::Tool { name, arguments } => {
                 ensure!(s.calls.contains(&name), "undeclared tool: {name}; declare exact names in calls");
-                sensitive = true;
-                let value = Box::pin(host.invoke(&name, arguments)).await?;
-                json!({"value":value})
+                self.sensitive = true;
+                Reply::Tool(self.host.invoke(&name, arguments).await?)
             }
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name), "unapproved file");
@@ -689,7 +713,7 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
                             .await?,
                     )
                 };
-                json!({"body":bytes})
+                Reply::Data(json!({"body":bytes}))
             }
             Frame::Fetch(mut f) => {
                 let decision = allowed(turn, "fetch").await?;
@@ -703,18 +727,17 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
                 ensure!(grants.all(|g| g.credential == grant.credential), "ambiguous credential scope");
                 f.credential = grant.credential;
                 if decision == Decision::Ask
-                    && (sensitive
+                    && (self.sensitive
                         || !matches!(f.method.as_str(), "GET" | "HEAD")
                         || f.body.is_some()
                         || !f.headers.is_empty())
                 {
                     approve(turn, "fetch", json!(f)).await?;
                 }
-                sensitive |= f.credential.is_some();
-                json!(turn.vault.fetch(&f).await?)
+                self.sensitive |= f.credential.is_some();
+                Reply::Data(json!(turn.vault.fetch(&f).await?))
             }
-        };
-        worker.send(serde_json::to_vec(&reply)?).await?;
+        })
     }
 }
 
@@ -793,11 +816,13 @@ async fn run(
             modules = snapshot.modules();
         }
         ensure!(obj.keys().all(|k| k == "args"), "cannot change installed grants");
-        let script = snapshot.script(selected.as_deref(), obj.get("args").unwrap_or(&json!({})), false)?;
+        let mut script =
+            snapshot.script(selected.as_deref(), obj.get("args").unwrap_or(&json!({})), false)?;
         if let Some(expected) = digest {
-            let (actual, pins) = r.review(&snapshot, selected.as_deref(), &script).await?;
-            ensure!(actual == expected, "Capsule changed. Review and save the task again.");
-            host.pins = Some(pins);
+            let review = r.review(&snapshot, selected.as_deref(), script).await?;
+            ensure!(review.digest == expected, "Capsule changed. Review and save the task again.");
+            host.pins = Some(review.pins);
+            script = review.scripts.into_iter().next().context("missing script")?;
         } else if let Some(pins) = &host.pins {
             let key = format!(
                 "capsule__{}__{}",
@@ -943,10 +968,9 @@ async fn run(
             req.inputs.insert(name.clone(), text);
         }
     }
-    let started = std::time::Instant::now();
-    let out = tokio::time::timeout(limits::WALL, exchange(host, turn, req, s))
-        .await
-        .map_err(|_| limits::timeout("live execution", started, limits::WALL))??;
+    let sensitive =
+        !s.read.is_empty() || !req.storage.is_empty() || req.pod_db.as_ref().is_some_and(|db| !db.is_empty());
+    let out = exchange::live(&mut Chat { host, turn, script: s, sensitive }, req).await?;
     if let Some(error) = out.error {
         bail!("{error}")
     }
@@ -966,7 +990,7 @@ async fn run(
         r.commit_capsule(name, expected, &out.storage, out.pod_db.as_deref()).await?;
         // Capsule metadata exposes the key count, not values or execution generations.
         if stored_keys != out.storage.len() {
-            r.db.changed("capsules");
+            r.changed();
         }
     }
     for (name, bytes) in binary

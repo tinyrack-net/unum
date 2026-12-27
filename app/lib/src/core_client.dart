@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'closing_socket_io.dart' if (dart.library.js_interop) 'closing_socket_web.dart';
+
 /// A completely local backend must supply both transports together.
 abstract interface class LocalBackend {
   http.Client get client;
@@ -624,6 +626,10 @@ class ToolPolicy {
   Map<String, Object?> toJson() => {'rules': rules, 'mode': mode, 'revision': revision};
 }
 
+/// Tools that follow another tool's exact rule until they have their own, as on
+/// the server.
+const extendedPermissions = {'browser_select': 'browser_click', 'browser_wait': 'browser_snapshot'};
+
 /// One entry of the server's permission catalog. [key] is the exact rule key,
 /// [group] its wildcard and [global] the decision of the saved global policy.
 class PolicyTool {
@@ -958,6 +964,130 @@ class CapsulePage {
   }
 }
 
+/// What a capsule declares it needs to refresh itself. Never a grant.
+class RefreshRequest {
+  const RefreshRequest({
+    required this.tool,
+    this.calls = const [],
+    this.fetch = const [],
+    this.sends = const [],
+    this.profile,
+    this.profileName,
+    this.origins = const [],
+    this.minInterval = Duration.zero,
+  });
+  final String tool;
+
+  /// Browser profile ID. Null without browser access.
+  final String? profile;
+
+  /// The profile's current name, for display only.
+  final String? profileName;
+  final List<String> calls, fetch, origins;
+
+  /// False once the profile was deleted. The server then refuses any grant.
+  bool get available => profile == null || profileName != null;
+
+  /// The [fetch] addresses that may also receive data.
+  final List<String> sends;
+  final Duration minInterval;
+
+  /// Every site the run can reach, for consent and the sign-in fallback.
+  List<String> get sites => {...origins, ...fetch}.toList();
+
+  /// Identifies the reviewed declaration, not a capsule revision.
+  String get fingerprint => jsonEncode([tool, calls, fetch, sends, profile, origins]);
+
+  static List<String> _strings(Object? value) => switch (value) {
+    null => const [],
+    final List items when items.every((item) => item is String) => items.cast<String>(),
+    _ => throw const FormatException('Invalid capsule refresh request'),
+  };
+
+  // Mirrors runtime::Grant. Without methods every method is allowed.
+  static List<(String, bool)> _scopes(Object? value) => [
+    if (value is List)
+      for (final item in value)
+        switch (item) {
+          {'url': String url} => (
+            url,
+            switch (_strings(item['methods'])) {
+              [] => true,
+              final methods => methods.any((m) => m != 'GET' && m != 'HEAD'),
+            },
+          ),
+          _ => throw const FormatException('Invalid capsule refresh request'),
+        },
+  ];
+
+  factory RefreshRequest.fromJson(Object? json) => switch (json) {
+    {'tool': String tool} => RefreshRequest(
+      tool: tool,
+      calls: _strings(json['calls']),
+      fetch: [for (final scope in _scopes(json['fetch'])) scope.$1],
+      sends: [
+        for (final (url, sends) in _scopes(json['fetch']))
+          if (sends) url,
+      ],
+      profile: json['profile'] as String?,
+      profileName: json['profile_name'] as String?,
+      origins: _strings(json['origins']),
+      minInterval: Duration(seconds: json['min_interval_seconds'] as int? ?? 0),
+    ),
+    _ => throw const FormatException('Invalid capsule refresh request'),
+  };
+}
+
+enum RefreshState {
+  idle('idle'),
+  running('running'),
+  succeeded('succeeded'),
+  failed('failed'),
+  loginRequired('login_required'),
+  needsAttention('needs_attention'),
+  cancelled('cancelled');
+
+  const RefreshState(this.wire);
+  final String wire;
+}
+
+class RefreshStatus {
+  const RefreshStatus(
+    this.state, {
+    this.run,
+    this.startedAt,
+    this.finishedAt,
+    this.lastSuccessAt,
+    this.generation = 0,
+    this.message,
+    this.loginUrl,
+  });
+  final RefreshState state;
+  final String? run, message, loginUrl;
+  final int? startedAt, finishedAt, lastSuccessAt;
+  final int generation;
+  bool get running => state == RefreshState.running;
+
+  factory RefreshStatus.fromJson(Object? json) {
+    if (json case {'state': String name, 'generation': int generation}) {
+      final state = RefreshState.values.where((s) => s.wire == name).firstOrNull;
+      if (state != null) {
+        return RefreshStatus(
+          state,
+          generation: generation,
+          run: json['run'] as String?,
+          startedAt: json['started_at'] as int?,
+          finishedAt: json['finished_at'] as int?,
+          lastSuccessAt: json['last_success_at'] as int?,
+          message: json['message'] as String?,
+          loginUrl: json['login_url'] as String?,
+        );
+      }
+    }
+    throw const FormatException('Invalid capsule refresh status');
+  }
+}
+
 class PodSummary {
   const PodSummary(
     this.id,
@@ -974,7 +1104,14 @@ class PodSummary {
     this.internet = false,
     this.personalData = false,
     this.generation = 0,
+    this.refresh = false,
+    this.refreshRequest,
   });
+
+  /// Granted by the owner. [refreshRequest] is only the capsule's declaration.
+  final bool refresh;
+  final RefreshRequest? refreshRequest;
+  bool get canRefresh => hasView && refresh && refreshRequest != null;
   final String description, icon, color;
   final int generation;
   final List<String> tools;
@@ -1002,6 +1139,11 @@ class PodSummary {
       internet: json['internet'] == true,
       personalData: json['personal_data'] == true,
       generation: json['generation'] as int? ?? 0,
+      refresh: json['refresh'] == true,
+      refreshRequest: switch (json['refresh_request']) {
+        null => null,
+        final value => RefreshRequest.fromJson(value),
+      },
     ),
     _ => throw const FormatException('Invalid capsule summary'),
   };
@@ -1227,6 +1369,17 @@ class CoreApi {
   /// One developer tab per socket. Addresses travel only inside sealed navigate packets.
   WebSocketChannel? directBrowserSocket(String profile) =>
       config.backend != null ? null : WebSocketChannel.connect(config.ws('/ws/direct-browser/$profile'));
+
+  /// Sign in again for a capsule refresh. The server accepts it only for the
+  /// profile and revision the owner approved, without developer diagnostics.
+  /// Unlike an ordinary channel, its stream ends after the peer has closed.
+  WebSocketChannel? capsuleBrowserSocket(String profile, String capsule, int revision) {
+    if (config.backend != null) return null;
+    final uri = config.ws('/ws/direct-browser/${Uri.encodeComponent(profile)}');
+    return connectClosing(
+      uri.replace(queryParameters: {...uri.queryParameters, 'capsule': capsule, 'revision': '$revision'}),
+    );
+  }
 
   /// Sealed browser frames and input. Null for local demo sessions.
   WebSocketChannel? browserSocket(String conversation, String request) => config.backend != null
@@ -2030,6 +2183,7 @@ class CoreApi {
   Future<void> setPodPermissions(
     PodSummary pod, {
     bool? browser,
+    bool? refresh,
     required bool internet,
     required bool personalData,
   }) => _json(
@@ -2039,11 +2193,33 @@ class CoreApi {
       body: jsonEncode({
         'revision': pod.revision,
         'browser': ?browser,
+        'refresh': ?refresh,
         'internet': internet,
         'personal_data': personalData,
       }),
     ),
   );
+
+  /// Starts or joins the single run for this capsule. Never resend a forced
+  /// request after a lost answer; read the status instead.
+  Future<RefreshStatus> refreshCapsule(String id, {required int revision, required bool force}) async =>
+      RefreshStatus.fromJson(
+        await _json(
+          _http.post(
+            _podPath(id, 'refresh'),
+            headers: _headers,
+            body: jsonEncode({'revision': revision, 'force': force}),
+          ),
+          limit: const Duration(seconds: 30),
+        ),
+      );
+
+  Future<RefreshStatus> capsuleRefreshStatus(String id, int revision) async =>
+      RefreshStatus.fromJson(await _json(_metadata(_podPath(id, 'refresh?revision=$revision'))));
+
+  /// A view backend may run as long as a chat tool. Leave the server time to
+  /// answer with its own timeout first.
+  static const viewLimit = Duration(minutes: 10, seconds: 30);
 
   Future<PodBundle> podBundle(PodSummary pod) async {
     final uri = config.http('/api/capsules/${Uri.encodeComponent(pod.id)}/browser?revision=${pod.revision}');
@@ -2066,6 +2242,7 @@ class CoreApi {
         body: jsonEncode({'revision': revision, 'generation': generation, 'request': request.toJson()}),
       ),
       readOnly: request.method == 'GET',
+      limit: viewLimit,
     );
     return PodHttpOutput.fromJson(data);
   }
@@ -2083,6 +2260,7 @@ class CoreApi {
         body: jsonEncode({'revision': revision, 'generation': generation, 'fields': fields}),
       ),
       readOnly: fields.isEmpty,
+      limit: viewLimit,
     );
     return PodView.fromJson(data);
   }
@@ -2457,19 +2635,27 @@ class CoreApi {
   Future<void> deleteEnv(String name) =>
       _json(_http.delete(config.http('/api/envs/$name'), headers: _headers));
 
-  Future<Object?> _json(Future<http.Response> request, {bool readOnly = false}) async {
+  Future<Object?> _json(Future<http.Response> request, {bool readOnly = false, Duration? limit}) async {
     try {
-      return await _decode(request, readOnly: readOnly);
+      return await _decode(
+        request,
+        readOnly: readOnly,
+        limit: limit ?? (readOnly ? const Duration(seconds: 15) : null),
+      );
     } on ApiException catch (e) {
       if (e.connectionFailure) onFailure?.call(e);
       rethrow;
     }
   }
 
-  Future<Object?> _decode(Future<http.Response> request, {required bool readOnly}) async {
+  Future<Object?> _decode(
+    Future<http.Response> request, {
+    required bool readOnly,
+    required Duration? limit,
+  }) async {
     final http.Response resp;
     try {
-      resp = await (readOnly ? request.timeout(const Duration(seconds: 15)) : request);
+      resp = await (limit == null ? request : request.timeout(limit));
     } catch (e) {
       throw ApiException(0, currentMessages.errorServerUnreachable(e.toString()));
     }

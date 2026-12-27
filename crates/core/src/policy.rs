@@ -23,10 +23,30 @@ pub fn restrict(p: &mut Policy, permissions: &BTreeMap<String, Decision>) {
     }
 }
 
+/// The browser tool whose rules apply until this one has its own.
+fn extends(name: &str) -> Option<&'static str> {
+    match name {
+        "browser_select" => Some("browser_click"),
+        "browser_wait" => Some("browser_snapshot"),
+        _ => None,
+    }
+}
+
 fn lookup(rules: &BTreeMap<String, Decision>, name: &str) -> Option<Decision> {
     // It replaced instructions_read: saved rules for that tool or its group still hold.
     if name == "agent_read" && !rules.contains_key(name) {
         return lookup(rules, "instructions_read");
+    }
+    // Rules saved for the tool each one extends still hold: a blocked click
+    // must not become possible as a selection.
+    if let Some(base) = extends(name)
+        && !rules.contains_key(name)
+        // A pattern written for this tool alone is more specific.
+        && !rules.keys().any(|k| {
+            k.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix) && !base.starts_with(prefix))
+        })
+    {
+        return lookup(rules, base);
     }
     rules.get(name).copied().or_else(|| {
         rules
@@ -208,6 +228,7 @@ pub(crate) fn global_decision(
                 | "browser_request_help"
                 | "browser_tabs"
                 | "browser_snapshot"
+                | "browser_wait"
                 | "browser_screenshot"
                 | "browser_scroll"
                 | "browser_back"
@@ -223,7 +244,7 @@ pub(crate) fn global_decision(
     match name {
         "capsule_list" | "capsule_info" | "capsule_read" | "capsule_validate" | "capsule_create" => Auto,
         "capsule_save" if args["revision"].as_i64() == Some(0) => Auto,
-        "browser_click" | "browser_type" | "browser_press" => Auto,
+        "browser_click" | "browser_select" | "browser_type" | "browser_press" => Auto,
         "notes_write"
         | "skill_write"
         | "mcp_add"
@@ -329,6 +350,7 @@ mod tests {
         use Decision::*;
         for key in [
             "browser_click",
+            "browser_select",
             "browser_type",
             "browser_press",
             "browser_back",
@@ -490,7 +512,7 @@ mod tests {
     }
     #[test]
     fn browser_interactions_respect_mode_and_explicit_rules() {
-        for name in ["browser_click", "browser_type", "browser_press"] {
+        for name in ["browser_click", "browser_select", "browser_type", "browser_press"] {
             let mut p = Policy::default();
             let decision = |p: &Policy| decide(p, name, None, false, &Value::Null);
             assert_eq!(decision(&p), Decision::Auto);
@@ -504,6 +526,38 @@ mod tests {
             p.mode = Mode::Auto;
             p.rules.insert(name.into(), Decision::Deny);
             assert_eq!(decision(&p), Decision::Deny);
+        }
+    }
+    #[test]
+    fn select_and_wait_follow_click_and_snapshot() {
+        use Decision::*;
+        for (name, base) in [("browser_select", "browser_click"), ("browser_wait", "browser_snapshot")] {
+            let other = |d| if d == Auto { Deny } else { Auto };
+            for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+                let mut p = Policy { mode, ..Default::default() };
+                let same = |p: &Policy| {
+                    let value = |n| decide(p, n, None, false, &Value::Null);
+                    assert_eq!(value(name), value(base), "{name} {p:?}");
+                    assert_eq!(browser_consent(p, name), browser_consent(p, base), "{name} {p:?}");
+                };
+                same(&p);
+                for rule in [Auto, Ask, Deny] {
+                    for key in ["*", "browser_*", base] {
+                        p.rules = BTreeMap::from([(key.into(), rule)]);
+                        same(&p);
+                        p.rules.insert("browser_*".into(), other(rule));
+                        same(&p);
+                        let mut capped = Policy { mode, ..Default::default() };
+                        restrict(&mut capped, &p.rules);
+                        same(&capped);
+                    }
+                    // The owner can still set each on its own.
+                    p.rules = BTreeMap::from([(base.into(), other(rule)), (name.into(), rule)]);
+                    assert_eq!(decide(&p, name, None, false, &Value::Null), rule);
+                    p.rules = BTreeMap::from([(base.into(), other(rule)), (format!("{name}*"), rule)]);
+                    assert_eq!(decide(&p, name, None, false, &Value::Null), rule);
+                }
+            }
         }
     }
     #[test]

@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../core_client.dart';
 import '../session.dart';
 import 'architecture.dart';
+import 'capsule_refresh.dart';
 import 'fixtures.dart';
 import 'options.dart';
 import 'policy_tools.dart';
@@ -597,7 +598,9 @@ class DemoBackend implements LocalBackend {
     };
   }
 
+  late final capsuleRefresh = DemoCapsuleRefresh(scenario);
   late final _pods = [
+    if (scenario.startsWith('capsules.refresh.')) capsuleRefresh.summary,
     for (var i = 0; i < size(1); i++)
       {
         'has_view': true,
@@ -1032,9 +1035,34 @@ class DemoBackend implements LocalBackend {
       final input = body();
       pod['revision'] = (pod['revision'] as int) + 1;
       if (input['browser'] case bool granted) pod['browser'] = granted;
+      if (input['refresh'] case bool granted) pod['refresh'] = granted;
       pod['internet'] = input['internet'] as bool;
       pod['personal_data'] = input['personal_data'] as bool;
       return reply({});
+    }
+    if (request.url.pathSegments case ['api', 'capsules', 'sales', final action]
+        when scenario.startsWith('capsules.refresh.')) {
+      final pod = capsuleRefresh.summary;
+      if (action == 'refresh') {
+        final revision = method == 'POST'
+            ? body()['revision']
+            : int.parse(request.url.queryParameters['revision']!);
+        if (revision != pod['revision']) return reply({'error': 'Capsule changed'}, 409);
+        if (pod['refresh'] != true) return reply({'error': 'Refresh not granted'}, 403);
+        return reply(method == 'POST' ? capsuleRefresh.start() : capsuleRefresh.read());
+      }
+      if (action == 'browser') {
+        if (method == 'GET') return reply(capsuleRefresh.bundle());
+        return reply({
+          'revision': pod['revision'],
+          'generation': capsuleRefresh.generation,
+          'response': {
+            'status': 200,
+            'content_type': 'application/json',
+            'body': jsonEncode(capsuleRefresh.page()),
+          },
+        });
+      }
     }
     if (request.url.pathSegments case ['api', 'capsules', final id, 'run'] when method == 'POST') {
       if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown capsule'}, 404);
