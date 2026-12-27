@@ -805,7 +805,10 @@ async fn run(
     let mut selected = None;
     let mut capsule = if let Some(name) = &capsule_name {
         let capsule_id = name.as_str().context("capsule name")?;
-        let snapshot = r.snapshot(capsule_id).await?;
+        let mut snapshot = r.snapshot(capsule_id).await?;
+        if let Some(approval) = turn.refresh {
+            approval.overlay(capsule_id, &mut snapshot)?;
+        }
         selected =
             obj.remove("tool").filter(|v| !v.is_null()).map(serde_json::from_value::<String>).transpose()?;
         if let Some(tool) = &selected {
@@ -987,10 +990,15 @@ async fn run(
     if let Some(name) = capsule_name {
         let name = name.as_str().context("capsule name")?;
         let expected = original.as_deref().context("missing snapshot")?;
-        r.commit_capsule(name, expected, &out.storage, out.pod_db.as_deref()).await?;
-        // Capsule metadata exposes the key count, not values or execution generations.
-        if stored_keys != out.storage.len() {
-            r.changed();
+        let changed = stored_keys != out.storage.len();
+        if let Some(approval) = turn.refresh.filter(|a| a.browser_run()) {
+            approval.stage(name, expected, &out.storage, out.pod_db.as_deref(), changed)?;
+        } else {
+            r.commit_capsule(name, expected, &out.storage, out.pod_db.as_deref()).await?;
+            // Capsule metadata exposes the key count, not values or execution generations.
+            if changed {
+                r.changed();
+            }
         }
     }
     for (name, bytes) in binary

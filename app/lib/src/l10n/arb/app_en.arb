@@ -684,6 +684,7 @@
   "capsuleRefreshOffline": "Waiting for the server connection.",
   "capsuleRefreshCancelled": "Refresh cancelled.",
   "capsuleRefreshFailed": "Could not get new data",
+  "capsuleRefreshErrorDialog": "A website dialog interrupted the refresh. Run the tool from chat.",
   "capsuleRefreshAttention": "Refresh needs your approval",
   "capsuleRefreshLogin": "Sign in again to get new data",
   "capsuleRefreshDenied": "Refreshing is no longer allowed for this capsule.",

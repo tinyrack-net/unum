@@ -450,6 +450,7 @@ async def edges(app, api, carrier, capsule):
     finally:
         carrier.interrupt = False
     await app.button('다시 시도').wait_for(timeout=10000)
+    await app.notice(re.compile('사이트에서 대화상자를 열어'))
     await app.shot('09-dialog-interrupted')
     running = await begin(interrupted['run'])
     await app.leave()

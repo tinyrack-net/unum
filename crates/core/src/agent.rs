@@ -136,7 +136,7 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
             !unattended && !delegated
         }
         "file_send" | "instructions_write" | "agent_read" => !delegated,
-        "capsule_save" => !unattended && !delegated,
+        "capsule_save" | "browser_dialog" => !unattended && !delegated,
         "capsule_capture" => !unattended && !delegated && capture,
         _ => true,
     }
@@ -153,6 +153,7 @@ fn foreground_tools_are_owner_only() {
     for tool in crate::subagents::controls().into_iter().chain([
         crate::subagents::spec(),
         crate::subagents::spawn_spec(),
+        crate::browser::specs().into_iter().find(|s| s.function.name == "browser_dialog").unwrap(),
         goal::get_tool(),
         goal::control_tool(),
         goal::create_tool(),
@@ -842,6 +843,7 @@ impl Runner<'_> {
                 };
                 let (ok, output) = match result {
                     Ok(o) => (true, o),
+                    Err(e) if e.is::<crate::browser::Interrupted>() => (false, e.to_string()),
                     Err(e) => (false, format!("error: {e:#}")),
                 };
                 if let Some(w) = worker {
@@ -989,7 +991,11 @@ async fn authorize(
         Decision::Deny => bail!("the user's policy does not allow {name}"),
         Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
         // The browser asks with the actual page and control instead.
-        Decision::Ask if worker.is_none() && crate::browser::confirms(name) => {}
+        Decision::Ask
+            if worker.is_none()
+                && crate::browser::confirms(name)
+                && (name != "browser_dialog"
+                    || matches!(args["action"].as_str(), Some("accept" | "dismiss"))) => {}
         Decision::Ask => {
             let action = mcp.local.get(name).map(|r| r.label()).or_else(|| {
                 mcp.routes.get(name).map(|(s, t)| format!("{} · {}", s.title, t.replace('_', " ")))

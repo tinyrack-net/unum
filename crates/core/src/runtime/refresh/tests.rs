@@ -114,6 +114,7 @@ fn declarations_are_strict() {
         (json!([]), json!("collect")),
         (json!(["browser_open"]), minimal()),
         (json!(["browser_fill_secret"]), browser(json!(["https://www.example.com"]))),
+        (json!(["browser_dialog"]), browser(json!(["https://www.example.com"]))),
         (json!(["browser_request_help"]), browser(json!(["https://www.example.com"]))),
         (json!(["browser_enter_code"]), browser(json!(["https://www.example.com"]))),
         (json!(["browser_upload"]), browser(json!(["https://www.example.com"]))),
@@ -406,6 +407,7 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
                 | "browser_fill_secret"
                 | "browser_enter_code"
                 | "browser_request_help"
+                | "browser_dialog"
         );
         assert_eq!(browser_use(name).is_none(), owner, "{name}");
     }
@@ -702,5 +704,27 @@ async fn deleting_the_profile_stops_a_running_refresh() -> Result<()> {
     idle(app, "site").await;
     let last = r.refresh_finished("site").await?.unwrap().status;
     assert_eq!((last.state, last.generation), (RefreshState::Cancelled, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn browser_refresh_stages_nested_writes_until_success() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let profile = first_profile(app).await;
+    let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":["https://a.test"]}});
+    app.runtime.put_pod(source("inner", files(COUNT, json!([]), NO_BROWSER)), false).await?;
+    let calls = json!(["capsule__inner__collect"]);
+    let body =
+        "await tools.call('capsule__inner__collect',{});await tools.call('capsule__inner__collect',{});";
+    granted(app, "fail", &format!("{body}throw Error('stop')"), calls.clone(), refresh.clone()).await?;
+    start(app, "fail", 2, true).await?;
+    assert_eq!(finished(app, "fail", 2).await.state, RefreshState::Failed);
+    assert_eq!(app.runtime.refresh_generation("inner").await?, 0);
+    granted(app, "pass", body, calls, refresh).await?;
+    start(app, "pass", 2, true).await?;
+    let done = finished(app, "pass", 2).await;
+    assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
+    assert_eq!(app.runtime.snapshot("inner").await?.storage["n"], 2);
     Ok(())
 }

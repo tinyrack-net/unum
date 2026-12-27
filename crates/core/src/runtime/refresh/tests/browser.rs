@@ -72,6 +72,8 @@ async fn site() -> Site {
         .route("/late", get(|| async {
             Html("<body>in<script>setTimeout(()=>{document.cookie='sid=ok;path=/';localStorage.user='me';sessionStorage.tab='here'},1500)</script>")
         }))
+        .route("/alert", get(|| async { Html("<script>alert('private test message')</script>") }))
+        .route("/confirm", get(|| async { Html("<script>confirm('private test message')</script>") }))
         .route("/pick", get(move || async move { Html(pick) }))
         .route("/choose", get(move || async move { Html(choose) }))
         .route("/drift", get(move || async move { Html(drift) }))
@@ -404,5 +406,32 @@ async fn chromium_sign_in_socket_follows_the_grant() -> Result<()> {
     app.disable();
     closed(socket).await;
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated Chrome TEST_CDP"]
+async fn chromium_dialog_prevents_even_nested_refresh_writes() -> Result<()> {
+    let test = app().await?;
+    let app = &test.app;
+    let site = site().await;
+    app.runtime.put_pod(source("inner", files(COUNT, json!([]), NO_BROWSER)), false).await?;
+    for name in ["alert", "confirm"] {
+        let profile = first_profile(app).await;
+        let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":[site.origin]}});
+        let script = format!(
+            "await tools.call('capsule__inner__collect',{{}});await storage.set('n',1);\
+             await tools.call('browser_open',{{profile:'{profile}',url:'{}/{name}'}});",
+            site.origin
+        );
+        granted(app, name, &script, json!(["capsule__inner__collect", "browser_open"]), refresh).await?;
+        start(app, name, 2, true).await?;
+        let result = finished(app, name, 2).await;
+        assert_eq!(result.state, RefreshState::NeedsAttention, "{result:?}");
+        assert!(!result.message.unwrap().contains("private test message"));
+        assert_eq!(result.generation, 0);
+        assert_eq!(app.runtime.refresh_generation("inner").await?, 0);
+        assert_eq!(app.browsers.open_tabs(), 0);
+    }
     Ok(())
 }

@@ -121,6 +121,13 @@ pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, ar
     if service.is_none() && matches!(name, "file_edit" | "file_preview") {
         cap = strictest(cap, decide(p, "file_read", None, false, args));
     }
+    if service.is_none() && name == "browser_dialog" {
+        // Even an exact allow cannot undo a click block or a profile ceiling.
+        cap = strictest(cap, decide(p, "browser_click", None, false, args));
+        if args.is_null() || args.get("action").is_some_and(|a| a != "status") {
+            cap = strictest(cap, Decision::Ask);
+        }
+    }
     strictest(cap, global_decision(p, name, service, read_only, args))
 }
 
@@ -227,6 +234,7 @@ pub(crate) fn global_decision(
                 | "skill_tree"
                 | "browser_request_help"
                 | "browser_tabs"
+                | "browser_dialog"
                 | "browser_snapshot"
                 | "browser_wait"
                 | "browser_screenshot"
@@ -343,6 +351,25 @@ mod tests {
             }
         }
         assert_eq!(consent(Mode::Ask, &[], &[("*", Decision::Auto)]), OncePerChat);
+    }
+
+    #[test]
+    fn dialog_always_confirms_and_never_relaxes_click_blocks() {
+        use Decision::*;
+        let key = "browser_dialog";
+        for mode in [Mode::Auto, Mode::Ask, Mode::Smart] {
+            let mut p = Policy { mode, ..Default::default() };
+            p.rules.insert(key.into(), Auto);
+            assert_eq!(browser_consent(&p, key), Ask);
+            for action in ["accept", "dismiss"] {
+                assert_eq!(decide(&p, key, None, false, &json!({"action":action})), Ask);
+            }
+            p.rules.insert("browser_click".into(), Deny);
+            assert_eq!(browser_consent(&p, key), Deny);
+            p.rules.clear();
+            restrict(&mut p, &BTreeMap::from([("browser_click".into(), Deny), (key.into(), Auto)]));
+            assert_eq!(browser_consent(&p, key), Deny);
+        }
     }
 
     #[test]

@@ -632,6 +632,7 @@
   "capsuleRefreshOffline": "サーバーへの接続を待っています。",
   "capsuleRefreshCancelled": "更新がキャンセルされました。",
   "capsuleRefreshFailed": "新しいデータを取得できませんでした",
+  "capsuleRefreshErrorDialog": "サイトにダイアログが表示されたため、更新を中断しました。チャットからカプセルを実行して確認してください。",
   "capsuleRefreshAttention": "更新には確認が必要です",
   "capsuleRefreshLogin": "新しいデータを取得するには再ログインしてください",
   "capsuleRefreshDenied": "このカプセルの更新権限がオフになっています。",

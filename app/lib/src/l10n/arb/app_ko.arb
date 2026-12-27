@@ -632,6 +632,7 @@
   "capsuleRefreshOffline": "서버 연결을 기다리는 중입니다.",
   "capsuleRefreshCancelled": "새로고침이 취소되었습니다.",
   "capsuleRefreshFailed": "새 데이터를 가져오지 못했습니다",
+  "capsuleRefreshErrorDialog": "사이트에서 대화상자를 열어 새로고침을 중단했습니다. 채팅에서 캡슐을 실행해 확인해 주세요.",
   "capsuleRefreshAttention": "새로고침에 확인이 필요합니다",
   "capsuleRefreshLogin": "새 데이터를 가져오려면 다시 로그인하세요",
   "capsuleRefreshDenied": "이 캡슐의 새로고침 권한이 꺼져 있습니다.",
