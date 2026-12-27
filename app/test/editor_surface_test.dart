@@ -51,14 +51,14 @@ void main() {
     expect(delegation.top, greaterThan(identity.bottom));
     await t.enterText(find.byType(EditableText).first, 'Coach');
     await t.pumpAndSettle();
-    final save = find.widgetWithText(TRButton, 'Save');
-    expect(t.widget<TRButton>(save).onPressed, isNotNull);
+    final save = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save');
+    expect(t.widget<TRIconButton>(save).onPressed, isNotNull);
     await press(t, delegate);
-    expect(t.widget<TRButton>(save).onPressed, isNull);
+    expect(t.widget<TRIconButton>(save).onPressed, isNull);
     expect(find.textContaining('Describe the role'), findsOneWidget);
     await t.enterText(find.byType(EditableText).at(1), 'Reviews drafts');
     await t.pumpAndSettle();
-    expect(t.widget<TRButton>(save).onPressed, isNotNull);
+    expect(t.widget<TRIconButton>(save).onPressed, isNotNull);
     expect(find.textContaining('Describe the role'), findsNothing);
     final instructions = form('Instructions');
     expect(instructions.left, identity.left);

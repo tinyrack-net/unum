@@ -986,6 +986,7 @@ void main() {
       router.go('/settings/notes/n');
       await check('/notes/n');
       await t.enterText(find.byType(EditableText).first, 'saved title');
+      await t.pump(); // Rebuild the Save binding after the first change.
       session.rejectNoteSave = true;
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.keyS);
@@ -1001,7 +1002,7 @@ void main() {
         t.view.viewInsets = const FakeViewPadding(bottom: 280);
         await t.pumpAndSettle();
       }
-      await t.tap(find.text('Save'));
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'));
       await check('/notes');
       t.view.resetViewInsets();
       await t.pumpAndSettle();

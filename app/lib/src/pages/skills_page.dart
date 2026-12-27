@@ -215,8 +215,8 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
   late final CoreApi _api = widget.session.api;
   final _name = TextEditingController();
   final _description = TextEditingController();
-  final _nameFocus = FocusNode(), _whenFocus = FocusNode();
-  bool _nameEdited = false, _validateFields = false;
+  bool _nameEdited = false, _whenEdited = false;
+  bool get _validName => _validSkillName(_name.text.trim());
   bool get _validWhen {
     final when = _description.text.trim();
     return when.isNotEmpty && when.runes.length <= 1024;
@@ -230,8 +230,22 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
   @override
   bool get saving => commandBusy;
   @override
-  bool get dirty =>
-      _body.text != _draft.body || _draft.dirty || _initial != (_name.text, _description.text, _enabled);
+  bool get dirty => _bodyChanged || _draft.dirty || _initial != _info;
+
+  // The server trims these fields, so outer whitespace is not a change.
+  (String, String, bool) get _info => (_name.text.trim(), _description.text.trim(), _enabled);
+
+  bool get _bodyChanged => _body.text != _draft.body;
+  // Save is unavailable while a required field is invalid, so explain why once
+  // that field was edited or the author moved on to the instructions.
+  bool get _nameError => !_validName && (_nameEdited || _bodyChanged);
+  bool get _whenError => !_validWhen && (_whenEdited || _bodyChanged);
+  bool get _canSave => dirty && _validName && _validWhen;
+  (bool, bool, bool)? _shown;
+  (bool, bool, bool) get _formState => (_canSave, _nameError, _whenError);
+  void _draftChanged() {
+    if (mounted && _formState != _shown) setState(() {});
+  }
 
   bool _system = false;
   bool _enabled = true;
@@ -257,6 +271,9 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
         _loading = false;
       }
     }
+    for (final field in [_name, _description, _body]) {
+      field.addListener(_draftChanged);
+    }
     _load();
   }
 
@@ -264,8 +281,6 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
   void dispose() {
     _draft.dispose();
     _body.dispose();
-    _nameFocus.dispose();
-    _whenFocus.dispose();
     _name.dispose();
     _description.dispose();
     super.dispose();
@@ -347,6 +362,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
     setState(() {
       _loadFailed = false;
       _error = null;
+      _nameEdited = _whenEdited = false;
       _name.text = s.summary.name;
       _description.text = s.summary.description;
       _body.text = s.body;
@@ -363,33 +379,25 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
       _revision = s.summary.revision;
       _system = s.summary.source == 'system';
       _enabled = s.summary.enabled;
-      _initial = (_name.text, _description.text, _enabled);
+      _initial = _info;
     });
   }
 
   Future<void> _save() async {
-    if (_loading || _loadFailed || _system) return;
-    if (!_validSkillName(_name.text.trim()) || !_validWhen) {
-      setState(() {
-        _validateFields = true;
-        _error = null;
-      });
-      (_validSkillName(_name.text.trim()) ? _whenFocus : _nameFocus).requestFocus();
-      return;
-    }
+    if (_loading || _loadFailed || _system || !_canSave) return;
     String? created;
     await runCommand(
       () => _guard(context, widget.session, _fail, () async {
         final files = _draft.files..[''] = _body.text;
         final directories = _draft.directories;
-        final info = (_name.text, _description.text, _enabled);
+        final info = _info;
         final saved = await _api.saveSkill(
           revision: _revision,
           directories: directories,
           // Omit metadata so the server preserves imported front matter.
           id: _isNew ? null : widget.id,
-          name: _name.text,
-          description: _description.text,
+          name: info.$1,
+          description: info.$2,
           body: files['']!,
           enabled: _enabled,
           files: [
@@ -554,7 +562,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
               TRNavigationRow(
                 disclosure: false,
                 label: Text(path),
-                onPressed: _system ? null : () => _file(path),
+                onPressed: _system || commandBusy ? null : () => _file(path),
               ),
           ],
         ),
@@ -571,7 +579,10 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
 
   @override
   Widget build(BuildContext context) {
+    _shown = _formState;
     final ready = !_loading && !_loadFailed && !commandBusy;
+    // Creating a skill replaces this page, so edits made meanwhile would be lost.
+    final editable = !_system && !commandBusy;
     final l = context.l10n;
     final form = TRFlowColumn.pageGroups(
       children: [
@@ -585,42 +596,33 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
                   onChanged: !ready || _system ? null : (v) => setState(() => _enabled = v),
                 ),
                 TRTextField(
-                  enabled: !_system,
+                  enabled: editable,
                   inlineValue: true,
                   label: l.commonName,
                   controller: _name,
                   placeholder: 'pdf-report',
-                  focusNode: _nameFocus,
                   textInputAction: TextInputAction.next,
                   onChanged: (_) => setState(() => _nameEdited = true),
-                  errorText:
-                      (_validateFields || (_nameEdited && _name.text.isNotEmpty)) &&
-                          !_validSkillName(_name.text.trim())
-                      ? l.skillsLowercaseLettersDigitsAndDashes
-                      : null,
+                  errorText: _nameError ? l.skillsLowercaseLettersDigitsAndDashes : null,
                 ),
                 TRTextField(
-                  enabled: !_system,
+                  enabled: editable,
                   label: l.skillsWhenToUseIt,
                   controller: _description,
-                  focusNode: _whenFocus,
-                  onChanged: (_) {
-                    if (_validateFields) setState(() {});
-                  },
-                  errorText: _validateFields && !_validWhen ? l.skillsWhenRequired : null,
+                  onChanged: (_) => setState(() => _whenEdited = true),
+                  errorText: _whenError ? l.skillsWhenRequired : null,
                   maxLines: null,
                   placeholder: l.skillsUseWhenTheUserAsksForA,
                 ),
               ],
             ),
-            if (_isNew && !(_validateFields || (_nameEdited && _name.text.isNotEmpty)))
-              AppText.support(l.skillsLowercaseLettersDigitsAndDashes),
+            if (_isNew && !_nameError) AppText.support(l.skillsLowercaseLettersDigitsAndDashes),
           ],
         ),
         TRSettingsForm(
           children: [
             TRTextField(
-              enabled: !_system,
+              enabled: editable,
               label: l.skillsInstructions,
               controller: _body,
               minLines: 10,
@@ -654,8 +656,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
         label: l.commonSave,
         busy: commandRunning(),
         showSaveProgress: !_removing,
-        saveIcon: LucideIcons.save,
-        save: ready && !_system ? _save : null,
+        save: ready && !_system && _canSave ? _save : null,
       ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(

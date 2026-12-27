@@ -274,8 +274,8 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText).first, 'Studio');
     await t.pumpAndSettle();
-    await t.ensureVisible(find.text(l.browserAddProfile));
-    await t.tap(find.text(l.browserAddProfile));
+    await t.ensureVisible(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.browserAddProfile));
+    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.browserAddProfile));
     await t.pumpAndSettle();
     expect(find.text('Studio'), findsNWidgets(2));
     await t.ensureVisible(find.text(l.browserDeleteAction));

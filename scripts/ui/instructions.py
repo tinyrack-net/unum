@@ -151,7 +151,7 @@ async def main():
 
         async def granted(token):
             """The direct browser is the only consumer of the per-login grant."""
-            url = BASE.replace('http', 'ws', 1) + '/ws/direct-browser/default?token=' + token
+            url = BASE.replace('http', 'ws', 1) + f'/ws/direct-browser/{uuid.uuid4()}?token={token}'
             try:
                 async with websockets.connect(url):
                     return True
@@ -251,8 +251,8 @@ async def main():
             assert [(a['name'], a['current'], a['instruction_source']) for a in listing['agents']] == [
                 ('Unum', True, 'own'), ('Reviewer', False, 'own')], listing
             assert 'Be strict.' not in json.dumps(listing)
-            own = (await read(agent='Unum'))['own_instructions']
-            assert own['in_use'] and own['content'] == 'Be brief.' and not approvals
+            own = (await read(agent='Unum'))['instructions']
+            assert own['edit_scope'] == 'agent' and own['content'] == 'Be brief.' and not approvals
             change = dict(scope='agent', agent='Unum', old='Be brief.', new='TEST-INSTRUCTION-842')
             events = await edit(own['revision'], '@say CHECK_INSTRUCTIONS', **change)
             assert [r['tool'] for r in approvals] == ['instructions_write'], approvals
@@ -266,11 +266,19 @@ async def main():
             # Another agent's text is just as reachable, and the current one stays as it was.
             other = await read(agent='reviewer')
             assert other['permission_limits'] == {'env_exec': 'deny'}
-            await edit(other['own_instructions']['revision'], scope='agent', agent='Reviewer', content='Be lenient.')
+            await edit(other['instructions']['revision'], scope='agent', agent='Reviewer', content='Be lenient.')
             assert [a['instructions'] for a in (await profiles())['agents']] == ['TEST-INSTRUCTION-842', 'Be lenient.']
             # The global text reaches every inheriting agent.
-            await save({**inheriting, 'instructions': 'unused'})
+            await save({**inheriting, 'instructions': 'unused', 'agent_edit': True})
             shared = (await read())['global_instructions']
+            # An inheriting agent shows only the text it follows; its own is out of reach.
+            followed = await read(agent='Unum')
+            assert followed['instructions'] == {**shared, 'edit_scope': 'global'}, followed
+            assert 'unused' not in json.dumps(followed)
+            before = await profiles()
+            events = await edit(own['revision'], '@say {{last}}', scope='agent', agent='Unum', content='Wrong text')
+            assert 'edit scope global' in e2e.answer(events), e2e.answer(events)
+            assert await profiles() == before
             assert not shared['editable']
             events = await edit(shared['revision'], '@say {{last}}', scope='global', content='TEST-INSTRUCTION-842')
             assert 'not allowed agents to edit' in e2e.answer(events), e2e.answer(events)
@@ -278,7 +286,7 @@ async def main():
             await edit(shared['revision'], scope='global', content='TEST-INSTRUCTION-842')
             shared = await profiles()
             assert shared['global_instructions']['content'] == 'TEST-INSTRUCTION-842'
-            assert shared['agents'][0] == {**inheriting, 'instructions': 'unused'}
+            assert shared['agents'][0] == {**inheriting, 'instructions': 'unused', 'agent_edit': True}
             assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'present'
             assert 'Instruction source: global' in e2e.answer(await chat.turn('@say {{system}}'))
             # A block saved for the former read tool still holds.
@@ -326,6 +334,9 @@ async def main():
                     hint = f'{count} more taps to enable developer options'
                     await host.get_by_text(hint).or_(host.locator(f'[aria-label*="{hint}"]')).first.wait_for()
                     await version.click()
+                # The last sidebar row is below the fold and has no semantics until scrolled to.
+                await page.mouse.move(128, 600)
+                await page.mouse.wheel(0, 2000)
                 await host.get_by_role('button', name='Developer options').first.wait_for()
                 await host.get_by_role('button', name='Developer options').first.click()
                 await page.wait_for_url('**/settings/developer')
@@ -350,6 +361,16 @@ async def main():
                 open_tab = host.get_by_role('button', name='Open new tab', exact=True).first
                 await open_tab.wait_for()
                 await capture('developer')
+                # Opening needs an explicitly chosen profile.
+                [profile] = (await c.get('browser/profiles')).raise_for_status().json()
+                await host.get_by_role('button', name=re.compile('^Profile')).last.click()
+                # The sidebar has a row with the same name: wait until the list adds its own.
+                assert profile['name'] == 'Browser'
+                choices = host.get_by_role('button', name='Browser', exact=True)
+                await choices.nth(1).wait_for()
+                await page.wait_for_timeout(700)  # A click during the opening animation misses the row.
+                await choices.last.click()
+                await host.get_by_role('button', name='Profile Browser').wait_for()
                 # Simulate loss of the per-login diagnostics grant on server restart.
                 (await c.put('diagnostics', json={'enabled': False})).raise_for_status()
                 assert not await granted(token)

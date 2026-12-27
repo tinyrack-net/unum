@@ -238,7 +238,7 @@ void main() {
     expect(find.byType(TRSplitView), findsOneWidget);
   });
 
-  testWidgets('invalid skill metadata focuses the first error and keeps the draft', (t) async {
+  testWidgets('invalid skill metadata disables Save and keeps the draft', (t) async {
     final session = AppSession();
     addTearDown(session.dispose);
     await t.pumpWidget(
@@ -253,19 +253,22 @@ void main() {
     await t.pumpAndSettle();
     final fields = find.byType(EditableText);
     EditableText field(int index) => t.widget<EditableText>(fields.at(index));
-    Future<void> save() async {
-      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'));
-      await t.pumpAndSettle();
-    }
+    bool canSave() =>
+        t
+            .widget<TRIconButton>(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'))
+            .onPressed !=
+        null;
 
     await t.enterText(fields.last, 'Keep these steps');
     await t.enterText(fields.first, 'report-');
-    await save();
+    await t.pumpAndSettle();
+    expect(canSave(), isFalse);
     expect(field(0).focusNode.hasFocus, isTrue);
     expect(find.textContaining('Describe when to use'), findsOneWidget);
     await t.enterText(fields.first, 'pdf-report');
     await t.enterText(fields.at(1), '   ');
-    await save();
+    await t.pumpAndSettle();
+    expect(canSave(), isFalse);
     expect(field(1).focusNode.hasFocus, isTrue);
     await t.enterText(fields.at(1), '🍎' * 1025);
     await t.pumpAndSettle();
@@ -273,6 +276,7 @@ void main() {
     await t.enterText(fields.at(1), '🍎' * 1024);
     await t.pumpAndSettle();
     expect(find.textContaining('Describe when to use'), findsNothing);
+    expect(canSave(), isTrue);
     expect(field(2).controller.text, 'Keep these steps');
   });
 

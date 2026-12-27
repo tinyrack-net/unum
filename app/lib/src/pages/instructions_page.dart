@@ -61,8 +61,8 @@ class _InstructionsPageState extends State<InstructionsPage>
   bool get dirty {
     final a = original;
     if (a == null) return false;
-    return name.text != a.name ||
-        description.text != a.description ||
+    return name.text.trim() != a.name.trim() ||
+        description.text.trim() != a.description.trim() ||
         instructions.text != a.instructions ||
         enabled != a.enabled ||
         agentEdit != a.agentEdit ||
@@ -169,8 +169,13 @@ class _InstructionsPageState extends State<InstructionsPage>
       }
     }
 
-    merge(name.text, before.name, next.name, () => name.text = next.name);
-    merge(description.text, before.description, next.description, () => description.text = next.description);
+    merge(name.text.trim(), before.name.trim(), next.name.trim(), () => name.text = next.name);
+    merge(
+      description.text.trim(),
+      before.description.trim(),
+      next.description.trim(),
+      () => description.text = next.description,
+    );
     merge(
       instructions.text,
       before.instructions,
@@ -495,12 +500,12 @@ class _InstructionsPageState extends State<InstructionsPage>
                         : null,
                     onChanged: (_) => setState(() {}),
                   ),
+                toggle(
+                  inherit == null && !loading ? l.instructionsAgentEdit : l.instructionsAgentEditOwn,
+                  enabled && agentEdit,
+                  enabled ? (v) => setState(() => agentEdit = v) : null,
+                ),
               ],
-              toggle(
-                inherit == null && !loading ? l.instructionsAgentEdit : l.instructionsAgentEditOwn,
-                (inherit == true || enabled) && agentEdit,
-                inherit == true || enabled ? (v) => setState(() => agentEdit = v) : null,
-              ),
             ]),
           ),
           Section(

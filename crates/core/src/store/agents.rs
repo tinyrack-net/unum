@@ -303,8 +303,8 @@ impl Store {
         self.edit_agent_instructions(Some(&name), revision, edit).await
     }
 
-    /// Edits the global text, or the own text of the named agent, which then
-    /// stops inheriting and uses that text.
+    /// Edits the global text, or the own text of a named agent that uses it.
+    /// Only the user decides whether an agent inherits.
     pub async fn edit_agent_instructions(
         &self,
         agent: Option<&str>,
@@ -314,7 +314,13 @@ impl Store {
         let mut profiles = self.agent_profiles().await?;
         let target = agent.map(|name| named_agent(&profiles, name).cloned()).transpose()?;
         let mut value = match &target {
-            Some(agent) => agent.own_instructions(),
+            Some(agent) => {
+                ensure!(
+                    !agent.inherits(),
+                    "This agent uses the global instructions; edit scope global. Only the user can give it its own, in Settings"
+                );
+                agent.own_instructions()
+            }
             None => profiles.global_instructions.clone().unwrap_or_default(),
         };
         ensure!(value.agent_edit, "The user has not allowed agents to edit these instructions");
@@ -324,12 +330,8 @@ impl Store {
         );
         edit(&mut value)?;
         if let Some(target) = target {
-            // A text that was not in use must not stay switched off unnoticed.
-            value.enabled |= target.inherits();
             let agent = profiles.agents.iter_mut().find(|a| a.id == target.id).context("Agent removed")?;
             agent.instructions.clone_from(&value.content);
-            agent.enabled = value.enabled;
-            agent.inherit_instructions = Some(false);
         } else {
             profiles.global_instructions = Some(value.clone());
         }
@@ -589,11 +591,18 @@ mod tests {
         let value = store.agent_profiles().await?;
         assert!(value.agents.iter().all(|a| value.instructions(a).content == "both"));
         assert!(store.edit_agent_instructions(Some("missing"), &revision(""), set("x")).await.is_err());
-        // An unused text is never overwritten unseen.
-        assert!(store.edit_agent_instructions(Some("Reviewer"), &revision(""), set("x")).await.is_err());
+        // An unused text is out of reach, even with its switch on, and inheritance stays.
+        assert!(store.edit_agent_instructions(Some("Reviewer"), &revision("kept"), set("x")).await.is_err());
+        assert_eq!(store.agent_profiles().await?, value);
+        let mut value = value;
+        for agent in &mut value.agents {
+            agent.inherit_instructions = Some(false);
+            agent.enabled = true;
+        }
+        store.set_agent_profiles(value).await?;
         store.edit_agent_instructions(Some("reviewer "), &revision("kept"), set("own")).await?;
         let value = store.agent_profiles().await?;
-        assert_eq!(value.instructions(&value.agents[0]).content, "both");
+        assert_eq!(value.instructions(&value.agents[0]).content, "locked");
         let own = value.instructions(&value.agents[1]);
         assert!(own.enabled && own.content == "own");
         // Each text has its own switch, whichever agent asks.
