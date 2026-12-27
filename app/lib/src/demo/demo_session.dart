@@ -190,6 +190,7 @@ class DemoBackend implements LocalBackend {
     'id': id,
     'name': name,
     if (preset['kind'] != 'custom') 'preset': preset['id'],
+    if (preset['id'] == 'codex') 'codex_default_version': '0.180.0',
     'extra_body': <String, dynamic>{},
     'model_overrides': <String, dynamic>{},
     'model_efforts': <String, dynamic>{},
@@ -279,6 +280,9 @@ class DemoBackend implements LocalBackend {
       final draft = _drafts.remove(input['draft_id']);
       if (draft != null) row.addAll({...draft, 'id': row['id'], 'name': row['name']});
       if (draft?['kind'] == 'custom') row.remove('preset');
+      if (input['codex_version'] case final String version) {
+        row['codex_version'] = version.isEmpty ? null : version;
+      }
       row.addAll({
         for (final field in ['name', 'model_overrides', 'model_efforts']) field: ?input[field],
       });

@@ -621,7 +621,9 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
   /// One select for the default model. New chats start with it, and a chat
   /// moves to it only when its provider is removed.
   Widget _defaultModel(LlmProviders c) => ModelSelect(
-    key: ValueKey('${c.defaultModel}|${c.providers.map((p) => '${p.id}:${p.name}').join('|')}'),
+    key: ValueKey(
+      '${c.defaultModel}|${c.providers.map((p) => '${p.id}:${p.name}:${p.codexVersion}').join('|')}',
+    ),
     session: widget.session,
     label: context.l10n.providerDefault,
     enabled: !busy,

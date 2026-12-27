@@ -178,7 +178,8 @@ pub(super) async fn commit(app: &UserScope, draft: Draft, saved: &Provider) {
     {
         warn!(%id, "could not finish saving an LLM credential; the next start will");
     }
-    record(app, saved, &draft.models).await;
+    // A concurrent edit or the same PATCH can change the version after discovery.
+    record(app, &draft.provider, &draft.models).await;
 }
 
 /// Discovery metadata is a hint; failure to persist it must not fail the request.
@@ -388,6 +389,7 @@ fn build(
         header_names,
         model_overrides: Default::default(),
         model_efforts: Default::default(),
+        codex_version: previous.and_then(|p| p.codex_version.clone()),
         binding_key: None,
     };
     // The address and credential are part of the binding too, so this only
@@ -434,6 +436,7 @@ pub(super) fn apply(current: &mut Provider, draft: &Draft) -> Result<(), ApiErro
     let new = draft.provider.clone();
     *current = Provider {
         name: std::mem::take(&mut current.name),
+        codex_version: current.codex_version.take(),
         model_overrides: std::mem::take(&mut current.model_overrides),
         model_efforts: std::mem::take(&mut current.model_efforts),
         ..new

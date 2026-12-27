@@ -177,6 +177,8 @@ class LlmProviderView {
       name = j['name'] as String,
       kind = ConnectionKind.parse(j['kind']),
       preset = j['preset'] as String?,
+      codexVersion = j['codex_version'] as String?,
+      codexDefaultVersion = j['codex_default_version'] as String?,
       protocol = j['protocol'] as String,
       auth = j['auth'] as String,
       authHeader = j['auth_header'] as String,
@@ -196,6 +198,9 @@ class LlmProviderView {
 
   /// The preset, or the vendor of an account. Null for custom connections.
   final String? preset;
+
+  /// A null override follows the server default. No default means unsupported.
+  final String? codexVersion, codexDefaultVersion;
   final String protocol, auth, authHeader;
   final Map<String, String> headerTemplates;
   final Map<String, dynamic> extraBody;
@@ -1966,6 +1971,7 @@ class CoreApi {
   Future<LlmProviders> updateProvider(
     String id, {
     String? name,
+    String? codexVersion,
     Map<String, int>? modelOverrides,
     Map<String, String>? modelEfforts,
     String? draftId,
@@ -1978,6 +1984,7 @@ class CoreApi {
           'name': ?name,
           'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
           'model_efforts': ?modelEfforts,
+          'codex_version': ?codexVersion,
           'draft_id': ?draftId,
         }),
       ),

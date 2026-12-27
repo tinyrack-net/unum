@@ -144,6 +144,7 @@ fn provider(p: OldProvider) -> Result<Provider> {
         header_names: p.header_names,
         model_overrides: p.model_overrides,
         model_efforts: p.model_efforts,
+        codex_version: None,
         binding_key: None,
     };
     provider.config.validate()?;

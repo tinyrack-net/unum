@@ -1782,6 +1782,8 @@
   "providerAddress": "アドレス",
   "providerKeyOptional": "API キー（任意）",
   "providerKeyMissing": "API キーを入力してください。",
+  "providerCodexVersion": "Codex クライアントのバージョン",
+  "providerCodexVersionInvalid": "バージョン形式: 0.180.0",
   "providerSwitchCustom": "カスタムに切り替え",
   "providerOpenSignIn": "ログインページを開く",
   "providerSignInMissing": "ログイン結果を貼り付けてください。",

@@ -37,8 +37,13 @@ pub struct Usage {
     pub output: Option<usize>,
 }
 
+// ChatGPT gates catalog entries by minimal_client_version. Keep the query and
+// account headers in sync with the reviewed Codex CLI release.
+pub(crate) const CODEX_VERSION: &str = "0.180.0";
+
 #[derive(Clone)]
 pub struct LlmClient {
+    codex_version: Option<String>,
     /// Sent as is; None leaves the choice to the provider.
     pub(crate) effort: Option<String>,
     transport: Transport,
@@ -166,8 +171,13 @@ fn detected(item: &Value) -> Option<usize> {
         .filter(|n| (1024..=100_000_000).contains(n))
         .map(|n| n as usize)
 }
-fn window_key(provider: uuid::Uuid, binding: &str, model: &str) -> String {
-    format!("{provider}:{binding}:{model}")
+fn window_key(provider: uuid::Uuid, binding: &str, model: &str, version: Option<&str>) -> String {
+    // Isolate version-dependent catalog hints without changing continuation identity
+    // or losing existing default-version rows.
+    match version.filter(|v| *v != CODEX_VERSION) {
+        Some(v) => format!("{provider}:codex-{v}:{binding}:{model}"),
+        None => format!("{provider}:{binding}:{model}"),
+    }
 }
 
 /// Why a model list could not be read. Carries no response text.
@@ -221,7 +231,7 @@ impl crate::store::Provider {
         binding(&self.endpoint().base_url, &self.binding_key(), self.credential)
     }
     pub fn window_key(&self, model: &str) -> String {
-        window_key(self.id, &self.llm_binding(), model)
+        window_key(self.id, &self.llm_binding(), model, self.codex_version.as_deref())
     }
 }
 
@@ -270,13 +280,14 @@ impl LlmClient {
         self
     }
     pub fn window_key(&self, id: &str) -> String {
-        window_key(self.provider_id, &self.binding, id)
+        window_key(self.provider_id, &self.binding, id, self.codex_version.as_deref())
     }
     /// Discovery only; inference uses `for_model` to resolve the active model's limits.
     pub fn provider(p: &crate::store::Provider, vault: &vault::Vault, session: uuid::Uuid) -> Self {
         let endpoint = p.endpoint();
         let model = "discovery".to_owned();
         Self {
+            codex_version: p.codex_version.clone(),
             account: p.config.account().map(str::to_owned),
             effort: None,
             messages_output: Default::default(),
@@ -297,6 +308,7 @@ impl LlmClient {
         Self {
             binding: binding(&base_url, "bifrost", None),
             transport: Transport::bifrost(base_url, api_key),
+            codex_version: None,
             account: None,
             effort: None,
             messages_output: Default::default(),

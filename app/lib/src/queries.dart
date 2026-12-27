@@ -89,6 +89,15 @@ class SessionQueries {
 
   Query<List<String>> models(String id) => key(('providers', id), (a) => a.providerModels(id));
 
+  // A different client version can expose a different catalog. Never show
+  // the old list, even while discovery is pending or fails after a save.
+  void refreshModels(String id) {
+    if (_closed) return;
+    final query = models(id);
+    _entries.remove(query);
+    fresh(query).ignore();
+  }
+
   Query<ModelOptions> modelOptions(String id, String model) =>
       key(('providers', (id, model)), (a) => a.modelOptions(id, model));
 

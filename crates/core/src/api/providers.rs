@@ -25,6 +25,8 @@ fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
             LlmProviderView {
                 id: p.id,
                 name: p.name.clone(),
+                codex_version: p.codex_version.clone(),
+                codex_default_version: p.codex_default_version().map(str::to_owned),
                 kind: p.config.kind(),
                 preset: p.config.preset_id().map(str::to_owned),
                 model_overrides: p.model_overrides.clone(),
@@ -82,6 +84,15 @@ pub(super) async fn create(
 }
 
 fn edit(p: &mut Provider, input: PatchLlmProvider) -> Result<(), ApiError> {
+    if let Some(version) = input.codex_version {
+        if p.codex_default_version().is_none() {
+            return Err(invalid("Only Codex accounts support a client version."));
+        }
+        if !version.is_empty() && !p.accepts_codex_version(&version) {
+            return Err(invalid("Invalid Codex client version."));
+        }
+        p.codex_version = (!version.is_empty()).then_some(version);
+    }
     if let Some(name) = input.name {
         p.name = valid_name(&name)?;
     }

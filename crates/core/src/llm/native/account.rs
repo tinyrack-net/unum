@@ -3,13 +3,14 @@ use super::*;
 use crate::llm::{Discovered, detected, effort};
 use reqwest::RequestBuilder;
 
-// Protocol compatibility version for the ChatGPT model catalog.
-const CODEX_VERSION: &str = "0.154.0";
-
 impl LlmClient {
+    fn codex_version(&self) -> &str {
+        self.codex_version.as_deref().unwrap_or(crate::llm::CODEX_VERSION)
+    }
+
     pub(super) fn account_headers(&self, req: RequestBuilder) -> RequestBuilder {
         match self.account.as_deref() {
-            Some("codex") => req.header("originator", "unum").header("version", CODEX_VERSION),
+            Some("codex") => req.header("originator", "unum").header("version", self.codex_version()),
             Some("claude") => req
                 .header("anthropic-version", "2023-06-01")
                 .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
@@ -31,10 +32,12 @@ impl LlmClient {
         })
     }
 
+    fn codex_catalog_request(&self) -> RequestBuilder {
+        self.account_headers(self.transport.get("models")).query(&[("client_version", self.codex_version())])
+    }
+
     pub(super) async fn codex_models(&self) -> Result<Vec<Discovered>, ListError> {
-        let req =
-            self.account_headers(self.transport.get("models")).query(&[("client_version", CODEX_VERSION)]);
-        catalog(&self.list_page(req).await?)
+        catalog(&self.list_page(self.codex_catalog_request()).await?)
     }
 }
 
@@ -74,6 +77,7 @@ mod tests {
         ] {
             c.protocol = protocol;
             c.account = Some(account.into());
+            c.codex_version = Some("1.2.3".into());
             let (route, body) =
                 c.native_request(&[Message::system("rules"), Message::user("hi")], &[]).unwrap();
             assert_eq!(route, path);
@@ -83,11 +87,13 @@ mod tests {
             assert!(!req.headers().contains_key("x-api-key"));
             assert_eq!(body["stream"], true);
             if account == "codex" {
+                assert_eq!(req.headers()["version"], "1.2.3");
                 assert_eq!(body["instructions"], "rules");
                 assert_eq!(body["store"], false);
                 assert_eq!(req.headers()["session_id"], c.transport.context.session.to_string());
                 assert!(!req.headers().contains_key("anthropic-beta"));
             } else {
+                assert!(!req.headers().contains_key("version"));
                 assert_eq!(body["system"], "rules");
                 assert!(!req.headers().contains_key("session_id"));
                 let get = c.account_headers(c.transport.get("models")).build().unwrap();
@@ -101,6 +107,21 @@ mod tests {
             assert!(!req.headers().contains_key("originator"));
             assert!(!req.headers().contains_key("anthropic-beta"));
         }
+    }
+
+    #[test]
+    fn codex_catalog_advertises_a_version_new_enough_for_6_3() {
+        let mut c = LlmClient::new("https://example.test/codex".into(), None, "model".into());
+        c.account = Some("codex".into());
+        let request = c.codex_catalog_request().build().unwrap();
+        let version = request.headers()["version"].to_str().unwrap();
+        assert_eq!(request.url().path(), "/codex/models");
+        assert_eq!(request.url().query().unwrap(), format!("client_version={version}"));
+        // openai/codex rust-v0.180.0: models-manager/models.json, gpt-6.3-astra.
+        let parts: Vec<u32> = version.split('.').map(|n| n.parse().unwrap()).collect();
+        assert!(parts.as_slice() >= &[0, 177, 0][..]);
+        assert_eq!(request.headers()["originator"], "unum");
+        assert!(!request.headers().contains_key("authorization"));
     }
 
     #[test]

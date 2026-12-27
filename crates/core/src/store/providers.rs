@@ -210,6 +210,8 @@ pub struct Provider {
     pub header_names: Vec<String>,
     pub model_overrides: BTreeMap<String, LlmModelOverride>,
     pub model_efforts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_version: Option<String>,
     /// Keeps the catalog rows and continuation parts written under an earlier
     /// identity of the same endpoint, protocol and credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +219,21 @@ pub struct Provider {
 }
 
 impl Provider {
+    pub fn codex_default_version(&self) -> Option<&'static str> {
+        (self.config.account() == Some("codex")).then_some(crate::llm::CODEX_VERSION)
+    }
+
+    pub fn accepts_codex_version(&self, version: &str) -> bool {
+        self.codex_default_version().is_some()
+            && version.len() <= 17
+            && version.split('.').count() == 3
+            && version.split('.').all(|part| {
+                (1..=5).contains(&part.len())
+                    && (part == "0" || !part.starts_with('0'))
+                    && part.bytes().all(|c| c.is_ascii_digit())
+            })
+    }
+
     pub fn endpoint(&self) -> Endpoint {
         self.config.endpoint()
     }
@@ -265,6 +282,10 @@ impl Connections {
         let mut ids = HashSet::new();
         for p in &self.providers {
             ensure!(ids.insert(p.id), "duplicate LLM provider");
+            ensure!(
+                p.codex_version.as_deref().is_none_or(|v| p.accepts_codex_version(v)),
+                "invalid Codex version"
+            );
             p.config.validate().with_context(|| format!("LLM provider {}", p.id))?;
             ensure!(
                 p.config.account().is_none() || p.credential.is_some(),

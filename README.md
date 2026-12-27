@@ -724,6 +724,13 @@ Sign in again if refresh fails. Removing a connection deletes its local
 credential, not the vendor grant. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
 and [Codex authentication](https://developers.openai.com/codex/auth/).
 
+To change the Codex client version, open a saved OpenAI Codex connection
+under **Settings → Language model**. Leave the field empty to follow the
+server default, or enter a version such as `0.180.0` and save. No new sign-in
+is needed. This value applies to model discovery and inference for that
+connection only. It does not install the CLI or grant access to models outside
+your account's plan.
+
 ## Capsules: views and tools
 
 Open **Capsules** in the sidebar (Ctrl/Cmd+4). Search the grid by name or
