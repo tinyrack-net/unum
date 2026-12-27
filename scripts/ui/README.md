@@ -426,8 +426,14 @@ exercise new state paths from the app, not just a static screenshot.
 
 ## Session headers
 
-`TRPaneHeader.standard` owns the navigation target, single-line title and neutral
-command group. Keep panel chrome independent of the centered body. Use typed
+`TRPaneHeader.standard` owns the navigation target, single-line title and
+command group. Use neutral icons for navigation and secondary actions. Keep
+one solid primary icon at the end of an editor header: Save (disk) or Create
+(plus), with a localized accessible label. Save is disabled until the draft
+differs from the saved values, including after a manual undo. Keyboard Save
+must use the same availability as the button.
+
+Keep panel chrome independent of the centered body. Use typed
 `paneActions` (last is primary) or `TRPaneTrailing.icons` for stateful actions,
 not local padding, button groups or a second action line. Use `WindowPane` for
 native drag regions, or `TRFloatingPane(keepTitle: true, titleSurface: false)`

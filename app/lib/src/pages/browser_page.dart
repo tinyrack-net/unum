@@ -210,7 +210,12 @@ class _BrowserSettingsState extends State<BrowserSettings>
   Widget _creation(BuildContext context) {
     final l = context.l10n;
     return SettingsPage(
-      pattern: Editing(label: l.browserAddProfile, save: _valid ? _save : null, busy: saving),
+      pattern: Editing(
+        label: l.browserAddProfile,
+        saveIcon: LucideIcons.plus,
+        save: _valid ? _save : null,
+        busy: saving,
+      ),
       heading: SettingsHeading.secondary(l.browserNewProfile, readingColumn: true),
       leading: widget.leading,
       error: error,

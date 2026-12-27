@@ -61,8 +61,8 @@ void main() {
     final l = t.element(find.byType(BrowserSettings)).l10n;
     final field = find.byType(TRTextField).first;
     final start = t.getRect(field);
-    final add = find.widgetWithText(TRButton, l.browserAddProfile);
-    expect(t.widget<TRButton>(add).onPressed, isNull);
+    final add = find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.browserAddProfile);
+    expect(t.widget<TRIconButton>(add).onPressed, isNull);
     api.loaded.complete([const BrowserProfile('default', 'default')]);
     await t.pumpAndSettle();
     expect(t.getRect(field), start);
@@ -70,7 +70,7 @@ void main() {
       await t.enterText(find.byType(EditableText).first, text);
       await t.pumpAndSettle();
       final valid = text == 'My work' || text.startsWith('프로필') || text.startsWith('𐐀');
-      expect(t.widget<TRButton>(add).onPressed != null, valid, reason: text);
+      expect(t.widget<TRIconButton>(add).onPressed != null, valid, reason: text);
       expect(t.widget<TRTextField>(field).errorText, switch (text) {
         ' default ' => l.browserNameTaken,
         ' ' => null,
@@ -79,10 +79,10 @@ void main() {
     }
     await t.enterText(find.byType(EditableText).last, '가' * 1001);
     await t.pumpAndSettle();
-    expect(t.widget<TRButton>(add).onPressed, isNull);
+    expect(t.widget<TRIconButton>(add).onPressed, isNull);
     await t.enterText(find.byType(EditableText).last, '가' * 1000);
     await t.pumpAndSettle();
-    expect(t.widget<TRButton>(add).onPressed, isNotNull);
+    expect(t.widget<TRIconButton>(add).onPressed, isNotNull);
   });
 
   testWidgets('a description is edited in place and every profile can be deleted', (t) async {
@@ -102,12 +102,12 @@ void main() {
     );
     await t.pumpAndSettle();
     final l = t.element(find.byType(BrowserSettings)).l10n;
-    final save = find.widgetWithText(TRButton, l.commonSave);
+    final save = find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave);
     final remove = find.ancestor(
       of: find.text(l.browserDeleteAction),
       matching: find.byType(TRNavigationRow),
     );
-    expect(t.widget<TRButton>(save).onPressed, isNull);
+    expect(t.widget<TRIconButton>(save).onPressed, isNull);
     await t.enterText(find.byType(EditableText).last, ' Papers and journals ');
     await t.pumpAndSettle();
     // Unsaved edits lock the immediate actions and guard leaving.
@@ -122,7 +122,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Papers and journals'), findsOneWidget);
     expect(find.text(l.instructionsSaved), findsOneWidget);
-    expect(t.widget<TRButton>(save).onPressed, isNull);
+    expect(t.widget<TRIconButton>(save).onPressed, isNull);
     expect(t.widget<TRNavigationRow>(remove).onPressed, isNotNull);
     final saved = await session.api.browserProfiles();
     expect(saved.singleWhere((p) => p.name == '연구').description, 'Papers and journals');
@@ -443,14 +443,14 @@ void main() {
         final unlink = mobile ? find.byIcon(LucideIcons.unlink) : find.text(l.browserUnlink);
         expect(unlink, findsNWidgets(2));
         await capture('linked');
-        final save = find.widgetWithText(TRButton, l.commonSave);
+        final save = find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave);
         final nameField = find.byType(EditableText).first;
         await t.enterText(find.byType(EditableText).last, '회사 계정으로 쓰는 사이트');
         for (final conflict in [true, false]) {
           stale = conflict;
           await t.enterText(nameField, 'a' * 33);
           await t.pumpAndSettle();
-          expect(t.widget<TRButton>(save).onPressed, isNull);
+          expect(t.widget<TRIconButton>(save).onPressed, isNull);
           await t.enterText(nameField, 'default');
           await t.pumpAndSettle();
           expect(find.text(l.browserNameTaken), findsOneWidget);

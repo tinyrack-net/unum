@@ -280,7 +280,9 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText).at(2), 'draft');
     await t.pumpAndSettle();
-    final save = t.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed!;
+    final save = t
+        .widget<TRIconButton>(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'))
+        .onPressed!;
     final pending = session.api.saving = Completer<void>();
     save();
     save();
@@ -300,7 +302,7 @@ void main() {
     expect(await first, isFalse);
     expect(await second, isFalse);
     session.api.saving = null;
-    await t.tap(find.text('Save'));
+    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'));
     await t.pumpAndSettle();
     expect(session.api.saved.instructions, 'draft');
     expect(await session.settingsExits.check(SettingsDraft.instructions), isTrue);
@@ -329,7 +331,7 @@ void main() {
     await tester.pumpAndSettle();
     final field = find.byType(EditableText).at(2);
     Future<void> press(String name) async {
-      final button = find.widgetWithText(TRButton, name).last;
+      final button = find.byWidgetPredicate((w) => w is TRIconButton && w.label == name);
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();
       await tester.tap(button);
@@ -339,7 +341,12 @@ void main() {
     await tester.enterText(field, '🍎' * 16001);
     await tester.pumpAndSettle();
     expect(find.textContaining('16001 / 16000'), findsOneWidget);
-    expect(tester.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed, isNull);
+    expect(
+      tester
+          .widget<TRIconButton>(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'))
+          .onPressed,
+      isNull,
+    );
     expect(find.text('Cancel'), findsNothing);
     expect(find.text('Reset'), findsNothing);
     await tester.enterText(field, 'original');
@@ -376,7 +383,7 @@ void main() {
     await tester.tap(find.text('Let Unum edit instructions'));
     await tester.pumpAndSettle();
     expect(edit().checked, isTrue);
-    await tester.tap(find.text('Save'));
+    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'));
     await tester.pumpAndSettle();
     expect(session.api.saved.agentEdit, isTrue);
     expect(session.api.saved.toJson()['agent_edit'], isTrue);

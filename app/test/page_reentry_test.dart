@@ -247,7 +247,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Local draft'), findsOneWidget);
     expect(find.text('Snapshot 2'), findsNothing);
-    await t.tap(find.text('Save task'));
+    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save task'));
     await t.pumpAndSettle();
     expect(session.api.savedRevision, 1);
     await t.pumpWidget(const SizedBox.shrink());

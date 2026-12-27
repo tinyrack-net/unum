@@ -35,9 +35,12 @@ Future<DemoSession> _open(WidgetTester t, String path, AgentProfiles data) async
 }
 
 Future<void> _tap(WidgetTester t, String label) async {
-  await t.ensureVisible(find.text(label).last);
+  final target = label == 'Save'
+      ? find.byWidgetPredicate((w) => w is TRIconButton && w.label == label)
+      : find.text(label).last;
+  await t.ensureVisible(target);
   await t.pumpAndSettle();
-  await t.tap(find.text(label).last);
+  await t.tap(target);
   await t.pumpAndSettle();
 }
 
@@ -57,11 +60,24 @@ void main() {
 
   testWidgets('global instructions are edited on their own page', (t) async {
     final session = await _open(t, '/settings/instructions', _profiles);
+    TRIconButton save() =>
+        t.widget<TRIconButton>(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save'));
+    expect(save().onPressed, isNull);
+    expect(save().intent, TRIntent.primary);
+    expect(save().appearance, TRAppearance.solid);
+    expect(find.text('Save'), findsNothing);
+    await t.enterText(find.byType(EditableText).last, 'draft');
+    await t.pumpAndSettle();
+    expect(save().onPressed, isNotNull);
+    await t.enterText(find.byType(EditableText).last, 'shared text');
+    await t.pumpAndSettle();
+    expect(save().onPressed, isNull);
     await t.enterText(find.byType(EditableText).last, 'new shared text');
     await t.pumpAndSettle();
     expect(find.byType(TRSwitch), findsOneWidget);
     await _tap(t, 'Let Unum edit global instructions');
     await _tap(t, 'Save');
+    expect(save().onPressed, isNull);
     final saved = await session.api.agents();
     expect(saved.globalInstructions!.toJson(), {
       'enabled': true,
@@ -74,6 +90,12 @@ void main() {
 
   testWidgets('switching to own instructions restores the kept text', (t) async {
     final session = await _open(t, '/settings/agents/a', _profiles);
+    await t.enterText(find.byType(EditableText).first, ' Original ');
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TRIconButton>(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Save')).onPressed,
+      isNull,
+    );
     expect(find.text('own text'), findsNothing);
     expect(find.text('Use custom instructions'), findsNothing);
     expect(find.text("Let Unum edit this agent's instructions"), findsOneWidget);

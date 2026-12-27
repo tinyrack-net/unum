@@ -18,7 +18,7 @@ List<PolicyTool> policyCatalog(ToolPolicy policy, {List<McpServerInfo> servers =
     demoPolicyTools(policy, servers: servers).map(PolicyTool.fromJson).toList();
 
 Future<void> pressPermission(WidgetTester t, String label) async {
-  final target = find.text(label, findRichText: true).last;
+  final target = label == 'Save' ? permissionSave() : find.text(label, findRichText: true).last;
   await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
   await t.pumpAndSettle();
   await t.tap(target);
@@ -40,19 +40,9 @@ Future<void> setPermission(WidgetTester t, String key, String value) async {
 Finder permissionIcon(String label) =>
     find.byWidgetPredicate((w) => w is TRIconButton && w.label == label, description: 'icon "$label"');
 
-/// The header's Save: a label on wide panes, an icon on compact ones.
-Finder permissionSave() => find.byWidgetPredicate(
-  (w) =>
-      w is TRIconButton && w.label == 'Save' ||
-      w is TRButton && w.child is Text && (w.child as Text).data == 'Save',
-  description: 'Save',
-);
+Finder permissionSave() => permissionIcon('Save');
 
-bool canSavePermissions(WidgetTester t) => switch (t.widget(permissionSave())) {
-  final TRIconButton button => button.onPressed != null,
-  final TRButton button => button.onPressed != null,
-  _ => false,
-};
+bool canSavePermissions(WidgetTester t) => t.widget<TRIconButton>(permissionSave()).onPressed != null;
 
 Future<void> savePermissions(WidgetTester t) async {
   expect(canSavePermissions(t), isTrue);

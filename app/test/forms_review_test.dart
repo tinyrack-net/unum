@@ -59,7 +59,7 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(field(l.commonName), '');
     await t.pumpAndSettle();
-    await t.tap(find.text(l.mcpAdd));
+    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.mcpAdd));
     await t.pumpAndSettle();
     expect(find.text(l.mcpNameNeeded), findsOneWidget);
     expect(find.text(l.mcpCheckFields), findsOneWidget);

@@ -378,7 +378,9 @@ class _PromptEditorState extends State<PromptEditor>
   bool get dirty {
     final b = original;
     return b != null &&
-        (enabled != b.enabled || content.text != b.content || b.custom && name.text != (b.name ?? ''));
+        (enabled != b.enabled ||
+            content.text != b.content ||
+            b.custom && name.text.trim() != (b.name ?? '').trim());
   }
 
   @override
