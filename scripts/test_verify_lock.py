@@ -9,6 +9,10 @@ from unittest.mock import patch
 
 import verify_lock as locks
 
+# A spawned interpreter can start slowly while builds share the machine. It is
+# a hang guard, not a measurement; the locks under test keep short timeouts.
+_SPAWN = 60
+
 
 def _holder(tree, resource, pipe):
     os.chdir(tree)
@@ -49,15 +53,15 @@ class Lease(unittest.TestCase):
                     parent.send(None)
                 except OSError:
                     pass
-                proc.join(2)
+                proc.join(_SPAWN)
                 if proc.is_alive():
                     proc.kill()
-                    proc.join(2)
+                    proc.join(_SPAWN)
             parent.close()
             proc.close()
 
         self.addCleanup(cleanup)
-        self.assertTrue(parent.poll(5), 'holder did not acquire lease')
+        self.assertTrue(parent.poll(_SPAWN), 'holder did not acquire lease')
         self.assertIsInstance(parent.recv(), float)
         return proc
 
@@ -71,7 +75,7 @@ class Lease(unittest.TestCase):
         self.assertIn('flutter', log.getvalue())
         with locks.lease('rust'):
             holder.kill()
-            holder.join(3)
+            holder.join(_SPAWN)
             self.assertIsNotNone(holder.exitcode)
             self.assertNotEqual(holder.exitcode, 0)
             with locks.lease('flutter') as wait:
@@ -100,7 +104,7 @@ class Lease(unittest.TestCase):
         with locks.file_lock(path.with_name('other.lock'), timeout=0) as wait:
             self.assertIsInstance(wait, float)
         holder.kill()
-        holder.join(3)
+        holder.join(_SPAWN)
         with locks.file_lock(path, timeout=1) as wait:
             self.assertGreaterEqual(wait, 0.0)
         self.assertEqual(path.read_bytes(), b'existing')
