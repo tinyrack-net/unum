@@ -81,25 +81,30 @@ final class Editing extends SettingsPattern {
     required this.save,
     required this.busy,
     this.showSaveProgress = true,
-    this.saveIcon,
+    this.saveIcon = LucideIcons.save,
     this.remove,
   });
   final String label;
   final VoidCallback? save;
   final bool busy;
   final bool showSaveProgress;
-  final IconData? saveIcon;
+  final IconData saveIcon;
   final TRPaneAction? remove;
+
+  /// Shared by the ordinary header, the searchable header and Ctrl/Cmd+S.
+  VoidCallback? get onSave => busy ? null : save;
+  bool get loading => busy && showSaveProgress;
+
   @override
   List<TRPaneAction> get actions => [
     ?remove,
     TRPaneAction(
       label: label,
       icon: saveIcon,
-      iconOnly: saveIcon != null,
+      iconOnly: true,
       intent: AppAction.commit,
-      onPressed: busy ? null : save,
-      loading: busy && showSaveProgress,
+      onPressed: onSave,
+      loading: loading,
     ),
   ];
 }
@@ -172,10 +177,6 @@ class BrowseTools {
     final create = pattern is Collection ? pattern.create : null;
     final edit = pattern is Editing ? pattern : null;
     assert((create == null && edit == null) || view == null);
-    final compact =
-        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
-            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
-        TRAdaptiveWidthClass.compact;
     final start = leading == null ? null : TRPaneLeading.custom(leading);
     final end = TRPaneTrailing.icons(
       TRIconButton(
@@ -194,19 +195,13 @@ class BrowseTools {
             )
           : edit == null
           ? view
-          : compact
-          ? TRIconButton(
+          : TRIconButton(
               label: edit.label,
-              icon: Icon(edit.saveIcon ?? LucideIcons.save),
-              appearance: AppAction.auxiliary,
-              loading: edit.busy && edit.showSaveProgress,
-              onPressed: edit.busy ? null : edit.save,
-            )
-          : TRButton(
+              icon: Icon(edit.saveIcon),
               intent: AppAction.commit,
-              loading: edit.busy && edit.showSaveProgress,
-              onPressed: edit.busy ? null : edit.save,
-              child: Text(edit.label),
+              appearance: TRAppearance.solid,
+              loading: edit.loading,
+              onPressed: edit.onSave,
             ),
     );
     if (searching) {
@@ -377,7 +372,7 @@ class SettingsPage extends StatelessWidget {
           );
     if (pattern case final Editing edit) {
       return SaveBindings(
-        save: edit.busy ? null : edit.save,
+        save: edit.onSave,
         child: AbsorbPointer(
           absorbing: edit.busy,
           child: ExcludeFocus(excluding: edit.busy, child: body),

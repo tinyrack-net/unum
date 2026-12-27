@@ -796,12 +796,14 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         selecting
             ? [
                 TRPaneAction(
+                  iconOnly: true,
                   label: l.filesKeep,
                   loading: _bulkDelete == false,
                   icon: LucideIcons.pin,
                   onPressed: busy || !selected.values.any((t) => !t.kept) ? null : () => bulk(delete: false),
                 ),
                 TRPaneAction(
+                  iconOnly: true,
                   label: l.commonDelete,
                   icon: LucideIcons.trash2,
                   intent: AppAction.destructive,
@@ -809,6 +811,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
                   onPressed: busy || selected.isEmpty ? null : () => bulk(delete: true),
                 ),
                 TRPaneAction(
+                  iconOnly: true,
                   label: l.commonCancel,
                   icon: LucideIcons.x,
                   onPressed: busy ? null : () => setState(clearSelection),

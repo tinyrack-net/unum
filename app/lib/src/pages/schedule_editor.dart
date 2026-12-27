@@ -46,7 +46,7 @@ class _EditorState extends State<_Editor>
   }
 
   List<Project> projects = [];
-  // Compare raw inputs, including incomplete numbers and JSON. Parsing the
+  // Compare trimmed inputs, including incomplete numbers and JSON. Parsing the
   // definition here would prevent leaving an invalid draft.
   late final Map<String, String> _initialFields;
   late final (String, String, String, String, String, String, bool, String) _initialOptions;
@@ -56,9 +56,20 @@ class _EditorState extends State<_Editor>
   bool get saving => busy;
   @override
   bool get dirty =>
-      _initialOptions != _options || fields.entries.any((e) => e.value.text != _initialFields[e.key]);
+      _initialOptions != _options ||
+      fields.entries.any((e) => e.value.text.trim() != _initialFields[e.key]?.trim());
 
   bool get updating => widget.task != null && !widget.duplicate;
+
+  /// A duplicate is a new task, so it can be created as it is.
+  bool get _canSave => !_missingDay && (dirty || widget.duplicate);
+
+  /// The [dirty] value on screen. Typing only rebuilds the page when it changes.
+  bool _shownDirty = false;
+  void _fieldChanged() {
+    if (mounted && dirty != _shownDirty) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -100,6 +111,9 @@ class _EditorState extends State<_Editor>
     _limitsOpen = getText('End date').isNotEmpty || getText('Occurrences').isNotEmpty;
     _initialFields = fields.map((k, v) => MapEntry(k, v.text));
     _initialOptions = _options;
+    for (final c in fields.values) {
+      c.addListener(_fieldChanged);
+    }
     protect(widget.session, SettingsDraft.schedule);
     final queries = widget.session.queries;
     projects = queries.peek(Queries.projects) ?? [];
@@ -312,13 +326,15 @@ class _EditorState extends State<_Editor>
 
   @override
   Widget build(BuildContext context) {
+    _shownDirty = dirty;
     final projectMap = {'': context.l10n.notesGlobal, for (final p in projects) p.id: p.name};
     return SettingsPage(
       pattern: Editing(
         label: updating ? context.l10n.scheduleSave : context.l10n.scheduleCreate,
+        saveIcon: updating ? LucideIcons.save : LucideIcons.plus,
         busy: busy,
         showSaveProgress: !_previewing,
-        save: _missingDay ? null : () => submit(false),
+        save: _canSave ? () => submit(false) : null,
       ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(

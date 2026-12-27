@@ -57,8 +57,16 @@ class _NotesPageState extends State<NotesPage>
   bool get dirty =>
       initialized &&
       ((widget.id == 'new' && project != widget.project) ||
-          title.text != (current?.title ?? '') ||
+          // The server trims titles, so outer whitespace is not a change.
+          title.text.trim() != (current?.title ?? '').trim() ||
           body.text != (current?.content ?? ''));
+  // Length limits stay with the server, whose error explains them.
+  bool get _canSave => dirty && title.text.trim().isNotEmpty && body.text.trim().isNotEmpty;
+  bool? _shownCanSave;
+  void _draftChanged() {
+    if (mounted && _canSave != _shownCanSave) setState(() {});
+  }
+
   @override
   bool get saving => busy && initialized && !_initializing;
   bool _initializing = false;
@@ -116,6 +124,10 @@ class _NotesPageState extends State<NotesPage>
     if (editing && widget.id != 'new') {
       final cached = queries.peek(_detail);
       if (cached != null) _apply(cached);
+    }
+    if (editing) {
+      title.addListener(_draftChanged);
+      body.addListener(_draftChanged);
     }
     if (viewing) {
       search.addListener(_searchChanged);
@@ -368,6 +380,7 @@ class _NotesPageState extends State<NotesPage>
 
   @override
   Widget build(BuildContext context) {
+    _shownCanSave = _canSave;
     final scope = current == null ? project : current!.project;
     String label(String? id) =>
         id == null ? context.l10n.notesGlobal : projects.where((p) => p.id == id).firstOrNull?.name ?? id;
@@ -437,12 +450,15 @@ class _NotesPageState extends State<NotesPage>
           ? Editing(
               label: context.l10n.commonSave,
               busy: saving,
-              save: !initialized || busy
+              save: !initialized || busy || !_canSave
                   ? null
-                  : () => run(() async {
-                      await api.saveNote(scope, current, title.text, body.text);
-                      _finish();
-                    }),
+                  : () {
+                      if (busy || !_canSave) return;
+                      run(() async {
+                        await api.saveNote(scope, current, title.text, body.text);
+                        _finish();
+                      });
+                    },
               remove: current == null
                   ? null
                   : TRPaneAction(

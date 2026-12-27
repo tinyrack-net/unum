@@ -125,7 +125,7 @@ List<String> _names(WidgetTester t) => [
 Finder get _editor => find.byType(EditableText).last;
 String _text(WidgetTester t) => t.widget<EditableText>(_editor).controller.text;
 VoidCallback? _save(WidgetTester t) => t
-    .widget<TRButton>(find.ancestor(of: find.text(l.commonSave), matching: find.byType(TRButton)).first)
+    .widget<TRIconButton>(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave))
     .onPressed;
 Future<void> _tap(WidgetTester t, Finder f) async {
   await t.ensureVisible(f);
@@ -484,7 +484,8 @@ void main() {
     expect(find.text(text), findsOneWidget);
     expect(find.text('When the chat continues after compaction'), findsOneWidget);
     expect(find.text(l.promptReferenceValues('{{ }}')), findsOneWidget);
-    for (final absent in [l.commonSave, l.promptVariables, l.commonDefault]) {
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave), findsNothing);
+    for (final absent in [l.promptVariables, l.commonDefault]) {
       expect(find.text(absent), findsNothing);
     }
     expect(find.byType(TRSwitch), findsNothing);

@@ -521,9 +521,16 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final label = _isRemote ? l.mcpAdd : l.commonSave;
+    // Remote is the default, also before the environments have loaded.
+    final remote = _envName == null;
     return SettingsPage(
-      pattern: Editing(label: label, save: _loading || _loadError != null ? null : _save, busy: commandBusy),
+      pattern: Editing(
+        label: remote ? l.mcpAdd : l.commonSave,
+        saveIcon: remote ? LucideIcons.plus : LucideIcons.save,
+        // An incomplete draft can still be submitted: that explains what is missing.
+        save: _loading || _loadError != null || !dirty ? null : _save,
+        busy: commandBusy,
+      ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(l.mcpAddServer, readingColumn: true),
       error: _loadError,
@@ -578,7 +585,7 @@ class McpDraft {
 
   static const _known = {'url', 'command', 'args', 'env', 'cwd', 'enabled'};
 
-  String get snapshot => jsonEncode([for (final c in controllers) c.text, args, env, localUrl]);
+  String get snapshot => jsonEncode([for (final c in controllers) c.text.trim(), args, env, localUrl]);
 
   void dispose() {
     for (final c in controllers) {

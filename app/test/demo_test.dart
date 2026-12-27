@@ -153,7 +153,10 @@ void main() {
           expect(find.text('사내 문서'), findsNothing);
         case 'browser.create':
           expect(find.byType(EditableText), findsNWidgets(2));
-          expect(find.text(l.browserAddProfile), findsOneWidget);
+          expect(
+            find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.browserAddProfile),
+            findsOneWidget,
+          );
         case 'browser.work':
           expect(find.text('사내 문서'), findsOneWidget);
           expect(find.text('개인 메일'), findsNothing);

@@ -55,8 +55,9 @@ class AssetDocuments extends ChangeNotifier {
   late Set<String> _savedDirectories;
   late final TRTreeNavController<String> treeController;
   List<String> get directories => _directories.toList()..sort();
-  Set<String> get folders => {
-    for (final path in [...docs.keys, for (final dir in _directories) '$dir/'])
+  Set<String> get folders => _foldersOf(docs.keys, _directories);
+  static Set<String> _foldersOf(Iterable<String> files, Iterable<String> directories) => {
+    for (final path in [...files, for (final dir in directories) '$dir/'])
       for (final slash in '/'.allMatches(path)) path.substring(0, slash.end),
   };
   void _reveal(String path) {
@@ -106,6 +107,7 @@ class AssetDocuments extends ChangeNotifier {
     final old = docs[path]!;
     if (old.text == body) return;
     docs[path] = _Document(body, preview: false);
+    docs[path]!.wasChanged = changed(path);
     WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
     notifyListeners();
   }
@@ -137,11 +139,15 @@ class AssetDocuments extends ChangeNotifier {
   Map<String, String> get files => {for (final e in docs.entries) e.key: e.value.text};
   bool changed(String path) => saved[path] != docs[path]?.text;
   String get body => docs['']!.text;
-  bool get dirty =>
-      saved.length != docs.length ||
-      docs.keys.any(changed) ||
-      _savedDirectories.length != _directories.length ||
-      !_savedDirectories.containsAll(_directories);
+  // Compare the visible tree. Moving a file away and back can record its
+  // parent explicitly without changing anything the owner would save.
+  bool get dirty {
+    if (saved.length != docs.length || docs.keys.any(changed)) return true;
+    final before = _foldersOf(saved.keys, _savedDirectories);
+    final now = folders;
+    return before.length != now.length || !before.containsAll(now);
+  }
+
   void markSaved(Map<String, String> snapshot, {List<String>? directories}) {
     _savedDirectories = Set.of(directories ?? _directories);
     saved = snapshot;
@@ -196,6 +202,7 @@ class AssetDocuments extends ChangeNotifier {
     }
     if (!rename) _skillPreview = false;
     docs[path] = rename ? docs.remove(origin)! : _Document(content, preview: false);
+    docs[path]!.wasChanged = changed(path);
     if (rename) _retainParent(origin);
     select(path);
   }
@@ -234,13 +241,26 @@ class _Document {
   bool wasChanged = false;
   final scroll = CodeScrollController();
   CodeLineEditingController? _code;
-  CodeLineEditingController get code => _code ??= CodeLineEditingController.fromText(
-    original,
-    CodeLineOptions(lineBreak: original.contains('\r\n') ? TextLineBreak.crlf : TextLineBreak.lf),
-  );
+  // The editor normalizes mixed line endings. Merely opening a document, or
+  // undoing every edit, must still yield the original text.
+  late final String _normalized;
+  CodeLineEditingController get code {
+    if (_code case final code?) return code;
+    final code = CodeLineEditingController.fromText(
+      original,
+      CodeLineOptions(lineBreak: original.contains('\r\n') ? TextLineBreak.crlf : TextLineBreak.lf),
+    );
+    _normalized = code.text;
+    return _code = code;
+  }
+
   CodeFindController? _find;
   CodeFindController get find => _find ??= CodeFindController(code);
-  String get text => _code?.text ?? original;
+  String get text {
+    final text = _code?.text;
+    return text == null || text == _normalized ? original : text;
+  }
+
   void dispose() {
     edits.dispose();
     headingOpen.dispose();
@@ -664,10 +684,18 @@ class _AssetPageState extends State<_AssetPage> with CommandLane, SettingsEditor
   bool get saving => commandBusy;
   String? error;
   Future<void> save() async {
+    if (!widget.draft.dirty) return;
     await runCommand(() async {
+      final draft = widget.draft;
+      final files = draft.files;
+      final directories = draft.directories;
       try {
         await widget.save();
-        if (mounted) Navigator.pop(context);
+        if (!mounted) return;
+        draft.markSaved(files, directories: directories);
+        // A file import started earlier can finish during the save. Keep the
+        // editor open rather than discarding content that was not sent.
+        if (!draft.dirty) Navigator.pop(context);
       } catch (e) {
         if (mounted) setState(() => error = e.toString());
       }
@@ -686,7 +714,7 @@ class _AssetPageState extends State<_AssetPage> with CommandLane, SettingsEditor
       child: TRSurface.page(
         child: SafeArea(
           child: SaveBindings(
-            save: commandBusy ? null : save,
+            save: commandBusy || !widget.draft.dirty ? null : save,
             child: Column(
               children: [
                 TRPaneHeader.standard(
@@ -700,8 +728,10 @@ class _AssetPageState extends State<_AssetPage> with CommandLane, SettingsEditor
                   paneActions: [
                     TRPaneAction(
                       label: context.l10n.commonSave,
+                      icon: LucideIcons.save,
+                      iconOnly: true,
                       loading: commandBusy,
-                      onPressed: commandBusy ? null : save,
+                      onPressed: commandBusy || !widget.draft.dirty ? null : save,
                       intent: AppAction.commit,
                     ),
                   ],
