@@ -375,7 +375,7 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
 // The origin is already in the header. Keep page-supplied text separate
 // from policy copy, and pass unrecognized arguments through normal review.
 Widget? _browserFacts(AppLocalizations l, String tool, Map args) {
-  final data = Map.of(detailArguments(tool, args) as Map);
+  final data = Map.of(args);
   if (data['origin'] == _approvalHost(data['origin'])) data.remove('origin');
   if (data['scope'] == 'once' || (tool == 'browser_open' && data['scope'] == 'task')) {
     data.remove('scope');

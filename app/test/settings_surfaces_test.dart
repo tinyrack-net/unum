@@ -241,6 +241,7 @@ void main() {
       'chat/chat_page': 'AlertDialog AlertDialog AlertDialog Editor Select',
       'chat/chat_setup': 'Select Panel',
       'chat/context_meter': 'Panel',
+      'chat/conversation_transcript': 'Panel',
       'chat/queue_panel': 'Panel',
       'chat/model_effort': 'Select',
       'chat/edit_message': 'Dialog',

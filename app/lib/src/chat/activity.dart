@@ -110,32 +110,25 @@ String _service(String name, AppLocalizations l) {
   };
 }
 
-Object? detailArguments(String name, Object? value) {
-  if (value is List) return value.map((v) => detailArguments(name, v)).toList();
-  if (value is! Map) return value;
-  return value.map((key, v) {
-    final field = key.toString().toLowerCase().replaceAll('-', '_');
-    final sensitive =
-        (name == 'browser_type' && field == 'text') ||
-        const {
-          'authorization',
-          'cookie',
-          'set_cookie',
-          'password',
-          'secret',
-          'api_key',
-          'x_api_key',
-          'token',
-          'access_token',
-          'client_secret',
-          'id_token',
-          'proxy_authorization',
-          'private_key',
-          'passphrase',
-          'refresh_token',
-        }.contains(field);
-    return MapEntry(key, sensitive ? '••••••' : detailArguments(name, v));
-  });
+/// What a step worked on, in one line of its literal input. Files go by name;
+/// the panel shows every value in full.
+String? stepTarget(Object? args) {
+  if (args is! Map) return null;
+  String? line(Object? value) {
+    if (value is! String && value is! num) return null;
+    final first = '$value'.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).firstOrNull;
+    return first == null || first.length <= 300 ? first : first.substring(0, 300);
+  }
+
+  if (line(args['cmd'] ?? args['command']) case final command?) return command;
+  if (line(args['path']) case final path?) {
+    return path.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).lastOrNull ?? path;
+  }
+  for (final key in const ['url', 'query', 'text', 'title', 'name', 'capsule', 'code']) {
+    if (line(args[key]) case final value?) return value;
+  }
+  if (args['script'] case final Map script) return line(script['code']);
+  return args.values.map(line).nonNulls.firstOrNull;
 }
 
 String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? messages}) {

@@ -142,10 +142,10 @@ extension on _ApprovalCard {
       if (args['capsule'] != null) '${l.commonCapsule}: ${args['capsule']}',
       if (args['revision'] != null) '#${args['revision']}',
       if (args['tool'] != null) '${l.reviewTool}: ${args['tool']}',
-      if (args['args'] != null) ..._fields(detailArguments(tool, args['args']), l.reviewParams),
+      if (args['args'] != null) ..._fields(args['args'], l.reviewParams),
       if (run)
         for (final key in ['fetch', 'calls'])
-          if (script[key] != null) ..._fields(detailArguments(tool, script[key]), key),
+          if (script[key] != null) ..._fields(script[key], key),
       for (final key in [
         'actions',
         'requests',

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
@@ -5,25 +7,24 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
 import '../text_roles.dart';
-import 'activity.dart';
+import '../code_highlighter.dart';
 import 'chat_markdown.dart';
 
 /// The approval and transcript use the same literal values. Do not execute,
 /// interpret Markdown, or infer the safety of a shell program from its text.
 class ActionFacts extends StatelessWidget {
-  const ActionFacts({required this.tool, required this.arguments, this.history = false, super.key});
+  const ActionFacts({required this.tool, required this.arguments, super.key});
   final String tool;
   final Object? arguments;
-  final bool history;
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final data = detailArguments(tool, arguments);
+    final data = arguments;
     final shell = tool == 'env_exec' || tool == 'shell';
     final commandKey = tool == 'shell' ? 'command' : 'cmd';
     final command = shell && data is Map ? data[commandKey] : null;
-    final facts = _Facts(l, tool, history);
+    final facts = _Facts(l, tool);
     final fields = <Widget>[];
     void field(String key, String value) {
       fields.add(
@@ -59,7 +60,6 @@ class ActionFacts extends StatelessWidget {
             for (final entry in data.entries)
               if (!(command is String && entry.key == commandKey) &&
                   !(entry.key == 'env' &&
-                      !history &&
                       tool == 'env_exec' &&
                       entry.value is String &&
                       (entry.value as String).trim().isNotEmpty))
@@ -81,9 +81,7 @@ class ActionFacts extends StatelessWidget {
         );
       } else {
         for (final (key, value) in rows) {
-          if (history && facts.runtime && key == l.factCode) {
-            fields.add(_TranscriptBlock(value, language: 'javascript'));
-          } else if (facts.runtime && key == l.factCode) {
+          if (facts.runtime && key == l.factCode) {
             fields.add(
               TRDisclosureButton(
                 label: Text(l.factCode),
@@ -113,13 +111,12 @@ class ActionFacts extends StatelessWidget {
 }
 
 class _Facts {
-  _Facts(this.l, this.tool, this.history);
-  final bool history;
+  _Facts(this.l, this.tool);
   final AppLocalizations l;
   final String tool;
   bool get schedule => tool.startsWith('schedule_');
   bool get runtime => tool == 'runtime_run' || tool == 'dry_run';
-  String label(String key) => switch (key) {
+  String label(String key, {bool history = false}) => switch (key) {
     'env' when tool.startsWith('env_') || tool.startsWith('file_') || tool == 'shell' => l.projectEnvironment,
     'ref' when history && tool.startsWith('browser_') => l.factElement,
     'query' when history => l.factQuery,
@@ -230,7 +227,7 @@ class _Facts {
     final task = Map.of(envelope.remove('task') as Map)
       ..removeWhere((k, v) => v == null && k != 'project_id');
     final name = task.remove('name');
-    if (name != null && (history || name is! String || name.trim().isEmpty)) {
+    if (name != null && (name is! String || name.trim().isEmpty)) {
       yield (l.commonName, value('name', name));
     }
     final zone = task['trigger'] is Map ? task['trigger']['timezone'] : null;
@@ -265,7 +262,7 @@ class _Facts {
     if (limits.isNotEmpty) yield combined(limits);
     if (action != null) {
       // Capsule arguments are user data, not scheduler fields. Keep keys,
-      // types and nesting literal after detailArguments has masked secrets.
+      // types and nesting literal.
       if (action.containsKey('model') && action['model'] == null) {
         action.remove('model');
         yield (l.modelName, l.scheduleDefaultModel);
@@ -380,76 +377,110 @@ class _Facts {
   }
 }
 
-/// The transcript disclosure is the only toggle. Approval facts stay separate.
+/// Everything one call sent and received, exactly as the agent saw it: nothing
+/// masked, shortened, translated or left out. Only labels are localized.
 class ActionDetails extends StatelessWidget {
-  const ActionDetails({required this.tool, required this.arguments, required this.output, super.key});
+  const ActionDetails({
+    required this.tool,
+    required this.arguments,
+    required this.output,
+    this.status,
+    super.key,
+  });
   final String tool;
   final Object? arguments;
   final String? output;
+  final String? status;
+
+  static const _json = JsonEncoder.withIndent('  ');
 
   @override
   Widget build(BuildContext context) {
-    final args = detailArguments(tool, arguments);
-    final key = switch (tool) {
-      'shell' => 'command',
-      'env_exec' => 'cmd',
-      _ => 'code',
-    };
-    final input = <Widget>[];
-    final runtime = tool == 'runtime_run' || tool == 'dry_run';
-    final nested = runtime && args is Map && args['script'] is Map && args[key] == null;
-    final source = nested ? args['script'] : args;
-    if (source is Map && source[key] is String) {
-      final code = source.remove(key) as String;
-      if (nested && source.isEmpty) args.remove('script');
-      if (code.isNotEmpty) {
-        input.add(
-          _TranscriptBlock(
+    final l = context.l10n;
+    final facts = _Facts(l, tool);
+    final args = arguments;
+    final rest = args is Map ? Map<Object?, Object?>.of(args) : <Object?, Object?>{};
+    String? take(Map<Object?, Object?> from, String key) {
+      final value = from[key];
+      if (value is! String || value.isEmpty) return null;
+      from.remove(key);
+      return value;
+    }
+
+    var code = take(rest, 'cmd') ?? take(rest, 'command') ?? take(rest, 'code');
+    if (code == null && rest['script'] is Map) {
+      final script = Map<Object?, Object?>.of(rest['script']! as Map);
+      code = take(script, 'code');
+      if (script.isEmpty) {
+        rest.remove('script');
+      } else {
+        rest['script'] = script;
+      }
+    }
+    // Where a command ran reads as one line under the title.
+    final shell = tool == 'env_exec' || tool == 'shell';
+    final place = [
+      if (shell) ...[?take(rest, 'env'), ?take(rest, 'cwd')],
+    ];
+    final rows = <(String, String)>[];
+    final blocks = <(String, String)>[];
+    for (final MapEntry(:key, :value) in rest.entries) {
+      final structured = value is Map && value.isNotEmpty || value is List && value.isNotEmpty;
+      final text = structured
+          ? _json.convert(value)
+          : value is String && value.isNotEmpty
+          ? value
+          : jsonEncode(value);
+      final long = structured || text.length > 200 || text.contains('\n');
+      (long ? blocks : rows).add((facts.label('$key', history: true), text));
+    }
+    final result = output;
+    final pending = result == null;
+    // Every literal, sent or received, uses the same block: its name and copy
+    // command in the header, the whole text below.
+    Widget block(String title, String text, {String? language, String? placeholder}) => TRCodeBlock(
+      title: title,
+      code: text,
+      language: language,
+      highlighter: language != null && text.length <= _highlightLimit
+          ? codeHighlighter(context.tinyrackTheme)
+          : null,
+      placeholder: placeholder,
+      inset: true,
+      wrap: true,
+      trailing: text.isEmpty ? null : CopyIconButton(text: text, label: '${l.commonCopy} · $title'),
+    );
+    return TRFlowColumn.group(
+      children: [
+        if (status != null || place.isNotEmpty) AppText.support([?status, ...place].join(' · ')),
+        if (rows.isNotEmpty) _ArgumentRows(rows),
+        if (code != null)
+          block(
+            shell ? l.mcpCommand : l.reviewSourceCode,
             code,
             language: switch (tool) {
+              'env_exec' || 'shell' => 'bash',
               'mcp__bifrost__executeToolCode' => 'python',
               'runtime_run' || 'dry_run' => 'javascript',
               _ => null,
             },
           ),
-        );
-      }
-    }
-    final l = context.l10n;
-    final result = output;
-    final rows = args == null || (args is Map && args.isEmpty)
-        ? <(String, String)>[]
-        : _Facts(l, tool, true).rows(args).take(41).toList();
-    final hasCode = input.isNotEmpty;
-    final single =
-        rows.length == 1 &&
-        args is Map &&
-        args.length == 1 &&
-        const {'url', 'path', 'query'}.contains(args.keys.first) &&
-        args.values.first is String;
-    if (rows.length > 40 || rows.any((r) => r.$2.length > 500 || r.$2.split('\n').length > 8)) {
-      input.add(ActionFacts(tool: tool, arguments: args, history: true));
-    } else if (rows.isNotEmpty) {
-      input.add(single ? AppText.selectableDetail(rows.single.$2) : _ArgumentRows(rows));
-    }
-    final sections = <Widget>[
-      if (input.isNotEmpty) TRFlowColumn.related(children: [AppText.caption(l.factToolInput), ...input]),
-      if (result != null && result.trim().isNotEmpty)
-        TRFlowColumn.related(
-          children: [
-            AppText.caption(l.scheduleResults),
-            if (!hasCode &&
-                result.length <= 320 &&
-                result.split('\n').length <= 10 &&
-                !result.trimLeft().startsWith(RegExp(r'[\[{]')))
-              AppText.selectableDetail(result)
-            else
-              _TranscriptBlock(result, result: true),
-          ],
+        if (args is! Map && args != null) block(l.factToolInput, jsonEncode(args)),
+        for (final (label, text) in blocks) block(label, text, language: _languageOf(text)),
+        block(
+          l.scheduleResults,
+          result ?? '',
+          language: _languageOf(result ?? ''),
+          placeholder: pending ? l.chatRunning : l.chatNoOutput,
         ),
-    ];
-    return sections.isEmpty ? const SizedBox.shrink() : TRListCard(children: sections);
+      ],
+    );
   }
+
+  static const _highlightLimit = 4000;
+
+  /// Color only. The text itself is never reformatted.
+  static String? _languageOf(String text) => text.trimLeft().startsWith(RegExp(r'[\[{]')) ? 'json' : null;
 }
 
 class _ArgumentRows extends StatelessWidget {
@@ -479,18 +510,5 @@ class _ArgumentRows extends StatelessWidget {
         ],
       ],
     );
-  }
-}
-
-class _TranscriptBlock extends StatelessWidget {
-  const _TranscriptBlock(this.text, {this.result = false, this.language});
-  final String text;
-  final bool result;
-  final String? language;
-
-  @override
-  Widget build(BuildContext context) {
-    final json = result && text.trimLeft().startsWith(RegExp(r'[\[{]'));
-    return CodeBlock(text: text, language: json ? 'json' : language, wrap: result, transcript: true);
   }
 }

@@ -2,7 +2,6 @@ import '../action_roles.dart';
 
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
-import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -29,7 +28,6 @@ class QueuePanel extends StatefulWidget {
     required this.queue,
     required this.running,
     required this.onChange,
-    this.revealExtent,
     this.requestingEdit = false,
     this.agents,
     this.browser,
@@ -48,7 +46,6 @@ class QueuePanel extends StatefulWidget {
   final QueueChanged queue;
   final bool running;
   final ValueChanged<QueueChange>? onChange;
-  final QueueRevealExtent? revealExtent;
   final Widget Function(VoidCallback dismiss)? agents;
   final Widget Function(VoidCallback dismiss)? browser;
   final int browserCount;
@@ -197,58 +194,55 @@ class _QueuePanelState extends State<QueuePanel> {
       );
     }
 
-    return _MeasuredReveal(
-      extent: widget.revealExtent,
-      child: TextFieldTapRegion(
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          spacing: QueuePanel.gap,
-          runSpacing: QueuePanel.gap,
-          children: [
-            if (_hasQueue)
-              pill(
-                _Panel.queue,
-                '${queue.paused ? l.chatQueuePaused : l.chatQueue} · ${queue.pending.length}',
-                queue.paused ? LucideIcons.circlePause : LucideIcons.listOrdered,
-                '${queue.pending.length}',
-                warning: queue.paused,
-              ),
-            if (widget.agents != null)
-              pill(
-                _Panel.agents,
-                widget.awaitingApproval
-                    ? '${l.agentsActive('${widget.activeCount}')} · ${l.statusWaiting}'
-                    : l.agentsActive('${widget.activeCount}'),
-                widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
-                '${widget.activeCount}',
-                warning: widget.awaitingApproval,
-              ),
-            if (widget.browser != null)
-              pill(
-                _Panel.browser,
-                '${l.settingsBrowser} · ${widget.browserCount}',
-                LucideIcons.globe,
-                '${widget.browserCount}',
-              ),
-            if (widget.goal != null || widget.goalRequest > 0)
-              pill(
-                _Panel.goal,
-                switch (status) {
-                  null => l.chatGoal,
-                  GoalStatus.completed => l.goalAchieved,
-                  _ => '${l.chatGoal} · ${status.label(context)}',
-                },
-                switch (status) {
-                  GoalStatus.completed => LucideIcons.check,
-                  GoalStatus.paused => LucideIcons.circlePause,
-                  GoalStatus.blocked => LucideIcons.circleAlert,
-                  _ => LucideIcons.target,
-                },
-                l.chatGoal,
-                warning: status == GoalStatus.paused || status == GoalStatus.blocked,
-              ),
-          ],
-        ),
+    return TextFieldTapRegion(
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        spacing: QueuePanel.gap,
+        runSpacing: QueuePanel.gap,
+        children: [
+          if (_hasQueue)
+            pill(
+              _Panel.queue,
+              '${queue.paused ? l.chatQueuePaused : l.chatQueue} · ${queue.pending.length}',
+              queue.paused ? LucideIcons.circlePause : LucideIcons.listOrdered,
+              '${queue.pending.length}',
+              warning: queue.paused,
+            ),
+          if (widget.agents != null)
+            pill(
+              _Panel.agents,
+              widget.awaitingApproval
+                  ? '${l.agentsActive('${widget.activeCount}')} · ${l.statusWaiting}'
+                  : l.agentsActive('${widget.activeCount}'),
+              widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
+              '${widget.activeCount}',
+              warning: widget.awaitingApproval,
+            ),
+          if (widget.browser != null)
+            pill(
+              _Panel.browser,
+              '${l.settingsBrowser} · ${widget.browserCount}',
+              LucideIcons.globe,
+              '${widget.browserCount}',
+            ),
+          if (widget.goal != null || widget.goalRequest > 0)
+            pill(
+              _Panel.goal,
+              switch (status) {
+                null => l.chatGoal,
+                GoalStatus.completed => l.goalAchieved,
+                _ => '${l.chatGoal} · ${status.label(context)}',
+              },
+              switch (status) {
+                GoalStatus.completed => LucideIcons.check,
+                GoalStatus.paused => LucideIcons.circlePause,
+                GoalStatus.blocked => LucideIcons.circleAlert,
+                _ => LucideIcons.target,
+              },
+              l.chatGoal,
+              warning: status == GoalStatus.paused || status == GoalStatus.blocked,
+            ),
+        ],
       ),
     );
   }
@@ -451,58 +445,4 @@ class _QueueDeleteState extends State<_QueueDelete> {
       ),
     ),
   );
-}
-
-/// Read after dock layout, before laying out history in the same frame.
-class QueueRevealExtent {
-  _RenderReveal? _box;
-  // The composer column adds one gap only while this panel is present.
-  double get height => _box == null ? 0 : _box!.height + QueuePanel.gap;
-}
-
-class _MeasuredReveal extends SingleChildRenderObjectWidget {
-  const _MeasuredReveal({required this.extent, required super.child});
-  final QueueRevealExtent? extent;
-
-  @override
-  _RenderReveal createRenderObject(BuildContext context) => _RenderReveal(extent);
-
-  @override
-  void updateRenderObject(BuildContext context, _RenderReveal renderObject) {
-    renderObject.extent = extent;
-  }
-}
-
-class _RenderReveal extends RenderProxyBox {
-  _RenderReveal(this._extent);
-  QueueRevealExtent? _extent;
-  double height = 0;
-
-  set extent(QueueRevealExtent? value) {
-    if (_extent == value) return;
-    if (_extent?._box == this) _extent?._box = null;
-    _extent = value;
-    markNeedsLayout();
-  }
-
-  @override
-  void performLayout() {
-    super.performLayout();
-    height = size.height;
-    _extent?._box = this;
-  }
-
-  // A modal route reparents the keyed composer when its feedback anchor
-  // leaves the tree. An unchanged RenderBox can reattach without layout.
-  @override
-  void attach(PipelineOwner owner) {
-    super.attach(owner);
-    _extent?._box = this;
-  }
-
-  @override
-  void detach() {
-    if (_extent?._box == this) _extent?._box = null;
-    super.detach();
-  }
 }

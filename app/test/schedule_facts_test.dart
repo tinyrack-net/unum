@@ -60,35 +60,29 @@ void main() {
         },
       },
     };
-    for (final history in [false, true]) {
-      await t.pumpWidget(
-        MaterialApp(
-          localizationsDelegates: appDelegates,
-          theme: TinyrackTheme.light(),
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: ActionFacts(tool: 'schedule_update', arguments: arguments, history: history),
-            ),
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ActionFacts(tool: 'schedule_update', arguments: arguments),
           ),
         ),
-      );
-      expect(
-        find.textContaining('Monthly report', findRichText: true),
-        history ? findsOneWidget : findsNothing,
-      );
-      expect(find.textContaining('private', findRichText: true), findsNothing);
-      for (final text in [
-        'Last day of each month · 12:30 (Asia/Tokyo)',
-        '2030-01-01 · Until 2031-01-01 · Run limit: 6',
-        'Scope: Global · Notify: Only on failure',
-        'No time limit · Grace period (minutes): 5',
-        'Reports',
-        'weekdays 1',
-        'weekdays 2',
-        '••••••',
-      ]) {
-        expect(find.textContaining(text, findRichText: true), findsOneWidget);
-      }
+      ),
+    );
+    expect(find.textContaining('Monthly report', findRichText: true), findsNothing);
+    for (final text in [
+      'Last day of each month · 12:30 (Asia/Tokyo)',
+      '2030-01-01 · Until 2031-01-01 · Run limit: 6',
+      'Scope: Global · Notify: Only on failure',
+      'No time limit · Grace period (minutes): 5',
+      'Reports',
+      'weekdays 1',
+      'weekdays 2',
+      'private',
+    ]) {
+      expect(find.textContaining(text, findRichText: true), findsOneWidget);
     }
   });
 }

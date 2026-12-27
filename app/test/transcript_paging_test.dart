@@ -181,7 +181,7 @@ void main() {
     await t.pump();
     expect(b.requests, [4]);
     expect(find.byType(RequestCard), findsOneWidget);
-    final history = find.byKey(const ValueKey('agent-history-batch'));
+    final history = find.byType(TRChatToolDisclosure);
     expect(history, findsNothing);
     b.socket.frames.add(SubagentEvent(SubagentRun.fromJson(_run('completed'))));
     b.socket.frames.add(const RequestUpdated('request', RequestDenied()));
@@ -206,8 +206,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    await t.tap(find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work'));
-    await t.pumpAndSettle();
+    expect(history, findsOneWidget);
     expect(t.widget<TRChatToolDisclosure>(history).status, TRChatToolStatus.succeeded);
     expect(
       t

@@ -64,7 +64,6 @@ class _SummaryItem extends _Item {
 class _RunItem extends _Item {
   _RunItem(this.run);
   SubagentRun run;
-  bool open = false;
 }
 
 /// Presentation only: the steps of a finished reply behind one line. Never
@@ -72,15 +71,6 @@ class _RunItem extends _Item {
 class _WorkItem extends _Item {
   List<_Item> steps = const [];
   bool open = false;
-}
-
-class _ToolDisclosure {
-  bool? groupOpen;
-  bool? detailsOpen;
-
-  bool get expanded => groupOpen ?? detailsOpen ?? false;
-  // The live one-call group becomes a standalone row when the reply starts.
-  bool get standaloneOpen => expanded && (detailsOpen ?? true);
 }
 
 class _ToolItem extends _Item {
@@ -131,10 +121,6 @@ class _ToolItem extends _Item {
 
   /// Start of this call, not of the turn, which may include waiting for the user.
   final DateTime? startedAt;
-
-  // ListView recycles off-screen rows. Keep explicit choices with the call,
-  // including when a second call turns an open single row into a group.
-  _ToolDisclosure disclosure = _ToolDisclosure();
 
   bool get cancelled => output == 'Cancelled by the user.';
   TRChatToolStatus get status {

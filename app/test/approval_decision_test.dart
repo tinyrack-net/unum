@@ -160,7 +160,7 @@ void main() {
     expect(find.text('Page control: Report', findRichText: true), findsOneWidget);
     expect(find.text('Share with model: No', findRichText: true), findsOneWidget);
     expect(find.text('additional detail', findRichText: true), findsOneWidget);
-    expect(find.textContaining('not for display', findRichText: true), findsNothing);
+    expect(find.textContaining('not for display', findRichText: true), findsOneWidget);
   });
 
   testWidgets('browser site consent does not describe one-time execution as a task grant', (t) async {
@@ -233,7 +233,7 @@ void main() {
       expect(find.textContaining(text, findRichText: true), findsOneWidget);
     }
   });
-  testWidgets('unknown service keeps nested targets and masks protected values', (t) async {
+  testWidgets('unknown service keeps nested targets and shows every value as sent', (t) async {
     await _show(
       t,
       const ApprovalRequest(
@@ -241,14 +241,14 @@ void main() {
         summary: '',
         arguments: {
           'to': 'person@example.test',
-          'extra': {'client_secret': 'should-not-render', 'subject': 'Draft title'},
+          'extra': {'client_secret': 'literal-value', 'subject': 'Draft title'},
         },
       ),
     );
     expect(find.byType(TRCodeBlock), findsNothing);
     expect(find.text('person@example.test', findRichText: true), findsOneWidget);
     expect(find.text('Draft title', findRichText: true), findsOneWidget);
-    expect(find.textContaining('should-not-render', findRichText: true), findsNothing);
+    expect(find.textContaining('literal-value', findRichText: true), findsOneWidget);
   });
 
   testWidgets('service label and arguments cannot disguise the actual route or grant scope', (t) async {

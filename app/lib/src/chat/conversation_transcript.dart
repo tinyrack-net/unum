@@ -176,17 +176,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   @override
   void didUpdateWidget(_ConversationTranscript oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // The open panel is a route of its own and follows new results explicitly.
+    if (_panel case final panel?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => panel.refresh());
+    }
     if (!oldWidget.running || widget.running) return;
     // Folding moves everything below it. Only do so for a reader at the tail
     // who has not opened any of these steps.
     final turn = widget.items.skip(widget.items.lastIndexWhere((item) => item is _UserItem) + 1);
-    final inspecting = turn.any(
-      (item) => switch (item) {
-        _ToolItem(:final disclosure) => disclosure.expanded,
-        _SummaryItem(:final open) || _RunItem(:final open) => open,
-        _ => false,
-      },
-    );
+    final inspecting = _panel != null || _groupOpen(turn.toList());
     final reading = turn.map(_callId).nonNulls.any((id) => _works[id]?.open ?? false);
     if (widget.following.value && !inspecting && !reading) return;
     // Steps folded before a background report continued the reply stay folded.
@@ -232,55 +230,45 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     if (calls.isEmpty || calls.any(_unfolded.contains)) return null;
     var rows = 0;
     for (var i = 0; i < steps.length; i++) {
-      if (i == 0 || steps[i] is! _ToolItem || steps[i - 1] is! _ToolItem) rows++;
+      if (i == 0 || !_isStep(steps[i]) || !_isStep(steps[i - 1])) rows++;
     }
     if (rows < 2) return null;
     return (_works[calls.last] ??= _WorkItem())..steps = steps;
   }
 
-  Widget _work(_WorkItem work, Map<_RunItem, List<_RunItem>> agents, Map<_SummaryItem, int> durations) {
+  Widget _work(_WorkItem work, Map<_SummaryItem, int> durations) {
     final l = context.l10n;
-    // Runs split by the layout seam are one batch again inside the fold.
-    final runs = [for (final item in work.steps) ...?agents[item]];
-    final steps = [
-      for (final item in work.steps)
-        if (item is! _RunItem || identical(item, runs.first)) item,
-    ];
-    final tools = work.steps.whereType<_ToolItem>();
-    final failed =
-        tools.where((s) => s.status == TRChatToolStatus.failed).length +
-        runs.where((r) => r.run.status == 'failed').length;
-    final status = runs.any((r) => r.run.active)
-        ? TRChatToolStatus.running
-        : failed > 0
-        ? TRChatToolStatus.failed
-        : TRChatToolStatus.succeeded;
+    final steps = work.steps;
+    final tools = steps.whereType<_ToolItem>();
+    final runs = steps.whereType<_RunItem>();
+    // Failed steps are part of the work, which went on to its answer.
+    final running = runs.any((r) => r.run.active);
     Widget details() {
       final rows = <Widget>[];
       for (var i = 0; i < steps.length; i++) {
         final item = steps[i];
         final before = i > 0 && _compact(steps[i - 1]);
         if (i > 0 && !_compact(item) && !before) rows.add(const SizedBox(height: ChatLayout.withinTurnGap));
-        if (item is _ToolItem) {
-          final group = [item];
-          while (i + 1 < steps.length && steps[i + 1] is _ToolItem) {
-            group.add(steps[++i] as _ToolItem);
+        if (_isStep(item)) {
+          final group = <_Item>[item];
+          while (_isStep(steps.elementAtOrNull(i + 1))) {
+            group.add(steps[++i]);
           }
-          rows.add(
-            _Activity(
-              key: ObjectKey(item),
-              steps: group,
-              liveTail: false,
-              joinBefore: before,
-              joinAfter: _compact(steps.elementAtOrNull(i + 1)),
-              onInspect: (open) => _inspectActivity(work, open),
-            ),
-          );
-          continue;
+          if (group.length > 1 || item is! _SummaryItem) {
+            rows.add(
+              _group(
+                group,
+                durations,
+                host: work,
+                joinBefore: before,
+                joinAfter: _compact(steps.elementAtOrNull(i + 1)),
+              ),
+            );
+            continue;
+          }
         }
         final after = _compact(steps.elementAtOrNull(i + 1));
         rows.add(switch (item) {
-          _RunItem() => _agentActivity(runs, host: work, joinBefore: before, joinAfter: after),
           _AssistantItem(:final text) => _selectable(ChatMarkdown(text, transcript: true, muted: true)),
           _ => _buildItem(
             item,
@@ -300,17 +288,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     return TRChatToolDisclosure(
       key: ObjectKey(work),
       compact: true,
-      compactSuccess: true,
+      pinnedInset: TRFloatingPane.topInsetOf(context),
       icon: LucideIcons.layers,
-      label: l.chatWork,
-      secondaryLabel: '· ${l.chatActionCount('${tools.length + runs.length}')}',
-      issueLabel: failed > 0 ? l.chatFailedCount('$failed') : null,
-      status: status,
-      statusLabel: switch (status) {
-        TRChatToolStatus.running => l.chatRunning,
-        TRChatToolStatus.failed => l.chatIncomplete,
-        _ => l.chatDone,
-      },
+      label: '${l.chatWork} · ${l.chatActionCount('${tools.length + runs.length}')}',
+      status: running ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
+      statusLabel: running ? l.chatRunning : l.chatDone,
       open: work.open,
       onOpenChange: (open) {
         _inspectActivity(work, open);
@@ -318,6 +300,136 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       },
       details: Builder(builder: (_) => details()),
     );
+  }
+
+  // Groups the reader opened, by the first step at that time. The id survives
+  // new snapshots, older pages and steps that arrive later.
+  final _openGroups = <String>{};
+  bool _groupOpen(List<_Item> steps) =>
+      steps.any((step) => _openGroups.contains(_stepId(step)) || step is _SummaryItem && step.open);
+
+  /// Everything done between two messages, whatever its kind, behind one line.
+  Widget _group(
+    List<_Item> steps,
+    Map<_SummaryItem, int> durations, {
+    _Item? host,
+    bool live = false,
+    bool joinBefore = false,
+    bool joinAfter = false,
+  }) => _StepGroup(
+    key: host == null ? null : ValueKey('group-${_stepId(steps.first)}'),
+    steps: steps,
+    live: live,
+    thinking: live && _thinking(steps.last),
+    open: _groupOpen(steps),
+    // Inside finished work the outer header is the one that stays in view.
+    pinnedInset: host == null ? TRFloatingPane.topInsetOf(context) : null,
+    joinBefore: joinBefore,
+    joinAfter: joinAfter,
+    onOpenChange: (open) {
+      _inspectActivity(host ?? steps.first, open);
+      setState(() {
+        for (final step in steps) {
+          _openGroups.remove(_stepId(step));
+          if (step is _SummaryItem) step.open = false;
+        }
+        if (open) _openGroups.add(_stepId(steps.first)!);
+      });
+    },
+    row: (step) => _step(
+      step,
+      steps,
+      nested: true,
+      thinking: live && identical(step, steps.last) && _thinking(step),
+      seconds: durations[step],
+    ),
+  );
+
+  Widget _step(
+    _Item step,
+    List<_Item> group, {
+    bool nested = false,
+    bool live = false,
+    bool thinking = false,
+    bool joinBefore = false,
+    bool joinAfter = false,
+    int? seconds,
+  }) => _StepRow(
+    key: ValueKey<String>(_stepId(step)!),
+    item: step,
+    nested: nested,
+    live: live,
+    thinking: thinking,
+    seconds: seconds,
+    joinBefore: joinBefore,
+    joinAfter: joinAfter,
+    onPressed: () {
+      if (step is _RunItem) {
+        _AgentTasks(
+          session: widget.session,
+          conversation: widget.conversation,
+          approval: widget.approval,
+          runs: [for (final item in group.whereType<_RunItem>()) item.run],
+          live: widget.responder != null,
+          onStopError: widget.onStopError,
+        ).inspect(context, step.run);
+      } else {
+        unawaited(_openStep(_stepId(step)!));
+      }
+    },
+  );
+
+  _StepPanel? _panel;
+
+  Future<void> _openStep(String id) async {
+    FocusScope.of(context).unfocus();
+    final panel = _panel = _StepPanel(_stepsAround, id);
+    await showTRPanel<void>(
+      context: context,
+      size: TRDialogSize.large,
+      title: _StepPanelTitle(panel),
+      contentBuilder: (_) => _StepPanelBody(panel),
+      actionsBuilder: (_) => _StepPanelActions(panel),
+    );
+    if (_panel == panel) _panel = null;
+  }
+
+  /// The readable steps between the same two messages as [id]. Runs have their
+  /// own inspector. Read from the latest items, so an open panel stays live.
+  List<_Item> _stepsAround(String id) {
+    final items = widget.items;
+    final at = mounted ? items.indexWhere((item) => _stepId(item) == id) : -1;
+    if (at < 0) return const [];
+    bool within(int i) =>
+        i >= 0 &&
+        i < items.length &&
+        switch (items[i]) {
+          final _AssistantItem item => !item.visible,
+          _ThoughtItem() => true,
+          final item => _isStep(item),
+        };
+    var start = at, end = at + 1;
+    while (within(start - 1)) {
+      start--;
+    }
+    while (within(end)) {
+      end++;
+    }
+    final batches = {for (final item in items.whereType<_RunItem>()) item.run.batch};
+    return [
+      for (var i = start; i < end; i++)
+        if (items[i] is _SummaryItem || items[i] is _ToolItem && !_hidden(i, items, batches)) items[i],
+    ];
+  }
+
+  /// Calls already represented by their subagents or by the form they opened.
+  static bool _hidden(int i, List<_Item> items, Set<String> batches) {
+    final item = items[i];
+    return item is _ToolItem &&
+        (batches.contains(item.id) ||
+            const {'ask_user', 'request_credential'}.contains(item.name) &&
+                item.ok != false &&
+                items.elementAtOrNull(i + 1) is _RequestItem);
   }
 
   CoreApi get api => widget.session.api;
@@ -436,73 +548,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     WidgetsBinding.instance.addPostFrameCallback(afterLayout);
   }
 
-  Widget _agentActivity(
-    List<_RunItem> children, {
-    _Item? host,
-    bool joinBefore = false,
-    bool joinAfter = false,
-  }) {
-    final runs = children.map((child) => child.run).toList();
-    final active = runs.where((r) => r.active).length;
-    final status = active > 0
-        ? TRChatToolStatus.running
-        : runs.any((r) => r.status == 'failed')
-        ? TRChatToolStatus.failed
-        : runs.any((r) => r.status != 'completed')
-        ? TRChatToolStatus.denied
-        : TRChatToolStatus.succeeded;
-    final l = context.l10n;
-    final tasks = _AgentTasks(
-      session: widget.session,
-      conversation: widget.conversation,
-      approval: widget.approval,
-      runs: runs,
-      live: widget.responder != null,
-      onStopError: widget.onStopError,
-    );
-    final key = ValueKey('agent-history-${runs.first.batch}');
-    if (runs.length == 1) {
-      return TRChatToolDisclosure.action(
-        key: key,
-        compact: true,
-        compactSuccess: true,
-        joinBefore: joinBefore,
-        joinAfter: joinAfter,
-        icon: LucideIcons.bot,
-        label: runs.single.title,
-        status: status,
-        statusLabel: l.statusLabel(runs.single.status),
-        onPressed: () => tasks.inspect(context, runs.single),
-      );
-    }
-    return TRChatToolDisclosure(
-      key: key,
-      compact: true,
-      compactSuccess: true,
-      joinBefore: joinBefore,
-      joinAfter: joinAfter,
-      icon: LucideIcons.bot,
-      label: l.agentsSummary('${runs.length - active}/${runs.length}'),
-      status: status,
-      statusLabel: switch (status) {
-        TRChatToolStatus.running => l.chatRunning,
-        TRChatToolStatus.failed => l.chatFailed,
-        TRChatToolStatus.denied => l.chatCancelled,
-        TRChatToolStatus.succeeded => l.chatDone,
-      },
-      open: children.any((child) => child.open),
-      onOpenChange: (open) {
-        _inspectActivity(host ?? children.first, open);
-        setState(() {
-          for (final child in children) {
-            child.open = open;
-          }
-        });
-      },
-      details: tasks,
-    );
-  }
-
   Widget _selectable(Widget child) {
     Widget wrap(Widget content) => SelectionArea(
       onSelectionChanged: (selection) {
@@ -537,19 +582,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final insetRows = <int>{};
     final raw = widget.items;
     final origin = widget.snapshotStart == null ? 0 : raw.indexOf(widget.snapshotStart!);
-    // A reply can spawn several batches interleaved with tools or prose.
-    // Keep one row at the first run without crossing a prompt or the sliver center.
-    final agents = <_RunItem, List<_RunItem>>{};
-    final batchIds = <String>{};
-    List<_RunItem>? reply;
-    for (var i = 0; i < raw.length; i++) {
-      if (i == origin || raw[i] is _UserItem) reply = null;
-      if (raw[i] case final _RunItem child) {
-        batchIds.add(child.run.batch);
-        reply ??= agents[child] = [];
-        reply.add(child);
-      }
-    }
+    final batchIds = {for (final item in raw.whereType<_RunItem>()) item.run.batch};
     // The center is a raw cursor, not necessarily a visible item. Map it
     // before filtering and never merge rows across it, even after prepends.
     var items = <_Item>[];
@@ -573,15 +606,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           durations[thought] = item.seconds;
           continue;
         }
-      } else if (item is _RunItem && !agents.containsKey(item)) {
+      } else if (_hidden(i, raw, batchIds)) {
         continue;
-      } else if (item is _ToolItem) {
-        if (batchIds.contains(item.id)) continue;
-        if (const {'ask_user', 'request_credential'}.contains(item.name) &&
-            item.ok != false &&
-            raw.elementAtOrNull(i + 1) is _RequestItem) {
-          continue;
-        }
       }
       items.add(item);
     }
@@ -624,7 +650,16 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     // Progress is the future tool row, not part of the preceding markdown.
     // Keep the same list index, gap and trailing actions before the first call.
     // Streaming reasoning is its own live row.
-    final progress = live && items.lastOrNull is! _ToolItem && !_thinking(items.lastOrNull)
+    final tail = items.lastOrNull;
+    final tailIsLive =
+        tail is _ToolItem ||
+        _thinking(tail) ||
+        grouped &&
+            (tail is _RunItem ||
+                _isStep(tail) &&
+                    items.length - 1 != boundary &&
+                    _isStep(items.elementAtOrNull(items.length - 2)));
+    final progress = live && !tailIsLive
         ? _TurnProgress(
             widget.activity,
             responding: items.lastOrNull is _AssistantItem,
@@ -697,34 +732,26 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
       late final Widget Function() build;
       if (item is _WorkItem) {
-        build = () => _work(item, agents, durations);
-      } else if (item is _RunItem) {
-        final runs = agents[item]!;
-        final joinAfter =
-            _compact(items.elementAtOrNull(i + 1)) || (i + 1 == items.length && progress != null);
-        build = () => _agentActivity(runs, joinBefore: joinBefore, joinAfter: joinAfter);
+        build = () => _work(item, durations);
       } else if (item is _AttachmentItem) {
         final files = [item.file];
         while (i + 1 < items.length && i + 1 != boundary && items[i + 1] is _AttachmentItem) {
           files.add((items[++i] as _AttachmentItem).file);
         }
         build = () => AttachmentGrid(api, files, onAttach: widget.onAttach);
-      } else if (grouped && item is _ToolItem) {
-        final steps = [item];
-        while (i + 1 < items.length && i + 1 != boundary && items[i + 1] is _ToolItem) {
-          final step = items[++i] as _ToolItem;
+      } else if (grouped &&
+          _isStep(item) &&
+          (item is! _SummaryItem || i + 1 != boundary && _isStep(items.elementAtOrNull(i + 1)))) {
+        final steps = <_Item>[item];
+        while (i + 1 != boundary && _isStep(items.elementAtOrNull(i + 1))) {
+          final step = items[++i];
           steps.add(step);
-          if (step.savedPod case final saved?) savedPods[saved.id] = saved;
+          if (step case _ToolItem(savedPod: final saved?)) savedPods[saved.id] = saved;
         }
-        final tail = live && i == items.length - 1;
-        final joinAfter = _compact(items.elementAtOrNull(i + 1));
-        build = () => _Activity(
-          steps: steps,
-          liveTail: tail,
-          joinBefore: joinBefore,
-          joinAfter: joinAfter,
-          onInspect: (open) => _inspectActivity(item, open),
-        );
+        final last = i == items.length - 1;
+        final joinAfter = _compact(items.elementAtOrNull(i + 1)) || last && progress != null;
+        build = () =>
+            _group(steps, durations, live: live && last, joinBefore: joinBefore, joinAfter: joinAfter);
       } else {
         final next = items.elementAtOrNull(i + 1);
         final endsTurn = item is _AssistantItem && item.report != null
@@ -751,7 +778,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       // The approval follows the tool call in a persisted transcript. Keep the
       // result after both and outside the collapsible tool history.
       final followingItem = i + 1 < items.length ? items[i + 1] : null;
-      if (savedPods.isNotEmpty && followingItem is! _RequestItem && followingItem is! _ToolItem) {
+      if (savedPods.isNotEmpty && followingItem is! _RequestItem && !_isStep(followingItem)) {
         gap(TRLayoutGap.group);
         final pods = savedPods.values.toList();
         children.add(
@@ -823,7 +850,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
       if (insetRows.contains(index)) return _centered(_selectable(child));
       final plain =
-          sources[index] is _WorkItem || child is _Activity || child is _TurnProgress || child is SizedBox;
+          sources[index] is _WorkItem ||
+          child is _StepGroup ||
+          child is _StepRow ||
+          child is _TurnProgress ||
+          child is SizedBox;
       return _centered(TRChatInset(child: plain ? child : _selectable(child)));
     }
 
@@ -1070,15 +1101,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       title: Text(context.l10n.commonSomethingWentWrong),
       description: Text(context.l10n.serverError(message)),
     ),
-    final _RunItem child => _agentActivity([child]),
     _WorkItem() => const SizedBox.shrink(),
-    final _ToolItem tool => _Activity(
-      steps: [tool],
-      liveTail: streaming,
-      joinBefore: joinBefore,
-      joinAfter: joinAfter,
-      onInspect: (open) => _inspectActivity(tool, open),
-    ),
+    _ToolItem() ||
+    _RunItem() => _step(item, [item], live: streaming, joinBefore: joinBefore, joinAfter: joinAfter),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
       absorbing: !widget.online || r.responding,
@@ -1154,23 +1179,41 @@ Widget _userBubble(Widget content) => Align(
 );
 
 class _Ticker extends StatefulWidget {
-  const _Ticker({required this.builder});
+  const _Ticker({required this.builder, this.active = true});
   final Widget Function(DateTime) builder;
+
+  /// Pausing keeps the subtree, so a spinner does not restart between calls.
+  final bool active;
   @override
   State<_Ticker> createState() => _TickerState();
 }
 
 class _TickerState extends State<_Ticker> {
-  late final Timer _timer;
+  Timer? _timer;
+  void _update() {
+    if (!widget.active) {
+      _timer?.cancel();
+      _timer = null;
+    } else {
+      _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _update();
+  }
+
+  @override
+  void didUpdateWidget(_Ticker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _update();
   }
 
   @override
   void dispose() {
-    _timer.cancel();
+    _timer?.cancel();
     super.dispose();
   }
 
@@ -1196,169 +1239,152 @@ class _TurnProgress extends StatelessWidget {
   );
 }
 
-/// Only adjacent calls share a line. Requests, answers and screenshots
-/// stay in transcript order and are never hidden inside a disclosure.
-class _Activity extends StatefulWidget {
-  final bool liveTail;
-  const _Activity({
+/// One line for adjacent steps. Requests, answers and screenshots stay in
+/// transcript order and are never hidden inside a disclosure.
+class _StepGroup extends StatelessWidget {
+  const _StepGroup({
     super.key,
-    required this.liveTail,
     required this.steps,
-    required this.onInspect,
+    required this.live,
+    required this.thinking,
+    required this.open,
+    required this.onOpenChange,
+    required this.row,
+    this.pinnedInset,
     this.joinBefore = false,
     this.joinAfter = false,
   });
-  final bool joinBefore, joinAfter;
-  final ValueChanged<bool> onInspect;
-  final List<_ToolItem> steps;
+  final List<_Item> steps;
 
-  @override
-  State<_Activity> createState() => _ActivityState();
-}
+  /// The turn is still running and nothing follows this group yet.
+  final bool live, thinking;
+  final bool open, joinBefore, joinAfter;
+  final double? pinnedInset;
+  final ValueChanged<bool> onOpenChange;
+  final Widget Function(_Item) row;
 
-class _ActivityState extends State<_Activity> {
   @override
   Widget build(BuildContext context) {
-    final steps = widget.steps;
-    final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
-    final grouped = steps.length > 1 || widget.liveTail;
-    if (active == null || (grouped && !steps.first.disclosure.expanded)) {
-      return _rows('');
-    }
+    final active = steps
+        .whereType<_ToolItem>()
+        .where((s) => s.status == TRChatToolStatus.running)
+        .firstOrNull;
     // Time the running call, not the turn: a turn can span hours of waiting
-    // for the user before this call started.
-    return _Ticker(builder: (now) => _rows(elapsed(active.startedAt, now, messages: context.l10n)));
+    // for the user before this call started. An open group shows the time on
+    // the step itself.
+    final timed = active != null && !open;
+    return _Ticker(
+      active: timed,
+      builder: (now) =>
+          _line(context, active, timed ? elapsed(active.startedAt, now, messages: context.l10n) : ''),
+    );
   }
 
-  Widget _rows(String duration) {
-    final steps = widget.steps;
-    final first = steps.first;
-    Widget call(_ToolItem step) => _ToolCall(
-      key: ValueKey(step.id),
-      item: step,
-      duration: duration,
-      inGroup: steps.length > 1 || widget.liveTail,
-      joinBefore: widget.joinBefore,
-      joinAfter: widget.joinAfter,
-      onChanged: (open) => setState(() {
-        widget.onInspect(open);
-        first.disclosure.groupOpen = steps.length > 1 || widget.liveTail ? true : null;
-        step.disclosure.detailsOpen = open;
-      }),
-    );
-    if (steps.length == 1 && !widget.liveTail) return call(first);
-
-    final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
-    final failed = steps.where((s) => s.status == TRChatToolStatus.failed).length;
-    final cancelled = steps.where((s) => s.cancelled).length;
-    final denied = steps.where((s) => s.status == TRChatToolStatus.denied && !s.cancelled).length;
+  Widget _line(BuildContext context, _ToolItem? active, String duration) {
+    final l = context.l10n;
+    final tools = steps.whereType<_ToolItem>();
+    final runs = steps.whereType<_RunItem>();
+    final cancelled =
+        tools.where((s) => s.cancelled).length +
+        runs.where((r) => _stepStatus(r) == TRChatToolStatus.denied).length;
+    final denied = tools.where((s) => s.status == TRChatToolStatus.denied && !s.cancelled).length;
+    // The agent reads a failure and carries on, so the group only names what
+    // the user stopped. A failed step says so on its own row.
     final issues = [
-      if (failed > 0) context.l10n.chatFailedCount(failed.toString()),
-      if (denied > 0) context.l10n.chatDeniedCount(denied.toString()),
-      if (cancelled > 0) context.l10n.chatCancelledCount(cancelled.toString()),
+      if (denied > 0) l.chatDeniedCount('$denied'),
+      if (cancelled > 0) l.chatCancelledCount('$cancelled'),
     ];
     // Keep the last group active between calls, without changing the status
-    // of the individual operations in its details.
-    final running = widget.liveTail || active != null;
-    final status = running
-        ? TRChatToolStatus.running
-        : failed > 0
-        ? TRChatToolStatus.failed
-        : issues.isNotEmpty
-        ? TRChatToolStatus.denied
-        : TRChatToolStatus.succeeded;
-    final count = context.l10n.chatActionCount(steps.length.toString());
-    final completed = steps.where((s) => s.status != TRChatToolStatus.running).length;
-    String title(_ToolItem s) => describeAction(s.name, s.arguments, messages: context.l10n).label;
+    // of the individual steps in its details.
+    final working = live || active != null;
+    final running = working || runs.any((r) => r.run.active);
+    final finished = '${runs.where((r) => !r.run.active).length}/${runs.length}';
+    final count = tools.isEmpty ? null : l.chatActionCount('${tools.length}');
     final current = active ?? steps.last;
+    final label = thinking
+        ? l.chatThinking
+        : working && current is! _RunItem || steps.length == 1
+        ? _stepLabel(l, current)
+        : [
+            ?count,
+            if (runs.isNotEmpty) count == null ? l.agentsSummary(finished) : l.chatAgentCount(finished),
+          ].join(' · ');
     return TRChatToolDisclosure(
       compact: true,
-      compactSuccess: true,
-      joinBefore: widget.joinBefore,
-      joinAfter: widget.joinAfter,
+      pinnedInset: pinnedInset,
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
       icon: LucideIcons.layers,
-      label: !running ? count : '$completed/${steps.length} · ${title(current)}',
+      label: label,
+      secondaryLabel: [
+        if (working && current is! _RunItem && tools.length > 1) count!,
+        if (duration.isNotEmpty) duration,
+      ].join(' · '),
       issueLabel: issues.isEmpty ? null : issues.join(' · '),
-      status: status,
-      statusLabel: running
-          ? context.l10n.chatRunning
-          : issues.isEmpty
-          ? context.l10n.chatDone
-          : context.l10n.chatIncomplete,
-      open: first.disclosure.expanded,
-      onOpenChange: (open) {
-        widget.onInspect(open);
-        setState(() => first.disclosure.groupOpen = open);
-      },
-      details: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: steps.map(call).toList()),
+      status: running ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
+      statusLabel: running ? l.chatRunning : l.chatDone,
+      open: open,
+      onOpenChange: onOpenChange,
+      details: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [for (final step in steps) row(step)],
+      ),
     );
   }
 }
 
-class _ToolCall extends StatelessWidget {
-  const _ToolCall({
+/// A single call, subagent or thought. Its content opens above the transcript.
+class _StepRow extends StatelessWidget {
+  const _StepRow({
     super.key,
     required this.item,
-    required this.onChanged,
-    required this.duration,
-    required this.inGroup,
+    required this.onPressed,
+    required this.nested,
+    required this.live,
+    required this.thinking,
     required this.joinBefore,
     required this.joinAfter,
+    this.seconds,
   });
-  final bool inGroup, joinBefore, joinAfter;
-  final String duration;
-
-  final ValueChanged<bool> onChanged;
-
-  final _ToolItem item;
+  final _Item item;
+  final VoidCallback onPressed;
+  final bool nested, live, thinking, joinBefore, joinAfter;
+  final int? seconds;
 
   @override
   Widget build(BuildContext context) {
-    final d = describeAction(item.name, item.arguments, messages: context.l10n);
-    final status = item.status;
-    // Show the basename only inside an expanded group or a completed
-    // file step. Never expose command text, page input or URLs in the rail.
-    final path = switch ((item.name, item.arguments)) {
-      ('env_read_file' || 'env_write_file' || 'read' || 'write', {'path': final String path}) => path,
-      _ => null,
-    };
-    final basename = path?.split(RegExp(r'[/\\]')).last;
-    final file =
-        basename != null &&
-            basename.isNotEmpty &&
-            basename.length <= 255 &&
-            !RegExp(r'[\x00-\x1f?#:\u202a-\u202e\u2066-\u2069]').hasMatch(path!)
-        ? basename
-        : null;
+    final item = this.item;
     final l = context.l10n;
-    final secondary = [
-      if (!inGroup && file != null) file,
-      if (status == TRChatToolStatus.running && duration.isNotEmpty) duration,
-    ];
-    return TRChatToolDisclosure(
-      compact: true,
-      compactSuccess: true,
-      nested: inGroup,
+    final start = item is _ToolItem && item.status == TRChatToolStatus.running ? item.startedAt : null;
+    return _Ticker(
+      active: start != null,
+      builder: (now) => _row(
+        context,
+        start != null
+            ? elapsed(start, now, messages: l)
+            : seconds == null
+            ? ''
+            : l.activitySeconds('$seconds'),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context, String duration) {
+    final l = context.l10n;
+    final item = this.item;
+    final running = live || thinking;
+    return TRChatToolDisclosure.action(
+      nested: nested,
       joinBefore: joinBefore,
       joinAfter: joinAfter,
-      open: inGroup ? item.disclosure.detailsOpen ?? false : item.disclosure.standaloneOpen,
-      onOpenChange: onChanged,
-      icon: d.icon,
-      label: (item.name == 'read' || item.name == 'env_read_file') && file?.toLowerCase() == 'readme.md'
-          ? l.factGuide
-          : d.label,
-      subject: inGroup ? file : null,
-      secondaryLabel: secondary.isEmpty ? null : '· ${secondary.join(' · ')}',
-      status: status,
-      statusLabel: switch (status) {
-        TRChatToolStatus.running => context.l10n.chatRunning,
-        TRChatToolStatus.failed => context.l10n.chatFailed,
-        TRChatToolStatus.denied => item.cancelled ? context.l10n.chatCancelled : context.l10n.chatNotAllowed,
-        _ => context.l10n.chatDone,
-      },
-      details: SelectionArea(
-        child: ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),
-      ),
+      icon: LucideIcons.wrench,
+      label: thinking ? l.chatThinking : _stepLabel(l, item),
+      // Only an opened group reveals what a step worked on.
+      subject: nested && item is _ToolItem ? stepTarget(item.arguments) : null,
+      secondaryLabel: duration,
+      status: running ? TRChatToolStatus.running : _stepStatus(item),
+      statusLabel: running ? l.chatRunning : _stepStatusLabel(l, item),
+      onPressed: onPressed,
     );
   }
 }

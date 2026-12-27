@@ -1040,6 +1040,17 @@
       }
     }
   },
+  "chatAgentCount": "agents {summary}",
+  "@chatAgentCount": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "chatNoOutput": "No output",
+  "chatPreviousStep": "Previous",
+  "chatNextStep": "Next",
   "chatActionCount": "{count} actions",
   "@chatActionCount": {
     "placeholders": {

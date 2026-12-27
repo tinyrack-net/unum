@@ -208,8 +208,7 @@ void main() {
     await settle();
     final row = find.byKey(const ValueKey('agent-2'));
     expect(row, findsNothing);
-    expect(find.byKey(const ValueKey('agent-history-mobile')), findsNothing);
-    await t.tap(find.byKey(const ValueKey('agent-history-release')));
+    await t.tap(find.textContaining('Subagents · '));
     await settle();
     final list = find.ancestor(of: row, matching: find.byType(Scrollable)).first;
     final position = t.state<ScrollableState>(list).position;
@@ -295,7 +294,9 @@ void main() {
     await t.drag(find.byType(ListView), const Offset(0, -125));
     await t.pumpAndSettle();
     checkHeader();
-    await t.tap(find.byKey(const ValueKey('agent-history-batch')));
+    await t.tap(find.byType(TRChatToolDisclosure).last);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('agent')));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('agent')), findsOneWidget);
     expect(find.byType(TRSelect<String>), findsNothing);

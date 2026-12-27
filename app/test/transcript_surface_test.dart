@@ -38,7 +38,7 @@ void main() {
   });
 
   for (final width in [390.0, 1024.0]) {
-    testWidgets('plain tool fields align and mask page input at $width', (t) async {
+    testWidgets('tool fields align and show literal values at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 800);
       addTearDown(t.view.reset);
@@ -62,15 +62,14 @@ void main() {
       );
       await t.pumpAndSettle();
       Finder text(String s) => find.text(s, findRichText: true);
-      expect(text('Path'), findsNothing);
+      expect(text('Path'), findsOneWidget);
       expect(text('docs/guide.md'), findsOneWidget);
-      expect(text('sample-input'), findsNothing);
-      expect(find.byType(TRCodeBlock), findsNothing);
+      expect(text('sample-input'), findsOneWidget);
       expect(t.getTopLeft(text('Element')).dy, t.getTopLeft(text('3')).dy);
-      expect(t.getTopLeft(text('3')).dx, t.getTopLeft(text('••••••')).dx);
-      expect(find.byType(CopyIconButton), findsNothing);
-      expect(find.byType(TRListCard), findsNWidgets(2));
-      expect(text('Input'), findsNWidgets(2));
+      expect(t.getTopLeft(text('3')).dx, t.getTopLeft(text('sample-input')).dx);
+      expect(t.widgetList<TRCodeBlock>(find.byType(TRCodeBlock)).map((b) => b.code), ['Guide', 'Done']);
+      expect(find.byType(CopyIconButton), findsNWidgets(2));
+      expect(text('Results'), findsNWidgets(2));
     });
     testWidgets('truncated code actions share a rail at $width', (t) async {
       t.view.devicePixelRatio = 1;
@@ -139,26 +138,103 @@ void main() {
       expect(rect(text('Title')).top, rect(reply).top);
       expect(rect(text('Next')).top - rect(text('Body')).bottom, TRChatTypography.blockSpacing);
       expect(rect(find.byType(TRChatUserBubble).last).top - rect(reply).bottom, ChatLayout.betweenTurnsGap);
-      for (final tool in [tools.first, tools.last]) {
-        await t.tapAt(rect(tool).center);
-        await t.pumpAndSettle();
-      }
-      final blocks = t.widgetList<TRCodeBlock>(find.byType(TRCodeBlock)).toList();
-      expect(blocks.map((b) => b.code), ['result = []', 'ok']);
-      expect(blocks.first.language, 'python');
-      expect(blocks.first.wrap, isFalse);
-      expect(blocks.last.wrap, isTrue);
-      expect(blocks.every((b) => b.embedded), isTrue);
-      expect(find.byType(TRDisclosureButton), findsNothing);
-      expect(find.text('code'), findsNothing);
-      expect(text('Input'), findsOneWidget);
-      expect(text('Results'), findsOneWidget);
-      expect(rect(text('Input')).left, rect(text('Results')).left);
-      expect(rect(text('Input')).left, rect(text('result = []')).left);
-      expect(rect(text('Results')).left, rect(text('ok')).left);
-      expect(rect(text('result = []')).top - rect(text('Input')).bottom, TRLayoutGap.heading);
-      expect(find.bySemanticsLabel('Copy · Arguments'), findsNothing);
-      expect(find.bySemanticsLabel('Copy · Results'), findsNothing);
+      await t.tapAt(rect(tools.first).center);
+      await t.pumpAndSettle();
+      expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);
+      expect(find.byType(TRDialog), width < 600 ? findsNothing : findsOneWidget);
+      List<TRCodeBlock> blocks() => t.widgetList<TRCodeBlock>(find.byType(TRCodeBlock)).toList();
+      expect(blocks().map((b) => b.code), ['result = []', 'ok']);
+      expect(blocks().first.language, 'python');
+      expect(blocks().every((b) => b.wrap), isTrue);
+      // Command and result share one block style and one text edge.
+      expect(blocks().every((b) => b.inset && b.framed), isTrue);
+      expect(rect(text('ok')).left, rect(text('result = []')).left);
+      // Both copy commands sit on one rail, each beside the name of its block.
+      final copyCode = find.bySemanticsLabel('Copy · Code');
+      final copyResult = find.bySemanticsLabel('Copy · Results');
+      expect(rect(copyCode).left, rect(copyResult).left);
+      expect(rect(text('Code')).left, rect(text('Results')).left);
+      expect(rect(copyCode).center.dy, closeTo(rect(text('Code')).center.dy, 1));
+      expect(rect(copyResult).center.dy, closeTo(rect(text('Results')).center.dy, 1));
+      final next = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Next');
+      expect(rect(text('1 / 2')).center.dy, closeTo(rect(next).center.dy, 1));
+      await t.tap(next);
+      await t.pumpAndSettle();
+      expect(text('2 / 2'), findsOneWidget);
+      expect(blocks().map((b) => b.code), ['  \n']);
+      expect(text('No output'), findsOneWidget);
+      expect(t.widget<TRIconButton>(next).onPressed, isNull);
+      expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('a command shows where it ran in one line and keeps other input', (t) async {
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.dark(),
+        home: const Scaffold(
+          body: ActionDetails(
+            tool: 'env_exec',
+            arguments: {'cmd': 'echo "a"', 'env': 'desktop', 'cwd': '/work', 'timeout_sec': 60},
+            output: 'exit code 1',
+            status: 'Failed',
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Failed · desktop · /work'), findsOneWidget);
+    expect(find.text('60', findRichText: true), findsOneWidget);
+    expect(find.text('echo "a"', findRichText: true), findsOneWidget);
+    expect(find.text('exit code 1', findRichText: true), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a running call says so in the place of its result', (t) async {
+    Future<void> show(String? output) => t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.dark(),
+        home: Scaffold(
+          body: ActionDetails(tool: 'shell', arguments: const {'command': 'make'}, output: output),
+        ),
+      ),
+    );
+    await show(null);
+    expect(find.text('Running'), findsOneWidget);
+    final top = t.getTopLeft(find.text('Results'));
+    await show('built');
+    await t.pumpAndSettle();
+    expect(find.text('Running'), findsNothing);
+    expect(find.text('built', findRichText: true), findsOneWidget);
+    expect(t.getTopLeft(find.text('Results')), top);
+  });
+
+  testWidgets('long literal input and output are never shortened', (t) async {
+    final output = List.generate(400, (i) => 'line $i').join('\n');
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.dark(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ActionDetails(
+              tool: 'fetch',
+              arguments: const {
+                'headers': {'Authorization': 'Bearer literal'},
+                'token': 'literal-token',
+              },
+              output: output,
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final codes = t.widgetList<TRCodeBlock>(find.byType(TRCodeBlock)).map((b) => b.code).toList();
+    expect(codes.first, contains('Bearer literal'));
+    expect(codes.last, output);
+    expect(find.text('literal-token', findRichText: true), findsOneWidget);
+  });
 }

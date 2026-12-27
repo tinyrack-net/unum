@@ -12,7 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import 'activity.dart' show describeAction, detailArguments;
+import 'activity.dart' show describeAction;
 import '../mcp_connect.dart';
 import '../text_roles.dart';
 

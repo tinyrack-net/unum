@@ -68,15 +68,12 @@ void main() {
     }
   });
 
-  test('technical details mask nested credentials and typed page text', () {
-    final args = {
-      'headers': {'Authorization': 'private'},
-      'list': [
-        {'access_token': 'private'},
-      ],
-      'text': 'private',
-    };
-    expect(detailArguments('browser_type', args).toString(), isNot(contains('private')));
-    expect(args['text'], 'private');
+  test('a step names its literal target in one line', () {
+    expect(stepTarget({'cmd': '\n git status --short \n git diff', 'env': 'desktop'}), 'git status --short');
+    expect(stepTarget({'path': r'C:\work\docs\guide.md'}), 'guide.md');
+    expect(stepTarget({'ref': 3, 'text': 'typed value'}), 'typed value');
+    expect(stepTarget({'token': 'literal'}), 'literal');
+    expect(stepTarget(const {}), isNull);
+    expect(stepTarget(null), isNull);
   });
 }

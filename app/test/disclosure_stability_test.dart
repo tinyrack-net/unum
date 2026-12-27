@@ -194,7 +194,7 @@ void main() {
     await h.done();
   });
 
-  testWidgets('one call inside an open group expands in place', (t) async {
+  testWidgets('one call inside an open group opens above a still transcript', (t) async {
     final h = await _Harness.mount(t);
     final f = h.group(6);
     await h.place(f);
@@ -202,33 +202,33 @@ void main() {
     await h.watch(f, top: 260);
     final call = find.descendant(of: f, matching: find.byType(TRChatToolDisclosure)).at(2);
     final top = h.y(call), height = t.getSize(f).height;
-    for (final open in [true, false]) {
-      await h.tap(call);
-      expect(await h.watch(call, top: top, each: h.delta), lessThan(1));
-      expect(t.getSize(f).height, open ? greaterThan(height + 10) : closeTo(height, 1));
-    }
+    await h.tap(call);
+    expect(await h.watch(call, top: top, each: h.delta), lessThan(1));
+    expect(find.descendant(of: find.byType(TRDialog), matching: find.text('ok 2')), findsOneWidget);
+    expect(t.getSize(f).height, height);
+    await t.binding.handlePopRoute();
+    expect(await h.watch(call, top: top, each: h.delta), lessThan(1));
+    expect(find.byType(TRDialog), findsNothing);
     await h.done();
   });
 
-  testWidgets('summaries and agent batches expand in place', (t) async {
+  testWidgets('thoughts and subagents share a line that expands in place', (t) async {
     final h = await _Harness.mount(
       t,
       target: [SummaryItem('s', 'Considered options. ' * 60), ...agentBatch()],
     );
-    final agents = find.byKey(const ValueKey('agent-history-release'));
-    final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work');
-    await h.place(work);
-    await h.tap(work);
-    expect(await h.watch(work, top: 260, each: h.delta), lessThan(1));
-    final summary = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Thought process');
-    for (final f in [agents, summary]) {
-      final top = h.y(f), height = t.getSize(f).height;
-      await h.tap(f);
-      expect(await h.watch(f, top: top, each: h.delta), lessThan(1));
-      expect(t.getSize(f).height, greaterThan(height + 10));
-      await h.tap(f);
-      expect(await h.watch(f, top: top, each: h.delta), lessThan(1));
+    final f = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label.startsWith('Subagents'));
+    await h.place(f);
+    final height = t.getSize(f).height;
+    await h.tap(f);
+    expect(await h.watch(f, top: 260, each: h.delta), lessThan(1));
+    expect(t.getSize(f).height, greaterThan(height + 100));
+    for (final step in ['Thought process', 'Docs', 'Web', 'Mobile']) {
+      expect(find.descendant(of: f, matching: find.text(step)), findsOneWidget);
     }
+    await h.tap(f);
+    expect(await h.watch(f, top: 260, each: h.delta), lessThan(1));
+    expect(t.getSize(f).height, closeTo(height, 1));
     await h.done();
   });
 

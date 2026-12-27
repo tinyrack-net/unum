@@ -8,7 +8,7 @@ import 'package:unum_app/src/demo/fixtures.dart';
 import 'support/chat_navigation.dart';
 
 void main() {
-  final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work');
+  final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label.startsWith('Work'));
   final rows = find.byType(TRChatToolDisclosure);
   Finder prose(String text) => find.textContaining(text, findRichText: true);
 
@@ -34,17 +34,19 @@ void main() {
     await mount(t, [const UserItem('Go'), ...workBatch(running: false), const AssistantItem('Final answer')]);
     expect(rows, findsOneWidget);
     final row = t.widget<TRChatToolDisclosure>(work);
-    expect(row.secondaryLabel, '· 8 actions');
-    expect(row.issueLabel, '2 failed');
+    expect(row.label, 'Work · 8 actions');
+    // A failed step does not make the finished work look failed.
+    expect(row.issueLabel, isNull);
+    expect(row.status, TRChatToolStatus.succeeded);
     expect(prose('Final answer'), findsOneWidget);
     expect(prose('check the release notes'), findsNothing);
 
     await t.tap(work);
     await settle(t);
     expect(prose('check the release notes'), findsOneWidget);
-    double y(String label) => t.getCenter(find.textContaining(label)).dy;
-    expect(y('Subagents') - y('3 actions'), 32);
-    expect(y('2 actions') - y('Subagents'), 32);
+    // One line per stretch between messages, whatever the kinds of step.
+    expect(rows, findsNWidgets(3));
+    expect(find.text('5 actions · agents 2/2'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 
@@ -78,13 +80,13 @@ void main() {
     socket.frames.add(const TurnDone());
     await settle(t);
     expect(work, findsOneWidget);
-    expect(t.widget<TRChatToolDisclosure>(work).secondaryLabel, '· 9 actions');
+    expect(t.widget<TRChatToolDisclosure>(work).label, 'Work · 9 actions');
     await t.pumpWidget(const SizedBox());
   });
 
   testWidgets('an open step or a detached reader keeps the reply unfolded', (t) async {
     final socket = await mount(t, [const UserItem('Go'), ...workBatch(running: false)], running: true);
-    await t.tap(find.textContaining('3 actions'));
+    await t.tap(find.textContaining('5 actions'));
     await settle(t);
     socket.frames.add(const AssistantDelta('Final answer'));
     socket.frames.add(const TurnDone());
@@ -138,7 +140,7 @@ void main() {
       const AssistantItem('Final answer'),
     ]);
     expect(work, findsOneWidget);
-    expect(t.widget<TRChatToolDisclosure>(work).secondaryLabel, '· 20 actions');
+    expect(t.widget<TRChatToolDisclosure>(work).label, 'Work · 20 actions');
     expect(t.widget<ChatPage>(find.byType(ChatPage)).session.groupTools.value, isTrue);
     await t.pumpWidget(const SizedBox());
   });

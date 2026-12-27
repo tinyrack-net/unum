@@ -132,7 +132,6 @@ class _InspectorState extends State<_Inspector> {
   SubagentRun? snapshot;
   SubagentRun get run => snapshot!;
   final offsets = <String, double>{};
-  final tools = <String, _ToolItem>{};
   StreamSubscription<SubagentRun>? subscription;
   late TranscriptController scroll;
   final follow = ValueNotifier(false);
@@ -311,15 +310,12 @@ class _InspectorState extends State<_Inspector> {
 
   _ToolItem tool(int i, Map<String, dynamic> step) {
     final id = '${run.id}:$i:${step['tool']}';
-    final item = _ToolItem(
+    return _ToolItem(
       id,
       step['tool'] as String,
       step['arguments'],
       ok: step['ok'] as bool?,
       output: step['output'] as String?,
     );
-    final previous = tools[id];
-    if (previous != null) item.disclosure = previous.disclosure;
-    return tools[id] = item;
   }
 }

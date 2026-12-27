@@ -1001,13 +1001,17 @@ void main() {
       socket.frames.add(state);
       await tester.pumpAndSettle();
       expect(_queuePill, state.paused ? findsOneWidget : findsNothing);
-      expect(tester.getRect(footer), tail);
-      expect(position.maxScrollExtent, extent);
+      // The row reserves its own space instead of covering the last message.
+      if (state.paused) {
+        expect(tester.getRect(footer).bottom, lessThan(tester.getRect(find.byType(QueuePanel)).top));
+      } else {
+        expect(tester.getRect(footer), tail);
+        expect(position.maxScrollExtent, extent);
+      }
     }
     socket.frames.add(const QueueChanged(3, true, queued));
     await tester.pumpAndSettle();
-    final top = tester.getTopLeft(find.byType(QueuePanel)).dy;
-    expect(tester.getRect(footer), tail);
+    final top = tester.getTopLeft(footer).dy;
     final before = tester.getRect(composer);
     await tester.dragFrom(const Offset(390, 180), const Offset(0, 110));
     await tester.pumpAndSettle();
@@ -1246,34 +1250,33 @@ void main() {
     socket.snapshot(history('failed'));
     await t.pumpAndSettle();
     final rows = find.byType(TRChatToolDisclosure);
-    final group = find.byKey(const ValueKey('agent-history-batch-a'));
-    TRChatToolDisclosure header() => t.widget<TRChatToolDisclosure>(group);
+    final group = find.byKey(const ValueKey('group-before'));
+    TRChatToolDisclosure header() =>
+        t.widget<TRChatToolDisclosure>(find.descendant(of: group, matching: rows).first);
+    final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label.startsWith('Work'));
     expect(rows, findsNWidgets(2));
-    await t.tap(find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Work'));
+    await t.tap(work);
     await t.pumpAndSettle();
-    expect(rows, findsNWidgets(5));
-    expect(find.byKey(const ValueKey('agent-history-batch-b')), findsNothing);
-    expect(
-      t.widget<TRChatToolDisclosure>(find.byKey(const ValueKey('agent-history-batch-c'))).label,
-      'Task c',
-    );
-    expect(header().status, TRChatToolStatus.failed);
-    expect(t.getRect(group).top, t.getRect(find.byKey(const ValueKey('before'))).bottom);
-    expect(t.getRect(group).bottom, t.getRect(find.byKey(const ValueKey('after'))).top);
+    // Calls and subagents between two messages share one line.
+    expect(rows, findsNWidgets(4));
+    expect(header().label, '2 actions · agents 1/1');
+    expect(t.widget<TRChatToolDisclosure>(work).status, TRChatToolStatus.succeeded);
     await t.tap(group);
     await t.pumpAndSettle();
-    final tasks = find.descendant(of: group, matching: find.byType(TRNavigationRow));
-    expect(t.widgetList<TRNavigationRow>(tasks).map((row) => row.key), [
-      const ValueKey('a'),
-      const ValueKey('b'),
-    ]);
+    final steps = [
+      for (final id in ['before', 'a', 'after']) find.byKey(ValueKey(id)),
+    ];
+    for (final (i, step) in steps.indexed) {
+      expect(step, findsOneWidget);
+      if (i > 0) expect(t.getRect(step).top, t.getRect(steps[i - 1]).bottom);
+    }
     socket.frames.add(Opened('demo', history('completed'), running: true, revision: 1));
     socket.frames.add(const TurnDone());
     await t.pump();
     await t.pumpAndSettle();
-    expect(header().status, TRChatToolStatus.succeeded);
+    expect(t.widget<TRChatToolDisclosure>(work).status, TRChatToolStatus.succeeded);
     expect(header().open, isTrue);
-    expect(tasks, findsNWidgets(2));
+    expect(steps[1], findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1321,7 +1324,7 @@ void main() {
         .map((w) => w.controller)
         .whereType<TranscriptController>()
         .single;
-    final jump = find.byType(TRChatJumpButton);
+    final jump = find.byKey(const ValueKey('jump-to-latest'));
     expect(scroll.atTail, isTrue);
     final reply = find.byType(ReplyActions).last;
     final tail = tester.getRect(reply);
@@ -1363,8 +1366,10 @@ void main() {
     scroll.position.pointerScroll(-280);
     await settle();
     final before = scroll.offset;
-    expect(tester.widget<TRChatJumpButton>(jump).visible, isTrue);
-    expect(tester.getBottomLeft(jump).dy, lessThanOrEqualTo(tester.getTopLeft(find.byType(QueuePanel)).dy));
+    expect(jump.hitTestable(), findsOneWidget);
+    expect(tester.getCenter(jump).dy, tester.getCenter(find.byType(QueuePanel)).dy);
+    expect(tester.getRect(jump).bottom, lessThanOrEqualTo(editor.top));
+    expect(tester.getRect(jump).right, lessThan(tester.getRect(_queuePill).left));
     expect(tester.getRect(find.byType(TRChatComposer)), editor);
     await tester.tap(_queuePill);
     await settle();
@@ -1386,7 +1391,7 @@ void main() {
     await settle();
     expect(agents, findsNothing);
     expect(message.hitTestable(), findsOneWidget);
-    expect(find.byKey(const ValueKey('agent-history-batch-a')), findsOneWidget);
+    expect(find.text('Subagents · 2/2'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1949,7 +1954,7 @@ void main() {
         .map((w) => w.controller)
         .whereType<TranscriptController>()
         .single;
-    bool visible() => tester.widget<TRChatJumpButton>(find.byType(TRChatJumpButton)).visible;
+    bool visible() => find.byKey(const ValueKey('jump-to-latest')).evaluate().isNotEmpty;
     final header = tester.getCenter(find.byType(TRChatToolDisclosure));
     expect(visible(), isFalse);
     await tester.tapAt(header);
@@ -1995,10 +2000,8 @@ void main() {
     final rows = find.byType(TRChatToolDisclosure);
     await tester.tap(rows.first);
     await frame();
-    await tester.tap(rows.at(1));
-    await frame();
     List<bool?> choices() => tester.widgetList<TRChatToolDisclosure>(rows).map((row) => row.open).toList();
-    expect(choices(), [true, true, false]);
+    expect(choices(), [true, null, null]);
     socket.frames.add(
       const Opened(
         'demo',
@@ -2012,11 +2015,11 @@ void main() {
       ),
     );
     await frame();
-    expect(choices(), [true, true, false]);
+    expect(choices(), [true, null, null]);
     expect(tester.widget<TRChatToolDisclosure>(rows.at(1)).status, TRChatToolStatus.succeeded);
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
-    expect(choices(), [true, true, false]);
+    expect(choices(), [true, null, null]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2068,11 +2071,11 @@ void main() {
     await frame();
     expect(input, findsOneWidget);
     expect(output, findsOneWidget);
-    expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
+    expect(tester.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('finished group summarizes every issue without replacing individual outcomes', (t) async {
+  testWidgets('finished group names only what the user stopped and keeps individual outcomes', (t) async {
     final socket = (await _mount(t)).sockets.single;
     socket.snapshot(const [
       UserItem('inspect'),
@@ -2086,8 +2089,8 @@ void main() {
     final rows = find.byType(TRChatToolDisclosure);
     final group = t.widget<TRChatToolDisclosure>(rows);
     expect(group.label, '4 actions');
-    expect(group.status, TRChatToolStatus.failed);
-    expect(group.issueLabel, contains('1 failed'));
+    expect(group.status, TRChatToolStatus.succeeded);
+    expect(group.issueLabel, isNot(contains('failed')));
     expect(group.issueLabel, contains('1 denied'));
     expect(group.issueLabel, contains('1 cancelled'));
     await t.tap(rows);
@@ -2146,7 +2149,6 @@ void main() {
     await frame();
     expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
     expect(tester.widget<TRChatToolDisclosure>(group).label, '3 actions');
-    expect(tester.widget<TRChatToolDisclosure>(group).compactSuccess, isTrue);
     expect(tester.element(ring), same(stop));
     expect(spinner, findsNothing);
     expect(progress, findsOneWidget);
