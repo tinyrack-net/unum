@@ -195,7 +195,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     bool joinAfter = false,
   }) => _StepGroup(
     steps: steps,
-    live: live,
     thinking: live && _thinking(steps.last),
     open: _groupOpen(steps),
     pinnedInset: TRFloatingPane.topInsetOf(context),
@@ -224,7 +223,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     _Item step,
     List<_Item> group, {
     bool nested = false,
-    bool live = false,
     bool thinking = false,
     bool joinBefore = false,
     bool joinAfter = false,
@@ -247,7 +245,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       });
     },
     nested: nested,
-    live: live,
     thinking: thinking,
     seconds: seconds,
     joinBefore: joinBefore,
@@ -535,14 +532,17 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     // Keep the same list index, gap and trailing actions before the first call.
     // Streaming reasoning is its own live row.
     final tail = items.lastOrNull;
+    // Only a running call or streaming reasoning owns the turn indicator.
+    // A completed tail (including a collapsed group) is history, not progress.
+    bool ownsProgress(_Item item) => item is _ToolItem && item.status == TRChatToolStatus.running;
     final tailIsLive =
-        tail is _ToolItem ||
         _thinking(tail) ||
-        grouped &&
-            (tail is _RunItem ||
-                _isStep(tail) &&
-                    items.length - 1 != boundary &&
-                    _isStep(items.elementAtOrNull(items.length - 2)));
+        (tail != null && ownsProgress(tail)) ||
+        (grouped &&
+            items.reversed
+                .take(items.length - boundary.clamp(0, items.length))
+                .takeWhile(_isStep)
+                .any(ownsProgress));
     final progress = live && !tailIsLive
         ? _TurnProgress(
             widget.activity,
@@ -976,8 +976,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       title: Text(context.l10n.commonSomethingWentWrong),
       description: Text(context.l10n.serverError(message)),
     ),
-    _ToolItem() ||
-    _RunItem() => _step(item, [item], live: streaming, joinBefore: joinBefore, joinAfter: joinAfter),
+    _ToolItem() || _RunItem() => _step(item, [item], joinBefore: joinBefore, joinAfter: joinAfter),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
       absorbing: !widget.online || r.responding,
@@ -1105,10 +1104,15 @@ class _TurnProgress extends StatelessWidget {
   Widget build(BuildContext context) => _Ticker(
     builder: (now) {
       final l = context.l10n;
+      final age = elapsed(activity?.updatedAt, now, messages: l);
       final label = responding && activity == null
           ? l.activityWritingAReply
           : progressLabel(activity, now, messages: l);
-      return TRChatStatusRow.preparing(label: label, statusLabel: l.chatRunning, joinBefore: joinBefore);
+      return TRChatStatusRow.preparing(
+        label: age.isEmpty ? label : '$label \u00b7 $age',
+        statusLabel: l.chatRunning,
+        joinBefore: joinBefore,
+      );
     },
   );
 }
@@ -1118,7 +1122,6 @@ class _TurnProgress extends StatelessWidget {
 class _StepGroup extends StatelessWidget {
   const _StepGroup({
     required this.steps,
-    required this.live,
     required this.thinking,
     required this.open,
     required this.onOpenChange,
@@ -1130,7 +1133,7 @@ class _StepGroup extends StatelessWidget {
   final List<_Item> steps;
 
   /// The turn is still running and nothing follows this group yet.
-  final bool live, thinking;
+  final bool thinking;
   final bool open, joinBefore, joinAfter;
   final double? pinnedInset;
   final ValueChanged<bool> onOpenChange;
@@ -1167,9 +1170,7 @@ class _StepGroup extends StatelessWidget {
       if (denied > 0) l.chatDeniedCount('$denied'),
       if (cancelled > 0) l.chatCancelledCount('$cancelled'),
     ];
-    // Keep the last group active between calls, without changing the status
-    // of the individual steps in its details.
-    final working = live || active != null;
+    final working = thinking || active != null;
     final running = working || runs.any((r) => r.run.active);
     final finished = '${runs.where((r) => !r.run.active).length}/${runs.length}';
     final count = tools.isEmpty ? null : l.chatActionCount('${tools.length}');
@@ -1217,7 +1218,6 @@ class _StepRow extends StatelessWidget {
     required this.nested,
     required this.open,
     required this.onOpenChange,
-    required this.live,
     required this.thinking,
     required this.joinBefore,
     required this.joinAfter,
@@ -1225,7 +1225,7 @@ class _StepRow extends StatelessWidget {
   });
   final _Item item;
   final VoidCallback onPressed;
-  final bool nested, live, thinking, joinBefore, joinAfter, open;
+  final bool nested, thinking, joinBefore, joinAfter, open;
   final ValueChanged<bool> onOpenChange;
   final int? seconds;
 
@@ -1250,7 +1250,7 @@ class _StepRow extends StatelessWidget {
   Widget _row(BuildContext context, String duration) {
     final l = context.l10n;
     final item = this.item;
-    final running = live || thinking;
+    final running = thinking;
     // Only expose literal input after the reader opens a group. A skill's
     // name is safe to show on its own; never promote arbitrary input to chat.
     final subject = item is _ToolItem && (nested || item.name.startsWith('skill_'))

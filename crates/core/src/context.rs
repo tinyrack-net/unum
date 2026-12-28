@@ -8,6 +8,28 @@ use anyhow::{Result, bail, ensure};
 use unum_proto::client::{ChatCommand, Checkpoint, ContextUsage, CoreToClient, Phase};
 
 const MIN_TARGET: usize = 48;
+// Initial attempt and one retry per checkpoint and model configuration.
+const MAX_PROACTIVE_ATTEMPTS: usize = 2;
+
+// Never include provider messages, response bodies or URLs in diagnostics.
+fn failure_reason(err: &anyhow::Error) -> &'static str {
+    if let Some(http) = err.downcast_ref::<reqwest::Error>() {
+        return if http.is_timeout() { "timeout" } else { "transport" };
+    }
+    match err.downcast_ref::<&'static str>().copied() {
+        Some("LLM response was truncated") => "truncated",
+        Some("Compaction exceeded history budget") => "over_budget",
+        Some("Compaction made no progress") => "no_progress",
+        Some("Invalid or empty compaction response") => "invalid_response",
+        Some(
+            "Compaction request limit reached"
+            | "Compaction depth limit reached"
+            | "Summary prompt too large or context window too small"
+            | "Cannot split context further",
+        ) => "limit",
+        _ => "other",
+    }
+}
 
 fn handoff(summary: &str) -> Message {
     Message::user(fill(compaction::HANDOFF, &[("summary", summary)]))
@@ -298,11 +320,16 @@ impl<'a> Manager<'a> {
             self.budget >= 1024,
             "Not enough space for messages. Check context window, project instructions and tools."
         );
-        if manual || overflow || before >= budget * 8 / 10 {
-            // The meter includes fixed costs, unlike the automatic trigger.
-            let window = self.llm.window.min(100_000_000);
-            let cap = (window * 3 / 10).saturating_sub(self.fixed);
-            let tail = (cap * 2 / 3).min(32768).min(budget * 2 / 3).min(cap.saturating_sub(2 * MIN_TARGET));
+        let failures = conv
+            .proactive_failure
+            .lock()
+            .unwrap()
+            .filter(|(key, start, _)| *key == self.key && *start == offset)
+            .map_or(0, |(_, _, count)| count);
+        if manual || required || (before >= budget * 8 / 10 && failures < MAX_PROACTIVE_ATTEMPTS) {
+            // All three ratios use the history budget, after fixed and reserved costs.
+            let cap = budget * 6 / 10;
+            let tail = budget * 4 / 10;
             let mut cut = cutoff(&history, &costs, tail, manual);
             if !manual && history.last().is_some_and(|m| m.role == "user") {
                 cut = cut.min(history.len() - 1);
@@ -341,24 +368,14 @@ impl<'a> Manager<'a> {
                 if !group.is_empty() {
                     records.push(group);
                 }
-                // Only fixed costs and a protected user message can make the
-                // 30% target impossible. Never discard that message or loop.
+                // The wrapped handoff plus verbatim tail must fit the 60% goal
+                // and be strictly smaller than both current size estimates.
+                // An indivisible latest user message can make the goal impossible.
                 let available = cap.saturating_sub(recent);
                 let room = self.budget.min(raw).min(before).saturating_sub(recent);
-                let room = if available >= MIN_TARGET * 2 {
-                    room.min(available + 1) // reduce checks a strict bound, including wrapper
-                } else {
-                    room
-                };
-                let target = if available < MIN_TARGET * 2 {
-                    // Infeasible meter target: allow a useful handoff, still
-                    // bounded by the real input budget and the original size.
-                    window / 10
-                } else {
-                    cap / 3
-                }
-                .clamp(MIN_TARGET, 16384)
-                .min(room / 2);
+                let room = if available >= MIN_TARGET * 2 { room.min(available + 1) } else { room };
+                // Generation guidance only. Acceptance checks the complete wrapped result.
+                let target = (budget / 10).max(MIN_TARGET).min(room / 2);
                 let mode = if summary.is_empty() { compaction::CREATE } else { compaction::UPDATE };
                 let current = if history.iter().rposition(|m| m.role == "user").is_some_and(|i| i < cut) {
                     compaction::CURRENT_TASK
@@ -368,11 +385,13 @@ impl<'a> Manager<'a> {
                 let preferences = fill(compaction::PREFERENCES, &[("preferences", focus)]);
                 let prompt = format!("{}\n{mode}\n{current}\n{preferences}", compaction::MAIN);
                 let fragment = format!("{}\n{preferences}", compaction::FRAGMENT);
+                let started = std::time::Instant::now();
                 match self
                     .reduce(conv, records, (&prompt, &fragment), target, room, required && !manual)
                     .await
                 {
                     Ok(candidate) => {
+                        *conv.proactive_failure.lock().unwrap() = None;
                         summary_tokens = self.summary_cost(&candidate);
                         let after = recent + summary_tokens;
                         summary = candidate;
@@ -393,8 +412,18 @@ impl<'a> Manager<'a> {
                             .into(),
                         });
                     }
-                    Err(_) if !manual && !required => {
-                        tracing::warn!(before, budget, "Skipping failed proactive compaction");
+                    Err(err) if !manual && !required => {
+                        *conv.proactive_failure.lock().unwrap() = Some((self.key, offset, failures + 1));
+                        tracing::warn!(
+                            before,
+                            budget,
+                            conversation_id = %conv.id,
+                            attempt = failures + 1,
+                            reason = failure_reason(&err),
+                            failed_at = now(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "Skipping failed proactive compaction"
+                        );
                         conv.progress(Phase::Preparing, None);
                     }
                     Err(err) => return Err(err),
@@ -523,14 +552,19 @@ impl<'a> Manager<'a> {
                 r => r?,
             };
             let output = summaries.iter().map(|s| self.tokens(s)).sum::<usize>();
-            let final_size = parts == 1 && output <= target;
-            // Include the handoff wrapper in both strict bounds: smaller
-            // than the original prefix and within the remaining budget.
-            if final_size && self.summary_cost(&summaries[0]) < room {
+            let input = chunks.iter().map(|s| self.tokens(s)).sum::<usize>();
+            // Only the complete handoff can be committed, never a fragment.
+            let fits = parts == 1 && self.summary_cost(&summaries[0]) < room;
+            tracing::info!(conversation_id = %conv.id, level, parts, input, output, target, room, fits, "Compaction pass");
+            if fits {
                 return Ok(summaries.into_iter().next().unwrap());
             }
-            let input = chunks.iter().map(|s| self.tokens(s)).sum::<usize>();
-            if final_size || output >= input {
+            // Do not recursively summarize an ordinary oversized answer. Let the
+            // checkpoint-level retry limit govern the next automatic attempt.
+            if parts == 1 && level == 1 && !recover && output < input {
+                bail!("Compaction exceeded history budget");
+            }
+            if (parts == 1 && output <= target) || output >= input {
                 // Repartition the inputs, not the inflated replies. Keep the
                 // same depth and call caps; never retry transport failures.
                 let smaller = (limit.min(input) / 2).max(256);

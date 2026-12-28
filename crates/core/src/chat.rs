@@ -341,6 +341,7 @@ pub struct Conversation {
     stop: watch::Sender<bool>,
     /// Serializes file writes so an older snapshot never lands last.
     save: tokio::sync::Mutex<()>,
+    pub(crate) proactive_failure: Mutex<Option<([u8; 32], usize, usize)>>,
 }
 
 pub struct Conversations {
@@ -970,6 +971,7 @@ impl Conversation {
             events,
             stop,
             save: tokio::sync::Mutex::new(()),
+            proactive_failure: Default::default(),
         }
     }
 

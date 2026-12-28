@@ -74,7 +74,7 @@ async fn exercise(window: usize, input: String) -> Result<()> {
     let (messages, usage, cp) = manager.prepare(&conv, None, false).await?;
     assert!(calls.load(Ordering::Relaxed) > 2);
     assert_eq!(messages.last().unwrap().content.as_deref(), Some("last reply"));
-    assert!(usage.fixed + usage.history <= window * 3 / 10);
+    assert!(usage.history <= usage.budget * 6 / 10);
     assert_eq!(conv.active_history().0, 0);
     let cp = cp.unwrap();
     assert_eq!(cp.model, "small");
@@ -97,7 +97,7 @@ async fn verbose_model(failures: usize) -> Result<(LlmClient, Arc<std::sync::Mut
 
 #[tokio::test]
 async fn proactive_failure_keeps_full_request_but_manual_and_required_fail() -> Result<()> {
-    let (llm, _) = verbose_model(usize::MAX).await?;
+    let (llm, calls) = verbose_model(usize::MAX).await?;
     let manager = Manager::new(&llm, "mandatory", &[])?;
     let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
     let conv = conversations.create("test", None).await?;
@@ -114,6 +114,15 @@ async fn proactive_failure_keeps_full_request_but_manual_and_required_fail() -> 
     assert_eq!(usage.history, before.history);
     assert_eq!(messages[0].content.as_deref(), Some("mandatory"));
     assert_eq!(json!(&messages[1..]), json!(conv.active_history().2));
+    let attempts = calls.lock().unwrap().len();
+    assert!(attempts > 0);
+    let next = Manager::new(&llm, "mandatory", &[])?;
+    assert!(next.prepare(&conv, None, false).await?.2.is_none());
+    let after_retry = calls.lock().unwrap().len();
+    assert!(after_retry > attempts);
+    conv.commit_reply(&Message::assistant(" more".repeat(manager.budget / 15))).await?;
+    assert!(next.prepare(&conv, None, false).await?.2.is_none());
+    assert_eq!(calls.lock().unwrap().len(), after_retry);
     let command = ChatCommand::Compact { instructions: String::new() };
     assert!(manager.prepare(&conv, Some(&command), false).await.is_err());
     assert!(manager.prepare(&conv, None, true).await.is_err());
@@ -316,16 +325,18 @@ async fn summary_overflow_retries_smaller_chunks_but_bad_requests_do_not_retry()
 }
 
 #[tokio::test]
-async fn reasoning_headroom_does_not_expand_the_stored_summary_budget() -> Result<()> {
+async fn a_fitting_handoff_above_generation_target_is_accepted() -> Result<()> {
     let (llm, log) = scripted_model(|i| Ok(if i == 1 { " a".repeat(200) } else { "short".into() })).await?;
     let manager = Manager::new(&llm, "system", &[])?;
     let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
     conv.commit_reply(&sized(&manager, 300)).await?;
     let command = ChatCommand::Compact { instructions: String::new() };
     let (_, _, cp) = manager.prepare(&conv, Some(&command), false).await?;
-    assert_eq!(cp.unwrap().summary, "short");
+    let cp = cp.unwrap();
+    assert_eq!(cp.summary, " a".repeat(200));
+    assert!(cp.after < cp.before);
     let log = log.lock().unwrap();
-    assert_eq!(log.len(), 2);
+    assert_eq!(log.len(), 1);
     assert!((151..=1024).contains(&log[0]["max_tokens"].as_u64().unwrap()));
     Ok(())
 }
@@ -364,11 +375,10 @@ async fn checkpoint_budget_includes_fixed_costs_across_windows() -> Result<()> {
         llm.window = window;
         let manager = Manager::new(&llm, &system, &[])?;
         let conv = chats.create("test", None).await?;
-        let cap = window * 3 / 10 - manager.fixed;
-        let retained = (cap * 2 / 3).min(32768);
+        let retained = manager.budget * 4 / 10;
         conv.commit_reply(&Message::user("Continue editing module A")).await?;
         // One group above the boundary and one that fits the tail exactly.
-        conv.commit_reply(&Message::assistant(" history".repeat(retained + 256))).await?;
+        conv.commit_reply(&Message::assistant(" a".repeat(retained + 256))).await?;
         let tail = sized(&manager, retained);
         conv.commit_reply(&tail).await?;
         let command = ChatCommand::Compact { instructions: String::new() };
@@ -377,8 +387,7 @@ async fn checkpoint_budget_includes_fixed_costs_across_windows() -> Result<()> {
         assert_eq!(cp.covered_until, 2);
         assert_eq!(usage.history, retained + usage.summary);
         assert_eq!(json!(messages.last()), json!(tail));
-        assert!(cp.after + usage.fixed <= window * 3 / 10);
-        assert!(usage.summary < 16384);
+        assert!(cp.after <= usage.budget * 6 / 10);
         assert_eq!(instructions(log.lock().unwrap().last().unwrap()), PINNED_CURRENT_TASK);
         conv.checkpoint(cp).await?;
         assert!(manager.prepare(&conv, None, false).await?.2.is_none());
@@ -490,4 +499,57 @@ async fn goal_and_omitted_media_texts_are_pinned() -> Result<()> {
         assert_eq!(messages.last().unwrap().content.as_deref(), Some(expected.as_str()));
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn auto_preserves_recent_history_and_enforces_wrapped_ceiling() -> Result<()> {
+    for oversized in [false, true] {
+        let (llm, log) = scripted_model(move |_| Ok(" a".repeat(if oversized { 700 } else { 480 }))).await?;
+        let manager = Manager::new(&llm, "system", &[])?;
+        let conv =
+            Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+        let retained = manager.budget * 4 / 10;
+        let latest = Message::user("continue without changing the schema");
+        let tail = sized(&manager, retained - manager.cost(&latest));
+        conv.commit_reply(&sized(&manager, manager.budget * 8 / 10 - retained)).await?;
+        conv.commit_reply(&tail).await?;
+        conv.commit_reply(&latest).await?;
+        let (messages, usage, cp) = manager.prepare(&conv, None, false).await?;
+        assert_eq!(log.lock().unwrap().len(), 1);
+        assert_eq!(json!(&messages[messages.len() - 2..]), json!([tail, latest]));
+        if oversized {
+            assert!(cp.is_none());
+            assert_eq!(usage.history, usage.compact_at);
+        } else {
+            let cp = cp.unwrap();
+            assert_eq!(cp.covered_until, 1);
+            assert_eq!(cp.after, retained + usage.summary);
+            assert!(cp.after <= manager.budget * 6 / 10);
+            conv.checkpoint(cp).await?;
+            assert!(manager.prepare(&conv, None, false).await?.2.is_none());
+            assert_eq!(log.lock().unwrap().len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn large_handoff_above_soft_target_is_not_resummarized() -> Result<()> {
+    let (llm, calls) = scripted_model(|n| Ok(" data".repeat(if n == 1 { 19044 } else { 19666 }))).await?;
+    let llm = llm.with_window(Some(1_050_000));
+    let manager = Manager::new(&llm, "mandatory", &[])?;
+    let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let conv = conversations.create("test", None).await?;
+    let summary = manager
+        .reduce(&conv, vec![" a".repeat(641395)], ("summary", "fragment"), 16384, 270000, false)
+        .await?;
+    assert!(manager.tokens(&summary) > 16384);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn proactive_failure_reason_never_echoes_provider_text() {
+    assert_eq!(failure_reason(&anyhow::anyhow!("Compaction made no progress")), "no_progress");
+    assert_eq!(failure_reason(&anyhow::anyhow!("private provider response")), "other");
 }
