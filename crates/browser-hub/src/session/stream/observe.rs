@@ -20,39 +20,119 @@ pub(in crate::session) struct Observers {
     refresh: Arc<Notify>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Thumbnail,
+    Sealed,
+    Return,
+}
+
+// Run in isolated worlds, including child frames, not in a page's patched JS
+// environment. An inaccessible frame must not silently bypass the check.
+const CHECK: &str = r#"((purpose, checkEcho) => {
+    let text = '';
+    let frames = 0;
+    const scan = root => {
+        if (checkEcho) {
+            text += (root.body || root).textContent || '';
+            if (text.length > 1000000) return false;
+        }
+        for (const e of root.querySelectorAll('*')) {
+            if (e.matches('iframe,frame')) frames++;
+            if (e.shadowRoot && (purpose === 'thumbnail' || !scan(e.shadowRoot))) return false;
+            const field = e.matches('input,textarea') || e.isContentEditable;
+            const value = field && (e.value || (e.isContentEditable && e.textContent));
+            if (checkEcho && value && e.matches('input,textarea')) {
+                text += '\n' + value;
+                if (text.length > 1000000) return false;
+            }
+            const privateField = e.matches('input[type=password],input[type=file],[data-unum-filled]') ||
+                /(?:^|\s)(?:one-time-code|current-password|new-password|cc-\S+)/i.test(e.getAttribute('autocomplete') || '') ||
+                (field && /password|passcode|otp|verification.?code|security.?code|totp|^(pin|code)$/i.test(e.name || e.id || ''));
+            if (privateField && (purpose !== 'return' || value)) return false;
+            if (purpose !== 'return' && e.matches('object,embed')) return false;
+            if (purpose === 'thumbnail' && (e.matches('iframe,frame,canvas,video,textarea,[contenteditable]') ||
+                (e.matches('input:not([type=hidden])') && value))) return false;
+            if (purpose === 'sealed' && value && e.matches('input,textarea') &&
+                !e.matches('input[type=hidden],input[type=search],input[role=searchbox],input[type=button],input[type=submit],input[type=checkbox],input[type=radio]') &&
+                !e.closest('[role=search],search') && !/^(q|query|search)$/i.test(e.name || '')) return false;
+        }
+        return true;
+    };
+    return scan(document) ? {frames, text} : null;
+})"#;
+
+type Identity = Vec<(String, String, String)>;
+
 impl Session {
-    /// Caller holds busy. Bound both sides of the capture to the same safe
-    /// document. Never touch the idle timer, viewport or control lease.
+    pub(in crate::session) async fn returnable_document(&self) -> Result<Identity> {
+        self.checked_document(Purpose::Return).await
+    }
+
     pub(in crate::session) async fn passive_capture(&self, quality: u32) -> Result<Screenshot> {
-        let before = self.passive_document().await?;
+        self.checked_capture(quality, Purpose::Thumbnail).await
+    }
+
+    // Caller holds busy. Bound both sides of capture to the same frame tree.
+    async fn checked_capture(&self, quality: u32, purpose: Purpose) -> Result<Screenshot> {
+        let before = self.checked_document(purpose).await?;
         let shot = self.capture(quality).await?;
-        ensure!(before == self.passive_document().await?, "page changed");
+        ensure!(before == self.checked_document(purpose).await?, "page changed");
         Ok(shot)
     }
 
-    async fn passive_document(&self) -> Result<(String, String)> {
+    async fn checked_document(&self, purpose: Purpose) -> Result<Identity> {
         let cdp = &self.shared.cdp;
         let tree = cdp.call("Page.getFrameTree", json!({})).await?;
-        let frame = &tree["frameTree"]["frame"];
-        let loader = frame["loaderId"].as_str().context("no document")?;
-        let url = frame["url"].as_str().context("no address")?;
-        ensure!(
-            !loader.is_empty()
-                && origin_of(url).is_some()
-                && !crate::session::sensitive(url)
-                && !self.private_documents.lock().unwrap().contains(loader),
-            "protected document"
-        );
-        let world = cdp
-            .call("Page.createIsolatedWorld", json!({"frameId":frame["id"],"worldName":"unum-observe"}))
-            .await?;
-        let context = world["executionContextId"].as_i64().context("no isolated world")?;
-        let safe = r#"![...document.querySelectorAll('*')].some(e=>e.shadowRoot||e.matches('iframe,frame,object,embed,canvas,video,textarea,[contenteditable],input[type=password],input[type=file],[autocomplete~=one-time-code],[autocomplete^=cc-],[data-unum-filled]')||(e.matches('input:not([type=hidden])')&&e.value))"#;
-        let check = cdp
-            .call("Runtime.evaluate", json!({"contextId":context,"returnByValue":true,"expression":safe}))
-            .await?;
-        ensure!(check["result"]["value"] == true, "protected content");
-        Ok((loader.to_owned(), url.to_owned()))
+        let mut pending = vec![&tree["frameTree"]];
+        let mut identity = Vec::new();
+        let mode = match purpose {
+            Purpose::Thumbnail => "thumbnail",
+            Purpose::Sealed => "sealed",
+            Purpose::Return => "return",
+        };
+        // A redirect can echo an earlier private value on a new loader. Never
+        // pass saved secrets to the renderer, even in the isolated world.
+        let check_echo = purpose != Purpose::Return && !self.secrets.lock().unwrap().is_empty();
+        let expression = format!("{CHECK}('{mode}', {check_echo})");
+        while let Some(node) = pending.pop() {
+            let frame = &node["frame"];
+            let id = frame["id"].as_str().context("no frame")?;
+            let loader = frame["loaderId"].as_str().context("no document")?;
+            let url = frame["url"].as_str().context("no address")?;
+            ensure!(!loader.is_empty() && frame["unreachableUrl"].is_null(), "invalid document");
+            if identity.is_empty() {
+                owner_address(url)?;
+            }
+            if purpose != Purpose::Return {
+                ensure!(!self.private_documents.lock().unwrap().contains(loader), "protected document");
+            }
+            let world = cdp
+                .call("Page.createIsolatedWorld", json!({"frameId":id,"worldName":"unum-observe"}))
+                .await?;
+            let context = world["executionContextId"].as_i64().context("no isolated world")?;
+            let check = cdp
+                .call(
+                    "Runtime.evaluate",
+                    json!({"contextId":context,"returnByValue":true,"expression":expression}),
+                )
+                .await?;
+            let children = node["childFrames"].as_array().map(Vec::as_slice).unwrap_or_default();
+            ensure!(
+                check["result"]["value"]["frames"].as_u64() == Some(children.len() as u64),
+                "protected content"
+            );
+            if check_echo {
+                let text = check["result"]["value"]["text"].as_str().context("missing content")?;
+                ensure!(
+                    self.secrets.lock().unwrap().iter().all(|s| s.is_empty() || !text.contains(s.as_str())),
+                    "private content"
+                );
+            }
+            pending.extend(children);
+            identity.push((id.to_owned(), loader.to_owned(), url.to_owned()));
+        }
+        Ok(identity)
     }
 
     pub(in crate::session) fn hide_observed_page(&self) {
@@ -140,7 +220,7 @@ impl Session {
                 last = if frame { params["data"].clone() } else { Value::Null };
                 let capture = async {
                     let (width, height) = self.viewport().await?;
-                    let shot = self.passive_capture(72).await?;
+                    let shot = self.checked_capture(72, Purpose::Sealed).await?;
                     Ok::<_, anyhow::Error>(Picture {
                         width,
                         height,

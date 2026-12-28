@@ -1,4 +1,4 @@
-//! Login-scoped developer grants. They gate the direct browser.
+//! Legacy login-scoped developer preference. Not an authorization for browser access.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -30,6 +30,7 @@ impl Diagnostics {
         }
     }
     // Removing this session drops its sender even if diagnostics are immediately re-enabled.
+    #[cfg(test)]
     pub fn watch(&self, id: Uuid) -> Option<tokio::sync::watch::Receiver<()>> {
         Some(self.enabled.lock().unwrap().get(&(self.owner, id))?.subscribe())
     }

@@ -1,7 +1,7 @@
 //! Direct control: frames and input flow independently over one sealed channel.
 //! Chromium holds back frames until they are acknowledged, so a slow client
 //! skips to the current page instead of replaying old ones.
-use super::{Session, origin_of};
+use super::Session;
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crypto_box::{
@@ -19,6 +19,7 @@ use unum_proto::browser::{PointerButton, PointerPhase, StreamCommand, StreamEven
 use uuid::Uuid;
 
 mod observe;
+mod popups;
 pub(super) use observe::Observers;
 
 const IN_FLIGHT: usize = 2;
@@ -78,6 +79,9 @@ impl Channel {
 }
 
 struct Live {
+    standalone: bool,
+    workers: std::sync::atomic::AtomicBool,
+    popup: StdMutex<Option<popups::Offer>>,
     direct: bool,
     channel: Channel,
     frames: Semaphore,
@@ -131,7 +135,10 @@ impl Session {
             let (sender, turn) = tokio::sync::watch::channel(());
             lease.stream = Some(sender);
             let live = Live {
+                popup: Default::default(),
                 direct: lease.direct,
+                standalone: lease.standalone,
+                workers: Default::default(),
                 channel,
                 frames: Semaphore::new(IN_FLIGHT),
                 probe: Notify::new(),
@@ -158,6 +165,7 @@ impl Session {
                 r = self.push_dialogs(&live) => r.map(|()|false),
                 r = self.read_input(&live, device, key, last, &mut input) => r,
                 r = self.push_frames(&live, events) => r.map(|()| false),
+                r = self.push_popups(&live) => r.map(|()| false),
                 r = self.push_page(&live) => r.map(|()| false),
             }
         }
@@ -263,21 +271,14 @@ impl Session {
         self.remember_typed(live, true).await;
         ensure!(!*self.closed.borrow(), "browser closed");
         let cdp = &self.shared.cdp;
-        // Do not return a login form or an unfinished challenge to the agent.
-        let safe = cdp
-            .eval(
-                r#"(() => { const all=(r)=>[...r.querySelectorAll('*')].flatMap(e=>e.shadowRoot?[e,...all(e.shadowRoot)]:[e]);
-                return !all(document).some(e=>e.matches('input[type=password],input[autocomplete~=one-time-code]')
-                  && e.value && e.getClientRects().length); })()"#,
-            )
-            .await?;
-        if safe != true {
+        let Ok(page) = self.returnable_document().await else { return Ok(false) };
+        self.shared.save().await?;
+        if self.dialog().is_some() || self.returnable_document().await.ok() != Some(page) {
             return Ok(false);
         }
         let _ = cdp.call("Page.stopScreencast", json!({})).await;
         cdp.call("Emulation.setTouchEmulationEnabled", json!({"enabled":false})).await?;
         cdp.call("Emulation.clearDeviceMetricsOverride", json!({})).await?;
-        self.shared.save().await?;
         if self.dialog().is_some() {
             return Ok(false);
         }
@@ -357,7 +358,10 @@ impl Session {
             StreamInput::Key { .. } | StreamInput::Text { .. } | StreamInput::Compose { .. } => true,
             _ => false,
         };
-        if guarded && self.origin().await.ok().as_deref() != Some(&command.origin) {
+        if guarded
+            && (command.origin.is_empty()
+                || self.owner_origin().await.ok().as_deref() != Some(&command.origin))
+        {
             live.probe.notify_one();
             return Ok(());
         }
@@ -476,10 +480,34 @@ impl Session {
                 self.soft("Input.insertText", json!({"text":text})).await?;
                 self.remember_typed(live, false).await;
             }
+            StreamInput::ServiceWorkers { enabled } => {
+                // This page has its own disposable context, never shared with
+                // an agent or a capsule. Never change the storage control page.
+                if live.standalone
+                    && self.owner_origin().await.ok().as_deref() == Some(&command.origin)
+                    && cdp.call("Network.setBypassServiceWorker", json!({"bypass":!enabled})).await.is_ok()
+                {
+                    live.workers.store(enabled, Ordering::Release);
+                }
+                live.channel
+                    .send(
+                        &StreamEvent::ServiceWorkers {
+                            seq: live.channel.next(),
+                            enabled: live.workers.load(Ordering::Acquire),
+                        },
+                        &[],
+                    )
+                    .await?;
+            }
+            StreamInput::Popup { id, open } => {
+                self.answer_popup(live, &command.origin, id, open).await?;
+            }
             StreamInput::Navigate { url } => {
-                ensure!(live.direct, "not a standalone tab");
                 self.remember_typed(live, true).await;
-                if (direct_address(&url).is_err() || self.navigate(&url).await.is_err())
+                if (url.len() > 2048
+                    || owner_address(&url).is_err()
+                    || self.owner_origin().await.ok().as_deref() != Some(&command.origin)
+                    || self.navigate(&url).await.is_err())
                     && self.dialog().is_none()
                 {
                     live.channel
@@ -710,7 +738,7 @@ impl Session {
     async fn push_page(&self, live: &Live) -> Result<()> {
         let mut last = None;
         loop {
-            let origin = self.current_url().await.ok().and_then(|u| origin_of(&u)).unwrap_or_default();
+            let origin = self.owner_origin().await.unwrap_or_default();
             let (x, y) = *live.point.lock().unwrap();
             let script = format!(
                 r#"(() => {{ {ACTIVE}
@@ -747,25 +775,38 @@ impl Session {
     }
 }
 
-// Manual control doesn't have the conversation approval path. Fail closed for
-// direct opens that would require an extra access or execution decision.
-pub(super) fn direct_address(url: &str) -> Result<()> {
-    ensure!(url.len() <= 2048 && !url.chars().any(char::is_control), "invalid address");
+// Explicit addresses and intercepted document redirects share the same web-only policy.
+pub(super) fn owner_address(url: &str) -> Result<()> {
+    let (_, rest) = url.split_once("://").context("invalid address")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    ensure!(
+        !authority.is_empty()
+            && !authority.contains('@')
+            && !url.contains('\\')
+            && url.trim() == url
+            && !url.chars().any(char::is_control),
+        "invalid address"
+    );
     super::operations::web_origin(url)?;
-    ensure!(!super::sensitive(url), "approval required");
     Ok(())
 }
+
 #[test]
-fn direct_addresses_require_plain_web_destinations() {
+fn owner_addresses_require_plain_web_destinations() {
     for url in [
         "file:///tmp",
         "javascript:1",
+        "about:blank",
+        "chrome://settings",
+        "data:text/plain,hi",
         "https://a:b@example.org",
-        "https://example.org/%64elete",
-        "https://example.org/admin",
+        "https://@example.org",
+        "https:///user@example.org",
         "http://a\nb",
     ] {
-        assert!(direct_address(url).is_err());
+        assert!(owner_address(url).is_err());
     }
-    assert!(direct_address("https://example.org/path").is_ok());
+    for url in ["https://example.org/admin", "http://example.org/login?next=/delete"] {
+        assert!(owner_address(url).is_ok());
+    }
 }

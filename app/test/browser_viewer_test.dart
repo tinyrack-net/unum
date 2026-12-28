@@ -197,7 +197,7 @@ void main() {
     hub.dialog(null, seq: 11);
     await t.pump();
     await t.pump();
-    expect(field, findsNothing);
+    expect(t.widget<EditableText>(field).controller.text, isEmpty);
     expect(page, findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
@@ -586,6 +586,70 @@ void main() {
       input.paste('a\r\nb');
       expect(sent, ['text:a', 'key:Enter', 'text:b']);
     });
+  });
+
+  for (final language in ['en', 'ko', 'ja']) {
+    testWidgets('service workers are opt-in for the direct tab only ($language)', (t) async {
+      final hub = await _open(t, direct: true, locale: Locale(language), size: const Size(390, 844));
+      final toggle = find.byType(TRSwitch);
+      expect(t.widget<TRSwitch>(toggle).checked, isFalse);
+      await t.tap(toggle);
+      await t.pump();
+      final command = hub.of('service_workers').single;
+      expect((command['origin'], command['enabled']), ('https://example.test', true));
+      hub.event({'type': 'service_workers', 'seq': 4, 'enabled': true});
+      await t.pump();
+      expect(t.widget<TRSwitch>(toggle).checked, isTrue);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('blank handoff navigates before a frame without sharing address input', (t) async {
+    final hub = await _open(t, frame: false);
+    expect(find.byType(TRSwitch), findsNothing);
+    hub.page(origin: '');
+    await t.pump();
+    final field = find.byType(TRTextField);
+    for (final bad in ['file:///tmp', 'https://user:pass@host.test', 'javascript:alert(1)']) {
+      await t.tap(field);
+      await t.pump();
+      await t.enterText(field, bad);
+      await t.testTextInput.receiveAction(TextInputAction.go);
+      await t.pump();
+      expect(hub.of('navigate'), isEmpty);
+    }
+    await t.tap(field);
+    await t.pump();
+    await t.enterText(field, 'shop.test/cart?example=1');
+    await t.pump();
+    expect(t.widget<TRTextField>(field).controller!.text, 'shop.test/cart?example=1');
+    expect(t.widget<TRTextField>(field).enabled, isTrue);
+    await t.tap(find.bySemanticsLabel('Go').last);
+    await t.pump();
+    final command = hub.of('navigate').single;
+    expect(command['origin'], '');
+    expect(command['url'], 'https://shop.test/cart?example=1');
+    expect(hub.of('text'), isEmpty);
+    expect(t.widget<TRTextField>(field).controller!.text, isEmpty);
+    hub.event({'type': 'navigation_failed', 'seq': 3});
+    await t.pump();
+    expect(find.byType(InlineError), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('popup uses sealed source origin and waits for an explicit decision', (t) async {
+    final hub = await _open(t);
+    const id = 'bee2dd08-e8ce-4f3d-b66a-000000000011';
+    hub.event({'type': 'popup', 'seq': 3, 'origin': 'https://shop.test', 'id': id});
+    await t.pump();
+    expect(find.text('https://shop.test'), findsOneWidget);
+    expect(hub.of('popup'), isEmpty);
+    expect(hub.of('navigate'), isEmpty);
+    await t.tap(find.text('Open'));
+    await t.pump();
+    final reply = hub.of('popup').single;
+    expect((reply['id'], reply['origin'], reply['open']), (id, 'https://example.test', true));
+    await t.pumpWidget(const SizedBox());
   });
 
   testWidgets('a blocked address is explained at the field until it changes', (t) async {

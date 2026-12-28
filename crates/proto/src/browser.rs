@@ -121,6 +121,15 @@ pub enum PointerButton {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamInput {
+    /// Only the authenticated owner of a standalone disposable tab.
+    ServiceWorkers {
+        enabled: bool,
+    },
+    /// Answer one link suggestion in the current encrypted owner session.
+    Popup {
+        id: Uuid,
+        open: bool,
+    },
     /// Sealed owner channel only. Text is allowed only for an accepted prompt.
     Dialog {
         id: Uuid,
@@ -183,6 +192,16 @@ pub enum StreamInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    ServiceWorkers {
+        seq: u64,
+        enabled: bool,
+    },
+    /// Only the destination origin is disclosed. None clears the suggestion.
+    Popup {
+        seq: u64,
+        id: Option<Uuid>,
+        origin: String,
+    },
     /// Only to the controlling viewer. A null dialog clears the previous one.
     Dialog {
         seq: u64,
@@ -375,6 +394,9 @@ pub struct BrowserTab {
     pub profile_name: String,
     pub tab: String,
     pub origin: String,
+    /// Owner UI only; never a redirect path, fragment or query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_origin: Option<String>,
     pub manual: bool,
     pub activity: Vec<String>,
 }

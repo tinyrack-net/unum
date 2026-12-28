@@ -98,12 +98,9 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('browser control waits for an explicit profile', (t) async {
+  testWidgets('browser control is not a developer option', (t) async {
     await _open(t);
-    final open = find.widgetWithText(TRButton, l.directBrowserOpen);
-    await t.ensureVisible(open);
-    expect(find.text(l.browserChooseProfile), findsOneWidget);
-    expect(t.widget<TRButton>(open).onPressed, isNull);
+    expect(find.text(l.directBrowserOpen), findsNothing);
   });
 
   testWidgets('default prompts turn off without a question or a reset', (t) async {

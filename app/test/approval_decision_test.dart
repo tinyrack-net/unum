@@ -249,14 +249,11 @@ void main() {
         ApprovalRequest(
           tool: 'browser_open',
           summary: '',
-          arguments: {'origin': 'https://shop.example', 'scope': scope},
+          arguments: {'origin': 'https://shop.example', 'scope': scope, 'navigation': true},
         ),
       );
-      expect(card.title, contains(scope == 'task' ? 'this task' : 'Allow this action'));
-      expect(
-        card.description,
-        contains(scope == 'task' ? 'Actions follow their own permissions' : 'payment'),
-      );
+      expect(card.title, contains('once?'));
+      expect(card.title.contains('this task'), scope == 'task');
       expect(find.byType(TRMenu), findsNothing);
     }
   });

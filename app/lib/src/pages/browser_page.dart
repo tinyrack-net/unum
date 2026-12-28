@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../action_roles.dart';
+import '../chat/browser_viewer.dart';
 import '../command_lane.dart';
 import '../core_client.dart';
 import '../demo/demo_session.dart';
@@ -58,6 +59,17 @@ class _BrowserSettingsState extends State<BrowserSettings>
   final _name = TextEditingController();
   final _description = TextEditingController();
   List<BrowserProfile>? _profiles;
+  String? _profile;
+
+  Future<void> _openTab() async {
+    final profile = _profile;
+    if (profile == null || busy || widget.session.isDemo) return;
+    final api = widget.session.api;
+    await showTRViewer<void>(
+      context: context,
+      builder: (_) => BrowserViewer.direct(api: api, profile: profile),
+    );
+  }
 
   /// The saved profile this edit started from.
   BrowserProfile? _original;
@@ -91,6 +103,7 @@ class _BrowserSettingsState extends State<BrowserSettings>
     final profiles = await widget.session.api.browserProfiles();
     if (!mounted) return;
     _profiles = profiles;
+    if (!profiles.any((p) => p.id == _profile)) _profile = null;
     if (widget.profile case final id?) _restore(profiles.where((p) => p.id == id).firstOrNull);
   }
 
@@ -317,6 +330,35 @@ class _BrowserSettingsState extends State<BrowserSettings>
           skeleton: const LoadingRows(settings: true, description: true),
           empty: create.empty(),
           content: (profiles) => [
+            Section(
+              title: l.directBrowser,
+              description: l.directBrowserHint,
+              child: TRSettingsForm(
+                children: [
+                  TRSelect<String>.controlled(
+                    presentation: TRSelectPresentation.adaptive(context),
+                    label: l.browserProfileLabel,
+                    placeholder: l.browserChooseProfile,
+                    enabled: !busy,
+                    value: _profile,
+                    items: [for (final p in profiles) TRSelectItem(value: p.id, label: p.name)],
+                    onValueChange: (value) {
+                      if (value != null) setState(() => _profile = value);
+                    },
+                  ),
+                  TRActionGroup(
+                    alignment: WrapAlignment.end,
+                    children: [
+                      TRButton(
+                        intent: AppAction.commit,
+                        onPressed: !busy && !widget.session.isDemo && _profile != null ? _openTab : null,
+                        child: Text(l.directBrowserOpen),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
             TRSettingsGroup(
               children: [
                 for (final p in profiles)

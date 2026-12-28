@@ -26,24 +26,24 @@ pub(super) async fn open(
         (None, None) => None,
         _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, "expected capsule and revision")),
     };
-    // A capsule never turns on or uses the developer grant.
-    let enabled = if refresh.is_none() {
-        let grant = app.diagnostics.watch(device.id);
-        Some(grant.ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Diagnostics disabled"))?)
-    } else {
-        None
-    };
+    // Owner control is an authenticated client operation, not an agent tool
+    // or a developer diagnostic. Recheck ownership in direct_tab under its
+    // reset barrier too. Never substitute a different profile on deletion.
+    app.browsers
+        .select(&serde_json::json!({"profile":profile}))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "Browser profile unavailable"))?;
     if !app.browsers.configured() {
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Browser disabled"));
     }
     let browsers = app.browsers.clone();
     let runtime = app.runtime.clone();
     // Dropping the relay registers the closing tab before the socket closes.
+    let standalone = refresh.is_none();
     let revoked = async move {
-        match (refresh, enabled) {
-            (Some((id, revision)), _) => runtime.refresh_revoked(&id, revision).await,
-            (None, Some(mut enabled)) => drop(enabled.changed().await),
-            (None, None) => {}
+        match refresh {
+            Some((id, revision)) => runtime.refresh_revoked(&id, revision).await,
+            None => std::future::pending::<()>().await,
         }
     };
     Ok(ws.max_message_size(32 * 1024).on_upgrade(move |mut socket| {
@@ -51,7 +51,7 @@ pub(super) async fn open(
             let code = tokio::select! {
                 biased;
                 _ = revoked => 4001,
-                result = relay(&mut socket, browsers, profile, device.id) => {
+                result = relay(&mut socket, browsers, profile, device.id, standalone) => {
                     if let Err(e) = &result {
                         tracing::debug!("direct browser ended: {e:#}");
                     }
@@ -70,9 +70,10 @@ async fn relay(
     browsers: crate::browser::Browsers,
     profile: Uuid,
     device: Uuid,
+    standalone: bool,
 ) -> anyhow::Result<()> {
     let tab = browsers.direct_tab(profile).await?;
-    let key = tab.direct_control().await?;
+    let key = if standalone { tab.direct_control().await? } else { tab.sign_in_control().await? };
     socket.send(Message::Binary(key.to_vec().into())).await?;
     let (mut sink, mut source) = socket.split();
     let (input, commands) = mpsc::channel(64);

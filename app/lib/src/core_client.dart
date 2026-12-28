@@ -1355,16 +1355,26 @@ class BrowserDialog {
   final BrowserDialogKind kind;
 }
 
+/// Only display a web origin. Never use a path, userinfo or a placeholder as one.
+String browserOrigin(String? value) {
+  final uri = Uri.tryParse(value ?? '');
+  if (uri == null || !['https', 'http'].contains(uri.scheme) || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+    return '';
+  }
+  return uri.origin;
+}
+
 class BrowserTab {
   BrowserTab.fromJson(Map<String, dynamic> data)
     : id = data['id'],
       profile = data['profile'],
       profileName = data['profile_name'],
       tab = data['tab'],
-      origin = data['origin'],
+      origin = browserOrigin(data['origin']),
+      blockedOrigin = browserOrigin(data['blocked_origin']),
       manual = data['manual'],
       activity = (data['activity'] as List).cast<String>();
-  final String id, profile, profileName, tab, origin;
+  final String id, profile, profileName, tab, origin, blockedOrigin;
   final bool manual;
   final List<String> activity;
   String get label => '$profileName · $tab';
@@ -1470,9 +1480,11 @@ class CoreApi {
       ? null
       : WebSocketChannel.connect(config.ws('/ws/browser-watch/$conversation/$tab'));
 
-  /// One developer tab per socket. Addresses travel only inside sealed navigate packets.
+  /// One owner tab per socket. Addresses travel only inside sealed navigate packets.
   WebSocketChannel? directBrowserSocket(String profile) =>
-      config.backend != null ? null : WebSocketChannel.connect(config.ws('/ws/direct-browser/$profile'));
+      config.backend != null
+      ? null
+      : WebSocketChannel.connect(config.ws('/ws/direct-browser/${Uri.encodeComponent(profile)}'));
 
   /// Sign in again for a capsule refresh. The server accepts it only for the
   /// profile and revision the owner approved, without developer diagnostics.
@@ -3351,7 +3363,7 @@ sealed class AgentRequest {
     ),
     'browser_help' => BrowserHelpRequest(
       j['conversation'] as String,
-      j['origin'] as String,
+      browserOrigin(j['origin']),
       (j['public_key'] as List).cast<int>(),
     ),
     'verification' => VerificationRequest(j['origin'] as String, (j['public_key'] as List).cast<int>()),

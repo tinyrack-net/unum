@@ -21,6 +21,9 @@ import 'package:unum_app/src/widgets.dart' show AppDensity;
 import 'capture_fonts.dart';
 
 class _Session extends Fake implements AppSession {
+  @override
+  bool get isDemo => false;
+
   _Session(this.api);
   @override
   final CoreApi api;

@@ -177,7 +177,17 @@ impl Browsers {
             let manual = s.control_key().await.is_some();
             let origin = if manual { String::new() } else { s.origin().await.unwrap_or_default() };
             let activity = s.activity();
-            tabs.push(BrowserTab { id: s.id, profile, profile_name, tab: k.3, origin, manual, activity });
+            let blocked_origin = if manual { None } else { s.blocked_origin() };
+            tabs.push(BrowserTab {
+                id: s.id,
+                profile,
+                profile_name,
+                tab: k.3,
+                origin,
+                manual,
+                activity,
+                blocked_origin,
+            });
         }
         tabs.sort_by(|a, b| (&a.profile_name, a.profile, &a.tab).cmp(&(&b.profile_name, b.profile, &b.tab)));
         tabs
@@ -260,6 +270,16 @@ pub(super) async fn confirm(
     if !needs_answer(&policy, key)? {
         return Ok(());
     }
+    ask_effect(turn, &policy, tool, summary, arguments).await
+}
+
+async fn ask_effect(
+    turn: &Turn<'_>,
+    policy: &Policy,
+    tool: &str,
+    summary: String,
+    arguments: Value,
+) -> Result<()> {
     let conv = turn.conv;
     let task = conv.browser_turn();
     let answer = conv
@@ -277,7 +297,7 @@ pub(super) async fn confirm(
         "browser action not approved"
     );
     anyhow::ensure!(
-        turn.current_policy().await? == policy,
+        &turn.current_policy().await? == policy,
         "Permissions changed during approval; request the tool again"
     );
     Ok(())
@@ -292,6 +312,10 @@ fn needs_answer(policy: &Policy, key: &str) -> Result<bool> {
 }
 impl Browsers {
     pub(super) async fn access(&self, turn: &Turn<'_>, url: &str) -> Result<()> {
+        self.authorize_url(turn, url, false).await
+    }
+
+    pub(super) async fn authorize_url(&self, turn: &Turn<'_>, url: &str, opening: bool) -> Result<()> {
         let parsed = reqwest::Url::parse(url)?;
         anyhow::ensure!(
             matches!(parsed.scheme(), "http" | "https")
@@ -302,34 +326,32 @@ impl Browsers {
         if let Some(approval) = turn.refresh {
             approval.page(self.profile, &parsed)?;
         }
-        if !browser_hub::sensitive(url) {
-            return Ok(());
-        }
-        // Checked before an earlier grant, so a new block applies at once.
+        // Evaluate both effects against the same snapshot before prompting.
+        // Only site access is reusable. A policy revision invalidates the grant.
         let policy = turn.current_policy().await?;
-        if !needs_answer(&policy, super::SITE)? {
-            return Ok(());
-        }
         let conv = turn.conv;
         let origin = parsed.origin().ascii_serialization();
         let task = conv.browser_turn();
         let key = turn.grant_key(&policy, &format!("browser-access:{task:?}:{:?}:{origin}", self.profile));
-        if task.is_some() && conv.granted(policy.revision, &key) {
-            return Ok(());
-        }
-        confirm(
+        let site =
+            needs_answer(&policy, super::SITE)? && !(task.is_some() && conv.granted(policy.revision, &key));
+        let navigation = opening && needs_answer(&policy, super::ACTION_URL)?;
+        let summary = match (site, navigation) {
+            (false, false) => return Ok(()),
+            (true, false) => format!("Allow access to {origin} for this task?"),
+            (false, true) => format!("Open one URL on {origin}?"),
+            (true, true) => format!("Allow access to {origin} for this task and open this URL once?"),
+        };
+        ask_effect(
             turn,
-            super::SITE,
+            &policy,
             "browser_open",
-            format!("Allow sensitive site {origin} for this task?"),
-            json!({"origin":origin,"profile":self.profile_name,"scope":"task"}),
+            summary,
+            json!({"origin":origin,"profile":self.profile_name,"tab":self.tab,
+                "scope":if site {"task"} else {"once"},"navigation":navigation}),
         )
         .await?;
-        if task.is_some() && task == conv.browser_turn() {
-            anyhow::ensure!(
-                turn.current_policy().await? == policy,
-                "Permissions changed during site approval"
-            );
+        if site && task.is_some() && task == conv.browser_turn() {
             conv.grant(policy.revision, key);
         }
         Ok(())

@@ -252,6 +252,28 @@ void main() {
   }
 
   for (final full in [false, true]) {
+    testWidgets('empty tabs can be taken without preview (full: $full)', (t) async {
+      final api = _Api()..origin = '';
+      final tabs = await api.browserTabs('chat');
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(body: BrowserDock(api: api, id: 'chat', tabs: tabs, full: full)),
+        ),
+      );
+      await t.pumpAndSettle();
+      final l = t.element(find.byType(BrowserDock)).l10n;
+      expect(find.text(l.browserEmptyHint), findsOneWidget);
+      expect(find.text(l.browserProtected), findsNothing);
+      expect(api.previews, 0);
+      expect(api.sockets, isEmpty);
+      await t.tap(find.text(l.browserTake));
+      await t.pump();
+      expect(api.taken, tabs.first.id);
+      await t.pumpWidget(const SizedBox());
+    });
+
     testWidgets('newest activity with complete history (full: $full)', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(390, 844);
