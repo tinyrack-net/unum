@@ -1862,8 +1862,9 @@ void main() {
               );
               continue;
             }
-            if (event is ToolCallEvent && event.id == 'a')
+            if (event is ToolCallEvent && event.id == 'a') {
               expect(current, before, reason: '${event.runtimeType} frame $frame');
+            }
           }
           if (event is ToolCallEvent) {
             expect(t.widget(progress), isA<TRChatToolDisclosure>());
