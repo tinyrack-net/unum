@@ -1428,8 +1428,7 @@ class DemoBackend implements LocalBackend {
       resources[path] = {...input, 'revision': revision + 1};
       return reply(resources[path]!);
     }
-    if (method == 'PUT' &&
-        const {'/api/settings/skills', '/api/settings/mcp'}.contains(path)) {
+    if (method == 'PUT' && const {'/api/settings/skills', '/api/settings/mcp'}.contains(path)) {
       return reply(resources[path] = body());
     }
     if (method == 'PATCH' && (path == '/api/settings/features' || path == '/api/settings/chat')) {

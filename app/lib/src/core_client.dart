@@ -655,18 +655,22 @@ String? inheritedToolRule(Map<String, String> rules, String key, {String? advert
   }
 
   final base = extendedPermissions[key];
-  if (base != null && !rules.keys.any((k) {
-    if (!k.endsWith('*')) return false;
-    final prefix = k.substring(0, k.length - 1);
-    return key.startsWith(prefix) && !base.startsWith(prefix);
-  })) {
+  if (base != null &&
+      !rules.keys.any((k) {
+        if (!k.endsWith('*')) return false;
+        final prefix = k.substring(0, k.length - 1);
+        return key.startsWith(prefix) && !base.startsWith(prefix);
+      })) {
     return rules[base] ?? pattern(base) ?? rules['*'];
   }
   final specific = pattern(key);
   if (specific != null) return specific;
   if (advertised != null) {
     // Legacy agent profiles used the bare service key or advertised tool name.
-    return rules[key.substring(0, key.lastIndexOf(':'))] ?? rules[advertised] ?? pattern(advertised) ?? rules['*'];
+    return rules[key.substring(0, key.lastIndexOf(':'))] ??
+        rules[advertised] ??
+        pattern(advertised) ??
+        rules['*'];
   }
   return key == 'tool_search' || key == 'tool_execute' ? null : rules['*'];
 }
