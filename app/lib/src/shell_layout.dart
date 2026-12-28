@@ -3,6 +3,9 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 /// Geometry specific to Unum's navigation, overlays and simulated OS chrome.
 abstract final class ShellLayout {
+  static const resizeHandle = TRSpacing.small;
+  static const resizeOutline = TRSpacing.threeExtraSmall;
+
   static double entryTravel({required bool mobile}) =>
       mobile ? TRSpacing.fourExtraLarge : TRSpacing.threeExtraLarge;
 

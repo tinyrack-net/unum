@@ -138,7 +138,7 @@ class WindowResizeFrame extends StatefulWidget {
 }
 
 class _WindowResizeFrameState extends State<WindowResizeFrame> {
-  static const _size = TRSpacing.small;
+  static const _size = ShellLayout.resizeHandle;
   Alignment? _edge;
 
   @override
@@ -165,7 +165,7 @@ class _WindowResizeFrameState extends State<WindowResizeFrame> {
 
   @override
   Widget build(BuildContext context) {
-    final line = BorderSide(color: context.tinyrackTheme.primary, width: TRSpacing.threeExtraSmall);
+    final line = BorderSide(color: context.tinyrackTheme.primary, width: ShellLayout.resizeOutline);
     return MouseRegion(
       onEnter: (event) => _hover(event.localPosition),
       onHover: (event) => _hover(event.localPosition),
