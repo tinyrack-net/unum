@@ -88,11 +88,12 @@ const pick=document.querySelector('select'); pick.value=localStorage.line??'0';
 pick.onchange=()=>{localStorage.line=pick.value;location.reload()};
 fetch('/api/usage?line='+pick.value).then(r=>r.json()).then(d=>{
   if(d.popup){
-    const modal=document.createElement('dialog');
+    const modal=document.createElement('div');modal.className='modal-popup show';
+    modal.style='position:fixed;inset:0;background:white;z-index:9000;display:grid;place-content:center';
     const label=document.createElement('p'), action=document.createElement('button');
     label.textContent=d.popup;action.textContent='OK';
-    action.onclick=()=>{modal.close();fetch('/dismissed')};
-    modal.append(label,action);document.body.append(modal);modal.showModal();
+    action.onclick=()=>{modal.remove();fetch('/dismissed')};
+    modal.append(label,action);document.body.append(modal);
   }
   if(d.interrupted){alert('Synthetic carrier notice');return;}
   used.textContent=d.used;state.remove();

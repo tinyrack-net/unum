@@ -14,6 +14,26 @@ class _RefreshScope extends StatelessWidget {
     final tools = {for (final call in request.calls) describeAction(call, null, messages: l).label};
     return TRSettingsGroup(
       children: [
+        for (final rule in request.blockers)
+          TRNavigationRow.staticContent(
+            leading: Icon(rule.action == 'dismiss' ? LucideIcons.mousePointerClick : LucideIcons.clock),
+            label: Text(rule.type == 'modal' ? l.blockerModal : l.blockerLoading),
+            description: TRFlowColumn.related(
+              children: [
+                AppText.detail(
+                  [
+                    rule.action == 'dismiss' ? l.blockerDismiss : l.blockerWait,
+                    if (rule.timeoutMs case final ms?) '${l.blockerTimeout}: $ms ms',
+                    if (rule.onResolved == 'report_error') l.blockerReport,
+                  ].join('\n'),
+                ),
+                if (rule.message case final message?)
+                  AppText.support('${l.blockerMessage}: ${quotedSiteText(message)}'),
+                if (rule.button case final button?)
+                  AppText.support('${l.blockerButton}: ${quotedSiteText(button)}'),
+              ],
+            ),
+          ),
         for (final (icon, label, values) in [
           (LucideIcons.globe, l.capsuleRefreshSites, request.sites.map(_site)),
           (LucideIcons.send, l.reviewSend, request.sends.map(_site)),

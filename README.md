@@ -336,6 +336,16 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   gives the owner private control. Check the page again after control returns.
   The dialog tool is not available to code, capsules, delegates or schedules.
 
+  `browser_blockers` reads visible blocking layers and their actionable controls.
+  `browser_resolve` takes one current layer ID and button ref. These tools inherit
+  snapshot and click rules respectively until configured separately. A global
+  mode supplies defaults; exact rules beat wildcards within a policy. Each
+  agent's own rules are resolved independently and may only narrow global access.
+  `browser_wait` accepts `clear: true` along with text conditions. A wait never
+  clicks. For unattended refreshes, declare exact modal rules in the approved
+  browser scope; a dismissal reports an error and discards partial data.
+  Never treat a label like OK as evidence that an action is harmless.
+
   Sensitive URL detection is heuristic. **Allow all**
   can run browser operations without confirmation, including ones that may
   send data or pay. Settings → Permissions can set each to allow, ask or deny:

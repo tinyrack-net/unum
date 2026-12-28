@@ -17,13 +17,17 @@ const GRACE: Duration = Duration::from_secs(10);
 pub struct WaitFor {
     text: Option<String>,
     gone: Option<String>,
+    clear: bool,
 }
 impl WaitFor {
     pub fn new(text: Option<&str>, gone: Option<&str>) -> Result<Self> {
-        ensure!(text.is_some() || gone.is_some(), "pass text, gone or both");
+        Self::with_clear(text, gone, false)
+    }
+    pub fn with_clear(text: Option<&str>, gone: Option<&str>, clear: bool) -> Result<Self> {
+        ensure!(text.is_some() || gone.is_some() || clear, "pass text, gone or clear");
         let (text, gone) = (text.map(normal), gone.map(normal));
         ensure!([&text, &gone].into_iter().flatten().all(|s| !s.is_empty()), "text and gone cannot be blank");
-        Ok(Self { text, gone })
+        Ok(Self { text, gone, clear })
     }
     fn matches(&self, page: &str) -> bool {
         let page = normal(page);
@@ -99,14 +103,17 @@ impl Session {
             };
             // Compare what the caller may see. A match on masked text or a
             // field value would confirm a guess.
-            if !wanted.matches(&self.masked(view).text) {
+            if !wanted.matches(&self.masked(view).text)
+                || (wanted.clear && self.blockers_locked().await?.iter().any(|b| b.blocking))
+            {
                 return Ok(Poll::Pending);
             }
         }
         let _scope = self.scope([page.url()], None, false)?;
         match self.result().await {
             Ok(view) => {
-                let matched = wanted.matches(&view.text);
+                let matched = wanted.matches(&view.text)
+                    && (!wanted.clear || !self.blockers_locked().await?.iter().any(|b| b.blocking));
                 if !matched && !last {
                     return Ok(Poll::Pending);
                 }

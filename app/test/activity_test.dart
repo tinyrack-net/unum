@@ -59,6 +59,9 @@ void main() {
     expect(describeAction('browser_dialog', {}).label, 'Check for a browser dialog');
     expect(describeAction('browser_dialog', {'action': 'accept'}).label, 'Accept a browser dialog');
     expect(describeAction('browser_dialog', {'action': 'dismiss'}).label, 'Dismiss a browser dialog');
+    expect(describeAction('browser_blockers', {}).label, 'Check what is blocking the page');
+    expect(describeAction('browser_resolve', {'ref': 7}).label, 'Click a button on a blocking pop-up');
+    expect(describeAction('browser_wait', {'clear': true}).label, 'Wait for the page to clear');
     expect(describeAction('browser_wait', {'text': 'private'}).label, 'Wait for the page');
     for (final name in ['browser_type', 'env_exec', 'capsule_edit', 'files_read', 'browser_open']) {
       expect(

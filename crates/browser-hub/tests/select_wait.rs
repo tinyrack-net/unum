@@ -75,6 +75,29 @@ async fn fixture(mut stream: TcpStream) -> Result<()> {
     let request = String::from_utf8_lossy(&buf[..n]).into_owned();
     let path = request.split_whitespace().nth(1).unwrap_or_default();
     let body = match path.split('?').next().unwrap_or_default() {
+        "/stack" => {
+            r#"<!doctype html><meta charset=utf-8><style>.vue-popup{position:fixed;inset:0;background:white;display:grid;place-content:center}</style>
+        <select aria-label=Line onchange="document.title+='chosen'"><option>A<option>B</select>
+        <script>for(let i of [2,3,1])document.body.insertAdjacentHTML('beforeend',`<div class=vue-popup data-v-123 style="z-index:${i}"><p>안내</p><button onclick="document.title+='${i}';this.parentNode.remove()">확인</button></div>`)</script>"#
+        }
+        "/aria" => {
+            r#"<!doctype html><div role=dialog aria-modal=true><p>Review</p><button onclick="document.title='wrong'">OK</button></div>
+        <button onclick="document.querySelector('p').textContent='Changed'">Change</button>"#
+        }
+        "/privacy" => {
+            r#"<!doctype html><dialog><p>Visible</p><textarea>private-area</textarea><input value=private-input>
+        <div data-private>private-data</div><p hidden>private-hidden</p><div contenteditable>private-edit</div>
+        <iframe srcdoc='private-frame'></iframe><button aria-label=private-name>OK</button></dialog><script>document.querySelector('dialog').showModal()</script>"#
+        }
+        "/cover" => {
+            r#"<!doctype html><select aria-label=Line onchange="document.title+='chosen'"><option>A<option>B</select>
+        <div style="position:fixed;left:0;top:0;width:140px;height:80px;background:white">Cover</div>"#
+        }
+        "/busy" => {
+            r#"<!doctype html><select aria-label=Line onchange="document.title+='chosen'"><option>A<option>B</select>
+        <div class=spinner style="position:fixed;inset:0;background:white">Loading</div>
+        <script>if(location.search)setTimeout(()=>document.querySelector('div').remove(),950)</script>"#
+        }
         "/modal" => {
             r#"<!doctype html><link rel=icon href=data:,><title>Test</title>
             <button onclick="this.textContent=confirm('private-message')?'Accepted':'Cancelled'">Ask</button>
@@ -450,6 +473,106 @@ async fn dialog_beforeunload_does_not_approve_navigation() -> Result<()> {
     assert_eq!(session.agent_url().await?, format!("{}/leave", site.origin));
     session.answer_dialog(d.id, false).await?;
     assert_eq!(session.agent_url().await?, format!("{}/leave", site.origin));
+    site.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "dedicated TEST_CDP"]
+async fn dom_blocker_stack() -> Result<()> {
+    let site = Site::new().await?;
+    let s = &site.session;
+    let view = site.open("/stack").await?;
+    let line = named(&view, "Line").r#ref;
+    let error = site.select(line, "B").await.err().unwrap();
+    assert!(error.is::<browser_hub::Obscured>(), "{error}");
+    for count in (1..=3).rev() {
+        let layers = s.blockers().await?;
+        assert_eq!(layers.len(), count, "{layers:?}");
+        let top = &layers[0];
+        assert_eq!(top.message, "안내", "{layers:?}");
+        assert_eq!(top.actions.len(), 1, "{layers:?}");
+        assert_eq!(top.actions[0].label, "확인");
+        let r = top.actions[0].r#ref;
+        assert!(view.elements.iter().any(|a| a.r#ref == r && a.name == "확인"));
+        for lower in &layers[1..] {
+            assert_ne!(lower.id, top.id);
+            assert!(lower.actions.is_empty());
+            assert!(s.blocker_target(lower.id, r).await.is_err());
+        }
+        let t = s.blocker_target(top.id, r).await?;
+        s.perform(Action::Click { r#ref: r }, Some(r), t).await?;
+        assert!(s.blocker_target(top.id, r).await.is_err());
+    }
+    assert!(s.blockers().await?.is_empty());
+    assert_eq!(site.select(line, "B").await?.title, "321chosen");
+    site.finish().await;
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "dedicated TEST_CDP"]
+async fn dom_blocker_review_privacy_navigation() -> Result<()> {
+    let site = Site::new().await?;
+    let s = &site.session;
+    site.open("/privacy").await?;
+    let layers = s.blockers().await?;
+    assert_eq!(layers[0].kind, "modal");
+    assert_eq!(layers[0].message, "Visible");
+    assert!(!format!("{layers:?}").contains("private"));
+    let view = site.open("/aria").await?;
+    let top = s.blockers().await?.remove(0);
+    let r = top.actions[0].r#ref;
+    let target = s.blocker_target(top.id, r).await?;
+    let change = named(&view, "Change").r#ref;
+    let t = s.target(Some(change)).await?.require_clear();
+    assert!(
+        s.perform(Action::Click { r#ref: change }, Some(change), t)
+            .await
+            .err()
+            .unwrap()
+            .is::<browser_hub::Obscured>()
+    );
+    let t = s.target(Some(change)).await?;
+    s.perform(Action::Click { r#ref: change }, Some(change), t).await?;
+    assert!(s.perform(Action::Click { r#ref: r }, Some(r), target).await.is_err());
+    let changed = s.blockers().await?.remove(0);
+    assert_ne!(top.id, changed.id);
+    assert_eq!(changed.message, "Changed");
+    site.open("/aria").await?;
+    let next = s.blockers().await?.remove(0);
+    assert_ne!(top.id, next.id);
+    assert!(s.blocker_target(top.id, next.actions[0].r#ref).await.is_err());
+    site.finish().await;
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "dedicated TEST_CDP"]
+async fn dom_blocker_wait_and_hit() -> Result<()> {
+    let site = Site::new().await?;
+    let s = &site.session;
+    for (path, kind) in [("/cover", "overlay"), ("/busy", "loading")] {
+        let view = site.open(path).await?;
+        let error = site.select(named(&view, "Line").r#ref, "B").await.err().unwrap();
+        assert!(error.is::<browser_hub::Obscured>(), "{error}");
+        let top = s.blockers().await?.remove(0);
+        assert_eq!(top.kind, kind);
+        assert!(top.blocking);
+        let (view, matched) = s
+            .wait(s.target(None).await?, WaitFor::with_clear(None, None, true)?, Duration::from_millis(100))
+            .await?;
+        assert!(!matched);
+        assert!(view.title.is_empty());
+    }
+    let view = site.open("/busy?transient").await?;
+    assert_eq!(site.select(named(&view, "Line").r#ref, "B").await?.title, "chosen");
+    let (_, matched) = s
+        .wait(
+            s.target(None).await?,
+            WaitFor::with_clear(None, Some("Loading"), true)?,
+            Duration::from_secs(1),
+        )
+        .await?;
+    assert!(matched);
     site.finish().await;
     Ok(())
 }

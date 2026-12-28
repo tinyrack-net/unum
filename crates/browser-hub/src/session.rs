@@ -19,7 +19,7 @@ use unum_proto::browser::{
 use uuid::Uuid;
 
 mod operations;
-pub use operations::{Target, action_url, sensitive};
+pub use operations::{Obscured, Target, action_url, sensitive};
 const MASK: &str = "••••";
 
 /// Page-provided suggestions only. Never open a popup or follow a URL automatically.
@@ -716,16 +716,8 @@ impl Session {
         refs.by_ref.get(&r).copied().context("unknown or stale element; read the page again")
     }
     // Backend IDs stay bound to the original node even if the page replaces it.
-    async fn on_node(&self, node: u64, body: &str) -> Result<Value> {
-        let cdp = &self.shared.cdp;
-        let object = cdp.call("DOM.resolveNode", json!({"backendNodeId":node})).await?;
-        let id = object["object"]["objectId"].as_str().context("element gone")?;
-        let result=cdp.call("Runtime.callFunctionOn",json!({"objectId":id,"functionDeclaration":format!("function(){{ {body} }}"),"returnByValue":true})).await;
-        let _ = cdp.call("Runtime.releaseObject", json!({"objectId":id})).await;
-        result?.pointer("/result/value").cloned().context("element unavailable; refresh the page view")
-    }
     async fn locate(&self, r: u32) -> Result<(f64, f64)> {
-        let xy = self.on_node(self.node(r).await?, r#"
+        let xy = self.secure_focus(self.node(r).await?, concat!(include_str!("session/blockers.js"),r#"
             if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
                 this.closest('[inert],[aria-disabled=true]')) return null;
             this.scrollIntoView({block:'center',inline:'center'});
@@ -733,8 +725,11 @@ impl Session {
             const x=b.left+b.width/2, y=b.top+b.height/2;
             if (!b.width || !b.height || !this.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
             const hit=this.getRootNode().elementFromPoint(x,y);
-            return hit && this.contains(hit) ? [x,y] : null;
-        "#).await?;
+            return hit && this.contains(hit) ? [x,y] : hit ? layers.blocked(this) : null;
+        "#)).await?;
+        if xy == "obscured" {
+            return Err(Obscured.into());
+        }
         anyhow::ensure!(!xy.is_null(), "element detached, disabled or obscured; read the page again");
         Ok(serde_json::from_value(xy)?)
     }

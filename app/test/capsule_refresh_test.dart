@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -27,6 +28,16 @@ const _request = {
   'profile': '00000000-0000-4000-8000-000000000001',
   'profile_name': 'Work',
   'origins': ['https://store.example.com', 'https://reports.example.com'],
+  'blockers': [
+    {
+      'type': 'modal',
+      'action': 'dismiss',
+      'button': 'Close',
+      'message': 'Report\nnot ready',
+      'onResolved': 'report_error',
+    },
+    {'type': 'loading', 'action': 'wait', 'timeoutMs': 5000},
+  ],
   'min_interval_seconds': 300,
 };
 
@@ -233,6 +244,43 @@ void main() {
   }
 
   Finder icon(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+
+  test('refresh decisions distinguish every blocker field and refuse malformed lists', () {
+    RefreshRequest request(Object? rules) => RefreshRequest.fromJson({'tool': 'refresh', 'blockers': rules});
+    expect(request(null).fingerprint, request([]).fingerprint);
+    final rules = RefreshRequest.fromJson(_request).blockers;
+    expect(rules.map((r) => r.toJson()).toList(), _request['blockers']);
+    final modal = rules.first.toJson();
+    for (final field in ['button', 'message', 'onResolved']) {
+      expect(request([modal]).fingerprint, isNot(request([Map.of(modal)..remove(field)]).fingerprint));
+    }
+    expect(
+      request([rules.last.toJson()]).fingerprint,
+      isNot(
+        request([
+          {...rules.last.toJson(), 'timeoutMs': 100},
+        ]).fingerprint,
+      ),
+    );
+    for (final bad in [
+      modal,
+      [null],
+      [
+        {...modal, 'type': 'other'},
+      ],
+      [
+        {...modal, 'action': 'other'},
+      ],
+      [
+        {...modal, 'onResolved': 'unknown'},
+      ],
+      [
+        {...modal, 'timeoutMs': '10'},
+      ],
+    ]) {
+      expect(() => request(bad), throwsFormatException);
+    }
+  });
 
   test('wire fields are optional and malformed declarations are refused', () {
     const old = {'id': 'a', 'title': 'A', 'revision': 1, 'has_view': true};
@@ -534,10 +582,20 @@ void main() {
       'Open a website',
       'Read the page',
       'Work',
+      'Automatically click the button',
+      'Report an error after it clears.',
+      r'Untrusted site message: "Report\nnot ready"',
+      'Untrusted button label: "Close"',
+      'Wait for it to disappear.',
+      'Time limit: 5000 ms',
       'Each time you open this capsule',
       'runs JavaScript',
     ]) {
       expect(find.textContaining(text), findsWidgets);
+    }
+    for (final text in ['Automatically click', 'Untrusted site message', 'Time limit:']) {
+      final paragraph = t.renderObject<RenderParagraph>(find.textContaining(text));
+      expect(paragraph.didExceedMaxLines, isFalse, reason: text);
     }
     await press(t, 'Cancel');
     expect((server.permissions.length, shell.starts), (0, 0));

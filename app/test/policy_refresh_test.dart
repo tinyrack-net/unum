@@ -153,13 +153,19 @@ void main() {
     expect(canSavePermissions(t), isFalse);
   });
 
-  test('dialog approval cannot be skipped or override a click block', () {
-    String decision(Map<String, String> rules) =>
-        policyCatalog(ToolPolicy(mode: 'auto', rules: rules, revision: 1))
-            .singleWhere((t) => t.key == 'browser_dialog')
-            .global;
-    expect(decision({'browser_dialog': 'auto'}), 'ask');
-    expect(decision({'browser_click': 'deny', 'browser_dialog': 'auto'}), 'deny');
+  test('browser extensions use exact, parent, group, wildcard and mode in order', () {
+    for (final MapEntry(key: tool, value: parent) in extendedPermissions.entries) {
+      String decision(Map<String, String> rules) =>
+          policyCatalog(ToolPolicy(mode: 'auto', rules: rules, revision: 1))
+              .singleWhere((t) => t.key == tool)
+              .global;
+      expect(decision({}), 'auto');
+      expect(decision({'*': 'ask'}), 'ask');
+      expect(decision({'*': 'ask', 'browser_*': 'deny'}), 'deny');
+      expect(decision({'browser_*': 'deny', parent: 'ask'}), 'ask');
+      expect(decision({parent: 'deny', tool: 'auto'}), 'auto');
+      expect(decision({parent: 'auto', tool: 'deny'}), 'deny');
+    }
   });
 
   testWidgets('every browser confirmation has its own permission', (t) async {
@@ -171,6 +177,8 @@ void main() {
     for (final key in [
       'browser_click',
       'browser_dialog',
+      'browser_resolve',
+      'browser_blockers',
       'browser_select',
       'browser_type',
       'browser_press',
@@ -205,6 +213,8 @@ void main() {
     String inherited(String key) => permissionControl(t, key).items.first.label;
     expect(inherited('browser_dialog'), contains('Deny'));
     expect(inherited('browser_select'), contains('Deny'));
+    expect(inherited('browser_resolve'), contains('Deny'));
+    expect(inherited('browser_blockers'), contains('Ask'));
     expect(inherited('browser_wait'), contains('Ask'));
     expect(inherited('browser_type'), isNot(contains('Deny')));
     await setPermission(t, 'browser_select', 'ask');

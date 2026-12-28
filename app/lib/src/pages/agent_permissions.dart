@@ -439,6 +439,8 @@ List<PermissionGroup> _tools(
         'browser_open': l.activityOpenAWebsite,
         'browser_snapshot': l.activityReadThePage,
         'browser_wait': l.activityWaitForThePage,
+        'browser_blockers': l.browserBlockers,
+        'browser_resolve': l.browserResolve,
         'browser_click': l.activitySelectAnItemOnThePage,
         'browser_dialog': l.permBrowserDialog,
         'browser_select': l.activityChooseAnOptionOnThePage,
@@ -464,6 +466,9 @@ List<PermissionGroup> _tools(
         'browser_action_url': l.permBrowserActionUrlHelp,
         'browser_link': l.permBrowserLinkHelp,
         'browser_dialog': l.permBrowserDialogHelp,
+        'browser_blockers': l.browserBlockersHelp,
+        'browser_resolve': l.browserResolveHelp,
+        'browser_wait': l.browserWaitHelp,
       },
     ),
     group('device_*', l.settingsDevices, {

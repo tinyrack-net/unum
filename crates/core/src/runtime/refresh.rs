@@ -10,11 +10,14 @@ use super::{
 use crate::{UserScope, chat::Conversation, llm::LlmClient};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::watch;
-use unum_proto::pods::{PodSource, PodSummary, RefreshRequest, RefreshState, RefreshStatus};
+use unum_proto::pods::{BlockerRule, PodSource, PodSummary, RefreshRequest, RefreshState, RefreshStatus};
 use uuid::Uuid;
 
 /// Stable reasons that may be shown to the owner.
@@ -52,8 +55,8 @@ enum BrowserUse {
 fn browser_use(name: &str) -> Option<BrowserUse> {
     Some(match name {
         "browser_open" | "browser_popup" | "browser_click" | "browser_select" | "browser_type"
-        | "browser_press" | "browser_back" => BrowserUse::Act,
-        "browser_snapshot" | "browser_wait" | "browser_scroll" => BrowserUse::Read,
+        | "browser_press" | "browser_back" | "browser_resolve" => BrowserUse::Act,
+        "browser_blockers" | "browser_snapshot" | "browser_wait" | "browser_scroll" => BrowserUse::Read,
         "browser_close" => BrowserUse::Close,
         _ => return None,
     })
@@ -83,6 +86,45 @@ struct BrowserScope {
     /// The ID, as in browser tool arguments. A name is never an identifier.
     profile: Uuid,
     origins: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<BlockerRule>,
+}
+
+impl BrowserScope {
+    fn validate_blockers(&self) -> Result<()> {
+        ensure!(self.blockers.len() <= 16, "expected at most 16 browser blocker rules");
+        let exact = |value: &Option<String>, limit| {
+            value.as_deref().is_some_and(|s| !s.is_empty() && s.trim() == s && s.len() <= limit)
+        };
+        for (i, rule) in self.blockers.iter().enumerate() {
+            ensure!(
+                !self.blockers[..i].iter().any(|other| other.kind == rule.kind
+                    && other.message == rule.message
+                    && other.button == rule.button),
+                "duplicate browser blocker rule"
+            );
+            match rule.kind.as_str() {
+                "modal" => ensure!(
+                    exact(&rule.message, 2048)
+                        && exact(&rule.button, 256)
+                        && rule.action == "dismiss"
+                        && rule.on_resolved.as_deref() == Some("report_error")
+                        && rule.timeout_ms.is_none(),
+                    "modal requires exact message and button, dismiss and onResolved: report_error"
+                ),
+                "loading" => ensure!(
+                    rule.action == "wait"
+                        && matches!(rule.timeout_ms, Some(1..=30_000))
+                        && rule.message.is_none()
+                        && rule.button.is_none()
+                        && rule.on_resolved.is_none(),
+                    "loading requires wait and timeoutMs in 1..30000"
+                ),
+                _ => bail!("unknown browser blocker type"),
+            }
+        }
+        Ok(())
+    }
 }
 
 fn exact_origin(origin: &str) -> bool {
@@ -110,6 +152,7 @@ pub(super) fn declaration(files: &BTreeMap<String, String>) -> Result<Option<Dec
         .map_err(|e| anyhow::anyhow!("invalid refresh args: {e}"))?;
     ensure!(d.min_interval_seconds <= 86400, "minIntervalSeconds must be 0..86400");
     if let Some(browser) = &d.browser {
+        browser.validate_blockers()?;
         ensure!((1..=8).contains(&browser.origins.len()), "expected 1-8 browser origins");
         ensure!(
             browser.origins.iter().all(|o| exact_origin(o)),
@@ -132,13 +175,21 @@ pub(super) fn declaration(files: &BTreeMap<String, String>) -> Result<Option<Dec
 }
 
 impl Declaration {
+    fn blockers(&self) -> &[BlockerRule] {
+        self.browser.as_ref().map_or(&[], |b| b.blockers.as_slice())
+    }
+
+    fn allows(&self, name: &str) -> bool {
+        callable(name) && (name != "browser_resolve" || self.blockers().iter().any(|r| r.kind == "modal"))
+    }
+
     /// Refuse access an unattended run can never have.
     fn reach(&self, scripts: &[Script]) -> Result<()> {
         for s in scripts {
             ensure!(s.read.is_empty() && s.write.is_empty(), "a refresh has no chat files to read or write");
             ensure!(s.fetch.iter().all(|g| g.credential.is_none()), "a refresh cannot use Vault credentials");
             for name in &s.calls {
-                ensure!(callable(name), "not available to a refresh: {name}");
+                ensure!(self.allows(name), "not available to a refresh: {name}");
                 ensure!(
                     self.browser.is_some() || !crate::browser::is_browser_tool(name),
                     "refresh.browser is required for {name}"
@@ -167,6 +218,7 @@ impl Declaration {
             profile: self.browser.as_ref().map(|b| b.profile),
             profile_name: None,
             origins: self.browser.as_ref().map(|b| b.origins.clone()).unwrap_or_default(),
+            blockers: self.blockers().to_vec(),
             min_interval_seconds: self.min_interval_seconds,
         }
     }
@@ -175,7 +227,12 @@ impl Declaration {
     // so a change in how they are read cannot widen an old consent.
     fn digest(&self, review: &Review) -> String {
         let browser = self.browser.as_ref().map(|b| (&b.profile, &b.origins));
-        script_digest(&json!(["refresh", review.digest, self.tool, self.args, browser]))
+        // Preserve the digest of existing, non-opted-in refreshes.
+        let mut scope = json!(["refresh", review.digest, self.tool, self.args, browser]);
+        if !self.blockers().is_empty() {
+            scope.as_array_mut().unwrap().push(json!(self.blockers()));
+        }
+        script_digest(&scope)
     }
 }
 
@@ -197,6 +254,9 @@ pub(crate) struct Approval {
     declared: Declaration,
     // A fresh conversation owns every tab. Keep even closed/replaced tabs
     // until the final check: an alert can disappear between two calls.
+    blocker_aware: bool,
+    pending: Mutex<BTreeSet<Uuid>>,
+    interrupted: AtomicBool,
     tabs: Mutex<Vec<Arc<browser_hub::Session>>>,
     writes: Mutex<BTreeMap<String, Pending>>,
 }
@@ -209,6 +269,29 @@ struct Pending {
 }
 
 impl Approval {
+    pub(crate) fn blocker_aware(&self) -> bool {
+        self.blocker_aware
+    }
+
+    pub(crate) fn set_pending_blockers(&self, session_id: Uuid, blocked: bool) {
+        let mut pending = self.pending.lock().unwrap();
+        if blocked {
+            pending.insert(session_id);
+        } else {
+            pending.remove(&session_id);
+        }
+    }
+
+    pub(crate) fn blocker_rules(&self) -> &[BlockerRule] {
+        self.declared.blockers()
+    }
+
+    /// A handled DOM interruption still invalidates this entire run, including
+    /// nested writes. A JS catch or a subsequently clear page cannot reset it.
+    pub(crate) fn blocker_interrupted(&self) {
+        self.interrupted.store(true, Ordering::Release);
+    }
+
     pub(crate) fn watch(&self, tab: &Arc<browser_hub::Session>) {
         let mut tabs = self.tabs.lock().unwrap();
         if !tabs.iter().any(|t| Arc::ptr_eq(t, tab)) {
@@ -218,7 +301,8 @@ impl Approval {
 
     pub(crate) fn check_dialogs(&self) -> Result<()> {
         ensure!(
-            self.tabs.lock().unwrap().iter().all(|t| t.dialog_revision() == 0 && t.dialog().is_none()),
+            !self.interrupted.load(Ordering::Acquire)
+                && self.tabs.lock().unwrap().iter().all(|t| t.dialog_revision() == 0 && t.dialog().is_none()),
             Blocked(DIALOG)
         );
         Ok(())
@@ -270,8 +354,31 @@ impl Approval {
         self.declared.browser.is_some()
     }
 
+    // Pending blockers do not prevent an explicit wait/resolve. Only a clear
+    // observation on the same session can retire one, never closing the tab.
+    async fn check_blockers(&self) -> Result<()> {
+        if !self.blocker_aware() {
+            return Ok(());
+        }
+        let tabs = self.tabs.lock().unwrap().clone();
+        for tab in tabs {
+            if !tab.disconnected() {
+                let blocked = match tab.blockers().await {
+                    Ok(layers) => layers.iter().any(|layer| layer.blocking),
+                    Err(_) => true,
+                };
+                self.set_pending_blockers(tab.id, blocked);
+            }
+        }
+        if !self.pending.lock().unwrap().is_empty() {
+            self.blocker_interrupted();
+        }
+        self.check_dialogs()
+    }
+
     async fn commit(&self, turn: &Turn<'_>) -> Result<()> {
         self.check_dialogs()?;
+        self.check_blockers().await?;
         // Stop all page activity before checking revisions for the last time.
         // No newly opened tab can race this: the outer worker is finished.
         let (browsers, tabs) = (turn.browsers.in_background(), turn.conv.id);
@@ -318,7 +425,8 @@ impl Approval {
     }
 
     pub(crate) fn tool(&self, name: &str) -> Result<()> {
-        ensure!(callable(name), Blocked("The refresh tried to use a tool it cannot have."));
+        self.check_dialogs()?;
+        ensure!(self.declared.allows(name), Blocked("The refresh tried to use a tool it cannot have."));
         Ok(())
     }
 
@@ -459,8 +567,16 @@ impl Resources {
             id: id.into(),
             revision,
             digest,
+            blocker_aware: !declared.blockers().is_empty()
+                || review
+                    .scripts
+                    .iter()
+                    .flat_map(|s| &s.calls)
+                    .any(|name| matches!(name.as_str(), "browser_blockers" | "browser_resolve")),
             reviewed: review.digest,
             declared,
+            pending: Default::default(),
+            interrupted: Default::default(),
             tabs: Default::default(),
             writes: Default::default(),
         })
@@ -645,7 +761,9 @@ async fn drive(app: Arc<UserScope>, approval: Approval, slot: Occupied) {
     let closing = tokio::spawn(async move { browsers.close(tabs).await });
     let _ = tokio::time::timeout(TAB_WAIT, closing).await;
     // A failed call or timeout may still have left a tab running until cleanup.
-    let outcome = if approval.check_dialogs().is_err() {
+    let outcome = if approval.check_dialogs().is_err()
+        || (outcome.state == RefreshState::Failed && !approval.pending.lock().unwrap().is_empty())
+    {
         Outcome::new(RefreshState::NeedsAttention, DIALOG)
     } else {
         outcome

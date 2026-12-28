@@ -32,6 +32,7 @@ use crate::{
 
 use browser_hub::{HANDOFF_IDLE, Services, Session, WAIT_DEFAULT, WAIT_MAX, WaitFor};
 mod backend;
+mod blockers;
 pub(crate) mod bounded;
 mod closing;
 mod dialog;
@@ -255,7 +256,7 @@ impl Browsers {
         self.access(turn, page.url()).await?;
         let rows = session.document().await?;
         session.validate_page(&page).await?;
-        render_outline(&rows)
+        blockers::snapshot(&session, &page, render_outline(&rows)?).await
     }
     pub(crate) async fn document(&self, turn: &Turn<'_>) -> Result<String> {
         self.watch_dialog(turn, "browser_snapshot", self.document_page(turn)).await
@@ -412,11 +413,23 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_dialog",
-            "Check a pending JavaScript dialog (status by default; id, kind and untrusted origin only). Accept or dismiss one matching id with explicit owner approval. No text; use browser_request_help for prompt input. Never retry interrupted actions or assume success.",
+            "Check a pending JavaScript dialog (status by default; id, kind and untrusted origin only). Accept or dismiss one matching id under the effective policy (one-time confirmation when set to Ask). No text; use browser_request_help for prompt input. Never retry interrupted actions or assume success.",
             json!({"type":"object","additionalProperties":false,"properties":{
                 "id":{"type":"string","format":"uuid"},
                 "action":{"type":"string","enum":["status","accept","dismiss"]}
             },"anyOf":[{"properties":{"action":{"const":"status"}}},{"required":["id"]}]}),
+        ),
+        spec(
+            "browser_blockers",
+            "Read state (blocked or ready) and untrusted page blockers with available button refs. JavaScript dialogs have metadata only; answer only via browser_dialog.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+        spec(
+            "browser_resolve",
+            "Click one listed DOM button by current blocker id and action ref, subject to click permissions. Never guess, solve challenges, answer JavaScript dialogs or replay interrupted actions.",
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "id":{"type":"string","format":"uuid"},"ref":{"type":"integer","minimum":0,"maximum":u32::MAX}
+            },"required":["id","ref"]}),
         ),
         spec(
             "browser_click",
@@ -444,12 +457,13 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_wait",
-            "Wait until the page text contains text and no longer contains gone, then read the page. Pass either or both; both must hold at once. Case-sensitive; whitespace is normalized; field values and select options are not page text. The result starts with \"Matched: true\" or, after the timeout, \"Matched: false\".",
+            "Wait for text present, gone absent or clear:true (no blockers). All supplied conditions must hold together. No interaction. Case-sensitive; whitespace is normalized; field values and select options are not page text. The result starts with \"Matched: true\" or, after the timeout, \"Matched: false\".",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "minLength": 1, "description": "Text that must be on the page"},
                 "gone": {"type": "string", "minLength": 1, "description": "Text that must no longer be on the page"},
+                "clear": {"type":"boolean","const":true},
                 "timeout_ms": {"type": "integer", "minimum": 0, "maximum": WAIT_MAX.as_millis() as u64, "description": "Defaults to 10000"}
-            }, "anyOf": [{"required": ["text"]}, {"required": ["gone"]}]}),
+            }, "anyOf": [{"required": ["text"]}, {"required": ["gone"]}, {"required": ["clear"]}]}),
         ),
         spec(
             "browser_scroll",
@@ -459,7 +473,7 @@ pub fn specs() -> Vec<ToolSpec> {
         spec("browser_back", "Go back to the previous page.", json!({"type": "object", "properties": {}})),
         spec(
             "browser_snapshot",
-            "Read the page. A dialog interruption returns metadata instead; do not repeat the action. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
+            "Read the page and any untrusted DOM blockers (id, action refs for browser_resolve). A dialog interruption returns metadata instead; do not repeat the action. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
             json!({"type": "object", "properties": {"format":{"type":"string","enum":["text","dom"]}}}),
         ),
         spec(
@@ -571,6 +585,7 @@ pub(crate) fn confirms(name: &str) -> bool {
     matches!(
         name,
         "browser_click"
+            | "browser_resolve"
             | "browser_dialog"
             | "browser_select"
             | "browser_type"
@@ -605,6 +620,9 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
     }
     if name == "browser_dialog" {
         return browsers.dialog(turn, args).await;
+    }
+    if name == "browser_blockers" {
+        return browsers.blocker_status(turn, args).await;
     }
     browsers.watch_dialog(turn, name, perform(browsers, turn, name, args)).await
 }
@@ -650,7 +668,7 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
         "browser_open" => Action::Navigate {
             url: args.get("url").and_then(Value::as_str).context("url is required")?.to_string(),
         },
-        "browser_click" => Action::Click { r#ref: r()? },
+        "browser_click" | "browser_resolve" => Action::Click { r#ref: r()? },
         "browser_type" => Action::Type {
             r#ref: r()?,
             text: args.get("text").and_then(Value::as_str).context("text is required")?.to_string(),
@@ -750,11 +768,15 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             _ => None,
         };
         let target = match &action {
-            Action::Press { .. } => session.keyboard_target().await?,
-            Action::Type { r#ref, .. } => session.edit_target(*r#ref).await?,
-            Action::Select { r#ref, value } => session.select_target(*r#ref, value).await?,
-            _ => session.target(reference).await?,
+            Action::Click { r#ref } if name == "browser_resolve" => {
+                session.blocker_target(blockers::resolve_id(args)?, *r#ref).await
+            }
+            Action::Press { .. } => session.keyboard_target().await,
+            Action::Type { r#ref, .. } => session.edit_target(*r#ref).await,
+            Action::Select { r#ref, value } => session.select_target(*r#ref, value).await,
+            _ => session.target(reference).await,
         };
+        let target = browsers.explain_obscured(turn, &session, name, target).await?;
         let origin = target.origin()?;
         browsers.access(turn, target.url()).await?;
         if matches!(action, Action::Type { .. }) {
@@ -793,7 +815,26 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             .await?;
         }
         anyhow::ensure!(browsers.existing(conv.id).await?.id == session.id, "tab changed");
-        (session.perform(action, reference, target).await?, false)
+        if matches!(action, Action::Snapshot) {
+            let page = session.target(None).await?;
+            anyhow::ensure!(target == page, "page changed");
+            let view = session.perform(action, reference, target).await?;
+            return blockers::snapshot(&session, &page, render(&view, false)).await;
+        }
+        let target = if let Some(approval) = turn.refresh.filter(|a| a.blocker_aware()) {
+            if name == "browser_resolve" {
+                // The live id/ref binds the approved layer. Invalidate staged
+                // writes before dispatch, even if this future is cancelled.
+                approval.blocker_interrupted();
+                let _ = session.perform(action, reference, target).await;
+                bail!("browser resolution interrupted refresh; do not retry");
+            }
+            target.require_clear()
+        } else {
+            target
+        };
+        let result = session.perform(action, reference, target).await;
+        (browsers.explain_obscured(turn, &session, name, result).await?, false)
     };
     Ok(render(&view, reopened))
 }
@@ -817,7 +858,16 @@ async fn wait(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<Stri
     let session = browsers.existing(turn.conv.id).await?;
     let page = session.target(None).await?;
     browsers.access(turn, page.url()).await?;
+    let clear = args["clear"] == true;
+    let timeout = if clear { bounded::clear_timeout(turn, timeout)? } else { timeout };
     let (view, matched) = session.wait(page, wanted, timeout).await?;
+    if clear
+        && !matched
+        && let Some(approval) = turn.refresh.filter(|a| a.blocker_aware())
+    {
+        approval.blocker_interrupted();
+        approval.check_dialogs()?;
+    }
     Ok(render_wait(&view, matched))
 }
 
@@ -826,12 +876,14 @@ fn wait_arguments(args: &Value) -> Result<(WaitFor, Duration)> {
     struct A {
         text: Option<String>,
         gone: Option<String>,
+        #[serde(default)]
+        clear: bool,
         timeout_ms: Option<u64>,
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
     let timeout = a.timeout_ms.map_or(WAIT_DEFAULT, Duration::from_millis);
     anyhow::ensure!(timeout <= WAIT_MAX, "timeout_ms can be at most {}", WAIT_MAX.as_millis());
-    Ok((WaitFor::new(a.text.as_deref(), a.gone.as_deref())?, timeout))
+    Ok((WaitFor::with_clear(a.text.as_deref(), a.gone.as_deref(), a.clear)?, timeout))
 }
 
 /// The first line is ours; page text cannot precede it.
@@ -1206,8 +1258,13 @@ mod tests {
     fn wait_is_bounded_and_needs_a_condition() {
         assert_eq!(wait_arguments(&json!({"text":"a"})).unwrap().1, Duration::from_secs(10));
         assert_eq!(wait_arguments(&json!({"gone":"a","timeout_ms":30000})).unwrap().1, WAIT_MAX);
+        assert!(wait_arguments(&json!({"clear":true,"timeout_ms":0})).is_ok());
+        assert!(wait_arguments(&json!({"clear":true,"text":"ready","gone":"loading"})).is_ok());
         for args in [
             json!({}),
+            json!({"clear":false}),
+            json!({"clear":"true"}),
+            json!({"clear":true,"gone":" "}),
             json!({"text":" "}),
             json!({"text":1}),
             json!({"text":"a","timeout_ms":30001}),
