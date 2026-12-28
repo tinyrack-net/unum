@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:unum_app/src/chat/action_facts.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:unum_app/src/chat/chat_setup.dart';
@@ -1250,17 +1251,18 @@ void main() {
     socket.snapshot(history('failed'));
     await t.pumpAndSettle();
     final rows = find.byType(TRChatToolDisclosure);
-    final group = find.byKey(const ValueKey('group-before'));
-    TRChatToolDisclosure header() =>
-        t.widget<TRChatToolDisclosure>(find.descendant(of: group, matching: rows).first);
-    final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label.startsWith('Work'));
-    expect(rows, findsNWidgets(2));
-    await t.tap(work);
-    await t.pumpAndSettle();
-    // Calls and subagents between two messages share one line.
-    expect(rows, findsNWidgets(4));
-    expect(header().label, '2 actions · agents 1/1');
-    expect(t.widget<TRChatToolDisclosure>(work).status, TRChatToolStatus.succeeded);
+    final group = find.byWidgetPredicate(
+      (w) => w is TRChatToolDisclosure && w.label.startsWith('Tool calls:'),
+    );
+    TRChatToolDisclosure header() => t.widget<TRChatToolDisclosure>(group);
+    // Only steps between the same messages share a line; lone agents stand alone.
+    expect(rows, findsNWidgets(3));
+    expect(find.byKey(const ValueKey('c')), findsOneWidget);
+    expect(find.textContaining('One more check', findRichText: true), findsOneWidget);
+    expect(header().label, 'Tool calls: 2 · agents 1/1');
+    expect(header().status, TRChatToolStatus.succeeded);
+    final lastAgent = find.descendant(of: find.byKey(const ValueKey('b')), matching: rows);
+    expect(t.widget<TRChatToolDisclosure>(lastAgent).status, TRChatToolStatus.failed);
     await t.tap(group);
     await t.pumpAndSettle();
     final steps = [
@@ -1274,7 +1276,7 @@ void main() {
     socket.frames.add(const TurnDone());
     await t.pump();
     await t.pumpAndSettle();
-    expect(t.widget<TRChatToolDisclosure>(work).status, TRChatToolStatus.succeeded);
+    expect(t.widget<TRChatToolDisclosure>(lastAgent).status, TRChatToolStatus.succeeded);
     expect(header().open, isTrue);
     expect(steps[1], findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
@@ -1902,10 +1904,9 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    await tester.tap(find.byType(TRChatToolDisclosure).first);
-    await tester.pump();
     expect(find.textContaining('571m'), findsNothing);
-    final call = tester.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure).last);
+    final call = tester.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure));
+    expect(call.label, 'Run command');
     expect(call.statusLabel, 'Running');
     expect(call.secondaryLabel, contains('11m 5s'));
     expect(find.textContaining('11m 5s'), findsOneWidget);
@@ -1987,6 +1988,9 @@ void main() {
   });
 
   testWidgets('stream refresh preserves tool choices but updates results', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
     final socket = (await _mount(tester)).sockets.single;
     const calls = [UserItem('inspect'), ToolItem('a', 'env_exec', {}), ToolItem('b', 'env_exec', {})];
     socket.snapshot(calls, running: true);
@@ -2001,7 +2005,10 @@ void main() {
     await tester.tap(rows.first);
     await frame();
     List<bool?> choices() => tester.widgetList<TRChatToolDisclosure>(rows).map((row) => row.open).toList();
-    expect(choices(), [true, null, null]);
+    expect(choices(), [true, false, false]);
+    await tester.tap(rows.at(1));
+    await frame();
+    expect(choices(), [true, true, false]);
     socket.frames.add(
       const Opened(
         'demo',
@@ -2015,33 +2022,39 @@ void main() {
       ),
     );
     await frame();
-    expect(choices(), [true, null, null]);
+    expect(choices(), [true, true, false]);
     expect(tester.widget<TRChatToolDisclosure>(rows.at(1)).status, TRChatToolStatus.succeeded);
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
-    expect(choices(), [true, null, null]);
+    expect(choices(), [true, true, false]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('an expanded single tool stays expanded when the reply starts', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('inspect'), ToolItem('a', 'env_exec', {})], running: true);
     await tester.pump();
     await tester.pump();
     final rows = find.byType(TRChatToolDisclosure);
-    await tester.tap(rows.first);
+    await tester.tap(rows);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(tester.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
+    expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
     socket.frames.add(const ToolResultEvent('a', true, 'ok'));
     socket.frames.add(const AssistantDelta('All done'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(tester.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
+    expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('tool input stays visible when output arrives and the live group ends', (tester) async {
+  testWidgets('a wide tool toggles inline and retains input and output across the reply', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [
       UserItem('inspect'),
@@ -2055,12 +2068,12 @@ void main() {
 
     await frame();
     final rows = find.byType(TRChatToolDisclosure);
-    await tester.tap(rows.first);
+    expect(rows, findsOneWidget);
+    await tester.tap(rows);
     await frame();
-    await tester.tap(rows.at(1));
-    await frame();
-    final input = find.text('docs/guide', findRichText: true).hitTestable();
-    final output = find.text('directory listing', findRichText: true).hitTestable();
+    final details = inside(rows, find.byType(ActionDetails));
+    final input = inside(details, find.text('docs/guide', findRichText: true)).hitTestable();
+    final output = inside(details, find.text('directory listing', findRichText: true)).hitTestable();
     expect(input, findsOneWidget);
     expect(output, findsNothing);
     socket.frames.add(const ToolResultEvent('a', true, 'directory listing'));
@@ -2071,7 +2084,12 @@ void main() {
     await frame();
     expect(input, findsOneWidget);
     expect(output, findsOneWidget);
-    expect(tester.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
+    expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
+    await tester.tapAt(tester.getTopLeft(rows) + const Offset(16, 16));
+    await frame();
+    expect(tester.widget<TRChatToolDisclosure>(rows).open, isFalse);
+    expect(input, findsNothing);
+    expect(output, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2088,7 +2106,7 @@ void main() {
     await t.pumpAndSettle();
     final rows = find.byType(TRChatToolDisclosure);
     final group = t.widget<TRChatToolDisclosure>(rows);
-    expect(group.label, '4 actions');
+    expect(group.label, 'Tool calls: 4');
     expect(group.status, TRChatToolStatus.succeeded);
     expect(group.issueLabel, isNot(contains('failed')));
     expect(group.issueLabel, contains('1 denied'));
@@ -2148,7 +2166,7 @@ void main() {
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
     expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
-    expect(tester.widget<TRChatToolDisclosure>(group).label, '3 actions');
+    expect(tester.widget<TRChatToolDisclosure>(group).label, 'Tool calls: 3');
     expect(tester.element(ring), same(stop));
     expect(spinner, findsNothing);
     expect(progress, findsOneWidget);

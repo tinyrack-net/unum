@@ -531,8 +531,8 @@ void main() {
     for (final text in [
       'store.example.com',
       'reports.example.com',
-      'Open a website',
-      'Read the page',
+      'Open page',
+      'Read page',
       'Work',
       'Each time you open this capsule',
       'runs JavaScript',

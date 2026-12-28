@@ -141,7 +141,8 @@ void main() {
       await t.tapAt(rect(tools.first).center);
       await t.pumpAndSettle();
       expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);
-      expect(find.byType(TRDialog), width < 600 ? findsNothing : findsOneWidget);
+      expect(find.byType(TRDialog), findsNothing);
+      expect(find.descendant(of: find.byType(ActionDetails), matching: text('Done')), findsNothing);
       List<TRCodeBlock> blocks() => t.widgetList<TRCodeBlock>(find.byType(TRCodeBlock)).toList();
       expect(blocks().map((b) => b.code), ['result = []', 'ok']);
       expect(blocks().first.language, 'python');
@@ -157,13 +158,25 @@ void main() {
       expect(rect(copyCode).center.dy, closeTo(rect(text('Code')).center.dy, 1));
       expect(rect(copyResult).center.dy, closeTo(rect(text('Results')).center.dy, 1));
       final next = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Next');
-      expect(rect(text('1 / 2')).center.dy, closeTo(rect(next).center.dy, 1));
-      await t.tap(next);
-      await t.pumpAndSettle();
-      expect(text('2 / 2'), findsOneWidget);
+      if (width < 600) {
+        expect(next, findsNothing);
+        expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Previous'), findsNothing);
+        expect(text('1 / 2'), findsNothing);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        await t.tap(tools.last);
+        await t.pumpAndSettle();
+        expect(text('2 / 2'), findsNothing);
+      } else {
+        expect(next, findsNothing);
+        await t.tapAt(rect(tools.first).topLeft + const Offset(40, 14));
+        await t.pumpAndSettle();
+        await t.tap(tools.last);
+        await t.pumpAndSettle();
+        expect(t.widget<TRChatToolDisclosure>(tools.last).open, isTrue);
+      }
       expect(blocks().map((b) => b.code), ['  \n']);
       expect(text('No output'), findsOneWidget);
-      expect(t.widget<TRIconButton>(next).onPressed, isNull);
       expect(t.takeException(), isNull);
     });
   }
@@ -178,13 +191,12 @@ void main() {
             tool: 'env_exec',
             arguments: {'cmd': 'echo "a"', 'env': 'desktop', 'cwd': '/work', 'timeout_sec': 60},
             output: 'exit code 1',
-            status: 'Failed',
           ),
         ),
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('Failed · desktop · /work'), findsOneWidget);
+    expect(find.text('desktop · /work'), findsOneWidget);
     expect(find.text('60', findRichText: true), findsOneWidget);
     expect(find.text('echo "a"', findRichText: true), findsOneWidget);
     expect(find.text('exit code 1', findRichText: true), findsOneWidget);

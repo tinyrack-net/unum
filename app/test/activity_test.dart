@@ -42,24 +42,24 @@ void main() {
 
   test('file actions distinguish drafts and previews without exposing arguments', () {
     const args = {'name': 'private', 'id': 'private', 'text': 'private'};
-    expect(describeAction('file_write', args).label, 'Create a text file');
-    expect(describeAction('file_edit', args).label, 'Edit a copy of a file');
-    expect(describeAction('file_preview', args).label, 'Preview a file');
+    expect(describeAction('file_write', args).label, 'Create file');
+    expect(describeAction('file_edit', args).label, 'Edit file copy');
+    expect(describeAction('file_preview', args).label, 'Preview file');
   });
 
   test('labels explain capsule actions without leaking tool arguments', () {
     expect(describeAction('dry_run', {'code': 'private', 'tests': 'private'}).label, 'Test code');
     expect(describeAction('runtime_run', {'code': 'private'}).label, 'Run code');
-    expect(describeAction('dry_run', {'capsule': 'private'}).label, 'Test the capsule');
-    expect(describeAction('runtime_run', {'capsule': 'private'}).label, 'Run the capsule');
+    expect(describeAction('dry_run', {'capsule': 'private'}).label, 'Test capsule');
+    expect(describeAction('runtime_run', {'capsule': 'private'}).label, 'Run capsule');
     expect(describeAction('mcp__github__list_issues', {}).label, 'Check issues on GitHub');
     expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
-    expect(describeAction('unknown_tool', {}).label, 'Work on your request');
-    expect(describeAction('browser_select', {'value': 'private'}).label, 'Choose an option on the page');
+    expect(describeAction('unknown_tool', {}).label, 'Tool call');
+    expect(describeAction('browser_select', {'value': 'private'}).label, 'Select option');
     expect(describeAction('browser_dialog', {}).label, 'Check for a browser dialog');
     expect(describeAction('browser_dialog', {'action': 'accept'}).label, 'Accept a browser dialog');
     expect(describeAction('browser_dialog', {'action': 'dismiss'}).label, 'Dismiss a browser dialog');
-    expect(describeAction('browser_wait', {'text': 'private'}).label, 'Wait for the page');
+    expect(describeAction('browser_wait', {'text': 'private'}).label, 'Wait for page');
     for (final name in ['browser_type', 'env_exec', 'capsule_edit', 'files_read', 'browser_open']) {
       expect(
         describeAction(name, {
@@ -71,6 +71,18 @@ void main() {
         isNot(contains('private')),
       );
     }
+  });
+
+  test('skill actions summarize the skill name, not the file or contents', () {
+    const args = {'name': 'capsule-development', 'file': 'guide.md', 'text': 'private'};
+    expect(describeAction('skill_read', args).label, 'Read skill');
+    expect(describeAction('skill_tree', args).label, 'Skill structure');
+    expect(describeAction('skill_list', {}).label, 'List skills');
+    for (final tool in ['skill_read', 'skill_tree', 'skill_write']) {
+      expect(stepTarget(args, tool: tool), 'capsule-development');
+    }
+    expect(stepTarget(args, tool: 'skill_list'), isNull);
+    expect(stepTarget({'text': 'private'}, tool: 'skill_write'), isNull);
   });
 
   test('a step names its literal target in one line', () {
