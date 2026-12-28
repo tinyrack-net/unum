@@ -148,7 +148,9 @@ String? stepTarget(Object? args, {String? tool}) {
 String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? messages}) {
   final l = messages ?? currentMessages;
   if (activity == null) return l.activityGettingStarted;
-  if (activity.phase != TurnPhase.executing && now.difference(activity.updatedAt).inSeconds >= 20) {
+  if (activity.phase != TurnPhase.executing &&
+      activity.phase != TurnPhase.compacting &&
+      now.difference(activity.updatedAt).inSeconds >= 20) {
     return l.activityWaitingForAResponse;
   }
   return switch (activity.phase) {

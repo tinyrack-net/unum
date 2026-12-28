@@ -1327,19 +1327,26 @@ Type `/` for commands. `/compact [focus]` requests a handoff without starting a 
 and `/help` lists commands. Escape a leading slash with `//`.
 
 Core checks the active model before each generation, including after tools.
-At 80% of the available history budget it summarizes older exchanges in bounded
-batches with that same model. Switching models affects the next turn, not
-other idle chats. The original transcript stays available; expand the compact
-marker to inspect the handoff. Summaries can lose details and incur model fees.
-A checkpoint targets at most 30% of the full window **including** the system
-prompt and tools. Of the remaining allowance about two thirds go to recent
-exchanges (up to 32,768 tokens) and one third to a single updated handoff
-(up to 16,384 text tokens). Tool exchanges stay together. Fixed costs or a
-protected latest request may leave too little space for a handoff at 30%; in
-that case the actual input budget takes precedence. A request that cannot fit
-is rejected rather than silently truncated. A failed proactive summary may be
-skipped while the input still fits. Each generation gets at most one overflow
-recovery; no partial summary replaces a saved checkpoint.
+Switching models affects the next turn, not other idle chats. All percentages
+below refer to the available history budget, not the full context window.
+
+- Automatic compaction starts when history uses 80% of that budget.
+- Unum aims to keep the most recent exchanges verbatim, targeting 40% of the
+  budget. Tool calls and their results stay together.
+- After compaction, the goal is for the retained exchanges and summary together
+  to use 60% of the budget or less.
+
+The active model summarizes older exchanges in bounded batches, folding them
+into a single cumulative handoff. The original transcript stays intact. Expand
+the compact marker to inspect the handoff. Summaries can lose details and incur
+model fees. A partial summary never replaces a saved checkpoint.
+
+For each checkpoint and model configuration, routine automatic compaction gets
+one initial attempt and at most one retry. If it fails, generation can continue
+while the input still fits. This limit does not apply to manual `/compact`
+requests or to compaction required to fit the input. Each generation gets at
+most one overflow recovery. Unum rejects a request that still cannot fit rather
+than silently truncating it.
 
 The context window is automatic, using provider metadata and built-in model
 limits. A chat saved with an override keeps it. Unknown models default to

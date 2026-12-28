@@ -1849,9 +1849,26 @@ void main() {
           for (var frame = 0; frame < 30; frame++) {
             final ms = frame == 0 ? 0 : 16;
             await t.pump(Duration(milliseconds: ms));
-            expect(geometry(), before, reason: '${event.runtimeType} frame $frame');
+            final current = geometry();
+            if (event is ToolResultEvent) {
+              expect(t.widget(progress), isA<TRChatStatusRow>());
+              expect(
+                t.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure).first).status,
+                TRChatToolStatus.succeeded,
+              );
+              expect(
+                t.getRect(progress).top,
+                greaterThanOrEqualTo(t.getRect(find.byType(TRChatToolDisclosure).first).bottom),
+              );
+              continue;
+            }
+            if (event is ToolCallEvent && event.id == 'a')
+              expect(current, before, reason: '${event.runtimeType} frame $frame');
           }
-          expect(t.widget(progress), isA<TRChatToolDisclosure>());
+          if (event is ToolCallEvent) {
+            expect(t.widget(progress), isA<TRChatToolDisclosure>());
+            expect(geometry(), before);
+          }
         }
         await t.pumpWidget(const SizedBox.shrink());
       });
@@ -2151,7 +2168,7 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('tool gaps keep the same group, transcript extent and stop ring', (tester) async {
+  testWidgets('tool gaps finish the group and keep the stop ring', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;
     socket.snapshot(const [
@@ -2170,14 +2187,6 @@ void main() {
     final ring = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(TRSpinner));
     final stop = tester.element(ring);
     final spinner = find.descendant(of: group, matching: find.byType(TRSpinner));
-    final leading = tester.element(spinner);
-    final rect = tester.getRect(group);
-    final scroll = tester
-        .widgetList<Scrollable>(find.byType(Scrollable))
-        .map((w) => w.controller)
-        .whereType<TranscriptController>()
-        .single;
-    final extent = scroll.position.maxScrollExtent;
     for (final event in const [
       ToolResultEvent('b', true, 'ok'),
       ToolCallEvent('c', 'env_exec', {}),
@@ -2185,12 +2194,15 @@ void main() {
     ]) {
       socket.frames.add(event);
       await frame();
-      expect(tester.getRect(group), rect);
-      expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.running);
+      final executing = event is ToolCallEvent;
+      expect(
+        tester.widget<TRChatToolDisclosure>(group).status,
+        executing ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
+      );
       expect(tester.element(ring), same(stop));
-      expect(tester.element(spinner), same(leading));
-      expect(scroll.position.maxScrollExtent, extent);
-      expect(find.byType(TRChatStatusRow), findsNothing);
+      expect(spinner, executing ? findsOneWidget : findsNothing);
+      expect(find.byType(TRChatStatusRow), executing ? findsNothing : findsOneWidget);
+      expect(progress, findsOneWidget);
     }
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
@@ -2205,7 +2217,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('tool-only ending reveals actions without shifting the last row', (tester) async {
+  testWidgets('tool-only ending reveals actions after removing the progress row', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot([
       for (var i = 0; i < 10; i++) ...[UserItem('question $i'), AssistantItem('previous $i')],
@@ -2227,17 +2239,18 @@ void main() {
     expect(scroll.position.extentAfter, 0);
     final group = find.byType(TRChatToolDisclosure);
     final rect = tester.getRect(group);
+    expect(progress, findsOneWidget);
     final fade = find.descendant(of: find.byType(ReplyActions).last, matching: find.byType(Opacity)).first;
     socket.frames.add(const TurnDone());
     await tester.pump();
     await tester.pump();
-    await tester.pump(TRMotion.slow ~/ 2);
-    expect(tester.widget<Opacity>(fade).opacity, inExclusiveRange(0, 1));
-    expect(tester.getRect(group), rect);
     await tester.pumpAndSettle();
+    expect(progress, findsNothing);
     expect(tester.widget<Opacity>(fade).opacity, 1);
-    expect(scroll.position.maxScrollExtent, extent);
-    expect(tester.getRect(group), rect);
+    expect(scroll.position.maxScrollExtent, lessThan(extent));
+    expect(scroll.position.extentAfter, 0);
+    expect(tester.getRect(group).left, rect.left);
+    expect(tester.getRect(group).width, rect.width);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

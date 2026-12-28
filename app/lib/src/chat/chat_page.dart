@@ -1173,7 +1173,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _frameBuffer.add(e.text, length: last.text.length, reading: !_following.value);
       return;
     }
-    if (e is TurnActivity && _running && _activity?.phase == e.phase && _activity?.tool == e.tool) {
+    if (e is TurnActivity &&
+        _running &&
+        _activity?.phase == e.phase &&
+        _activity?.tool == e.tool &&
+        _activity?.updatedAt == e.updatedAt) {
       _activity = e;
       return;
     }

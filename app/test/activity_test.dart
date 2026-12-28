@@ -17,6 +17,8 @@ void main() {
     expect(progressLabel(activity, now.add(const Duration(seconds: 20))), 'Waiting for a response…');
     expect(elapsed(activity.startedAt, activity.startedAt.subtract(const Duration(seconds: 1))), isEmpty);
     expect(elapsed(null, now), isEmpty);
+    final compacting = TurnActivity(TurnPhase.compacting, '1/2', now, now);
+    expect(progressLabel(compacting, now.add(const Duration(minutes: 3))), contains('1/2'));
   });
 
   test('tool calls carry their own start time', () {
