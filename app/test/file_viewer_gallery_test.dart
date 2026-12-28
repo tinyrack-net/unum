@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -108,20 +109,48 @@ Future<void> showDetails(WidgetTester t) async {
   await t.tap(find.byIcon(LucideIcons.info));
 }
 
+FileSource sampleModel(WidgetTester t) {
+  final messenger = t.binding.defaultBinaryMessenger;
+  messenger.setMockMessageHandler('flutter/assets', (message) async {
+    if (utf8.decode(message!.buffer.asUint8List()) == 'assets/model/viewer.js') {
+      return ByteData(1);
+    }
+    return null;
+  });
+  addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
+  return FileSource.memory('triangle.obj', utf8.encode('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3'));
+}
+
 void main() {
+  if (kIsWeb) {
+    testWidgets('model iframe is shielded through menu and info until dismissal', (t) async {
+      final model = sampleModel(t);
+      await open(t, model, [model], width: 1200);
+      final frame = find.byType(HtmlElementView);
+      final original = t.element(frame);
+      final menu = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRMenu));
+      await t.tap(menu);
+      await t.pumpAndSettle();
+      expect(frame, findsNWidgets(2));
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(t.element(frame), same(original));
+      await showDetails(t);
+      await t.pumpAndSettle();
+      expect(find.byType(TRDrawer), findsOneWidget);
+      expect(frame, findsNWidgets(2));
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(t.element(frame), same(original));
+    });
+  }
+
   testWidgets('model takes the first drag and gallery arrows still change files', (t) async {
     const desktop = MethodChannel('net.tinyrack.unum/capsule-desktop');
     final messenger = t.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(desktop, (call) async => call.method == 'supported' ? true : null);
     addTearDown(() => messenger.setMockMethodCallHandler(desktop, null));
-    messenger.setMockMessageHandler('flutter/assets', (message) async {
-      if (utf8.decode(message!.buffer.asUint8List()) == 'assets/model/viewer.js') {
-        return ByteData(1);
-      }
-      return null;
-    });
-    addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
-    final model = FileSource.memory('triangle.obj', utf8.encode('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3'));
+    final model = sampleModel(t);
     await open(t, model, [model, photo('next.png')]);
     final surface = find.byType(StaticHtmlSurface);
     final element = t.element(surface);

@@ -318,6 +318,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
   Preview? current;
   late final motion = GalleryMotion(this, files, select);
   final focus = FocusNode();
+  bool modelMenuOpen = false;
   _FileWorkspaceState? host;
 
   // Handle arrows at both ends too: otherwise directional traversal moves
@@ -546,6 +547,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     if (target == index) return;
     setState(() {
       controlsVisible = true;
+      modelMenuOpen = false;
       current = null;
       index = target;
       future = _preview(file);
@@ -644,63 +646,93 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
     // A split viewer can be compact even on a wide desktop. Type and size
     // remain available in File info without changing the header height.
     final compact = TRAdaptiveWidthClass.fromWidth(paneWidth) == TRAdaptiveWidthClass.compact;
+    final actions = <TRPaneAction>[
+      if (galleryFailed)
+        TRPaneAction(iconOnly: true, label: l.routerRetry, icon: LucideIcons.refreshCw, onPressed: retry),
+      if (widget.toggle != null)
+        TRPaneAction(
+          iconOnly: true,
+          label: widget.expanded ? l.viewerRestore : l.viewerExpand,
+          icon: widget.expanded ? LucideIcons.minimize : LucideIcons.maximize,
+          onPressed: widget.toggle,
+        ),
+      if (androidDownload && file.canExport)
+        TRPaneAction(
+          iconOnly: true,
+          label: l.viewerShare,
+          icon: LucideIcons.share,
+          loading: pendingExport == FileExport.share,
+          onPressed: busy ? null : () => save(FileExport.share),
+        ),
+      TRPaneAction(
+        iconOnly: true,
+        label: l.viewerFileInfo,
+        icon: LucideIcons.info,
+        onPressed: () async {
+          final open = await showViewerInfo(
+            context,
+            file,
+            future,
+            canOpen: compact && !androidDownload && external && !busy,
+          );
+          if (open && context.mounted) await save(FileExport.open);
+        },
+      ),
+      if ((!compact || androidDownload) && external)
+        TRPaneAction(
+          iconOnly: true,
+          label: l.viewerOpen,
+          icon: LucideIcons.externalLink,
+          loading: pendingExport == FileExport.open,
+          onPressed: busy ? null : () => save(FileExport.open),
+        ),
+      if (file.canExport)
+        TRPaneAction(
+          iconOnly: true,
+          label: saveLabel,
+          icon: saveIcon,
+          loading: saving,
+          onPressed: busy ? null : () => save(),
+        ),
+      if (!compact)
+        TRPaneAction(iconOnly: true, label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close),
+    ];
+    // The web model owns a real iframe. Use an explicit menu so its lifetime
+    // (including keyboard and outside dismissal) can gate DOM input.
+    final webModel = kIsWeb && preview?.kind == FileKind.model;
     final header = TRPaneHeader.standard(
       leadingAlignment: compact ? TRPaneHeaderLeadingAlignment.glyph : TRPaneHeaderLeadingAlignment.box,
       leading: compact
           ? TRPaneLeading.icon(label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close)
           : TRPaneLeading.custom(Icon(icon, color: colors.textMuted)),
       title: TRPaneTitle.text(file.name),
-      paneActions: [
-        if (galleryFailed)
-          TRPaneAction(iconOnly: true, label: l.routerRetry, icon: LucideIcons.refreshCw, onPressed: retry),
-        if (widget.toggle != null)
-          TRPaneAction(
-            iconOnly: true,
-            label: widget.expanded ? l.viewerRestore : l.viewerExpand,
-            icon: widget.expanded ? LucideIcons.minimize : LucideIcons.maximize,
-            onPressed: widget.toggle,
-          ),
-        if (androidDownload && file.canExport)
-          TRPaneAction(
-            iconOnly: true,
-            label: l.viewerShare,
-            icon: LucideIcons.share,
-            loading: pendingExport == FileExport.share,
-            onPressed: busy ? null : () => save(FileExport.share),
-          ),
-        TRPaneAction(
-          iconOnly: true,
-          label: l.viewerFileInfo,
-          icon: LucideIcons.info,
-          onPressed: () async {
-            final open = await showViewerInfo(
-              context,
-              file,
-              future,
-              canOpen: compact && !androidDownload && external && !busy,
-            );
-            if (open && context.mounted) await save(FileExport.open);
-          },
-        ),
-        if ((!compact || androidDownload) && external)
-          TRPaneAction(
-            iconOnly: true,
-            label: l.viewerOpen,
-            icon: LucideIcons.externalLink,
-            loading: pendingExport == FileExport.open,
-            onPressed: busy ? null : () => save(FileExport.open),
-          ),
-        if (file.canExport)
-          TRPaneAction(
-            iconOnly: true,
-            label: saveLabel,
-            icon: saveIcon,
-            loading: saving,
-            onPressed: busy ? null : () => save(),
-          ),
-        if (!compact)
-          TRPaneAction(iconOnly: true, label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close),
-      ],
+      paneActions: webModel ? const [] : actions,
+      trailing: webModel
+          ? TRPaneTrailing.icons(
+              TRMenu.icon(
+                icon: saving ? const TRSpinner() : const Icon(LucideIcons.ellipsis),
+                label: MaterialLocalizations.of(context).moreButtonTooltip,
+                onOpen: () => setState(() => modelMenuOpen = true),
+                onClose: () => setState(() => modelMenuOpen = false),
+                menuChildren: [
+                  for (final action in compact ? actions : actions.take(actions.length - 1))
+                    TRMenuItem(
+                      leadingIcon: Icon(action.icon),
+                      onPressed: action.onPressed,
+                      child: Text(action.label),
+                    ),
+                ],
+              ),
+              compact
+                  ? null
+                  : TRIconButton(
+                      appearance: AppAction.auxiliary,
+                      label: l.windowClose,
+                      icon: const Icon(LucideIcons.x),
+                      onPressed: widget.close,
+                    ),
+            )
+          : null,
     );
     final origin = widget.origin;
     final attachment = file.attachmentInfo?.file;
@@ -770,6 +802,17 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
         ),
       );
     }
-    return PreviewBody(preview: preview, chrome: chrome);
+    final body = PreviewBody(preview: preview, chrome: chrome);
+    if (!webModel) return body;
+    // A transparent DOM layer above the iframe lets Flutter receive the
+    // pointer without navigating or rebuilding the model document.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        body,
+        if (modelMenuOpen || ModalRoute.isCurrentOf(context) == false)
+          IgnorePointer(child: HtmlElementView.fromTagName(tagName: 'div')),
+      ],
+    );
   }
 }
