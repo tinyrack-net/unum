@@ -65,10 +65,9 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'env_write_file' => (LucideIcons.filePen, l.activitySaveAWorkspaceFile),
     'env_list_dir' => (LucideIcons.folderOpen, l.activityCheckFolderContents),
     'mcp_add' => (LucideIcons.plug, l.activityConnectAService),
-    'skill_read' || 'skill_list' || 'skill_tree' => (
-      LucideIcons.bookOpenText,
-      a['name'] == 'capsule-development' ? l.activityCapsuleGuide : l.activityReviewTaskInstructions,
-    ),
+    'skill_read' => (LucideIcons.bookOpenText, l.activityReadSkill),
+    'skill_list' => (LucideIcons.bookOpenText, l.activityListSkills),
+    'skill_tree' => (LucideIcons.bookOpenText, l.activitySkillTree),
     'skill_write' || 'skill_edit' || 'skill_move' => (LucideIcons.bookOpenText, l.activitySaveASkill),
     'skill_delete' => (LucideIcons.bookOpenText, l.activityDeleteASkill),
     'browser_upload' => (LucideIcons.upload, l.filesUpload),
@@ -124,7 +123,7 @@ String _service(String name, AppLocalizations l) {
 
 /// What a step worked on, in one line of its literal input. Files go by name;
 /// the panel shows every value in full.
-String? stepTarget(Object? args) {
+String? stepTarget(Object? args, {String? tool}) {
   if (args is! Map) return null;
   String? line(Object? value) {
     if (value is! String && value is! num) return null;
@@ -132,6 +131,9 @@ String? stepTarget(Object? args) {
     return first == null || first.length <= 300 ? first : first.substring(0, 300);
   }
 
+  // Skill contents and relative file paths are not the skill's identity.
+  if (tool == 'skill_list') return null;
+  if (tool != null && tool.startsWith('skill_')) return line(args['name']);
   if (line(args['cmd'] ?? args['command']) case final command?) return command;
   if (line(args['path']) case final path?) {
     return path.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).lastOrNull ?? path;

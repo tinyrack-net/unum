@@ -1,28 +1,24 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/chat/chat_page.dart';
+import 'package:unum_app/src/chat/action_facts.dart';
 import 'package:unum_app/src/core_client.dart';
-import 'package:unum_app/src/demo/fixtures.dart';
 
 import 'support/chat_navigation.dart';
 
 void main() {
-  final work = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label.startsWith('Work'));
+  const turn = [
+    UserItem('Check release readiness'),
+    AssistantItem('Checking tests and workspace.'),
+    ToolItem('a', 'env_exec', {'cmd': 'git status -sb'}, ok: true, output: '## main'),
+    ToolItem('b', 'env_exec', {'cmd': 'flutter test'}, ok: true, output: 'All tests passed!'),
+    AssistantItem('Checking development guidelines.'),
+    ToolItem('c', 'skill_read', {'name': 'unum-development'}, ok: true, output: 'Development guidelines'),
+    AssistantItem('Ready for release.'),
+  ];
   final rows = find.byType(TRChatToolDisclosure);
+  final details = find.byType(ActionDetails);
   Finder prose(String text) => find.textContaining(text, findRichText: true);
-
-  Future<NavigationSocket> mount(WidgetTester t, List<TranscriptItem> items, {bool running = false}) async {
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(390, 844);
-    addTearDown(t.view.reset);
-    final (socket, _) = await mountChatNavigation(t);
-    socket.snapshot(items, running: running);
-    for (var i = 0; i < 12; i++) {
-      await t.pump(const Duration(milliseconds: 80));
-    }
-    return socket;
-  }
 
   Future<void> settle(WidgetTester t) async {
     for (var i = 0; i < 12; i++) {
@@ -30,118 +26,92 @@ void main() {
     }
   }
 
-  testWidgets('tools, subagents and tools of a finished reply share one line', (t) async {
-    await mount(t, [const UserItem('Go'), ...workBatch(running: false), const AssistantItem('Final answer')]);
-    expect(rows, findsOneWidget);
-    final row = t.widget<TRChatToolDisclosure>(work);
-    expect(row.label, 'Work · 8 actions');
-    // A failed step does not make the finished work look failed.
-    expect(row.issueLabel, isNull);
-    expect(row.status, TRChatToolStatus.succeeded);
+  Future<NavigationSocket> mount(
+    WidgetTester t,
+    List<TranscriptItem> items, {
+    bool running = false,
+    bool mobile = false,
+  }) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 900);
+    addTearDown(t.view.reset);
+    final (socket, _) = await mountChatNavigation(t);
+    socket.snapshot(items, running: running);
+    await settle(t);
+    return socket;
+  }
+
+  testWidgets('finished turns keep prose, a group and a standalone tool in reading order', (t) async {
+    await mount(t, turn, mobile: true);
+    expect(rows, findsNWidgets(2));
+    expect(t.widget<TRChatToolDisclosure>(rows.first).label, 'Tool calls: 2');
+    expect(t.widget<TRChatToolDisclosure>(rows.first).open, isFalse);
+    expect(t.widget<TRChatToolDisclosure>(rows.last).label, 'Read skill');
+    final order = [
+      prose('Checking tests'),
+      rows.first,
+      prose('Checking development'),
+      rows.last,
+      prose('Ready for release'),
+    ];
+    for (var i = 1; i < order.length; i++) {
+      expect(t.getCenter(order[i]).dy, greaterThan(t.getCenter(order[i - 1]).dy));
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('live calls, failures and turn completion never open a group or tool automatically', (t) async {
+    final socket = await mount(t, [turn.first], running: true);
+    Future<void> receive(CoreEvent event, int count) async {
+      socket.frames.add(event);
+      await settle(t);
+      expect(rows, findsNWidgets(count));
+      expect(t.widgetList<TRChatToolDisclosure>(rows).map((row) => row.open), everyElement(isFalse));
+      expect(details, findsNothing);
+    }
+
+    await receive(const ToolCallEvent('a', 'env_exec', {'cmd': 'git status -sb'}), 1);
+    await receive(const ToolResultEvent('a', true, '## main'), 1);
+    await receive(const ToolCallEvent('b', 'env_exec', {'cmd': 'flutter test'}), 1);
+    await receive(const ToolResultEvent('b', false, 'Test failed'), 1);
+    await receive(const AssistantDelta('Checking guidelines.'), 1);
+    await receive(const ToolCallEvent('c', 'skill_read', {'name': 'unum-development'}), 2);
+    await receive(const ToolResultEvent('c', true, 'Development guidelines'), 2);
+    await receive(const AssistantDelta('Final answer'), 2);
+    await receive(const TurnDone(), 2);
+    expect(prose('Checking guidelines.'), findsOneWidget);
     expect(prose('Final answer'), findsOneWidget);
-    expect(prose('check the release notes'), findsNothing);
-
-    await t.tap(work);
-    await settle(t);
-    expect(prose('check the release notes'), findsOneWidget);
-    // One line per stretch between messages, whatever the kinds of step.
-    expect(rows, findsNWidgets(3));
-    expect(find.text('5 actions · agents 2/2'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('a live reply folds when it ends at the tail', (t) async {
-    final socket = await mount(t, [const UserItem('Go'), ...workBatch(running: false)], running: true);
-    expect(work, findsNothing);
-    socket.frames.add(const AssistantDelta('Final answer'));
-    await settle(t);
-    expect(work, findsNothing);
-    socket.frames.add(const TurnDone());
-    await settle(t);
-    expect(work, findsOneWidget);
-    expect(prose('Final answer'), findsOneWidget);
-    await t.pumpWidget(const SizedBox());
-  });
+  testWidgets('desktop toggles grouped and standalone output directly inside the tapped row', (t) async {
+    await mount(t, turn);
+    Future<void> toggle(Finder row) async {
+      await t.tapAt(t.getTopLeft(row) + const Offset(16, 16));
+      await settle(t);
+    }
 
-  testWidgets('a background report continues below the folded line', (t) async {
-    final socket = await mount(t, [
-      const UserItem('Go'),
-      ...workBatch(running: false),
-      const AssistantItem('Waiting for the subagents'),
-    ]);
-    expect(work, findsOneWidget);
-    socket.frames.add(const ToolCallEvent('later', 'read', {'path': 'b.md'}));
-    await settle(t);
-    expect(work, findsOneWidget);
-    expect(prose('check the release notes'), findsNothing);
-    expect(prose('Waiting for the subagents'), findsOneWidget);
-    socket.frames.add(const ToolResultEvent('later', true, 'ok'));
-    socket.frames.add(const AssistantDelta('Final answer'));
-    socket.frames.add(const TurnDone());
-    await settle(t);
-    expect(work, findsOneWidget);
-    expect(t.widget<TRChatToolDisclosure>(work).label, 'Work · 9 actions');
-    await t.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('an open step or a detached reader keeps the reply unfolded', (t) async {
-    final socket = await mount(t, [const UserItem('Go'), ...workBatch(running: false)], running: true);
-    await t.tap(find.textContaining('5 actions'));
-    await settle(t);
-    socket.frames.add(const AssistantDelta('Final answer'));
-    socket.frames.add(const TurnDone());
-    await settle(t);
-    expect(work, findsNothing);
-    expect(rows, findsWidgets);
-    await t.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('a new snapshot keeps the steps open', (t) async {
-    final items = [const UserItem('Go'), ...workBatch(running: false), const AssistantItem('Final answer')];
-    final socket = await mount(t, items);
-    await t.tap(work);
-    await settle(t);
-    socket.frames.add(Opened('demo', items, running: false, revision: 2));
-    await settle(t);
-    expect(t.widget<TRChatToolDisclosure>(work).open, isTrue);
-    await t.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('one group, a missing answer and long prose stay readable', (t) async {
-    await mount(t, [const UserItem('Go'), ...toolBatch, const AssistantItem('Final answer')]);
-    expect(work, findsNothing);
-    expect(rows, findsOneWidget);
-    await t.pumpWidget(const SizedBox());
-
-    await mount(t, [const UserItem('Go'), ...workBatch(running: false)]);
-    expect(work, findsNothing);
-    await t.pumpWidget(const SizedBox());
-
-    await mount(t, [
-      const UserItem('Go'),
-      ...workBatch(running: false),
-      AssistantItem('Interim report. ${'Details ' * 90}'),
-      const ToolItem('x', 'read', {'path': 'a.md'}, ok: true, output: 'ok'),
-      const AssistantItem('Final answer'),
-    ]);
-    expect(work, findsOneWidget);
-    expect(prose('Interim report'), findsOneWidget);
-    await t.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('a long turn folds once across the layout seam', (t) async {
-    await mount(t, [
-      for (var i = 0; i < 6; i++) ...[UserItem('Question $i'), AssistantItem('Answer $i')],
-      const UserItem('Go'),
-      for (var i = 0; i < 20; i++) ...[
-        AssistantItem('Step $i'),
-        ToolItem('t$i', 'read', const {}, ok: true, output: 'ok'),
-      ],
-      const AssistantItem('Final answer'),
-    ]);
-    expect(work, findsOneWidget);
-    expect(t.widget<TRChatToolDisclosure>(work).label, 'Work · 20 actions');
-    expect(t.widget<ChatPage>(find.byType(ChatPage)).session.groupTools.value, isTrue);
+    expect(prose('Development guidelines'), findsNothing);
+    await toggle(rows.first);
+    expect(rows, findsNWidgets(4));
+    expect(details, findsNothing);
+    final command = rows.at(2);
+    expect(t.widget<TRChatToolDisclosure>(command).subject, 'flutter test');
+    final arrow = find.descendant(of: command, matching: find.byType(AnimatedRotation));
+    expect(t.widget<AnimatedRotation>(arrow).turns, 0);
+    expect(find.descendant(of: command, matching: find.text('Run command flutter test')), findsOneWidget);
+    await toggle(command);
+    expect(t.widget<AnimatedRotation>(arrow).turns, 0.25);
+    expect(find.descendant(of: command, matching: prose('All tests passed!').hitTestable()), findsOneWidget);
+    await toggle(command);
+    expect(t.widget<TRChatToolDisclosure>(command).open, isFalse);
+    expect(t.widget<TRChatToolDisclosure>(rows.first).open, isTrue);
+    await toggle(rows.first);
+    expect(rows, findsNWidgets(2));
+    await toggle(rows.last);
+    expect(find.descendant(of: rows.last, matching: prose('Development guidelines')), findsOneWidget);
+    await toggle(rows.last);
+    expect(t.widget<TRChatToolDisclosure>(rows.last).open, isFalse);
     await t.pumpWidget(const SizedBox());
   });
 }

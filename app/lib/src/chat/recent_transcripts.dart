@@ -76,7 +76,6 @@ class _RecentTranscripts {
         _AttachmentItem() => fits(row.file),
         _ImageItem() => (remaining -= row.bytes.length) >= 0,
         // In particular, never show stale approvals or subagent controls.
-        _WorkItem() ||
         _RequestItem() ||
         _RunItem() ||
         _TaskItem() ||
@@ -121,7 +120,7 @@ class _ReadingPosition {
     _AttachmentItem() => item.file.id,
     _ImageItem() => item.bytes.length,
     _ErrorItem() => item.message,
-    _CommandItem() || _NoticeItem() || _TaskItem() || _WorkItem() => null,
+    _CommandItem() || _NoticeItem() || _TaskItem() => null,
   });
 
   bool matches(List<_Item> rows, int start, int turnStart) {

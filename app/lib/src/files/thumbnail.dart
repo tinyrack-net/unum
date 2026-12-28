@@ -1,5 +1,3 @@
-import '../text_roles.dart';
-
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -8,12 +6,15 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../core_client.dart';
+import '../text_roles.dart';
 import '../pages/pod_browser.dart' show StaticHtmlSurface;
 import 'blend_thumbnail.dart';
 import 'static_html.dart';
@@ -24,6 +25,7 @@ import 'source.dart';
 import 'thumbnail_media.dart';
 
 part 'thumbnail_document.dart';
+part 'attachment_image_provider.dart';
 
 /// Inert content only. The caller owns the bounds, label and interaction.
 class FileThumbnail extends StatelessWidget {
@@ -77,6 +79,17 @@ class _ContentState extends State<_Content> {
   ui.Image? _image;
   Widget? _document;
 
+  late final _AttachmentImageProvider? _provider;
+
+  @override
+  void initState() {
+    super.initState();
+    _provider = _AttachmentImageProvider.forFile(widget.thumbnail.source);
+    // A warm frame must be visible on the very first build. Never start I/O
+    // during layout: cache misses still go through the on-paint queue.
+    _image = _provider?.peek();
+  }
+
   void _start() {
     if (_started) return;
     _started = true;
@@ -110,10 +123,8 @@ class _ContentState extends State<_Content> {
       final cached = file.thumbnail;
       if (cached != null && (_raster(file) || supportsAudioWaveform(file.name, file.mime))) {
         try {
-          final bytes = await cached().timeout(const Duration(seconds: 15));
-          if (mounted && bytes != null && bytes.length <= binary && isStillRaster(bytes)) {
-            _image = await _firstFrame(bytes);
-          }
+          final provider = _provider;
+          _image = provider == null ? await _decodeThumbnail(cached) : await provider.frame();
         } catch (_) {
           // The optional thumbnail may not exist on this server.
         }
@@ -126,6 +137,7 @@ class _ContentState extends State<_Content> {
           return;
         }
       }
+      if (_provider?.scope.closed == true) return;
       // A source without a range reader must declare a bounded size.
       if (file.prefix == null && (size == null || size > binary)) return;
       if (file.extension == 'blend') {
@@ -311,6 +323,8 @@ class _Waveform extends CustomPainter {
 /// original when the server provides a derivative capability.
 Future<ui.Image?> galleryThumbnail(FileSource file) async {
   try {
+    final provider = _AttachmentImageProvider.forFile(file);
+    if (provider != null) return await provider.frame();
     final cached = file.thumbnail;
     if (cached == null && (file.size == null || file.size! > 256 * 1024)) return null;
     final bytes = await (cached ?? file.read)().timeout(const Duration(seconds: 15));

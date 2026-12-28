@@ -103,9 +103,9 @@ class _DesktopFrameState extends State<DesktopFrame> {
     // MaterialApp.builder sits above the navigator. The application menu needs
     // its own full-window overlay so popups can extend over the route content.
     return Overlay.wrap(
-      child: wm.DragToResizeArea(
+      child: WindowResizeFrame(
         window: window,
-        enableResizeEdges: _maximized || _fullscreen ? const [] : null,
+        enabled: !_maximized && !_fullscreen,
         child: Column(
           children: [
             if (!_fullscreen)
@@ -120,6 +120,71 @@ class _DesktopFrameState extends State<DesktopFrame> {
             if (!_fullscreen) const TRSeparator(variant: TRSeparatorVariant.muted),
             Expanded(child: widget.child),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Paint over the native handles without adding another hit target.
+class WindowResizeFrame extends StatefulWidget {
+  const WindowResizeFrame({super.key, this.window, required this.enabled, required this.child});
+  final wm.Window? window;
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<WindowResizeFrame> createState() => _WindowResizeFrameState();
+}
+
+class _WindowResizeFrameState extends State<WindowResizeFrame> {
+  static const _size = TRSpacing.small;
+  Alignment? _edge;
+
+  @override
+  void didUpdateWidget(WindowResizeFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) _edge = null;
+  }
+
+  void _hover(Offset? point) {
+    if (!widget.enabled) return;
+    Alignment? edge;
+    if (point != null) {
+      final size = context.size!;
+      double axis(double p, double length) => p < _size
+          ? -1
+          : p >= length - _size
+          ? 1
+          : 0;
+      edge = Alignment(axis(point.dx, size.width), axis(point.dy, size.height));
+      if (edge == Alignment.center) edge = null;
+    }
+    if (_edge != edge) setState(() => _edge = edge);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final line = BorderSide(color: context.tinyrackTheme.primary, width: TRSpacing.threeExtraSmall);
+    return MouseRegion(
+      onEnter: (event) => _hover(event.localPosition),
+      onHover: (event) => _hover(event.localPosition),
+      onExit: (_) => _hover(null),
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: Border(
+            left: _edge?.x == -1 ? line : BorderSide.none,
+            right: _edge?.x == 1 ? line : BorderSide.none,
+            top: _edge?.y == -1 ? line : BorderSide.none,
+            bottom: _edge?.y == 1 ? line : BorderSide.none,
+          ),
+        ),
+        child: wm.DragToResizeArea(
+          window: widget.window,
+          resizeEdgeSize: _size,
+          enableResizeEdges: widget.enabled ? null : const [],
+          child: widget.child,
         ),
       ),
     );

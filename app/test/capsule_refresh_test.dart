@@ -579,8 +579,8 @@ void main() {
     for (final text in [
       'store.example.com',
       'reports.example.com',
-      'Open a website',
-      'Read the page',
+      'Open page',
+      'Read page',
       'Work',
       'Automatically click the button',
       'Report an error after it clears.',

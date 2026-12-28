@@ -57,10 +57,14 @@ class _FileTargetState extends State<FileTarget> {
     if (data == null || !data.types.toDart.any((t) => t.toDart == 'Files')) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!widget.enabled) return;
+    if (!widget.enabled) {
+      data.dropEffect = 'none';
+      return;
+    }
     final box = context.findRenderObject() as RenderBox;
     final point = Offset(event.clientX.toDouble(), event.clientY.toDouble());
     final inside = box.hasSize && box.paintBounds.contains(box.globalToLocal(point));
+    if (event.type != 'drop') data.dropEffect = inside ? 'copy' : 'none';
     widget.hover(inside && event.type != 'drop');
     if (event.type != 'drop' || !inside) return;
     final files = <XFile>[];

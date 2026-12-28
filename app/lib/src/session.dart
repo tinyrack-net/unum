@@ -15,6 +15,7 @@ import 'core_client.dart';
 import 'local_scope.dart';
 import 'chat/drafts.dart';
 import 'activity.dart';
+import 'files/thumbnail.dart' show evictAttachmentThumbnails;
 import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
 import 'queries.dart';
 import 'recovery.dart';
@@ -181,6 +182,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _environmentNames.clear();
     _accountId = null;
     developer = false;
+    if (_api case final api?) evictAttachmentThumbnails(api);
     _api = null;
     activity.connect(null);
     _archiving.clear();
@@ -222,6 +224,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     unawaited(_drafts?.close());
     _attempt++;
     device.link.onOffline = null;
+    if (_api case final api?) evictAttachmentThumbnails(api);
     _config = null;
     _loadingMore.clear();
     _folded.clear();

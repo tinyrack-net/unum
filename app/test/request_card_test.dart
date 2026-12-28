@@ -217,13 +217,7 @@ void main() {
         },
       }),
     );
-    for (final part in [
-      'Send data externally',
-      'example.test',
-      'report.txt',
-      'Vault',
-      'Run a workspace command',
-    ]) {
+    for (final part in ['Send data externally', 'example.test', 'report.txt', 'Vault', 'Run command']) {
       expect(find.textContaining(part), findsWidgets);
     }
     expect(find.byType(TRCodeBlock), findsNothing);

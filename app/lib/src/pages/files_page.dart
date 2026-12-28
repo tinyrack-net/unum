@@ -365,7 +365,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         if (!mounted) return;
         try {
           if (delete) {
-            await api.deleteFile(t.file.id);
+            await _deleteFile(t.file.id);
           } else {
             await api.keepFile(t.file.id, true);
           }
@@ -611,6 +611,12 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     if (mounted) await runThenRead(() => api.setRetention(days), _read);
   }
 
+  Future<void> _deleteFile(String id) async {
+    final client = api;
+    await client.deleteFile(id);
+    evictAttachmentThumbnails(client, id);
+  }
+
   Future<void> remove(ChatAttachment file) async {
     final l = context.l10n;
     if (await confirm(
@@ -619,7 +625,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
           l.commonDelete,
         ) &&
         mounted) {
-      await runThenRead(() => api.deleteFile(file.id), _read);
+      await runThenRead(() => _deleteFile(file.id), _read);
     }
   }
 
