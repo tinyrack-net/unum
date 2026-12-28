@@ -71,7 +71,7 @@ void main() {
       expect(find.byType(CopyIconButton), findsNWidgets(2));
       expect(text('Results'), findsNWidgets(2));
     });
-    testWidgets('truncated code actions share a rail at $width', (t) async {
+    testWidgets('full code has a single copy action at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 800);
       addTearDown(t.view.reset);
@@ -79,15 +79,14 @@ void main() {
         MaterialApp(
           localizationsDelegates: appDelegates,
           theme: TinyrackTheme.dark(),
-          home: const Scaffold(body: CodeBlock(text: 'one\ntwo', maxLines: 1)),
+          home: const Scaffold(body: CodeBlock(text: 'one\ntwo')),
         ),
       );
       await t.pumpAndSettle();
-      final expand = t.getRect(find.byType(TRButton).first);
-      final copy = t.getRect(find.byType(CopyIconButton));
-      expect(copy.center.dy, expand.center.dy);
-      expect(copy.left - expand.right, greaterThanOrEqualTo(TRLayoutGap.action));
-      expect(copy.height, expand.height);
+      final block = t.widget<TRCodeBlock>(find.byType(TRCodeBlock));
+      expect(block.code, 'one\ntwo');
+      expect(t.widget<CopyIconButton>(find.byType(CopyIconButton)).text, block.code);
+      expect(find.text('View full text'), findsNothing);
     });
     testWidgets('message, disclosure and reading rails at $width', (t) async {
       t.view.devicePixelRatio = 1;

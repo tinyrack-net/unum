@@ -237,7 +237,6 @@ void main() {
       'files/viewer_find': 'Menu',
       'chat/attachments': 'Menu',
       'chat/capsule_source_review': 'Dialog',
-      'chat/chat_markdown': 'Viewer',
       'chat/chat_page': 'AlertDialog AlertDialog AlertDialog Editor Select',
       'chat/chat_setup': 'Select Panel',
       'chat/context_meter': 'Panel',
