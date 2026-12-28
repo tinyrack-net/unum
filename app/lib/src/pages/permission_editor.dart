@@ -17,8 +17,14 @@ String permissionLabel(AppLocalizations l, String? value, {required bool skills}
   'auto' => skills ? l.permWrite : l.permAllow,
   'ask' => skills ? l.permRead : l.permAsk,
   'deny' => l.permDeny,
+  'smart' => l.policySmart,
   _ => l.profileInherit,
 };
+
+String inheritedLabel(AppLocalizations l, String? value, {required bool skills}) {
+  if (value == null || value == 'inherit') return l.profileInherit;
+  return '${l.profileInherit} · ${permissionLabel(l, value, skills: skills)}';
+}
 
 enum PermissionScope {
   tools,
@@ -89,6 +95,7 @@ class PermissionEditor extends StatefulWidget {
     required this.policy,
     required this.groups,
     required this.fallback,
+    this.globalRules = const {},
     this.save,
     this.onDraft,
   }) : assert((save == null) != (onDraft == null));
@@ -112,6 +119,7 @@ class PermissionEditor extends StatefulWidget {
   final ToolPolicy policy;
   final List<PermissionGroup> groups;
   final String fallback;
+  final Map<String, String> globalRules;
 
   /// Writes the rules. Without it the page below owns them: every change goes
   /// to [onDraft], and that page's Save writes them with its other fields.
@@ -138,6 +146,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   _Filter _filter = _Filter.all;
   bool _searching = false;
   late ToolPolicy _base = widget.policy;
+  late Map<String, String> _catalogRules;
   late Map<String, String> _rules = {..._base.rules};
   String? _error;
 
@@ -164,6 +173,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   @override
   void initState() {
     super.initState();
+    _catalogRules = widget.policy.rules;
     protect(widget.session, widget.draft);
   }
 
@@ -173,6 +183,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     // Never rebase a pending draft onto a newer revision without review.
     if (oldWidget.loading && !widget.loading ||
         !saving && !_changed && widget.policy.revision > _base.revision) {
+      _catalogRules = widget.policy.rules;
       _reset(widget.policy);
     }
   }
@@ -201,17 +212,39 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   String _label(String value) => permissionLabel(context.l10n, value, skills: widget.skills);
 
   String _limit(String value, bool readOnly) => readOnly && value == 'auto' ? 'ask' : value;
-  String _inherited(PermissionGroup group, Map<String, String> rules, PermissionItem item) {
-    if (widget.capsules) {
-      final action = item.key.split(':').take(2).join(':');
-      return rules[action] ?? rules['*'] ?? item.global ?? widget.fallback;
+  String get _defaultValue => widget.fallback == 'inherit' ? _base.mode : widget.fallback;
+
+  // Preview removing this override, using unsaved changes in its parent rows.
+  String _parent(String key) {
+    final root = widget.skills ? 'skill:*' : '*';
+    String? resolve(Map<String, String> rules) {
+      if (key == root) return null;
+      if (widget.skills) return rules[root];
+      return inheritedToolRule(rules, key);
     }
-    final inherited = widget.skills
-        ? rules[group.key] ?? rules[_root]
-        : inheritedToolRule(rules, item.key, advertised: widget.profile ? item.advertised : null);
-    // Discovery and dispatch wrap the permitted catalog, not arbitrary calls.
-    final wrapper = item.key == 'tool_search' || item.key == 'tool_execute';
-    return inherited ?? (widget.profile ? item.global : null) ?? (wrapper ? 'auto' : widget.fallback);
+
+    return resolve(_rules) ?? widget.globalRules[key] ?? resolve(widget.globalRules) ?? _defaultValue;
+  }
+
+  String _inherited(PermissionGroup group, Map<String, String> rules, PermissionItem item) {
+    final key = item.key;
+    if (widget.capsules) {
+      final action = key.split(':').take(2).join(':');
+      return (action == key ? null : rules[action]) ?? rules['*'] ?? item.global ?? _defaultValue;
+    }
+    if (widget.skills) return rules[group.key] ?? rules['skill:*'] ?? item.global ?? _defaultValue;
+    final inherited = inheritedToolRule(rules, key, advertised: widget.profile ? item.advertised : null);
+    if (inherited != null) return inherited;
+    if (widget.profile && item.global != null) return item.global!;
+    if (key == 'tool_search' || key == 'tool_execute') return 'auto';
+    // A global catalog decision from an override is not the mode fallback.
+    if (item.global != null &&
+        !_catalogRules.containsKey(key) &&
+        !_catalogRules.containsKey('read:$key') &&
+        inheritedToolRule(_catalogRules, key) == null) {
+      return item.global!;
+    }
+    return _defaultValue;
   }
 
   /// The item's own rule. Like the server, a remembered read yields to an exact
@@ -287,6 +320,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     String? description,
     String? id,
     String? own,
+    String? inherited,
     bool enabled = true,
   }) {
     final l = context.l10n;
@@ -322,7 +356,11 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       enabled: enabled && !_locked,
       value: value,
       items: [
-        TRSelectItem(value: 'inherit', description: detail.isEmpty ? null : detail, label: _label('inherit')),
+        TRSelectItem(
+          value: 'inherit',
+          description: detail.isEmpty ? null : detail,
+          label: inheritedLabel(l, _limit(inherited ?? _parent(key), readOnly), skills: widget.skills),
+        ),
         for (final v in ['auto', 'ask', 'deny'])
           if (!readOnly || v != 'auto') TRSelectItem(value: v, label: _label(v)),
       ],
@@ -341,12 +379,13 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     description: group.key == 'skill:system:*' ? context.l10n.permSystem : null,
   );
 
-  Widget _itemRow(PermissionItem item) => _row(
+  Widget _itemRow(PermissionGroup group, PermissionItem item) => _row(
     item.key,
     item.label,
     readOnly: item.readOnly,
     enabled: item.enabled,
     own: _own(item, _rules),
+    inherited: _inherited(group, _rules, item),
     id: widget.skills || item.key.startsWith('service:') ? null : item.key,
     description: item.description,
   );
@@ -408,7 +447,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
                       }
                     }),
             ),
-          for (final item in group.items) _itemRow(item),
+          for (final item in group.items) _itemRow(group, item),
         ],
       ),
     );
@@ -427,7 +466,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
             AppText.support(_scope(l)),
             Section.list(
               title: widget.groups.first.label,
-              children: [for (final i in widget.groups.first.items) _itemRow(i)],
+              children: [for (final i in widget.groups.first.items) _itemRow(widget.groups.first, i)],
             ),
             AppText.support(l.capsulePermissionHelp),
           ],
@@ -458,7 +497,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
         // One service has nothing to group: show its tools directly.
         if (widget.service != null)
           for (final g in widget.groups.where((g) => g.items.isNotEmpty))
-            Section.list(title: g.label, children: [for (final i in g.items) _itemRow(i)])
+            Section.list(title: g.label, children: [for (final i in g.items) _itemRow(g, i)])
         else
           Section.list(
             title: widget.skills ? l.settingsSkills : l.capsuleTools,
@@ -524,7 +563,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
           for (final MapEntry(key: g, value: r) in results.entries)
             Section.list(
               title: g.label,
-              children: [if (r.group) _groupRow(g), for (final i in r.items) _itemRow(i)],
+              children: [if (r.group) _groupRow(g), for (final i in r.items) _itemRow(g, i)],
             ),
           if (targets.isNotEmpty) TRSettingsForm(children: [_bulk(targets)]),
         ],
