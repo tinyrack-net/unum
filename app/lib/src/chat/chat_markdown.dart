@@ -8,10 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../code_highlighter.dart';
 import '../control_sizes.dart';
 import '../copy_feedback.dart';
-import '../text_roles.dart';
 import 'chat_layout.dart';
 import 'reply_fade.dart';
 
@@ -228,124 +226,36 @@ class _FencedCodeBuilder extends MarkdownElementBuilder {
   }
 }
 
-/// Monospace block with a copy button. Long content is capped before layout
-/// so a huge command output cannot stall a frame; copy still copies all.
+/// Full code with a copy action. The page owns vertical scrolling.
 class CodeBlock extends StatelessWidget {
-  const CodeBlock({
-    required this.text,
-    this.language,
-    this.copyLabel,
-    this.maxLines = 30,
-    this.transcript = false,
-    this.wrap = false,
-    super.key,
-  });
+  const CodeBlock({required this.text, this.language, this.copyLabel, this.wrap = false, super.key});
 
   final String text;
   final String? language;
   final String? copyLabel;
-  final int maxLines;
-  final bool transcript;
-
-  /// Wrap long lines instead of scrolling. Used for command output, where
-  /// a horizontal scroll hides most of the line.
   final bool wrap;
 
   @override
-  Widget build(BuildContext context) {
-    final compact =
-        TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
-    // Bound both logical lines and wrapped text. Keep the original for the
-    // reader and clipboard, even for a single huge line without newlines.
-    final limit = compact ? 320 : 20000;
-    final lineLimit = compact && maxLines > 10 ? 10 : maxLines;
-    final capped = text.length > limit ? text.characters.take(limit).toString() : text;
-    final lines = capped.split('\n');
-    final preview = lines.take(lineLimit).join('\n');
-    final truncated = preview.length < text.length;
-    final footer = transcript && !truncated
-        ? null
-        : Row(
-            spacing: TRLayoutGap.action,
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              if (truncated)
-                Expanded(
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TRButton(
-                      appearance: AppAction.auxiliary,
-                      uiSize: UnumSize.secondary(context),
-                      onPressed: () => showTRViewer<void>(context: context, builder: (_) => _FullText(text)),
-                      child: Text(
-                        capped == text
-                            ? context.l10n.chatMoreLines((lines.length - lineLimit).toString())
-                            : context.l10n.chatViewFullText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ),
-              if (!transcript) CopyIconButton(text: text, label: copyLabel),
-            ],
-          );
-    if (!transcript) return TRCodeBlock(code: preview, language: language, wrap: wrap, footer: footer);
-    return TRCodeBlock.embedded(
-      code: preview,
-      highlighter: language != null && preview.length <= 4000 ? codeHighlighter(context.tinyrackTheme) : null,
-      language: language,
-      wrap: wrap,
-      footer: footer,
-    );
-  }
-}
-
-/// Keep the transcript in place while reading large code or tool output.
-/// Only visible lines need text layout, with no horizontal scrolling.
-class _FullText extends StatelessWidget {
-  _FullText(this.text) : lines = text.split('\n');
-  final String text;
-  final List<String> lines;
-
-  @override
-  Widget build(BuildContext context) => TRSurface.page(
-    child: TRFloatingPane(
-      keepTitle: true,
-      titleSurface: false,
-      header: TRPaneHeader.standard(
-        leading: TRPaneLeading.icon(
-          label: context.l10n.commonBack,
-          icon: LucideIcons.arrowLeft,
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: TRPaneTitle.text(context.l10n.chatViewFullText),
-        trailing: TRPaneTrailing.icons(CopyIconButton(text: text, inHeader: true)),
-      ),
-      body: LayoutBuilder(
-        builder: (context, box) => SelectionArea(
-          child: ListView.builder(
-            padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(box.maxWidth))
-                .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
-            itemCount: lines.length,
-            itemBuilder: (context, index) => AppText.code(lines[index]),
-          ),
-        ),
-      ),
+  Widget build(BuildContext context) => TRCodeBlock(
+    code: text,
+    language: language,
+    wrap: wrap,
+    footer: Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: CopyIconButton(text: text, label: copyLabel),
     ),
   );
 }
 
 /// Ghost icon button that copies [text] and briefly shows a check mark.
 class CopyIconButton extends StatefulWidget implements TRGhostIconSlot {
-  const CopyIconButton({required this.text, this.label, this.inHeader = false, super.key});
-  final bool inHeader;
+  const CopyIconButton({required this.text, this.label, super.key});
 
   final String text;
   final String? label;
 
   @override
-  TRUiSize? ghostIconSize(BuildContext context) => inHeader ? null : UnumSize.secondary(context);
+  TRUiSize ghostIconSize(BuildContext context) => UnumSize.secondary(context);
 
   @override
   State<CopyIconButton> createState() => _CopyIconButtonState();

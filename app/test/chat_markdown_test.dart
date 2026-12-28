@@ -1,5 +1,3 @@
-import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,54 +14,28 @@ void main() {
     await loader.load();
   });
 
-  testWidgets('selectable code keeps the hand cursor across the expand action', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: const Scaffold(
-          body: SelectionArea(child: CodeBlock(text: 'first\nsecond\nthird', maxLines: 1)),
+  testWidgets('chat fences keep all lines across wide and compact layouts', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = List.generate(1000, (i) => 'final result$i = run($i);').join('\n');
+    for (final width in [1200.0, 390.0, 1200.0]) {
+      tester.view.physicalSize = Size(width, 840);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.dark(),
+          home: Scaffold(
+            body: SingleChildScrollView(child: ChatMarkdown('```dart\n$source\n```', transcript: true)),
+          ),
         ),
-      ),
-    );
-    final mouse = TestGesture(
-      dispatcher: tester.sendEventToBinding,
-      device: 42,
-      kind: PointerDeviceKind.mouse,
-    );
-    await mouse.addPointer();
-    addTearDown(mouse.removePointer);
-    final label = tester.getRect(find.text('2 more lines'));
-    for (final point in [
-      label.centerLeft - const Offset(2, 0),
-      label.center,
-      label.centerRight + const Offset(2, 0),
-    ]) {
-      await mouse.moveTo(point);
+      );
       await tester.pumpAndSettle();
-      expect(RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(42), SystemMouseCursors.click);
+      final block = tester.widget<TRCodeBlock>(find.byType(TRCodeBlock));
+      expect(block.code, source);
+      expect(block.wrap, isTrue);
+      expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, source);
+      expect(find.text('View full text'), findsNothing);
     }
-    final block = tester.getRect(find.byType(TRCodeBlock));
-    final viewport = tester.getRect(
-      find.descendant(of: find.byType(TRCodeBlock), matching: find.byType(SingleChildScrollView)),
-    );
-    final copy = tester.getRect(
-      find.descendant(of: find.byType(CopyIconButton), matching: find.byType(Icon)),
-    );
-    expect(label.left, closeTo(viewport.left, .01));
-    expect(block.right - copy.right, closeTo(viewport.left - block.left, .01));
-    await mouse.down(label.center);
-    await mouse.up();
-    await tester.pumpAndSettle();
-    expect(find.text('third'), findsOneWidget);
-    final header = find.byType(TRPaneHeader).last;
-    final frame = tester.getRect(header);
-    final icons = find.descendant(of: header, matching: find.byType(Icon));
-    expect(icons, findsNWidgets(2));
-    expect(
-      tester.getRect(icons.first).left - frame.left,
-      closeTo(frame.right - tester.getRect(icons.last).right, .01),
-    );
   });
 
   for (final ordered in [false, true]) {

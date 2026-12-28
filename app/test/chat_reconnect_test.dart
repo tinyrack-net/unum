@@ -2093,6 +2093,35 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a wide tool expands a long result without nested vertical scrolling', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
+    final socket = (await _mount(tester)).sockets.single;
+    final output = List.generate(120, (i) => 'entry-$i').join('\n');
+    socket.snapshot([
+      const UserItem('inspect'),
+      ToolItem('a', 'env_list_dir', {'path': 'docs/guide'}, ok: true, output: output),
+    ], running: true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final row = find.byType(TRChatToolDisclosure);
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+
+    final details = inside(row, find.byType(ActionDetails));
+    expect(inside(details, find.text(output, findRichText: true)), findsOneWidget);
+    expect(tester.getSize(row).height, greaterThan(tester.view.physicalSize.height));
+    for (final state in tester.stateList<ScrollableState>(inside(row, find.byType(Scrollable)))) {
+      if (state.position.axis == Axis.vertical) {
+        expect(state.position.maxScrollExtent, state.position.minScrollExtent);
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('finished group names only what the user stopped and keeps individual outcomes', (t) async {
     final socket = (await _mount(t)).sockets.single;
     socket.snapshot(const [

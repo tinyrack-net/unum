@@ -107,11 +107,8 @@ class _StepPanelBodyState extends State<_StepPanelBody> {
       SelectionArea(key: ValueKey(_id), child: _stepDetails(widget.panel.item));
 }
 
-Widget _inlineStep(BuildContext context, _Item item) => ConstrainedBox(
-  key: ValueKey(_stepId(item)),
-  constraints: const BoxConstraints(maxHeight: TRMeasurements.measureXl),
-  child: SingleChildScrollView(primary: false, child: SelectionArea(child: _stepDetails(item))),
-);
+Widget _inlineStep(BuildContext context, _Item item) =>
+    SelectionArea(key: ValueKey(_stepId(item)), child: _stepDetails(item));
 
 Widget _stepDetails(_Item item) => switch (item) {
   _ToolItem() => ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),

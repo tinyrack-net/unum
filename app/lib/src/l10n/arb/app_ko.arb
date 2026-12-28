@@ -920,8 +920,6 @@
   "browserOpenElsewhere": "다른 화면에서 이 페이지를 열었습니다.",
   "browserUseHere": "여기서 조작",
   "browserTools": "브라우저 도구",
-  "chatViewFullText": "전체 내용 보기",
-  "chatMoreLines": "{count}줄 더 보기",
   "commonCopy": "복사",
   "chatCopied": "복사됨",
   "chatStopped": "중지됨",

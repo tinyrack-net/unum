@@ -1072,15 +1072,6 @@
   "browserOpenElsewhere": "This page is open on another screen.",
   "browserUseHere": "Use here",
   "browserTools": "Browser tools",
-  "chatViewFullText": "View full text",
-  "chatMoreLines": "{count} more lines",
-  "@chatMoreLines": {
-    "placeholders": {
-      "count": {
-        "type": "String"
-      }
-    }
-  },
   "commonCopy": "Copy",
   "chatCopied": "Copied",
   "chatStopped": "Stopped",
