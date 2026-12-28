@@ -168,7 +168,7 @@ def check(page, origin, folder):
         page.wait_for_timeout(350)
     group.click()
     group = page.get_by_role('button', name='대화', exact=True, expanded=True)
-    row = button('그룹 기본값')
+    row = button('기본 권한').last  # The expanded group follows the page default.
     row.wait_for()
     page.mouse.move(1, 1)
     page.keyboard.press("Shift+Tab")  # Leave the disclosure header before probing its neighbor.
