@@ -259,7 +259,9 @@ void main() {
         MaterialApp(
           localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
-          home: Scaffold(body: BrowserDock(api: api, id: 'chat', tabs: tabs, full: full)),
+          home: Scaffold(
+            body: BrowserDock(api: api, id: 'chat', tabs: tabs, full: full),
+          ),
         ),
       );
       await t.pumpAndSettle();

@@ -23,8 +23,8 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              github.event.before == 'a37f3369d10f373ca4c2dc3a3597602c56ab8a58' &&
-              github.event.head_commit.message == 'Release v0.1.33 without macOS' &&
+              github.event.before == '927e5a72258ccab8fabb95ed989cdea76c67cf60' &&
+              github.event.head_commit.message == 'Format browser UI for v0.1.33 without macOS' &&
               '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5

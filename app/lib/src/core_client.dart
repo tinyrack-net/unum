@@ -1481,8 +1481,7 @@ class CoreApi {
       : WebSocketChannel.connect(config.ws('/ws/browser-watch/$conversation/$tab'));
 
   /// One owner tab per socket. Addresses travel only inside sealed navigate packets.
-  WebSocketChannel? directBrowserSocket(String profile) =>
-      config.backend != null
+  WebSocketChannel? directBrowserSocket(String profile) => config.backend != null
       ? null
       : WebSocketChannel.connect(config.ws('/ws/direct-browser/${Uri.encodeComponent(profile)}'));
 

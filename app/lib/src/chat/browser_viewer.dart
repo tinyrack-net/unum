@@ -823,7 +823,8 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                                   checked: _serviceWorkers,
                                   disabled: !ready,
                                   semanticLabel: l.browserServiceWorkers,
-                                  onCheckedChange: (enabled) => _send('service_workers', {'enabled': enabled}),
+                                  onCheckedChange: (enabled) =>
+                                      _send('service_workers', {'enabled': enabled}),
                                 ),
                               ],
                             ),
