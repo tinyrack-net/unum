@@ -48,6 +48,8 @@ fn concept(word: &str) -> &str {
         }
         "기록" | "이력" | "내역" | "履歴" => "history",
         "브라우저" | "웹" | "ブラウザ" | "web" => "browser",
+        "차단요소" | "팝업" | "오버레이" | "遮蔽" | "blocker" => "blockers",
+        "해결" | "해소" | "解消" => "resolve",
         "대화상자" | "확인창" | "ダイアログ" | "dialogs" => "dialog",
         "열기" | "開く" => "open",
         "페이지" | "ページ" => "page",

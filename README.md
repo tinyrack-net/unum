@@ -328,13 +328,15 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   Do not replay the action. `browser_dialog({profile, tab?})` reports `pending`
   and `dialog` (null or an opaque `id`, `kind` and untrusted `origin`). It never
   shows the message or prompt value. In a foreground chat, `action: "accept"`
-  or `"dismiss"` requires that exact `id` and a separate, single-use owner
-  approval, even under **Allow all**. Blocking clicks also blocks this tool.
+  or `"dismiss"` requires that exact `id`. Responses follow the same permission
+  path as clicks. Under **Allow all**, no extra confirmation is requested unless
+  a rule requires one. This authorizes the requested response; it never means
+  the browser automatically accepts every dialog.
   The agent cannot accept prompts or send dialog text; `browser_request_help`
   gives the owner private control. Check the page again after control returns.
   The dialog tool is not available to code, capsules, delegates or schedules.
 
-  Sensitive URL detection is heuristic. Apart from dialog responses, **Allow all**
+  Sensitive URL detection is heuristic. **Allow all**
   can run browser operations without confirmation, including ones that may
   send data or pay. Settings → Permissions can set each to allow, ask or deny:
   clicks (including links), choosing options (`browser_select`, which follows the
@@ -750,7 +752,7 @@ description. Select a card to open a view, or inspect a tool-only automation.
 The + button starts a new conversation for building a capsule; importing a file
 does not run it. Old settings links redirect to the grid or inert management page. A capsule can provide a view, agent tools, or both. Each project shares its own SQL and KV across entry points. The agent can list Capsules, read source,
 preview new code on synthetic data and save an exact revision under tool policy.
-**Allow all** (`auto`) skips Ask rules without removing them. Denials, disabled
+**Allow all** (`auto`) allows tools by default. Explicit Ask and Deny rules, disabled
 features, scheduling confirmations and browser consent still apply. **Smart**
 automatically allows inspection, validation and creation. After creation or
 approval, edits to the same capsule continue for the rest of the turn while its

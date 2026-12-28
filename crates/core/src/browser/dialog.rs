@@ -12,6 +12,11 @@ impl std::fmt::Display for Interrupted {
     }
 }
 impl std::error::Error for Interrupted {}
+impl Interrupted {
+    pub(super) fn pending(&self) -> Option<&Value> {
+        (self.0["pending"] == true).then_some(&self.0["dialog"])
+    }
+}
 
 #[derive(Default, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -213,7 +218,7 @@ impl Browsers {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn allow_all_still_requires_a_fresh_owner_decision() -> Result<()> {
+    async fn allow_all_skips_dialog_cards_unless_an_exception_requires_one() -> Result<()> {
         use unum_proto::client::{CoreToClient, RequestResponse, TurnModel};
         let test = crate::test_app::TestApp::new().await?;
         let app = &test.app;
@@ -232,6 +237,13 @@ mod tests {
         let deps = crate::api::turn_deps(app, &conv, crate::llm::LlmClient::unconfigured(), None).await?;
         let turn = deps.turn(&conv);
         let d = BrowserDialog { id: Uuid::new_v4(), kind: "confirm".into(), origin: "https://a.test".into() };
+        tokio::time::timeout(Duration::from_secs(2), app.browsers.confirm_dialog(&turn, &d, "dismiss"))
+            .await??;
+        let mut policy = app.store.policy().await?;
+        policy.rules.insert("browser_dialog".into(), crate::policy::Decision::Ask);
+        app.store.set_policy(policy).await?;
+        let deps = crate::api::turn_deps(app, &conv, crate::llm::LlmClient::unconfigured(), None).await?;
+        let turn = deps.turn(&conv);
         for approve in [true, false] {
             let mut events = conv.open().events;
             let ask = app.browsers.confirm_dialog(&turn, &d, "dismiss");

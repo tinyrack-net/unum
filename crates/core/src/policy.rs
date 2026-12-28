@@ -26,8 +26,8 @@ pub fn restrict(p: &mut Policy, permissions: &BTreeMap<String, Decision>) {
 /// The browser tool whose rules apply until this one has its own.
 fn extends(name: &str) -> Option<&'static str> {
     match name {
-        "browser_select" => Some("browser_click"),
-        "browser_wait" => Some("browser_snapshot"),
+        "browser_select" | "browser_dialog" | "browser_resolve" => Some("browser_click"),
+        "browser_wait" | "browser_blockers" => Some("browser_snapshot"),
         _ => None,
     }
 }
@@ -120,13 +120,6 @@ pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, ar
     // Deriving a copy or a screenshot must not bypass a Files read restriction.
     if service.is_none() && matches!(name, "file_edit" | "file_preview") {
         cap = strictest(cap, decide(p, "file_read", None, false, args));
-    }
-    if service.is_none() && name == "browser_dialog" {
-        // Even an exact allow cannot undo a click block or a profile ceiling.
-        cap = strictest(cap, decide(p, "browser_click", None, false, args));
-        if args.is_null() || args.get("action").is_some_and(|a| a != "status") {
-            cap = strictest(cap, Decision::Ask);
-        }
     }
     strictest(cap, global_decision(p, name, service, read_only, args))
 }
@@ -234,7 +227,7 @@ pub(crate) fn global_decision(
                 | "skill_tree"
                 | "browser_request_help"
                 | "browser_tabs"
-                | "browser_dialog"
+                | "browser_blockers"
                 | "browser_snapshot"
                 | "browser_wait"
                 | "browser_screenshot"
@@ -252,7 +245,8 @@ pub(crate) fn global_decision(
     match name {
         "capsule_list" | "capsule_info" | "capsule_read" | "capsule_validate" | "capsule_create" => Auto,
         "capsule_save" if args["revision"].as_i64() == Some(0) => Auto,
-        "browser_click" | "browser_select" | "browser_type" | "browser_press" => Auto,
+        "browser_click" | "browser_select" | "browser_resolve" | "browser_dialog" | "browser_type"
+        | "browser_press" => Auto,
         "notes_write"
         | "skill_write"
         | "mcp_add"
@@ -354,21 +348,20 @@ mod tests {
     }
 
     #[test]
-    fn dialog_always_confirms_and_never_relaxes_click_blocks() {
+    fn browser_exceptions_are_resolved_within_each_layer() {
         use Decision::*;
-        let key = "browser_dialog";
-        for mode in [Mode::Auto, Mode::Ask, Mode::Smart] {
-            let mut p = Policy { mode, ..Default::default() };
-            p.rules.insert(key.into(), Auto);
-            assert_eq!(browser_consent(&p, key), Ask);
-            for action in ["accept", "dismiss"] {
-                assert_eq!(decide(&p, key, None, false, &json!({"action":action})), Ask);
-            }
-            p.rules.insert("browser_click".into(), Deny);
-            assert_eq!(browser_consent(&p, key), Deny);
+        for tool in ["browser_dialog", "browser_resolve", "browser_blockers"] {
+            let mut p = Policy { mode: Mode::Auto, ..Default::default() };
+            assert_eq!(browser_consent(&p, tool), Auto);
+            p.rules.insert(tool.into(), Ask);
+            restrict(&mut p, &BTreeMap::from([("*".into(), Deny), (tool.into(), Auto)]));
+            assert_eq!(browser_consent(&p, tool), Ask);
+            p.rules.insert(tool.into(), Deny);
+            assert_eq!(browser_consent(&p, tool), Deny);
             p.rules.clear();
-            restrict(&mut p, &BTreeMap::from([("browser_click".into(), Deny), (key.into(), Auto)]));
-            assert_eq!(browser_consent(&p, key), Deny);
+            assert_eq!(browser_consent(&p, tool), Auto);
+            restrict(&mut p, &BTreeMap::from([("browser_*".into(), Ask)]));
+            assert_eq!(browser_consent(&p, tool), Ask);
         }
     }
 
@@ -378,6 +371,8 @@ mod tests {
         for key in [
             "browser_click",
             "browser_select",
+            "browser_dialog",
+            "browser_resolve",
             "browser_type",
             "browser_press",
             "browser_back",
@@ -556,9 +551,15 @@ mod tests {
         }
     }
     #[test]
-    fn select_and_wait_follow_click_and_snapshot() {
+    fn derived_browser_tools_inherit_until_configured() {
         use Decision::*;
-        for (name, base) in [("browser_select", "browser_click"), ("browser_wait", "browser_snapshot")] {
+        for (name, base) in [
+            ("browser_select", "browser_click"),
+            ("browser_dialog", "browser_click"),
+            ("browser_resolve", "browser_click"),
+            ("browser_blockers", "browser_snapshot"),
+            ("browser_wait", "browser_snapshot"),
+        ] {
             let other = |d| if d == Auto { Deny } else { Auto };
             for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
                 let mut p = Policy { mode, ..Default::default() };

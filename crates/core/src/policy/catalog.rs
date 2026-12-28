@@ -51,7 +51,10 @@ fn global(policy: &Policy, name: &str) -> Decision {
 fn read_only(name: &str) -> bool {
     agent::builtin_read(name)
         || scheduler::tools::is_read(name)
-        || matches!(name, "browser_tabs" | "browser_snapshot" | "browser_wait" | "capsule_info")
+        || matches!(
+            name,
+            "browser_tabs" | "browser_snapshot" | "browser_blockers" | "browser_wait" | "capsule_info"
+        )
 }
 
 /// Sorted by key. Uses the saved global policy only, never a profile's limits.

@@ -234,6 +234,8 @@ fn capability_ranking() {
         ("브라우저 클릭", "browser_click"),
         ("browser DOM", "browser_snapshot"),
         ("브라우저 대화상자", "browser_dialog"),
+        ("브라우저 차단요소", "browser_blockers"),
+        ("브라우저 해결", "browser_resolve"),
         ("browser select option", "browser_select"),
         ("browser wait text", "browser_wait"),
         ("브라우저 스크린샷", "browser_screenshot"),

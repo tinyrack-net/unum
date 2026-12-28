@@ -145,7 +145,14 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
 #[test]
 fn foreground_tools_are_owner_only() {
     // Like clicking and reading, for scheduled capsules and workers too.
-    for name in ["browser_click", "browser_select", "browser_snapshot", "browser_wait"] {
+    for name in [
+        "browser_click",
+        "browser_select",
+        "browser_snapshot",
+        "browser_wait",
+        "browser_blockers",
+        "browser_resolve",
+    ] {
         assert!(available_in_context(name, true, false, false));
         assert!(available_in_context(name, false, true, false));
     }

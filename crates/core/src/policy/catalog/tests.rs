@@ -255,6 +255,18 @@ async fn global_matches_what_enforcement_decides() {
         }
     };
     let (buy, items) = (buy.as_str(), items.as_str());
+    check(
+        Mode::Auto,
+        &[],
+        &[("browser_dialog", Auto), ("browser_resolve", Auto), ("browser_blockers", Auto)],
+    )
+    .await;
+    check(
+        Mode::Auto,
+        &[("browser_click", Deny), ("browser_dialog", Ask)],
+        &[("browser_dialog", Ask), ("browser_resolve", Deny), ("browser_blockers", Auto)],
+    )
+    .await;
     check(Mode::Auto, &[], &[("env_exec", Auto), (buy, Auto), ("browser_share", Auto)]).await;
     check(
         Mode::Smart,
