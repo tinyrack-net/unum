@@ -23,8 +23,8 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              github.event.before == 'ed0827b373ca0e1cbd2eb94d398d4d0f76006128' &&
-              github.event.head_commit.message == 'Model the main frame in the Unix browser fixture for v0.1.33 without macOS' &&
+              github.event.before == '641268e0c2cca49a98634a88abb24dd00f76ca15' &&
+              github.event.head_commit.message == 'Update browser settings inventory for v0.1.33 without macOS' &&
               '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
