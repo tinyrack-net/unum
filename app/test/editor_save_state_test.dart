@@ -209,9 +209,9 @@ void main() {
     expect(save.appearance, TRAppearance.solid);
     expect(find.descendant(of: button, matching: find.byIcon(LucideIcons.save)), findsOneWidget);
     for (final value in ['deny', 'inherit']) {
-      await choose(t, l.permDefault, value);
+      await choose(t, l.policyModeLabel, value);
       expect(canSave(t), isTrue);
-      await choose(t, l.permDefault, 'ask');
+      await choose(t, l.policyModeLabel, 'ask');
       expect(canSave(t), isFalse);
     }
   });

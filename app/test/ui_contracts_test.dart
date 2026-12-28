@@ -70,7 +70,7 @@ void main() {
         expect(title.center.dy, closeTo(pane.center.dy, .5));
         expect(t.getRect(page).center.dx, row.center.dx);
       }
-      await t.tap(inside(find.text("Approval mode").first));
+      await t.tap(inside(find.text("Default permission").first));
       await t.pumpAndSettle();
       expect(find.textContaining('still need consent for each source revision'), findsOneWidget);
       expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);

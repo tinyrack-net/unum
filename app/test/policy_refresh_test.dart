@@ -217,7 +217,7 @@ void main() {
     expect(session.api.writes.single.mode, 'auto');
   });
 
-  testWidgets('choosing and waiting show the click and read rules they follow', (t) async {
+  testWidgets('derived browser actions show plain inheritance', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(
       mode: 'auto',
@@ -228,12 +228,12 @@ void main() {
     await t.pumpAndSettle();
     await pressPermission(t, 'Browser');
     String inherited(String key) => permissionControl(t, key).items.first.label;
-    expect(inherited('browser_dialog'), contains('Deny'));
-    expect(inherited('browser_select'), contains('Deny'));
-    expect(inherited('browser_resolve'), contains('Deny'));
-    expect(inherited('browser_blockers'), contains('Ask'));
-    expect(inherited('browser_wait'), contains('Ask'));
-    expect(inherited('browser_type'), isNot(contains('Deny')));
+    expect(inherited('browser_dialog'), 'Inherit');
+    expect(inherited('browser_select'), 'Inherit');
+    expect(inherited('browser_resolve'), 'Inherit');
+    expect(inherited('browser_blockers'), 'Inherit');
+    expect(inherited('browser_wait'), 'Inherit');
+    expect(inherited('browser_type'), 'Inherit');
     await setPermission(t, 'browser_select', 'ask');
     await savePermissions(t);
     expect(session.api.writes.single.rules, {
@@ -320,17 +320,36 @@ void main() {
     expect(session.api.writes.single.rules, {'env_teleport': 'deny'});
   });
 
+  testWidgets('clearing a wildcard reveals Block without replacing exact rules', (t) async {
+    final session = _Session();
+    session.api.current = ToolPolicy(mode: 'deny', rules: {'*': 'auto', 'env_list': 'ask'});
+    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpAndSettle();
+    expect(permissionControl(t, '*').value, 'auto');
+    await setPermission(t, '*', 'inherit');
+    await filterPermissions(t, 'Block');
+    expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
+    expect(find.byKey(const ValueKey('env_list')), findsNothing);
+    await savePermissions(t);
+    final saved = ToolPolicy.fromJson(session.api.writes.single.toJson());
+    expect(saved.mode, 'deny');
+    expect(saved.rules, {'env_list': 'ask'});
+    final catalog = {for (final tool in policyCatalog(saved)) tool.key: tool.global};
+    expect(catalog['env_exec'], 'deny');
+    expect(catalog['env_list'], 'ask');
+  });
+
   testWidgets('environment services belong to Environments and inherit its rule', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'auto', rules: {'*': 'ask', 'env_*': 'deny'}, revision: 3);
     await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
     await t.pumpAndSettle();
-    expect(find.text('Default: Deny', findRichText: true), findsOneWidget);
+    expect(find.text('Default permission: Block', findRichText: true), findsOneWidget);
     await pressPermission(t, 'Environments');
     expect(permissionControl(t, 'env_service:*').value, 'inherit');
-    expect(permissionControl(t, 'env_service:*').items.first.label, 'Default · Deny');
+    expect(permissionControl(t, 'env_service:*').items.first.label, 'Inherit');
     await setPermission(t, 'env_service:*', 'ask');
-    expect(find.text('Default: Deny · Ask first 1', findRichText: true), findsOneWidget);
+    expect(find.text('Default permission: Block · Ask 1', findRichText: true), findsOneWidget);
     await savePermissions(t);
     expect(session.api.writes.single.rules, {'*': 'ask', 'env_*': 'deny', 'env_service:*': 'ask'});
   });
@@ -345,17 +364,17 @@ void main() {
     await pressPermission(t, 'Environments');
     expect(permissionControl(t, 'env_exec').value, 'auto');
     expect(permissionControl(t, 'env_exec').helperText, isNull);
-    expect(permissionControl(t, 'env_exec').items.first.label, 'Default · Deny');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit');
     await setPermission(t, 'env_exec', 'inherit');
     expect(draft, isEmpty);
     await setPermission(t, '*', 'auto');
-    expect(permissionControl(t, 'env_exec').items.first.label, 'Default · Allow');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit');
     await setPermission(t, 'env_exec', 'auto');
     expect(draft, {'*': 'auto', 'env_exec': 'auto'});
     await setPermission(t, 'env_*', 'deny');
     await setPermission(t, 'env_exec', 'ask');
-    expect(permissionControl(t, 'env_exec').items.first.label, 'Default · Deny');
-    await filterPermissions(t, 'Denied');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit');
+    await filterPermissions(t, 'Block');
     expect(find.byKey(const ValueKey('env_exec')), findsNothing);
     expect(find.byKey(const ValueKey('env_list')), findsOneWidget);
     expect(permissionSave(), findsNothing);
@@ -372,8 +391,8 @@ void main() {
     await t.pumpWidget(_app(_profile(session, {}, skills: true)));
     await t.pumpAndSettle();
     await searchPermissions(t, 'review');
-    expect(permissionControl(t, 'skill:user').items.first.label, 'Default · Read only');
-    expect(permissionControl(t, 'skill:system').items.first.label, 'Default · Read only');
+    expect(permissionControl(t, 'skill:user').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'skill:system').items.first.label, 'Inherit');
     await setPermission(t, 'skill:user', 'auto');
     expect(
       permissionControl(t, 'skill:user').items.singleWhere((i) => i.value == 'auto').label,
@@ -432,7 +451,7 @@ void main() {
     expect(permissionControl(t, _list).label, 'list');
     expect(permissionControl(t, _list).value, 'auto');
     // Without its own rule the service follows the overall default.
-    expect(permissionControl(t, 'service:demo:*').items.first.label, 'Default · Ask first');
+    expect(permissionControl(t, 'service:demo:*').items.first.label, 'Inherit');
     expect(find.byType(TRDisclosureRow), findsNothing);
     expect(find.text('3 exceptions'), findsOneWidget);
     await pressPermission(t, 'Clear all exceptions');
@@ -579,11 +598,11 @@ void main() {
     }
   });
 
-  testWidgets('Reset returns Ask without exceptions to Allow all only after confirmation', (tester) async {
+  testWidgets('Reset returns Ask without exceptions to Allow only after confirmation', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(PolicySettings(session: session)));
     await tester.pumpAndSettle();
-    final reset = find.text('Allow all and clear rules', findRichText: true);
+    final reset = find.text('Allow and clear rules', findRichText: true);
     final command = find.ancestor(of: reset, matching: find.byType(TRNavigationRow));
     expect(tester.widget<TRNavigationRow>(command).disclosure, isFalse);
     await tester.ensureVisible(reset);
@@ -591,16 +610,16 @@ void main() {
     await tester.tap(reset);
     await tester.pumpAndSettle();
     expect(session.api.writes, isEmpty);
-    expect(find.text('Allow all and remove exceptions?'), findsOneWidget);
+    expect(find.text('Allow and remove exceptions?'), findsOneWidget);
     await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
     await tester.pumpAndSettle();
     expect(session.api.writes, isEmpty);
     await tester.tap(reset);
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Allow all')));
+    await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Allow')));
     await tester.pumpAndSettle();
     expect(session.api.writes.single.toJson(), {'mode': 'auto', 'rules': <String, String>{}, 'revision': 7});
     expect(reset, findsNothing);
-    expect(find.text('Allow all'), findsOneWidget);
+    expect(find.text('Allow'), findsOneWidget);
   });
 }

@@ -85,7 +85,7 @@ void main() {
         }
         await pressPermission(t, 'Item 11');
         final l = t.element(find.byType(PermissionEditor)).l10n;
-        await pressPermission(t, skills ? l.permOff : l.permDeny);
+        await pressPermission(t, l.permDeny);
         expect(permissionControl(t, items.last.key).value, 'deny');
       });
     }
@@ -148,11 +148,11 @@ void main() {
       expect(permissionControl(t, 'env_exec').inlineValue, isTrue);
       await pressPermission(t, 'Run commands');
       expect(find.text('env_exec'), findsOneWidget);
-      await pressPermission(t, 'Deny');
+      await pressPermission(t, 'Block');
       expect(permissionControl(t, 'env_exec').value, 'deny');
-      await filterPermissions(t, 'Denied', count: 1);
+      await filterPermissions(t, 'Block', count: 1);
       expect(find.byType(TRDisclosureRow), findsNothing);
-      expect(find.text('Denied · 1 result'), findsOneWidget);
+      expect(find.text('Block · 1 result'), findsOneWidget);
       expect(find.byKey(const ValueKey('env_list')), findsNothing);
       expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
       await searchPermissions(t, 'missing');
@@ -220,20 +220,20 @@ void main() {
   testWidgets('an edited row stays until the query or filter changes', (t) async {
     await t.pumpWidget(_editor((next) async => next, rules: {'env_exec': 'deny', 'file_*': 'ask'}));
     await t.pumpAndSettle();
-    expect(find.text('Deny 1', findRichText: true), findsOneWidget);
-    expect(find.text('Default: Ask first', findRichText: true), findsOneWidget);
+    expect(find.text('Block 1', findRichText: true), findsOneWidget);
+    expect(find.text('Default permission: Ask', findRichText: true), findsOneWidget);
     await filterPermissions(t, 'Exceptions', count: 2);
     // A group's own default is an exception too.
     expect(permissionControl(t, 'file_*').value, 'ask');
     expect(find.byKey(const ValueKey('file_list')), findsNothing);
-    await filterPermissions(t, 'Denied', count: 1);
+    await filterPermissions(t, 'Block', count: 1);
     await setPermission(t, 'env_exec', 'inherit');
     expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
     await savePermissions(t);
     expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
     await pressPermission(t, 'Clear filter');
     expect(find.byType(TRDisclosureRow), findsNWidgets(2));
-    await filterPermissions(t, 'Denied', count: 0);
+    await filterPermissions(t, 'Block', count: 0);
     expect(find.byKey(const ValueKey('env_exec')), findsNothing);
   });
 

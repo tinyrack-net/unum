@@ -75,17 +75,7 @@ class PermissionLinks extends StatelessWidget {
             (k) => k != root && (prefix == null ? k.startsWith('skill:') == skills : k.startsWith(prefix)),
           )
           .length;
-      final value = switch (rules[root]) {
-        'deny' => skills ? l.permOff : l.permDeny,
-        'auto' => skills ? l.permWrite : l.permAllow,
-        'ask' => skills ? l.permRead : l.permAsk,
-        _ =>
-          profile
-              ? l.profileInherit
-              : skills || service != null
-              ? l.policyUseDefault
-              : l.permMode,
-      };
+      final value = permissionLabel(l, rules[root], skills: skills);
       final exceptions = count > 0 ? Text(l.policyExceptionCount(count)) : null;
       final setting = policy == null ? LoadingRegion(child: LoadingSlot(Text(value))) : Text(value);
       return TRNavigationRow(
@@ -231,6 +221,9 @@ class _PermissionPageState extends State<PermissionPage> {
           queries.fetch(Queries.mcpServers),
           queries.fetch(Queries.capsuleTools),
         ).wait;
+        // A tool wildcard is a rule, not the mode. Removing it must reveal
+        // the mode immediately, even before saving the draft.
+        if (!profile && policy.mode == 'deny') fallback = 'deny';
         catalog = tools;
         servers = connections;
         pods = library;
@@ -503,7 +496,7 @@ List<PermissionGroup> _tools(
       'chats_read': l.activityReadChat,
     }),
     group('goal_*', l.chatGoal, {
-      'goal_get': l.permRead,
+      'goal_get': l.goalReadLabel,
       'goal_create': l.environmentsCreate,
       'goal_update': '${l.goalCompleted} / ${l.goalBlocked}',
       'goal_control': '${l.permPause} / ${l.permResume} / ${l.commonEdit} / ${l.goalClear}',

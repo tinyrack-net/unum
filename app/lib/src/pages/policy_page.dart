@@ -25,10 +25,11 @@ class PermissionModePicker extends StatelessWidget {
   final String? value;
   final bool disabled;
   final ValueChanged<String> onChanged;
-  static List<(String, String, String)> modes(BuildContext context) => [
-    ('ask', context.l10n.policyAsk, context.l10n.policyCheckWithMeBeforeMakingChangesReading),
+  static List<(String, String, String?)> modes(BuildContext context) => [
+    ('auto', context.l10n.permAllow, context.l10n.policyAllowAllDescription),
     ('smart', context.l10n.policySmart, context.l10n.policySmartDescription),
-    ('auto', context.l10n.policyAllowAll, context.l10n.policyAllowAllDescription),
+    ('ask', context.l10n.permAsk, context.l10n.policyCheckWithMeBeforeMakingChangesReading),
+    ('deny', context.l10n.permDeny, null),
   ];
   @override
   Widget build(BuildContext context) {
