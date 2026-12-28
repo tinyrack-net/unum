@@ -8,13 +8,10 @@ import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' show parseFragment;
-import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../chat/activity.dart' show describeAction;
 import '../chat/browser_viewer.dart';
 import '../chat/capsule_source_review.dart';
 import '../core_client.dart';

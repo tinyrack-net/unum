@@ -129,6 +129,7 @@ async fn request(url: &str) -> Result<Response> {
         .map_err(|_| anyhow!(FAILED))?;
     let client = Client::builder()
         .https_only(true)
+        .user_agent(concat!("Tinyrack-Unum/", env!("CARGO_PKG_VERSION")))
         .http1_only()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

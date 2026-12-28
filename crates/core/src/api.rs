@@ -2445,7 +2445,9 @@ async fn put_policy(
     _: Authed,
     Json(policy): Json<crate::policy::Policy>,
 ) -> ApiResult<crate::policy::Policy> {
-    Ok(Json(app.store.set_policy(policy).await.map_err(bad_request)?))
+    let saved = app.store.set_policy(policy).await.map_err(bad_request)?;
+    app.runtime.changed();
+    Ok(Json(saved))
 }
 
 // ---------------------------------------------------------------------------

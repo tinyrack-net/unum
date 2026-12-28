@@ -193,7 +193,6 @@ void main() {
       (s) => PermissionEditor(
         session: s,
         draft: SettingsDraft.permissions,
-        skills: false,
         fallback: 'auto',
         policy: ToolPolicy(mode: 'auto', rules: const {'*': 'ask'}, revision: 1),
         groups: const [

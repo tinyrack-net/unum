@@ -299,6 +299,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.policy => [
         l.permTools,
         l.permSkills,
+        l.capsulePermissionTitle,
         l.policyModeLabel,
         l.profileInherit,
         l.permAllow,
@@ -362,6 +363,7 @@ class SettingsCategoryList extends StatelessWidget {
         l.instructionsEnable,
         l.permTools,
         l.permSkills,
+        l.capsulePermissionTitle,
       ],
     };
     // Match the words people see in page introductions, not only the product

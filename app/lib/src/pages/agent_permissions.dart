@@ -11,7 +11,7 @@ import '../settings_framework.dart';
 import 'permission_editor.dart';
 import 'settings_page.dart' show SettingsUp;
 
-/// Entries into the permission editor: tools and skills, or one [service].
+/// Entries into the permission editor: tools, skills and capsules, or one [service].
 class PermissionLinks extends StatelessWidget {
   const PermissionLinks({
     super.key,
@@ -42,10 +42,10 @@ class PermissionLinks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    void open(bool skills) => openPermissions(
+    void open(PermissionScope scope) => openPermissions(
       context,
       session,
-      skills,
+      scope,
       policy: policy,
       profile: profile,
       agentName: agentName,
@@ -59,7 +59,8 @@ class PermissionLinks extends StatelessWidget {
     final scaled = MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) > TRTypography.labelSize;
     final stacked =
         width < 360 || (scaled && TRAdaptiveWidthClass.fromWidth(width) == TRAdaptiveWidthClass.compact);
-    TRNavigationRow row(bool skills) {
+    TRNavigationRow row(PermissionScope scope) {
+      final skills = scope == PermissionScope.skills;
       final service = this.service;
       final prefix = service == null ? null : 'service:${service.id}:';
       final root = prefix != null
@@ -71,21 +72,22 @@ class PermissionLinks extends StatelessWidget {
       final count = rules.keys
           .map(permissionKey)
           .toSet()
-          .where(
-            (k) => k != root && (prefix == null ? k.startsWith('skill:') == skills : k.startsWith(prefix)),
-          )
+          .where((k) => k != root && (prefix == null ? scope.includes(k) : k.startsWith(prefix)))
           .length;
+      if (scope == PermissionScope.capsules) {
+        return TRNavigationRow(
+          label: Text(scope.title(l)),
+          description: count > 0 ? Text(l.policyExceptionCount(count)) : null,
+          onPressed: () {
+            if (!disabled) open(scope);
+          },
+        );
+      }
       final value = permissionLabel(l, rules[root], skills: skills);
       final exceptions = count > 0 ? Text(l.policyExceptionCount(count)) : null;
       final setting = policy == null ? LoadingRegion(child: LoadingSlot(Text(value))) : Text(value);
       return TRNavigationRow(
-        label: Text(
-          service != null
-              ? l.settingsPolicy
-              : skills
-              ? l.permSkills
-              : l.permTools,
-        ),
+        label: Text(service != null ? l.settingsPolicy : scope.title(l)),
         description: stacked
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -95,20 +97,30 @@ class PermissionLinks extends StatelessWidget {
             : exceptions,
         trailing: stacked ? null : setting,
         onPressed: () {
-          if (!disabled) open(skills);
+          if (!disabled) open(scope);
         },
       );
     }
 
     if (!disabled) {
+      if (service == null && !profile) {
+        session.onScenario(context, 'policy.capsules', () => open(PermissionScope.capsules));
+      }
       final scene = service != null
           ? 'mcp.permissions'
           : profile
           ? 'agents.permissions'
           : 'policy.tools';
-      session.onScenario(context, scene, () => open(false));
+      session.onScenario(context, scene, () => open(PermissionScope.tools));
     }
-    final links = TRSettingsGroup(children: [row(false), if (service == null) row(true)]);
+    final links = TRSettingsGroup(
+      children: [
+        if (service != null)
+          row(PermissionScope.tools)
+        else
+          for (final scope in PermissionScope.values) row(scope),
+      ],
+    );
     // Keep the same chevron and trailing rail while excluding all interaction.
     if (!disabled) return links;
     return LoadingRegion(child: links);
@@ -118,7 +130,7 @@ class PermissionLinks extends StatelessWidget {
 Future<void> openPermissions(
   BuildContext context,
   AppSession session,
-  bool skills, {
+  PermissionScope scope, {
   ToolPolicy? policy,
   bool profile = false,
   String? agentName,
@@ -131,7 +143,7 @@ Future<void> openPermissions(
     builder: (_) => TRSurface.page(
       child: PermissionPage(
         session: session,
-        skills: skills,
+        scope: scope,
         policy: policy,
         profile: profile,
         agentName: agentName,
@@ -148,7 +160,7 @@ class PermissionPage extends StatefulWidget {
   const PermissionPage({
     super.key,
     required this.session,
-    required this.skills,
+    this.scope = PermissionScope.tools,
     this.policy,
     this.profile = false,
     this.agentName,
@@ -163,7 +175,8 @@ class PermissionPage extends StatefulWidget {
   final bool profile;
   final String? agentName;
   final McpServerInfo? service;
-  final bool skills;
+  final PermissionScope scope;
+  bool get skills => scope == PermissionScope.skills;
 
   /// The draft to edit with [onDraft]. Otherwise shown until the latest saved
   /// rules arrive.
@@ -181,6 +194,7 @@ class _PermissionPageState extends State<PermissionPage> {
   List<McpServerInfo> servers = [];
   List<PodSummary> pods = [];
   List<PolicyTool> catalog = [];
+  Map<String, String> globalCapsules = {};
   Map<String, String> globalSkills = {};
   String fallback = 'inherit';
   late ToolPolicy policy;
@@ -198,7 +212,23 @@ class _PermissionPageState extends State<PermissionPage> {
       final profile = widget.profile;
       // Start from the latest saved rules unless the page below holds a draft.
       policy = widget.onDraft != null ? widget.policy! : await queries.fetch(Queries.policy);
-      if (widget.skills) {
+      if (widget.scope == PermissionScope.capsules) {
+        final base = profile ? await queries.fetch(Queries.policy) : policy;
+        if (profile) globalCapsules = base.rules;
+        if (base.mode == 'deny') fallback = 'deny';
+        // The tool catalog omits view-only capsules. Read the whole library.
+        final installed = <String, PodSummary>{};
+        String? cursor;
+        do {
+          final page = await queries.readCapsules('', cursor);
+          if (!mounted) return;
+          for (final pod in page.items) {
+            installed[pod.id] = pod;
+          }
+          cursor = page.nextCursor;
+        } while (cursor != null);
+        pods = installed.values.toList();
+      } else if (widget.skills) {
         final (list, access) = await (queries.fetch(Queries.skills), queries.fetch(Queries.skillAccess)).wait;
         skills = list;
         final base = access == 'read_write' ? 'auto' : 'ask';
@@ -256,7 +286,7 @@ class _PermissionPageState extends State<PermissionPage> {
     if (!ready && error != null) {
       return SettingsPage(
         pattern: const Preferences(),
-        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools, readingColumn: true),
+        heading: SettingsHeading.secondary(widget.scope.title(l), readingColumn: true),
         leading: const SettingsUp(),
         error: error,
         retry: load,
@@ -264,7 +294,9 @@ class _PermissionPageState extends State<PermissionPage> {
       );
     }
     final snapshot = ready ? policy : widget.policy ?? ToolPolicy(mode: 'auto', rules: {});
-    final groups = widget.skills
+    final groups = widget.scope == PermissionScope.capsules
+        ? _capsules(l, pods, globalCapsules)
+        : widget.skills
         ? [
             for (final system in [false, true])
               PermissionGroup(
@@ -303,9 +335,7 @@ class _PermissionPageState extends State<PermissionPage> {
     final others = [
       for (final k in snapshot.rules.keys)
         if (!known.contains(k) &&
-            (service == null
-                ? k.startsWith('skill:') == widget.skills
-                : permissionKey(k).startsWith(service)))
+            (service == null ? widget.scope.includes(k) : permissionKey(k).startsWith(service)))
           PermissionItem(k, k, pattern: k.endsWith('*')),
     ];
     if (others.isNotEmpty) {
@@ -324,7 +354,7 @@ class _PermissionPageState extends State<PermissionPage> {
           ? SettingsDraft.mcp
           : SettingsDraft.permissions,
       ownerDirty: widget.ownerDirty,
-      skills: widget.skills,
+      scope: widget.scope,
       profile: profile,
       service: service == null ? null : '$service*',
       agentName: widget.agentName,
@@ -336,6 +366,37 @@ class _PermissionPageState extends State<PermissionPage> {
       onDraft: widget.onDraft,
     );
   }
+}
+
+List<PermissionGroup> _capsules(AppLocalizations l, List<PodSummary> installed, Map<String, String> global) {
+  final actions = {
+    'read': l.factAccessRead,
+    'create': l.environmentsCreate,
+    'edit': l.commonEdit,
+    'delete': l.commonDelete,
+    'run': l.reviewDoRun,
+    'personal': l.capsulePersonalData,
+    'credential': l.capsuleCredential,
+  };
+  List<PermissionItem> items([String? id]) => [
+    for (final MapEntry(key: action, value: label) in actions.entries)
+      if (id == null || action != 'create')
+        PermissionItem(
+          id == null ? 'capsule:$action' : 'capsule:$action:$id',
+          label,
+          description: switch (action) {
+            'run' => l.capsuleRunHint,
+            'credential' => l.capsuleCredentialHint,
+            _ => null,
+          },
+          global:
+              (id == null ? null : global['capsule:$action:$id']) ?? global['capsule:$action'] ?? global['*'],
+        ),
+  ];
+  return [
+    PermissionGroup('defaults', l.capsulePermissionDefaults, items()),
+    for (final pod in installed) PermissionGroup('installed:${pod.id}', pod.title, items(pod.id)),
+  ];
 }
 
 /// Groups the server's catalog for display. Labels and help here only decorate
@@ -357,8 +418,11 @@ List<PermissionGroup> _tools(
       ]),
     ];
   }
+  // Management now lives under Capsules. Existing raw overrides are still
+  // editable as previous exceptions, not a second set of action controls.
   final remaining = <String, List<PolicyTool>>{};
   for (final tool in catalog) {
+    if (tool.group == 'capsule_*') continue;
     (remaining[tool.group] ??= []).add(tool);
   }
   PermissionGroup service(McpServerInfo s, String label) {
@@ -511,19 +575,6 @@ List<PermissionGroup> _tools(
       'schedule_resume': l.permResume,
       'schedule_run': l.schedulesRun,
       'schedule_delete': l.commonDelete,
-    }),
-    group('capsule_*', l.settingsCapsules, {
-      'capsule_list': l.activityInstalledCapsules,
-      'capsule_create': l.environmentsCreate,
-      'capsule_info': l.chatView,
-      'capsule_read': l.requestReadFile,
-      'capsule_write': l.policyCreateOrReplaceFiles,
-      'capsule_edit': l.activityEditCapsule,
-      'capsule_delete_file': l.skillsRemoveFile,
-      'capsule_save': l.activitySaveCapsule,
-      'capsule_validate': l.activityTestCapsule,
-      'capsule_preview': l.permPreview,
-      'capsule_capture': l.activityCaptureThePage,
     }),
     group('capsule__*', l.permCapsuleTools, {
       for (final pod in pods)

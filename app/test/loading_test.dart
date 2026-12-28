@@ -12,6 +12,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/loading.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/pages/agent_permissions.dart';
+import 'package:unum_app/src/pages/permission_editor.dart';
 import 'package:unum_app/src/pages/archive_page.dart';
 import 'package:unum_app/src/pages/files_page.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
@@ -405,7 +406,7 @@ void main() {
   testWidgets('global skill permissions retry a failed access read', (t) async {
     final session = _Session();
     session.api.rows.complete([]);
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: true)));
+    await t.pumpWidget(_app(PermissionPage(session: session, scope: PermissionScope.skills)));
     await t.pumpAndSettle();
     expect(find.text('Could not load permissions'), findsOneWidget);
     expect(find.byType(TRSelect<String>), findsNothing);

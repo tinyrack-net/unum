@@ -84,11 +84,8 @@ impl Catalog {
     pub(crate) fn for_agent(mut specs: Vec<ToolSpec>, mcp: &McpTurn, p: &Policy) -> (Self, Vec<ToolSpec>) {
         specs.retain(|s| {
             let name = s.function.name.as_str();
-            let denied = |n| policy::rule(p, n) == Some(Decision::Deny);
-            if name.starts_with("capsule__") && denied("runtime_run")
-                || name == "capsule_capture" && (denied("browser_screenshot") || denied("capsule_preview"))
-            {
-                return false;
+            if let Some(visible) = policy::catalog::capsule_visible(p, name) {
+                return visible;
             }
             let key = crate::agent::service_key(mcp, name);
             policy::decide(p, name, key.as_deref(), crate::agent::is_read(mcp, name), &Value::Null)

@@ -35,6 +35,9 @@ impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
         Self { runner, tool_media: vec![], pins: None, stack: vec![], budget: Default::default() }
     }
+    pub(crate) fn capsule_stack(&self) -> &[String] {
+        &self.stack
+    }
     pub(crate) fn enter(&mut self, name: &str) -> Result<()> {
         ensure!(!self.stack.iter().any(|s| s == name), "recursive capsule");
         limits::check("capsule depth", self.stack.len() + 1, 4)?;

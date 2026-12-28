@@ -749,7 +749,16 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     initial = (await c.post(capsules+'/-/import',headers=h,json=source)).raise_for_status().json()
     capsule = capsules+'/'+initial['id']
     permissions = capsule+'/permissions'
-    check(not initial['browser'] and not initial['internet'] and not initial['personal_data'] and 'agent_tools' not in initial, 'all grants off')
+    check(initial['browser'] and initial['internet'] and initial['personal_data'] and 'agent_tools' not in initial,
+          'Auto allows the view, internet and personal data')
+    check('browser_allowed' not in initial and initial['run_allowed'], 'Run is the only view execution rule')
+    run_rule = 'capsule:run:' + initial['id']
+    async def summary():
+        return next(v for v in (await c.get(library,headers=h)).json() if v['id']==initial['id'])
+    async def bundle_status(revision):
+        return (await c.get(capsule+'/browser',headers=h,params=dict(revision=revision))).status_code
+    check(await bundle_status(1)==200, 'Auto opens the imported view without granting a new revision')
+    personal = 'capsule:personal:' + initial['id']
     async def change(rev,**kw):
         return (await c.put(permissions,headers=h,json=dict(revision=rev,**kw))).status_code
     async def run(rev,path='current',data=None,generation=0):
@@ -760,17 +769,22 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     def value(r):
         return json.loads(r.raise_for_status().json()['response']['body'])
     check((await c.put(permissions,json=dict(revision=1,personal_data=True))).status_code==401,'personal grant owner only')
-    check((await run(1)).status_code==400 and (await run(1,'search')).status_code==400,'private tools off by default')
+    await save('auto', {personal: 'deny', run_rule: 'ask'})
+    check((await summary())['internet'] and await bundle_status(1)==400, 'switching to Run Ask finds no stored consent from Auto')
+    check((await run(1)).status_code==400 and (await run(1,'search')).status_code==400,'personal policy blocks private calls and search')
     check(await change(1,capsule_tool=tool)==422,'old capsule grant cannot escalate')
-    check(await change(1,personal_data=True,browser=True,internet=True)==204 and await change(1)==409,'execution consent and both optional grants')
+    check(await change(1,browser=True)==204 and await change(1)==409,'execution consent applies to one source revision')
     check((await c.post(capsule+'/browser',json=dict(revision=2,request=dict(method='GET',path='/api/current')))).status_code==401,'no anonymous bridge')
     async def external(rev,method='GET',**extras):
         req=dict(method=method,path='https://127.0.0.1/',**extras)
         return await c.post(capsule+'/browser',headers=h,json=dict(revision=rev,generation=0,request=req))
     check((await external(2)).json()['response']['status']==502,'frontend blocks private addresses')
     check((await external(2,'POST')).status_code==400 and (await external(2,body='anything')).status_code==400,'frontend internet is GET only')
+    await save('auto', {run_rule: 'deny'})
+    check(not (await summary())['internet'] and (await external(2)).status_code==400,'Run Block revokes public requests')
     await save('auto',{'fetch':'deny'})
-    check((await external(2)).status_code==400,'frontend rechecks fetch policy')
+    check(await bundle_status(2)==200 and not (await summary())['internet'] and (await external(2)).status_code==400,
+          'fetch denial blocks public requests independently of JavaScript')
     await save('auto',{})
     check(value(await run(2))==2, 'backend reads live capsule')
     check('notes_read' in [m['name'] for m in value(await run(2,'search'))['matches']], 'backend can search authorized names')
@@ -793,22 +807,39 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(value(await run(2,'delete',note,3)) is True,'revision guarded note deletion')
     check((await run(2,'service',generation=4)).status_code==400,'GET cannot trigger MCP')
     check('12' in str(value(await run(2,'service',{},4))), 'POST calls authorized mock remote service')
-    check(await change(2,browser=True,internet=True)==204 and (await run(2,generation=5)).status_code==409 and
-        (await run(3,generation=5)).status_code==400,'revocation invalidates bridge and denies private calls')
+    await save('auto', {personal: 'deny'})
+    check((await run(2,generation=5)).status_code==400,'personal denial applies to the open bridge')
+    await save('auto', {})
     # No installed permissions, source changes or storage should enter a capture.
-    before = next(v for v in (await c.get(library,headers=h)).json() if v['id']==initial['id'])
+    before = await summary()
+    check(before['revision']==2 and before['browser'], 'policy changes preserve source consent')
     changes={'public/app.html':'<main id="result"></main>', 'public/app.css':'main{width:500px}',
              'public/app.js':"console.error('probe-error');fetch('/api/current').then(r=>document.querySelector('main').textContent='blocked '+r.status)"}
     capture=execute('capsule_capture',dict(capsule=initial['id'],revision=before['revision'],changes=changes,
                                       viewports=['mobile','tablet','desktop'],theme='dark'))
-    _, blocked=await chat(token,script(capture,'@say blocked'))
-    check(not requests(blocked) and 'browser consent' in outputs(blocked), 'Allow mode never asks for unreviewed drafts or grants browser execution')
-    await save('smart', {})
+    saved_capture=execute('capsule_capture',dict(capsule=initial['id'],revision=2))
+    draft_capture=execute('capsule_capture',dict(files={**files,**changes}))
+    await save('auto', {run_rule: 'deny'})
+    _, blocked=await chat(token,script(saved_capture,'@say blocked'))
+    check(await bundle_status(2)==400 and not requests(blocked) and outputs(blocked)
+          and not any(e['type']=='assistant_attachment' for e in blocked),
+          'Run Block overrides prior consent for the view and capture')
+    await save('auto', {'capsule:run':'auto'})
+    for command, count in [(saved_capture,1), (capture,3), (draft_capture,1)]:
+        _, automatic=await chat(token,script(command,'@say images={{images}}'))
+        check(not requests(automatic) and answer(automatic)==f'images={count}'
+              and sum(e['type']=='assistant_attachment' for e in automatic)==count,
+              'inherited global Auto captures saved, edited and unsaved source without approval')
+    await save('auto', {run_rule:'ask'})
+    # Compare effective access under the same policy on both sides of capture.
+    before = await summary()
+    check(before['browser'] and await bundle_status(2)==200, 'Run Ask honors earlier consent for unchanged source')
     _, declined=await chat(token,script(capture,'@say dismissed'))
-    check(not any(e['type']=='assistant_attachment' for e in declined), 'dismissed capture creates no images')
+    check(len(requests(declined))==1 and not any(e['type']=='assistant_attachment' for e in declined),
+          'dismissed capture creates no images')
     _, ev=await chat(token,script(capture,'@say images={{images}}'),on_request=lambda _: {'type':'approve'})
     shots=[e['file'] for e in ev if e['type']=='assistant_attachment']
-    check([e['request']['tool'] for e in ev if e['type']=='request']==['capsule_capture'], 'Smart capture asks once for the draft')
+    check([e['request']['tool'] for e in ev if e['type']=='request']==['capsule_capture'], 'Run Ask prompts once for the modified draft despite saved consent')
     review=requests(ev)[0]['arguments']['review']
     check(review==dict(title='Permissions',before=files,after={**files,**changes},comparison=True), 'capture review shows the exact temporary source without storage')
     check([(x['width'],x['height']) for x in shots]==[(390,844),(768,1024),(1440,900)] and answer(ev)=='images=3',
@@ -820,7 +851,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(all(d['api'][0]['status']==500 and 'blocked 500' in d['text'] for d in views), 'capture cannot use live tools')
     else:
         check(False,'capture failed: '+outputs(ev)[:180])
-    check(before==next(v for v in (await c.get(library,headers=h)).json() if v['id']==initial['id']), 'temporary capture leaves Capsule untouched')
+    check(before==await summary(), 'temporary capture leaves Capsule untouched')
     # Actions run in the isolated frame, not the real browser or the saved DB.
     fixture={'server.js':"export default {async fetch(r,e){if(r.method==='POST')await e.storage.set('item',await r.text());return Response.json({item:await e.storage.get('item')??'empty'})}}",
         'public/app.html':'<form><input id="q"><select id="mode"><option>A</option><option>B</option></select><button id="go">Go</button></form><p id="out"></p><input id="secret" type="password">',
@@ -840,7 +871,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(not blocked['actionsOk'] and not blocked['api'] and blocked['actions'][0]['error']=='unsupported control','no password field input')
     base=capsules+'/'+saved['id']
     check((await c.get(base+'/source?revision=1',headers=h)).json()['files']==fixture, 'capture does not commit edits')
-    await save('auto', {'capsule_save':'ask','capsule_read':'ask'})
+    await save('auto', {'capsule_save':'ask','capsule_read':'ask','capsule:run':'ask'})
     _, result=await chat(token,script(execute('capsule_save',edit),'@say done'),on_request=lambda _: {'type':'approve'})
     check(len(requests(result)) == 1 and not json.loads(outputs(result))['browser'], 'explicit Ask requires approval without granting browser access')
     check(json.loads(outputs(result))['revision']==2 and '추가' in (await c.get(base+'/source?revision=2',headers=h)).json()['files']['public/app.html'],'same edit saves once without resending the title')
@@ -982,7 +1013,7 @@ async def shared_capsule_checks(c, h, invoke):
 
     row = await exposure()
     revision = row['revision']
-    check(not row['internet'] and not row['personal_data'], 'tool exposure grants no backend access')
+    check(not row['personal_data'], 'tool exposure grants no personal access')
     check('capsule_save' in await invoke('capsule_write',dict(capsule='shared',path='server.js',content='x')), 'no view changes through automation writes')
     check(await web('POST', revision)==[7,'web'], 'web writes SQL and KV before agent access')
     result = json.loads(await invoke('tool_execute', dict(name=tool, arguments={})))
@@ -996,7 +1027,7 @@ async def shared_capsule_checks(c, h, invoke):
               f'owner sets personal_data={enabled}')
         row = await exposure()
         revision = row['revision']
-        check(row['personal_data'] is enabled and not row['internet'], 'personal grant is independent of tool exposure')
+        check(row['personal_data'] is enabled, 'personal grant is independent of tool exposure')
 
 
 async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
@@ -1114,12 +1145,12 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         return next(p for p in (await c.get(library,headers=h)).json() if p['id']=='book')
     summary = await book_summary()
     check(summary['has_view'] is True and summary['tools']==[] and 'agent_tools' not in summary, 'view-only capsule')
-    check(summary['has_browser'] and not summary['browser'], 'browser available but default off')
+    check(summary['has_browser'] and not summary['browser'], 'Run Ask waits for source consent')
     check((await c.get(bridge+'?revision=1')).status_code==401 and
           (await c.post(bridge,json=wrapped(get))).status_code==401, 'browser endpoints require owner')
     check((await bundle(1)).status_code==400 and (await browser_request(get,1)).status_code==400,
           'no browser access without explicit consent')
-    consent = dict(revision=1,browser=True,internet=False)
+    consent = dict(revision=1,browser=True)
     check((await c.put(permissions,headers=h,json=consent)).status_code==204, 'grant browser access')
     check((await book_summary())['browser'] and (await bundle(1)).status_code==409, 'grant updates revision')
     page = await bundle(2)
@@ -1158,7 +1189,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     guest = await browser_request(dict(get,path='/api/check?q=abc+def'),4)
     check(guest.json()['response']==clean.json()['response'] and 'set-cookie' not in guest.headers,
           'browser sees no credentials and cannot set cookies')
-    check((await c.put(permissions,headers=h,json=dict(revision=4,internet=False))).status_code==204 and
+    check((await c.put(permissions,headers=h,json=dict(revision=4,personal_data=False))).status_code==204 and
           (await browser_request(get,4)).status_code==409 and (await bundle(5)).status_code==200,
           'other grants preserve execution consent but invalidate old bridge')
     book = capsules + '/book'
@@ -1181,7 +1212,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     approved_headers={**h,'x-unum-capsule-execution':'allow'}
     restored = (await c.post(manage,headers=approved_headers,json=dict(restore,revision=6))).json()
     check(restored['revision']==7 and restored['generation']==3 and restored['browser'] and
-          not restored['internet'] and not restored['personal_data'] and (await bundle(7)).status_code==200 and
+          not restored['personal_data'] and (await bundle(7)).status_code==200 and
           json.loads((await dispatch(get,3,7)).json()['response']['body'])['total']==18200,
           'restore retains data and resets optional grants while accepting execution')
     check((await c.get(book+'/source?revision=6',headers=h)).json()['files']==files,
@@ -1203,7 +1234,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     for fresh in (copy,imported):
         base = capsules+'/'+fresh['id']
         check(fresh['generation']==0 and fresh['revision']==1 and fresh['browser']==(fresh is imported) and
-              not fresh['internet'] and not fresh['personal_data'] and
+              not fresh['personal_data'] and
               (await c.get(base+'/source?revision=1',headers=h)).json()['files']==portable['files'],
               'fresh private source copy')
         response = (await c.post(base+'/http',headers=h,json=wrapped(get))).json()['response']
@@ -2726,6 +2757,7 @@ async def main():
         await device_checks(c, token, h)
         await browser_prefix_checks(token)
         await harness_checks(c,token,h)
+        # Smart asks for JavaScript views; leave policy unchanged during concurrent checks.
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
             browser_checks(c, token, h), standalone_checks(c, token, h),

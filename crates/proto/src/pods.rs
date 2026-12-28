@@ -32,11 +32,12 @@ pub struct PodPermission {
     pub revision: i64,
     #[serde(default)]
     pub browser: Option<bool>,
+    /// Legacy client field, ignored. Run now covers public Internet access.
     #[serde(default)]
     pub internet: bool,
     #[serde(default)]
     pub personal_data: bool,
-    /// Absent leaves the refresh grant unchanged.
+    /// Legacy request field. Does not confer permission.
     #[serde(default)]
     pub refresh: Option<bool>,
 }
@@ -147,10 +148,13 @@ pub struct PodSummary {
     pub generation: i64,
     pub browser: bool,
     pub has_browser: bool,
+    #[serde(default = "allowed")]
+    pub run_allowed: bool,
+    /// Availability of the mediated public GET channel, not network isolation.
     pub internet: bool,
     #[serde(default)]
     pub personal_data: bool,
-    /// Granted by the owner for exactly the current declaration.
+    /// Can the current declaration run without an interactive prompt?
     #[serde(default)]
     pub refresh: bool,
     /// What the capsule asks for; null when it declares no valid refresh.
@@ -312,3 +316,7 @@ pub enum PodExport {
 }
 
 pub type PodBrowserQuery = PodRevisionQuery;
+
+fn allowed() -> bool {
+    true
+}

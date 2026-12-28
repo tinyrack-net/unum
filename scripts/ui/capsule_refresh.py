@@ -27,9 +27,17 @@ from loopback_http import ThreadingHTTPServer  # noqa: E402
 HOST = ROOT / 'app/web/pod_host.js'
 PAGE = {
     'internet': False, 'css': '',
-    'html': '<p id="log"></p>',
+    'html': '<button id="login">Login</button>',
     'js': """
       window.log = [];
+      window.events = [];
+      window.off = unum.on('refresh', s => events.push(s));
+      window.code = p => p.catch(e => e.code);
+      document.querySelector('#login').onclick = () => {
+        window.bad = code(unum.browser.signIn({url:'https://x', profile:'x'}));
+        window.loginResult = code(unum.browser.signIn());
+        window.duplicate = code(unum.browser.signIn());
+      };
       addEventListener('unum:refresh', e => log.push(e.detail));
       window.keys = Object.keys(unum);
       window.frozen = Object.isFrozen(unum);
@@ -40,7 +48,9 @@ MOUNT = """([page, capture]) => {
   const frame = document.createElement('iframe');
   window.calls = []; window.stops = 0; window.loads = 0; window.asks = 0;
   window.view = unumMountPod(frame, JSON.stringify(page), async data => {
-    calls.push(JSON.parse(data));
+    const packet = JSON.parse(data);
+    calls.push(packet);
+    if (packet[2].startsWith('/api/__unum/')) return JSON.stringify(window.reply);
     if (JSON.parse(data)[2] === '/api/slow') await new Promise(r => window.release = r);
     return JSON.stringify([200, 'text/plain', 'ok']);
   }, () => stops++, capture ? () => window.captured = true : undefined, undefined, {
@@ -51,8 +61,17 @@ MOUNT = """([page, capture]) => {
 }"""
 
 
+def wait_for(target, expression):
+    # Poll from Python: wait_for_function may use eval, blocked by the shell CSP.
+    for _ in range(250):
+        if target.evaluate(f"Boolean({expression})"):
+            return
+        target.wait_for_timeout(20)
+    raise AssertionError(expression)
+
+
 def opaque(page):
-    page.wait_for_function("document.querySelector('iframe')?.contentWindow")
+    wait_for(page, "document.querySelector('iframe')?.contentWindow")
     for _ in range(100):
         frame = next((f for f in page.frames if f.url == 'about:srcdoc'), None)
         if frame and frame.evaluate("typeof window.log !== 'undefined'"):
@@ -76,23 +95,56 @@ def bridge(browser):
     status = {'state': 'running', 'finishedAt': None, 'message': None}
     page.evaluate('s => view.refreshed(s)', json.dumps({**status, 'run': 'secret', 'login_url': 'https://x'}))
     frame = opaque(page)
-    page.wait_for_function('loads === 1')
-    frame.wait_for_function('log.length === 1')
+    wait_for(page, 'loads === 1')
+    wait_for(frame, 'log.length === 1')
     check(frame.evaluate('log') == [status], 'only the three public fields may cross')
-    check(frame.evaluate('[keys, frozen]') == [['refresh'], True], 'one capability only')
+    check(frame.evaluate('[keys, frozen]') == [['refresh', 'on', 'call', 'browser'], True], 'unexpected API')
     check(frame.evaluate("(() => { try { void parent.document; return false } catch { return self.origin === 'null' } })()"),
           'the page left its opaque origin')
 
+    check(frame.evaluate('events') == [status], 'initial subscription')
+    frame.evaluate("off(); off(); window.late = []; unum.on('refresh', s => late.push(s)); 0")
+    check(frame.evaluate('late') == [status], 'missing replay')
+
     # Concurrent calls share one request; a slow read does not hold it back.
     frame.evaluate("window.slow = fetch('/api/slow').then(r => r.text()); window.asked = Promise.all([unum.refresh(), unum.refresh()]); 0")
-    page.wait_for_function('asks === 1 && calls.length === 1')
+    wait_for(page, 'asks === 1 && calls.length === 1')
     done = {'state': 'succeeded', 'finishedAt': 5, 'message': None}
     page.evaluate('s => { answer(s); view.refreshed(s) }', json.dumps(done))
     check(frame.evaluate('asked') == [done, done], 'refresh() did not resolve to the status')
-    frame.wait_for_function('log.length === 2')
+    wait_for(frame, 'log.length === 2')
     page.evaluate('release()')
     check(frame.evaluate('slow') == 'ok', 'slow read lost')
     check(page.evaluate('stops') == 0, 'valid traffic stopped the view')
+
+    check(frame.evaluate('[events, late]') == [[status], [status, done]], 'unsubscribe or delivery')
+    page.evaluate("window.reply = [200, 'application/json', JSON.stringify({ok:true,result:0})]")
+    check(frame.evaluate("unum.call('read')") == 0, 'falsy result')
+    check(page.evaluate('calls.at(-1)') == [2, 'POST', '/api/__unum/call',
+          '{"tool":"read","args":{}}', 'application/json'], 'call packet')
+    for http, body, error in [(403, '{"ok":false,"error":"denied"}', 'denied'),
+                              (409, 'changed', 'conflict'), (503, 'offline', 'network'),
+                              (0, '', 'network'), (200, '{"ok":true}', 'invalid_response')]:
+        page.evaluate('r => window.reply = r', [http, 'application/json', body])
+        check(frame.evaluate("code(unum.call('read'))") == error, error)
+    page.evaluate("window.reply = [200, 'application/json', JSON.stringify({ok:true})]")
+    frame.evaluate("document.querySelector('#login').click()")
+    check(frame.evaluate('loginResult') == 'user_activation_required', 'synthetic click')
+    check(frame.evaluate("code(fetch('/api/__unum/sign-in',{method:'POST',body:'{}'}))") == 'forbidden',
+          'raw sign-in')
+    frame.locator('#login').click()
+    check(frame.evaluate('Promise.all([bad,loginResult,duplicate])') ==
+          ['invalid_arguments', {'ok': True}, 'user_activation_required'], 'click guard')
+    check(page.evaluate('calls.at(-1)') == [8, 'POST', '/api/__unum/sign-in', '{}', 'application/json'],
+          'sign-in packet or unexpected retry')
+    idle = dict(status, state='idle')
+    for result in [{'ok': True}, {'ok': False, 'error': 'cancelled'}]:
+        page.evaluate('s => view.refreshed(s)', json.dumps(dict(idle, signIn=dict(result, profile='secret'))))
+        wait_for(frame, 'log.at(-1).signIn?.ok === ' + json.dumps(result['ok']))
+        check(frame.evaluate('late.at(-1)') == dict(idle, signIn=result), 'sign-in event')
+        check(frame.evaluate("() => { let replay; unum.on('refresh', s => replay = s)(); return replay }") == idle,
+              'sign-in replayed')
+    check(page.evaluate('asks') == 1, 'unexpected forced refresh')
 
     # Nothing crosses after disposal.
     page.evaluate('s => { view(); view.refreshed(s) }', json.dumps(done))
@@ -103,14 +155,17 @@ def bridge(browser):
     page.evaluate(MOUNT, [PAGE, True])
     frame = opaque(page)
     check(frame.evaluate('unum.refresh()') == {'state': 'idle', 'finishedAt': None, 'message': None}, 'capture refreshed')
-    page.wait_for_function('window.captured')
-    check(page.evaluate('[asks, loads, stops]') == [0, 0, 0], 'capture reached the host')
+    wait_for(page, 'window.captured')
+    frame.locator('#login').click()
+    check(frame.evaluate("Promise.all([loginResult,code(unum.call('read')),code(fetch('/api/__unum/call'))])") ==
+          ['forbidden'] * 3, 'capture capabilities')
+    check(page.evaluate('[asks, loads, stops, calls.length]') == [0, 0, 0, 0], 'capture reached the host')
 
     # A flood from the page stops the view rather than queueing.
     page.evaluate(MOUNT, [PAGE, False])
     frame = opaque(page)
     frame.evaluate("(async () => { for (let i = 0; i < 80; i++) await fetch('/api/x'); })(); 0")
-    page.wait_for_function('stops === 1')
+    wait_for(page, 'stops === 1')
     check(page.evaluate('calls.length') <= 60, 'rate limit')
     page.close()
     print('ok   page bridge')
@@ -129,17 +184,31 @@ def native(browser):
     page.route('https://capsule.invalid/', lambda r: r.fulfill(body=html, content_type='text/html'))
     page.goto('https://capsule.invalid/')
     frame = opaque(page)
-    page.wait_for_function("sent.includes('ready') && sent.includes('loaded')")
+    wait_for(page, "sent.includes('ready') && sent.includes('loaded')")
     frame.evaluate("window.slow = fetch('/api/slow').then(r => r.text()); window.asked = unum.refresh(); 0")
-    page.wait_for_function("sent.includes('refresh') && sent.length === 4")
+    wait_for(page, "sent.includes('refresh') && sent.length === 4")
     done = {'state': 'succeeded', 'finishedAt': 5, 'message': None}
     # The refresh answer and an event arrive before the pending page reply.
     page.evaluate('d => unumCapsuleReply(d)', encode({'refresh': done}))
     page.evaluate('d => unumCapsuleReply(d)', encode({'requested': done}))
     check(frame.evaluate('asked') == done, 'native refresh answer')
-    frame.wait_for_function('log.length === 1')
+    wait_for(frame, 'log.length === 1')
     page.evaluate('d => unumCapsuleReply(d)', encode([200, 'text/plain', 'ok']))
     check(frame.evaluate('slow') == 'ok', 'a push consumed the page reply')
+    frame.evaluate("window.result = unum.call('read', {n:1}); 0")
+    wait_for(page, 'sent.length === 5')
+    check(json.loads(page.evaluate('sent.at(-1)')) == [2, 'POST', '/api/__unum/call',
+          '{"tool":"read","args":{"n":1}}', 'application/json'], 'native call')
+    failed = dict(done, state='failed', error='offline')
+    page.evaluate('d => unumCapsuleReply(d)', encode({'refresh': failed}))
+    page.evaluate('d => unumCapsuleReply(d)', encode([200, 'application/json', '{"ok":true,"result":42}']))
+    check(frame.evaluate('result') == 42 and frame.evaluate('events') == [done, failed], 'native push')
+    frame.locator('#login').click()
+    wait_for(page, 'sent.length === 6')
+    check(json.loads(page.evaluate('sent.at(-1)')) == [3, 'POST', '/api/__unum/sign-in', '{}', 'application/json'],
+          'native sign-in')
+    page.evaluate('d => unumCapsuleReply(d)', encode([200, 'application/json', '{"ok":false,"error":"stale"}']))
+    check(frame.evaluate('loginResult') == 'stale', 'native sign-in failure')
     check('stopped' not in page.evaluate('sent'), 'native shell stopped')
     context.close()
     print('ok   native shell bridge')
@@ -151,10 +220,10 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 TEXT = {
-    'ko': dict(open='캡슐 열기', allow='허용하고 열기', saved='저장된 데이터로만 열기', again='다시 로그인',
-               retry='다시 시도', refresh='새로고침', back='뒤로', close='탭 닫기'),
-    'en': dict(open='Open capsule', allow='Allow and open', saved='Open saved data only', again='Sign in again',
-               retry='Try again', refresh='Refresh', back='Back', close='Close tab'),
+    'ko': dict(open='캡슐 열기', allow='허용하고 열기', running='새 데이터를 가져오는 중', updated='기준 데이터', again='다시 로그인',
+               retry='다시 시도', refresh='새로고침'),
+    'en': dict(open='Open capsule', allow='Allow and open', running='Getting new data', updated='Data from ', again='Sign in again',
+               retry='Try again', refresh='Refresh'),
 }
 
 
@@ -166,6 +235,7 @@ def screens(browser, url, out, lang):
                 page = browser.new_page(viewport=dict(zip(('width', 'height'), size)), color_scheme=theme,
                                         locale='ko-KR', has_touch=device == 'mobile', service_workers='block')
                 page.errors = []
+                page.add_init_script("addEventListener('unum:refresh', e => window.lastRefresh = e.detail.state)")
                 page.on('pageerror', lambda e: page.errors.append(str(e)))
                 page.goto(f'{url}/?scene=capsules.refresh.{scene}&lang={lang}')
                 page.locator('flt-semantics-placeholder').evaluate('n => n.click()', timeout=30000)
@@ -183,55 +253,44 @@ def screens(browser, url, out, lang):
                 page.close()
 
             page = start('details')
-            page.get_by_role('switch').nth(2).wait_for()
-            shot(page, '06-details-toggle')
+            button(page, text['open']).wait_for()
+            expect(page.get_by_role('switch')).to_have_count(0)
+            shot(page, '06-details')
             end(page)
 
-            # As a person does: back to the library, then open the card. Both
-            # answers must leave the capsule open with the right data.
-            for answer, amount in [('allow', '$2,840'), ('saved', '$1,920')]:
-                page = start('details')
-                button(page, text['back']).last.click()
-                page.locator('flt-semantics-host').get_by_role('button', name=re.compile('^Store sales')).first.click()
-                button(page, text[answer]).wait_for()
-                if answer == 'allow':
-                    shot(page, '01-consent')
-                button(page, text[answer]).click()
-                total = page.frame_locator('iframe').locator('#total')
-                expect(total).to_be_visible()
-                page.wait_for_timeout(2500)
-                expect(total).to_have_text(amount, timeout=8000)
-                end(page)
+            # The consent scene has no automatic refresh. Only JS needs approval.
+            page = start('consent')
+            button(page, text['allow']).wait_for()
+            expect(page.locator('iframe')).to_have_count(0)
+            shot(page, '01-js-consent')
+            button(page, text['allow']).click()
+            expect(page.frame_locator('iframe').locator('#total')).to_have_text('$1,920')
+            end(page)
 
             page = start('running')
             total = page.frame_locator('iframe').locator('#total')
             expect(total).to_have_text('$1,920')
+            expect(page.locator('flt-semantics-host').get_by_label(re.compile(text['running']))).to_have_count(0)
             shot(page, '02-refreshing')
             end(page)
 
             page = start('updated')
             total = page.frame_locator('iframe').locator('#total')
             expect(total).to_have_text('$2,840', timeout=8000)
+            expect(page.locator('flt-semantics-host').get_by_label(re.compile(text['updated']))).to_have_count(0)
             shot(page, '03-updated')
             end(page)
 
             for scene, name in [('login', '04-login-required'), ('failed', '05-failed'), ('attention', '07-needs-attention')]:
                 page = start(scene)
-                action = button(page, text['again' if scene == 'login' else 'retry'])
-                action.wait_for(timeout=8000)
-                expect(page.frame_locator('iframe').locator('#total')).to_have_text('$1,920')
+                total = page.frame_locator('iframe').locator('#total')
+                expect(total).to_have_text('$1,920')
+                state = {'login': 'login_required', 'failed': 'failed', 'attention': 'needs_attention'}[scene]
+                frame = total.element_handle().owner_frame()
+                wait_for(frame, 'window.lastRefresh === ' + json.dumps(state))
+                for key in ('again', 'retry', 'refresh'):
+                    expect(button(page, text[key])).to_have_count(0)
                 shot(page, name)
-                if scene == 'login':
-                    action.click()
-                    button(page, text['close']).wait_for()
-                    expect(page.locator('iframe')).to_have_count(0)
-                    shot(page, '08-sign-in-unavailable')
-                    button(page, text['close']).click()
-                    expect(page.frame_locator('iframe').locator('#total')).to_have_text('$1,920')
-                elif scene == 'failed':
-                    button(page, text['refresh']).click()
-                    expect(action).to_have_count(0)
-                    action.wait_for(timeout=8000)
                 end(page)
             print('ok   screens', device, theme, flush=True)
 

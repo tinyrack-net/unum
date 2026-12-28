@@ -6,6 +6,7 @@ const _capsuleActions = {
   'capsule_write',
   'capsule_edit',
   'capsule_delete_file',
+  'capsule_delete',
   'capsule_capture',
   'capsule_preview',
   'capsule_list',
@@ -56,6 +57,7 @@ extension on _ApprovalCard {
     final changed = {...before.keys, ...after.keys}.where((p) => before[p] != after[p]).toList();
     final save = tool == 'capsule_save';
     final create = tool == 'capsule_create' || save && args['revision'] == 0;
+    final deleting = tool == 'capsule_delete';
     final remove = tool == 'capsule_delete_file';
     final capture = tool == 'capsule_capture';
     final run = tool == 'runtime_run';
@@ -68,11 +70,11 @@ extension on _ApprovalCard {
         for (final e in (args['changes'] as Map).entries)
           if (e.value == null) e.key.toString(),
     };
-    final destructive = remove || deleted.isNotEmpty;
+    final destructive = deleting || remove || deleted.isNotEmpty;
     final name = (review['title'] ?? args['title'] ?? args['capsule'] ?? l.commonCapsule).toString();
     final (question, verb) = switch (tool) {
       _ when create => (l.reviewCreate(name), l.environmentsCreate),
-      _ when remove => (l.reviewDelete(name), l.commonDelete),
+      _ when deleting || remove => (l.reviewDelete(name), l.commonDelete),
       _ when edit => (l.reviewUpdate(name), l.reviewDoEdit),
       _ when capture => (l.reviewCapture, l.reviewDoTest),
       _ when run => (l.reviewRun(name), l.reviewDoRun),
@@ -164,6 +166,7 @@ extension on _ApprovalCard {
     ];
     final text = <String>[
       if (args['summary'] case final String summary when summary.trim().isNotEmpty) summary.trim(),
+      if (deleting) l.capsuleDeleteWarning,
       if (capture) ...[
         if (args['capture_device'] case final String device) l.approvalCaptureDevice(device),
         l.approvalCapsuleCapture,

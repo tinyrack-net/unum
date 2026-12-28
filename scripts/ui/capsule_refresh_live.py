@@ -61,6 +61,7 @@ class Carrier:
     def __init__(self):
         self.sessions, self.loads, self.month, self.delay = set(), 0, 1, .9
         self.serial = 0
+        self.ready = set()
         self.interrupt = False
         self.popup, self.dismissals = None, 0
 
@@ -81,7 +82,13 @@ input,button{position:absolute;left:10%;width:80%;height:9%;box-sizing:border-bo
 LOGIN = STYLE + '''<title>Sample Mobile sign-in</title><h1>Sample Mobile</h1><form method=post action=/login>
 <input id=u name=user placeholder="Demo ID" autocomplete=username><input id=p name=pass type=password placeholder="Password">
 <button>Sign in</button></form>
-<script>document.querySelector('form').onsubmit=()=>confirm('Continue to Sample Mobile?');</script>'''
+<script>
+// Synchronize the synthetic keyboard test with the remote document, not a fixed delay.
+for (const field of document.querySelectorAll('input')) {
+  field.onfocus=()=>fetch('/ready/'+field.id);
+  field.oninput=()=>{if(field.value.length===(field.id==='u'?4:11))fetch('/ready/'+field.id+'-filled')};
+}
+document.querySelector('form').onsubmit=()=>confirm('Continue to Sample Mobile?');</script>'''
 USAGE = '''<!doctype html><link rel=icon href="data:,"><title>Usage</title><h1>Data usage</h1>
 <select aria-label="Line">%s</select><p>Used <b id=used>0</b> GB</p><p id=state>Loading usage</p><script>
 const pick=document.querySelector('select'); pick.value=localStorage.line??'0';
@@ -121,6 +128,9 @@ def handler(carrier):
 
         def do_GET(self):
             url = urlparse(self.path)
+            if url.path.startswith('/ready/'):
+                carrier.ready.add(url.path.split('/')[-1])
+                return self.answer(status=204)
             if url.path == '/login':
                 return self.answer(LOGIN)
             if url.path == '/enter':  # Preparation only: an earlier sign-in from a chat.
@@ -218,22 +228,7 @@ SERVER = '''export default {async fetch(request, env) {
   if (request.method === 'POST') await env.storage.set(path === '/api/seed' ? 'rows' : 'note', await request.json());
   return Response.json({rows:await env.storage.get('rows') ?? [], note:await env.storage.get('note') ?? ''});
 }};'''
-FILES = {
-    'capsule.json': json.dumps({
-        'tools': {'collect': {'description': 'Read each line', 'entry': 'collect.js', 'inputSchema': {'type': 'object'},
-                              'calls': ['browser_open', 'browser_select', 'browser_wait', 'browser_blockers', 'browser_resolve']}},
-        'refresh': {'tool': 'collect', 'minIntervalSeconds': 300, 'browser': {'profile': 'PROFILE_ID', 'origins': [SITE],
-            'blockers': [{'type': 'modal', 'message': 'Sample usage unavailable', 'button': 'OK',
-                          'action': 'dismiss', 'onResolved': 'report_error'}]}},
-    }),
-    'collect.js': COLLECT,
-    'server.js': SERVER,
-    'public/app.html': '<main><p>이번 달 데이터</p><ul id="rows"></ul><button id="save">메모 저장</button><p id="note"></p></main>',
-    'public/app.css': ':root{color-scheme:light dark}body{margin:0;font:16px system-ui;background:light-dark(#f5f7fb,#12151c);'
-                      'color:light-dark(#1b2437,#e6eaf4)}main{max-width:560px;margin:auto;padding:28px 20px}ul{list-style:none;padding:0}'
-                      'li{display:flex;justify-content:space-between;padding:16px 0;border-top:1px solid light-dark(#d6dceb,#2c3344)}'
-                      'button{font:inherit;padding:10px 16px}',
-    'public/app.js': '''
+VIEW_JS = '''
       const show = ({rows, note}) => {
         document.querySelector('#rows').replaceChildren(...rows.map(([line, used]) => {
           const row = document.createElement('li');
@@ -247,17 +242,57 @@ FILES = {
         const r = await fetch('/api/note', {method:'POST', headers:{'content-type':'application/json'}, body:'"메모 보관됨"'});
         if (r.ok) show(await r.json()); else document.querySelector('#note').textContent = 'failed ' + r.status;
       };
-      addEventListener('unum:refresh', ({detail}) => { if (detail.state === 'succeeded') load(); });
+'''
+FILES = {
+    'capsule.json': json.dumps({
+        'tools': {'local': {'view': True, 'description': 'Read the cached rows', 'entry': 'local.js', 'inputSchema': {'type':'object'}},
+                  'collect': {'description': 'Read each line', 'entry': 'collect.js', 'inputSchema': {'type': 'object'},
+                              'calls': ['browser_open', 'browser_select', 'browser_wait', 'browser_blockers', 'browser_resolve']}},
+        'refresh': {'tool': 'collect', 'minIntervalSeconds': 300, 'browser': {'profile': 'PROFILE_ID', 'origins': [SITE],
+            'blockers': [{'type': 'modal', 'message': 'Sample usage unavailable', 'button': 'OK',
+                          'action': 'dismiss', 'onResolved': 'report_error'}]}},
+    }),
+    'local.js': "export default async (_, {storage}) => (await storage.get('rows') ?? []).length",
+    'collect.js': COLLECT,
+    'server.js': SERVER,
+    'public/app.html': (
+        '<main><h2>이번 달 데이터</h2><p id="status" role="status"></p><ul id="rows"></ul>'
+        '<button id="refresh">새로고침</button> <button id="login" hidden>다시 로그인</button> '
+        '<button id="save">메모 저장</button><p id="note"></p></main>'),
+    'public/app.css': ':root{color-scheme:light dark}body{margin:0;font:16px system-ui;background:light-dark(#f5f7fb,#12151c);'
+                      'color:light-dark(#1b2437,#e6eaf4)}main{max-width:560px;margin:auto;padding:28px 20px}ul{list-style:none;padding:0}'
+                      'li{display:flex;justify-content:space-between;padding:16px 0;border-top:1px solid light-dark(#d6dceb,#2c3344)}'
+                      'button{font:inherit;padding:10px 16px}',
+    'public/app.js': VIEW_JS + '''
+      const refresh = document.querySelector('#refresh');
+      const login = document.querySelector('#login');
+      const progress = document.querySelector('#status');
+      const labels = {running:'사용량 조회 중', succeeded:'사용량 업데이트 완료', login_required:'통신사 로그인이 필요합니다',
+                      needs_attention:'통신사 사이트 확인이 필요합니다', failed:'사용량을 업데이트하지 못했습니다'};
+      unum.on('refresh', ({state, signIn}) => {
+        progress.dataset.state = state;
+        progress.textContent = signIn?.ok ? '로그인 창을 닫았습니다. 사용량을 새로고침하세요.' : labels[state] ?? '';
+        login.hidden = state !== 'login_required';
+        refresh.disabled = state === 'running';
+        refresh.textContent = ['failed', 'needs_attention'].includes(state) ? '다시 시도' : '새로고침';
+        if (state === 'succeeded') load();
+      });
+      refresh.onclick = () => unum.refresh();
+      document.querySelector('#rows').ondblclick = async () => { progress.dataset.local = String(await unum.call('local', {})); };
+      login.onclick = () => unum.browser.signIn();
       load();''',
 }
 OLD = [[line, 1] for line in LINES]
 
 
 class Capsule:
-    def __init__(self, api, title):
+    def __init__(self, api, title, *, view_only=False):
         self.api, self.title = api, title
         self.profile = api.get('/api/browser/profiles').raise_for_status().json()[0]
         files = {path: text.replace('PROFILE_ID', self.profile['id']) for path, text in FILES.items()}
+        if view_only:
+            files = {path: text for path, text in files.items() if path == 'server.js' or path.startswith('public/')}
+            files['public/app.js'] = VIEW_JS + 'load();'
         export = dict(format='unum-capsule-v1', title=title, files=files)
         self.id = api.post('/api/capsules/-/import', json=export).raise_for_status().json()['id']
         body = dict(method='POST', path='/api/seed', body=json.dumps(OLD), content_type='application/json')
@@ -334,17 +369,47 @@ class App:
         found = self.host.get_by_text(text).or_(self.host.get_by_label(text)).first
         await found.wait_for(timeout=timeout)
 
+    async def state(self, state):
+        await expect(self.frame.locator('#status')).to_have_attribute('data-state', state, timeout=20000)
+        await expect(self.frame.locator('#status')).to_be_visible()
+        await expect(self.frame.locator('#login')).to_be_visible(visible=state == 'login_required')
+        if state in ('needs_attention', 'failed'):
+            await expect(self.frame.locator('#refresh')).to_have_text('다시 시도')
+        # Flutter semantics only: the same controls are expected inside the capsule iframe.
+        banner = re.compile('새로고침|기준 데이터|새 데이터를 가져|다시 로그인|다시 시도|사이트에서 대화상자를 열어')
+        await expect(self.host.get_by_label(banner).or_(self.host.get_by_text(banner))).to_have_count(0)
+
+    async def refresh(self):
+        # A page cannot force more than one request per ten seconds.
+        remaining = getattr(self, 'next_force', 0) - time.monotonic()
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        self.next_force = time.monotonic() + 10.5
+        await self.frame.locator('#refresh').click()
+
     async def shot(self, name):
-        await self.page.wait_for_timeout(450)
+        if self.theme != 'light':
+            return
         await self.page.screenshot(path=self.out / f'{name}-{self.device}-{self.theme}.png')
 
-    async def sign_in(self):
-        await self.button('다시 로그인').click()
+    async def sign_in(self, carrier):
+        carrier.ready.clear()
+        async def ready(marker):
+            for _ in range(100):
+                if marker in carrier.ready:
+                    return
+                await asyncio.sleep(.05)
+            raise AssertionError('Synthetic input not ready: ' + marker)
+        await self.frame.locator('#login').click()
+        # A capsule can request sign-in, but only a separate host action can open the profile.
+        confirm = self.host.get_by_role('button', name=re.compile('^(다시 로그인|Sign in again)$'))
+        await expect(self.host.get_by_role('button', name=re.compile('^(취소|Cancel)$'))).to_be_visible(timeout=10000)
+        await expect(self.page.locator('iframe')).to_have_count(0)
+        await confirm.click(timeout=10000)
         await self.button('완료').wait_for(timeout=15000)
         surface = self.host.get_by_label('실시간 브라우저 화면', exact=True).first
         await surface.wait_for(timeout=15000)
         await self.page.wait_for_timeout(2500)
-        await self.shot('05-sign-in-page')
 
         async def press(y):
             box = await surface.bounding_box()
@@ -353,13 +418,16 @@ class App:
             await self.page.wait_for_timeout(900)
 
         await press(.245)
-        await self.page.keyboard.type('demo', delay=40)
+        await ready('u')
+        await self.page.keyboard.insert_text('demo')
+        await ready('u-filled')
         await press(.385)
-        await self.page.keyboard.type('sample-pass', delay=40)
+        await ready('p')
+        await self.page.keyboard.insert_text('sample-pass')
+        await ready('p-filled')
         await self.page.wait_for_timeout(400)
         await self.page.keyboard.press('Enter')
         await self.notice('Continue to Sample Mobile?', timeout=10000)
-        await self.shot('05b-sign-in-dialog')
         await self.button('확인').click(timeout=5000)
 
     async def close(self):
@@ -371,41 +439,63 @@ def fresh(carrier):
     return [[line, carrier.used(i)] for i, line in enumerate(LINES)]
 
 
+async def ask_view(app, api):
+    capsule = Capsule(api, f'화면 실행 승인 {app.device}', view_only=True)
+    policy = api.get('/api/settings/policy').raise_for_status().json()
+    rules = {**policy['rules'], f'capsule:run:{capsule.id}': 'ask'}
+    api.put('/api/settings/policy', json={**policy, 'rules': rules}).raise_for_status()
+    await app.library()
+    await app.launch(capsule)
+    await app.button('허용하고 열기').wait_for(timeout=15000)
+    card = capsule.summary()
+    check(card['run_allowed'] and card['internet'] and not card['browser'],
+          'Run Ask waits for view consent even with fetch allowed')
+    await expect(app.page.locator('iframe')).to_have_count(0)
+    await app.button('허용하고 열기').click()
+    await app.shows(OLD)
+    check(capsule.summary()['browser'], 'Run Ask allows the approved view revision')
+    await app.leave()
+
+
 async def journey(app, api, carrier):
     where = f'{app.device} {app.theme}:'
     capsule = Capsule(api, f'통신사 사용량 {app.device} {app.theme}')
     carrier.month += 1
     await app.library()
     await app.launch(capsule)
-    await app.button('허용하고 열기').wait_for(timeout=15000)
-    check(not capsule.summary()['refresh'], f'{where} nothing is granted before the answer')
-    await app.notice(capsule.profile['name'])
-    await app.shot('01-consent')
-    await app.button('허용하고 열기').click()
     # Only waiting from here: no click until the new data is on screen.
     await app.shows(OLD)
-    await app.notice(re.compile('새 데이터를 가져오는 중'))
+    card = capsule.summary()
+    check(card['refresh'] and card['browser'] and card['revision'] == 1,
+          f'{where} global Auto renders JavaScript and refreshes without a revision change')
+    await app.state('running')
+    for _ in range(100):
+        if capsule.status()['state'] == 'running':
+            break
+        await asyncio.sleep(.05)
     check(capsule.status()['state'] == 'running', f'{where} saved data shows while the refresh runs')
     await app.shot('02-saved-while-refreshing')
     await app.shows(fresh(carrier))
-    await app.notice(re.compile('기준 데이터'))
+    await app.state('succeeded')
     first = await capsule.finished()
     check(first['state'] == 'succeeded', f'{where} all three lines updated without a click')
     await app.shot('03-updated')
+    await app.frame.locator('#rows').dispatch_event('dblclick')
+    await expect(app.frame.locator('#status')).to_have_attribute('data-local', str(len(LINES)))
+    check(True, f'{where} explicit view tool sees shared storage')
 
     carrier.sessions.clear()
     known = fresh(carrier)
     carrier.month += 1
-    await app.button('새로고침').click()
+    await app.refresh()
     lost = await capsule.finished(first['run'])
     check((lost['state'], lost['login_url'], lost['last_success_at'], lost['generation'])
-          == ('login_required', SITE + '/login', first['last_success_at'], first['generation']),
+          == ('login_required', SITE + '/login', first['last_success_at'], first['generation'] + 1),
           f'{where} an expired sign-in keeps the old data and its time')
-    await app.button('다시 로그인').wait_for(timeout=10000)
+    await app.state('login_required')
     await app.shows(known)
-    await app.shot('04-login-required')
     before = len(carrier.sessions)
-    await app.sign_in()
+    await app.sign_in(carrier)
     for _ in range(100):
         if len(carrier.sessions) > before:
             break
@@ -413,11 +503,16 @@ async def journey(app, api, carrier):
     check(len(carrier.sessions) > before, f'{where} signed in through the in-app browser page')
     await app.page.wait_for_timeout(1500)
     await app.button('완료').click()
+    # The remounted view receives the sign-in result, not proof of authentication.
+    await app.state('idle')
+    await expect(app.frame.locator('#status')).to_contain_text('사용량을 새로고침하세요')
+    await app.shows(known)
+    check(capsule.status()['run'] == lost['run'], f'{where} closing sign-in does not force a refresh')
+    await app.refresh()
     again = await capsule.finished(lost['run'])
     check(again['state'] == 'succeeded', f'{where} the refresh after signing in succeeds ({again["state"]})')
     await app.shows(fresh(carrier))
-    await app.notice(re.compile('기준 데이터'))
-    await app.shot('06-signed-in-updated')
+    await app.state('succeeded')
     return capsule
 
 
@@ -439,13 +534,13 @@ async def edges(app, api, carrier, capsule):
     check(card['refresh'] and card['refresh_request']['profile_name'] == '통신사', 'renaming the profile keeps the approval')
 
     carrier.month += 1
-    await app.button('새로고침').click()
+    await app.refresh()
     await app.shows(fresh(carrier))
     forced = await capsule.finished(last['run'])
-    check(forced['state'] == 'succeeded', 'the header button refreshes within the interval')
+    check(forced['state'] == 'succeeded', 'the capsule button refreshes within the interval')
 
     async def begin(after):
-        await app.button('새로고침').click()
+        await app.refresh()
         for _ in range(100):
             status = capsule.status()
             if status['state'] == 'running' and status['run'] != after:
@@ -468,9 +563,8 @@ async def edges(app, api, carrier, capsule):
               'late dialog stops collection promptly and preserves the last complete result')
     finally:
         carrier.interrupt = False
-    await app.button('다시 시도').wait_for(timeout=10000)
-    await app.notice(re.compile('사이트에서 대화상자를 열어'))
-    await app.shot('09-dialog-interrupted')
+    await app.state('needs_attention')
+    await app.shows(prior['rows'])
     after = interrupted['run']
     for message, count in [('Unexpected question', 0), ('Sample usage unavailable', 1)]:
         carrier.popup = message
@@ -481,6 +575,8 @@ async def edges(app, api, carrier, capsule):
                   and blocked['last_success_at'] == forced['last_success_at']
                   and carrier.dismissals == count,
                   f'only the exact approved popup can be dismissed; no partial rows ({blocked["state"]}, {carrier.dismissals})')
+            await app.state('needs_attention')
+            await app.shows(prior['rows'])
             after = blocked['run']
         finally:
             carrier.popup = None
@@ -502,21 +598,22 @@ async def edges(app, api, carrier, capsule):
     check(clash['state'] == 'failed' and 'data changed during the refresh' in clash['message']
           and capsule.data() == {'rows': known, 'note': '메모 보관됨'},
           'a page POST during a refresh is kept and the refresh result dropped')
-    await app.button('다시 시도').wait_for(timeout=10000)
-    await app.shot('07-page-wrote-meanwhile')
+    await app.state('failed')
+    await app.shows(known)
 
     await begin(clash['run'])
     await asyncio.sleep(1)
     summary = capsule.summary()
-    grant = dict(revision=summary['revision'], refresh=False, internet=False, personal_data=False)
-    api.put(f'/api/capsules/{capsule.id}/permissions', json=grant).raise_for_status()
+    # Ask blocks unattended execution but still allows the owner to inspect saved data.
+    policy = api.get('/api/settings/policy').raise_for_status().json()
+    rules = {**policy['rules'], f'capsule:run:{capsule.id}': 'ask'}
+    api.put('/api/settings/policy', json={**policy, 'rules': rules}).raise_for_status()
     loads = carrier.loads
     await asyncio.sleep(6)
     check(not capsule.summary()['refresh'] and carrier.loads <= loads + 1
-          and capsule.data() == {'rows': known, 'note': '메모 보관됨'}, 'revoking the grant stops the run and stores nothing')
-    revoked = api.post(f'/api/capsules/{capsule.id}/refresh', json=dict(revision=summary['revision'] + 1, force=True))
+          and capsule.data() == {'rows': known, 'note': '메모 보관됨'}, 'revoking unattended execution stops the run and stores nothing')
+    revoked = api.post(f'/api/capsules/{capsule.id}/refresh', json=dict(revision=summary['revision'], force=True))
     check(revoked.status_code == 403, 'a revoked capsule cannot refresh')
-    await app.shot('08-revoked-while-open')
 
 
 async def chat(base, token, text):
@@ -553,20 +650,17 @@ async def run(cleanup, work, out, built):
         close = json.dumps(dict(name='browser_close', arguments=dict(profile=profile)))
         events = await chat(base, token, f'Open @call tool_execute {call} @call tool_execute {close} @say {{{{out:1}}}}')
         check(len(carrier.sessions) == 1, f'an earlier sign-in is saved ({[e["type"] for e in events][-3:]})')
-        # Every default prompt stays on: only the capsule's own consent may replace it.
-        policy = api.get('/api/settings/policy').raise_for_status().json()
-        api.put('/api/settings/policy', json={**policy, 'mode': 'ask'}).raise_for_status()
-
         browser = await pw.chromium.launch()
         for device in ('desktop', 'mobile'):
             for theme in ('light', 'dark'):
                 app = await App.open(browser, base, token, device, theme, out)
                 try:
+                    if theme == 'light':
+                        await ask_view(app, api)
                     capsule = await journey(app, api, carrier)
                     if (device, theme) == ('desktop', 'light'):
                         await edges(app, api, carrier, capsule)
                 except BaseException:
-                    await app.page.screenshot(path=out / f'failed-{device}-{theme}.png')
                     (out / 'failed.txt').write_text(await app.host.aria_snapshot(), encoding='utf-8')
                     raise
                 await app.close()

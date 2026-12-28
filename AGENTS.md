@@ -6,8 +6,14 @@ Read `README.md` for the architecture. Keep these invariants:
   Run agent and capsule backend JavaScript only in disposable
   `unum-server runtime` children. Frontend exceptions: capsule HTML/CSS/JS
   may run in an isolated, unprivileged browser context, never in the Unum
-  document. Require explicit owner consent per source revision for browser
-  execution with possible network egress; otherwise keep the inert renderer.
+  document. Use the effective capsule Run permission for screen JavaScript,
+  public Internet access, tools and captures. Allow (including inherited global Allow)
+  is standing consent across source revisions. Ask requires explicit consent
+  for the exact revision or draft; Deny always blocks that operation even
+  after earlier consent. Never convert Allow into a saved per-source grant.
+  Disclose possible data egress. Keep personal data and Vault credential use
+  separate. Enforce transport restrictions and credential scope. Preserve isolation
+  and revision checks even when execution needs no prompt.
   Do not expose Unum credentials, arbitrary host calls or privileged bindings.
   Restrict the bridge to the approved capsule, session, view and revision; disable
   it on navigation, revocation or disposal. HTML attachments may execute inline

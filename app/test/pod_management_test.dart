@@ -178,7 +178,7 @@ void main() {
     expect(_options('Daily report'), findsOneWidget);
     await t.tap(_options('Counter'));
     await t.pumpAndSettle();
-    expect(find.text(_l.capsulePermissions), findsOneWidget);
+    expect(find.text(_l.capsulePermissions), findsNothing);
     expect(find.text(_l.capsuleSourceCode), findsOneWidget);
     expect(api.reads, 1);
   });
@@ -362,7 +362,7 @@ void main() {
     expect(file.reads, 1);
     expect(find.text('Import “Ledger”?'), findsOneWidget);
     expect(find.textContaining('Tools provided: 2'), findsOneWidget);
-    expect(find.textContaining('Data may be transmitted even with Internet off'), findsOneWidget);
+    expect(find.textContaining(_l.capsuleImportWarning), findsOneWidget);
     expect(api.imports, isEmpty);
     file.bytes = utf8.encode(source.replaceFirst('Ledger', 'Edited'));
     await _tap(t, 'Import capsule (.json)');
@@ -519,8 +519,8 @@ void main() {
     await t.pumpAndSettle();
     expect(code(), 'old source');
     await _tap(t, 'Restore version');
-    expect(find.textContaining('turns off Internet and personal data access'), findsOneWidget);
-    expect(find.textContaining('current database and key-value data'), findsOneWidget);
+    expect(find.text(_l.capsuleRestoreWarning), findsOneWidget);
+    expect(find.textContaining('current data and permissions'), findsOneWidget);
     await _tap(t, 'Cancel');
     expect(api.writes, isEmpty);
     api.item = const PodSummary('counter', 'Counter', 2, hasView: true, generation: 9);
@@ -550,6 +550,7 @@ void main() {
         await t.pumpAndSettle();
         expect(find.text('Import “例”?'), findsOneWidget);
         expect(find.textContaining('Tools provided:'), findsNothing);
+        expect(find.textContaining(_l.reviewNewBrowser), findsOneWidget);
         expect(api.imports, isEmpty);
         await _tap(t, action);
         if (action == 'Cancel') expect(api.imports, isEmpty);

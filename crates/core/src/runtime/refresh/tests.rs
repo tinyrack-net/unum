@@ -1,6 +1,6 @@
 use super::*;
 use crate::{policy::Policy, test_app::TestApp};
-use unum_proto::pods::{PodExport, PodInput, PodManage, PodPermission, PodRequest};
+use unum_proto::pods::{PodInput, PodManage, PodPermission, PodRequest};
 
 mod browser;
 
@@ -177,7 +177,7 @@ async fn an_invalid_refresh_is_refused_on_save_but_never_hides_tools() -> Result
 }
 
 #[tokio::test]
-async fn consent_is_off_by_default_and_bound_to_the_reviewed_source() -> Result<()> {
+async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<()> {
     let test = TestApp::new().await?;
     let (app, r) = (&test.app, &test.app.runtime);
     r.manage("capsule_create", &json!({"capsule":"lib"})).await?;
@@ -190,56 +190,26 @@ async fn consent_is_off_by_default_and_bound_to_the_reviewed_source() -> Result<
     let src = source("site", files("", json!(["capsule__lib__get", "browser_open"]), refresh));
     let card = r.put_pod(src, false).await?;
     let request = card.refresh_request.unwrap();
-    assert!(!card.refresh);
+    assert!(card.refresh && card.internet && card.personal_data);
     assert_eq!(request.calls, ["browser_open", "capsule__lib__get", "time_now"]);
     assert_eq!(request.fetch[0].url, "https://api.example.com/");
     assert_eq!((request.profile, request.profile_name.as_deref()), (Some(profile), Some("Browser")));
-    assert_eq!((request.origins.len(), request.min_interval_seconds), (1, 5));
-    assert!(start(app, "site", 1, false).await.unwrap_err().is::<NotGranted>());
-    // Other grants never imply this one, and leaving it out keeps it.
-    let policy = Policy::default();
-    let all = PodPermission { internet: true, personal_data: true, ..permission(1, None) };
-    r.set_pod_permission("site", all, &policy).await?;
-    assert!(!summary(r, "site").await.refresh);
-    r.set_pod_permission("site", permission(2, Some(true)), &policy).await?;
-    let card = summary(r, "site").await;
-    assert!(card.refresh && !card.internet && !card.personal_data);
-    r.set_pod_permission("site", permission(3, None), &policy).await?;
-    assert!(summary(r, "site").await.refresh);
-    let rename = PodManage::Rename { revision: 4, generation: 0, title: "New".into() };
-    assert!(r.manage_pod("site", rename, false).await?.unwrap().refresh);
-    // A changed dependency voids it without touching this capsule.
+    let original = r.refresh_approval("site", 1).await?;
     r.manage("capsule_write", &write("g.js", "export default ()=>2".into())).await?;
-    let card = summary(r, "site").await;
-    assert!(!card.refresh && card.refresh_request.is_some() && card.revision == 5);
-    assert!(r.refresh_approval("site", 5).await.is_err_and(|e| e.is::<NotGranted>()));
-    assert!(r.refresh_approval("site", 4).await.is_err_and(|e| e.is::<Changed>()));
-    r.set_pod_permission("site", permission(5, Some(true)), &policy).await?;
+    assert_ne!(original.digest, r.refresh_approval("site", 1).await?.digest);
+    for key in ["capsule:run:site", "fetch"] {
+        let mut policy = app.store.policy().await?;
+        policy.rules = BTreeMap::from([(key.into(), Decision::Deny)]);
+        app.store.set_policy(policy).await?;
+        assert!(!summary(r, "site").await.refresh);
+        assert!(start(app, "site", 1, false).await.unwrap_err().is::<NotGranted>());
+    }
+    let mut policy = app.store.policy().await?;
+    policy.rules.insert("fetch".into(), Decision::Auto);
+    app.store.set_policy(policy).await?;
     assert!(summary(r, "site").await.refresh);
-    // Copies and new or restored source start without it.
-    let copy = PodManage::Duplicate { revision: 6, generation: 0, title: None };
-    assert!(!r.manage_pod("site", copy, true).await?.unwrap().refresh);
-    let current = r.pod_source("site").await?;
-    let export = PodExport::Project {
-        format: "unum-capsule-v1".into(),
-        title: "Import".into(),
-        description: None,
-        icon: None,
-        color: None,
-        files: current.files.clone(),
-    };
-    assert!(!r.import_pod(export, true).await?.refresh);
-    assert!(!r.put_pod(current, true).await?.refresh);
-    let stored: String = sqlx::query_scalar("SELECT refresh_digest FROM capsule_projects WHERE id='site'")
-        .fetch_one(&r.db.pool)
-        .await?;
-    assert!(stored.is_empty());
-    r.set_pod_permission("site", permission(7, Some(true)), &policy).await?;
-    let restore = PodManage::Restore { revision: 8, generation: 0, source_revision: 6 };
-    assert!(!r.manage_pod("site", restore, true).await?.unwrap().refresh);
-    r.set_pod_permission("site", permission(9, Some(true)), &policy).await?;
-    r.set_pod_permission("site", permission(10, Some(false)), &policy).await?;
-    assert!(!summary(r, "site").await.refresh);
+    assert!(r.put_pod(r.pod_source("site").await?, false).await?.refresh);
+    assert!(r.refresh_approval("site", 1).await.is_err_and(|e| e.is::<Changed>()));
     Ok(())
 }
 
@@ -249,8 +219,7 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     let database = std::env::var("REFRESH_TEST_DB").unwrap_or("sqlite::memory:".into());
     let test = TestApp::open(&database, None).await?;
     let app = &test.app;
-    // Ask mode prompts for every run in a chat. The grant replaces that default.
-    app.store.set_policy(Policy { mode: Mode::Ask, ..Default::default() }).await?;
+
     let body = format!(
         "await tools.call('time_now',{{}});if(await storage.get('n')===2)throw Error('page text secret');{COUNT}"
     );
@@ -356,9 +325,11 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
     let mut blocked_default = app.store.policy().await?;
     blocked_default.mode = Mode::Deny;
     app.store.set_policy(blocked_default).await?;
-    start(app, "site", 2, true).await?;
-    let blocked_run = finished(app, "site", 2).await;
-    assert_eq!((blocked_run.state, blocked_run.generation), (RefreshState::Failed, 0));
+    assert!(start(app, "site", 2, true).await.unwrap_err().is::<NotGranted>());
+    let mut ask = app.store.policy().await?;
+    ask.mode = Mode::Ask;
+    app.store.set_policy(ask).await?;
+    assert!(start(app, "site", 2, true).await.unwrap_err().is::<NotGranted>());
     let run = async |rules: &[(&str, Decision)]| {
         let mut policy = app.store.policy().await.unwrap();
         policy.mode = Mode::Auto;
@@ -376,8 +347,7 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
     }
     // Refresh consent is separate from tool policy.
     let approval = app.runtime.refresh_approval("site", 2).await?;
-    let mut blocked = Policy { mode: Mode::Deny, ..Default::default() };
-    approval.apply(&mut blocked);
+    let blocked = Policy { mode: Mode::Deny, ..Default::default() };
     assert_eq!(crate::policy::decide(&blocked, "runtime_run", None, false, &Value::Null), Decision::Deny);
     let mut policy = Policy { mode: Mode::Smart, ..Default::default() };
     crate::policy::restrict(
@@ -385,11 +355,11 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         &BTreeMap::from([("env_*".into(), Decision::Deny), ("time_now".into(), Decision::Ask)]),
     );
     policy.rules.insert("browser_click".into(), Decision::Ask);
-    approval.apply(&mut policy);
+
     let decide = |name: &str| crate::policy::decide(&policy, name, None, false, &Value::Null);
     assert_eq!((decide("env_exec"), decide("time_now")), (Decision::Deny, Decision::Ask));
     assert_eq!(crate::policy::browser_consent(&policy, "browser_click"), Decision::Ask);
-    assert_eq!(crate::policy::browser_consent(&policy, "browser_type"), Decision::Auto);
+    assert_eq!(crate::policy::browser_consent(&policy, "browser_type"), Decision::Ask);
     for tool in
         ["browser_fill_secret", "browser_request_help", "browser_tabs", "browser_new_tool", "ask_user"]
     {
@@ -577,9 +547,7 @@ async fn http_contract() -> Result<()> {
     let site = format!("{base}/site/refresh?revision=");
     assert_eq!(post("site", json!({"revision":1,"force":false})).send().await?.status(), 401);
     let send = async |req: reqwest::RequestBuilder| req.bearer_auth(&token).send().await.unwrap();
-    for id in ["site", "plain"] {
-        assert_eq!(send(post(id, json!({"revision":1,"force":false}))).await.status(), 403);
-    }
+    assert_eq!(send(post("plain", json!({"revision":1,"force":false}))).await.status(), 403);
     assert_eq!(send(post("site", json!({"revision":9}))).await.status(), 409);
     assert_eq!(send(post("absent", json!({"revision":1}))).await.status(), 409);
     let grant = http.put(format!("{base}/plain/permissions")).json(&json!({"revision":1,"refresh":true}));
@@ -634,7 +602,8 @@ async fn http_contract() -> Result<()> {
     // Accepted; this server has no browser.
     assert_eq!(direct("&capsule=web&revision=2", &id).await, 503);
     app.runtime.set_pod_permission("web", permission(2, Some(false)), &Policy::default()).await?;
-    assert_eq!(direct("&capsule=web&revision=3", &id).await, 403);
+    // Old clients can no longer use the refresh bit to override global Allow.
+    assert_eq!(direct("&capsule=web&revision=3", &id).await, 503);
     // The routes that rename and delete a profile tell open refreshes about it.
     app.runtime.set_pod_permission("web", permission(3, Some(true)), &Policy::default()).await?;
     let profile = format!("http://{address}/api/browser/profiles/{first}");
@@ -698,10 +667,10 @@ async fn consent_follows_the_profile_id_not_its_name() -> Result<()> {
     assert_eq!(summary(r, "site").await.revision, 2);
     let report = r.manage("capsule_validate", &json!({"capsule":"site"})).await?;
     assert!(report["errors"]["capsule.json refresh"].as_str().unwrap().contains("unknown browser profile"));
-    // Naming the new profile is a source change, which needs a new decision.
+    // A valid replacement inherits Allow but gets a new execution digest.
     let mut changed = r.pod_source("site").await?;
     changed.files = files(COUNT, json!([]), scoped(again));
-    assert!(!r.put_pod(changed, false).await?.refresh);
+    assert!(r.put_pod(changed, false).await?.refresh);
     r.set_pod_permission("site", permission(3, Some(true)), &policy).await?;
     assert_ne!(r.refresh_digest("site", 4).await?, digest);
     // Another account's profile ID is as unknown as a deleted one.

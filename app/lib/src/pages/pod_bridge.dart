@@ -39,6 +39,19 @@ class PodBridge {
   Future<List<Object?>> request(Object? packet) async {
     if (packet case [int _, final String method, final String path, final String? body, final String? type]
         when const {'GET', 'POST'}.contains(method) && path.length <= 2048) {
+      if (path == '/api/__unum/sign-in') {
+        final valid =
+            method == 'POST' &&
+            type == 'application/json' &&
+            body != null &&
+            RegExp(r'^\s*\{\s*\}\s*$').hasMatch(body);
+        final result = valid ? await refresh?.signInFromPage() : null;
+        return [
+          200,
+          'application/json',
+          jsonEncode(result ?? {'ok': false, 'error': valid ? 'unavailable' : 'invalid_arguments'}),
+        ];
+      }
       final external =
           pod.internet && path.startsWith('https://') && method == 'GET' && body == null && type == null;
       if (external || path.startsWith('/api/')) {
@@ -67,9 +80,13 @@ class PodBridge {
       );
     } on ApiException catch (e) {
       // Never repeat a write. The page reads again and decides.
-      if (e.status == 409 && await allowed()) return _failure(409, 'Capsule data changed');
+      if (e.expired || const {401, 403, 404, 410}.contains(e.status)) rethrow;
+      if (e.status == 409) {
+        if (!await allowed()) rethrow;
+        return _failure(409, 'Capsule data changed');
+      }
       if (e.connectionFailure && !e.unauthorized) return _failure(503, 'Server unavailable');
-      rethrow;
+      return _failure(e.status, 'Capsule request failed');
     }
     if (result.revision != pod.revision) throw StateError('Stale capsule');
     if (!external) generation = result.generation;
@@ -78,8 +95,13 @@ class PodBridge {
   }
 
   /// Everything the page may know about a run. No run ID, address or profile.
-  static String pageJson(RefreshStatus status) =>
-      jsonEncode({'state': status.state.wire, 'finishedAt': status.finishedAt, 'message': status.message});
+  static String pageJson(RefreshStatus status) => jsonEncode({
+    'state': status.state.wire,
+    'finishedAt': status.finishedAt,
+    'message': status.message,
+    if (status case PageRefreshStatus(error: final error?)) 'error': error,
+    if (status case PageRefreshStatus(signIn: final signIn?)) 'signIn': signIn,
+  });
 
   Future<String> requestRefresh() async =>
       pageJson(await refresh?.forceFromPage() ?? const RefreshStatus(RefreshState.idle));

@@ -3,24 +3,76 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../core_client.dart';
-import '../l10n/localization.dart';
 import '../resource_sync.dart' show retryDelay;
+
+/// Client-only details. Never extend the server wire enum or expose a run ID.
+class PageRefreshStatus extends RefreshStatus {
+  const PageRefreshStatus(super.state, {super.message, super.generation, this.error, this.signIn});
+  final String? error;
+  final Map<String, Object>? signIn;
+}
 
 /// Follows one capsule revision's server-side refresh for an open view.
 ///
 /// The server owns single flight and the minimum interval. Detaching stops
 /// reading the status but never cancels the run.
 class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
-  CapsuleRefresh({required this.api, required this.id, required this.revision, this.reconnected}) {
+  CapsuleRefresh({
+    required this.api,
+    required this.id,
+    required this.revision,
+    this.reconnected,
+    this.onSignIn,
+    this.permitted = true,
+  }) {
     WidgetsBinding.instance.addObserver(this);
     reconnected?.addListener(_wake);
   }
   final CoreApi api;
+  final bool permitted;
   final String id;
   final int revision;
   final Listenable? reconnected;
 
+  final Future<String?> Function(RefreshStatus challenge)? onSignIn;
   RefreshStatus? status;
+  bool _signingIn = false;
+
+  Future<Map<String, Object>> signInFromPage() async {
+    final challenge = status;
+    final open = onSignIn;
+    if (_signingIn || busy) return {'ok': false, 'error': 'busy'};
+    if (!_visible ||
+        offline ||
+        changed ||
+        denied ||
+        open == null ||
+        challenge == null ||
+        challenge.state != RefreshState.loginRequired ||
+        challenge != pageStatus.value) {
+      return {'ok': false, 'error': 'unavailable'};
+    }
+    _signingIn = true;
+    String? error;
+    try {
+      error = await open(challenge);
+    } on Exception {
+      error = 'unavailable';
+    } finally {
+      _signingIn = false;
+    }
+    if (_disposed || status != challenge) return {'ok': false, 'error': 'stale'};
+    if (error == null) {
+      // An approved sign-in may be followed immediately by a page request.
+      _cooldown?.cancel();
+      _cooldown = null;
+    }
+    final result = <String, Object>{'ok': error == null, 'error': ?error};
+    // The native surface is removed for host confirmation. Its successor
+    // receives this outcome instead of replaying the challenge on mount.
+    pageStatus.value = PageRefreshStatus(RefreshState.idle, signIn: result);
+    return result;
+  }
 
   /// The permission was turned off. Trying again cannot help.
   bool denied = false;
@@ -31,10 +83,6 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
   /// The answer is unknown until the server can be reached again.
   bool offline = false;
 
-  /// When the data on screen was fetched. Null when the server never said.
-  /// The time of a failed attempt is never the time of the data.
-  DateTime? dataAt;
-
   /// State changes for the page. Repeated reads of one state do not notify.
   final pageStatus = ValueNotifier<RefreshStatus?>(null);
 
@@ -44,7 +92,7 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _timer, _cooldown;
   Future<void>? _sending;
   int _request = 0, _polls = 0, _failures = 0;
-  bool _attached = false, _opened = false, _disposed = false, _resend = false, _polling = false;
+  bool _attached = false, _opened = false, _disposed = false, _polling = false;
 
   bool get busy => _sending != null || (status?.running ?? false);
 
@@ -71,16 +119,21 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
   void opened() {
     if (_opened || _disposed) return;
     _opened = true;
+    if (!permitted) {
+      denied = true;
+      _end();
+      return;
+    }
     // The page may already have asked while its scripts were loading.
-    if (!busy) unawaited(_send(force: false));
+    if (!busy && _request == 0) unawaited(_send(force: false));
   }
 
   /// A person asked for new data.
   Future<void> force() async {
-    if (_disposed || changed) return;
+    if (!permitted || _disposed || changed) return;
     // The unforced request may answer that the last result is recent enough.
     await _sending;
-    if (_disposed || busy) return;
+    if (_disposed || busy || changed || denied || offline || _signingIn) return;
     await _send(force: true);
   }
 
@@ -88,7 +141,8 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
   Future<RefreshStatus> forceFromPage() async {
     await _sending;
     if (_disposed) return const RefreshStatus(RefreshState.idle);
-    if (_cooldown == null && !busy && !changed) {
+    if (!permitted) return const PageRefreshStatus(RefreshState.failed, error: 'denied');
+    if (_cooldown == null && !busy && !changed && !denied && !offline && !_signingIn) {
       _cooldown = Timer(_pagePause, () => _cooldown = null);
       await force();
     }
@@ -102,7 +156,6 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _post({required bool force}) async {
     _timer?.cancel();
-    _resend = false;
     _polls = 0;
     if (force) _failures = 0;
     final request = ++_request;
@@ -111,17 +164,11 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
     await Future<void>.value();
     if (_disposed) return;
     notifyListeners();
-    await _read(
-      request,
-      () => api.refreshCapsule(id, revision: revision, force: force),
-      resend: !force,
-    );
+    await _read(request, () => api.refreshCapsule(id, revision: revision, force: force));
   }
 
   Future<void> _poll() async {
     if (!_visible || _sending != null || _polling) return;
-    // The server joins or skips a repeated unforced request.
-    if (_resend) return _send(force: false);
     final request = ++_request;
     _polling = true;
     await _read(request, () => api.capsuleRefreshStatus(id, revision));
@@ -130,7 +177,7 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
     if (!(_timer?.isActive ?? false)) _wake();
   }
 
-  Future<void> _read(int request, Future<RefreshStatus> Function() call, {bool resend = false}) async {
+  Future<void> _read(int request, Future<RefreshStatus> Function() call) async {
     bool current() => !_disposed && request == _request;
     try {
       final next = await call();
@@ -146,40 +193,40 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
       if (!current()) return;
       if (e.connectionFailure && !e.unauthorized) {
         offline = true;
-        _resend = resend;
+        // A lost POST response is ambiguous. Only poll with GET.
+        pageStatus.value = const PageRefreshStatus(RefreshState.failed, error: 'offline');
         _schedule(retryDelay(_failures++));
       } else {
         changed = e.status == 409;
         denied = e.status == 403;
-        _end(switch (e.status) {
-          403 => currentMessages.capsuleRefreshDenied,
-          409 => currentMessages.capsuleChanged,
-          _ => e.message,
-        });
+        _end();
       }
     } on FormatException {
-      if (current()) _end(currentMessages.errorResponse);
+      if (current()) _end();
     }
     if (!_disposed) notifyListeners();
   }
 
   void _apply(RefreshStatus next) {
     final last = pageStatus.value;
-    final known = next.lastSuccessAt ?? (next.state == RefreshState.succeeded ? next.finishedAt : null);
-    if (known != null) dataAt = DateTime.fromMillisecondsSinceEpoch(known);
     status = next;
     if (last == null
         ? next.state != RefreshState.idle
-        : (last.run, last.state, last.finishedAt) != (next.run, next.state, next.finishedAt)) {
+        : last is PageRefreshStatus ||
+              (last.run, last.state, last.finishedAt) != (next.run, next.state, next.finishedAt)) {
       pageStatus.value = next;
     }
   }
 
-  void _end(String message) {
+  void _end() {
     offline = false;
-    pageStatus.value = status = RefreshStatus(
+    pageStatus.value = status = PageRefreshStatus(
       RefreshState.failed,
-      message: message,
+      error: changed
+          ? 'changed'
+          : denied
+          ? 'denied'
+          : 'failed',
       generation: status?.generation ?? 0,
     );
   }

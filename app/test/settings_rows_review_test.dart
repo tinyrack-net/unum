@@ -144,7 +144,7 @@ void main() {
           await t.pumpAndSettle();
           expect(t.takeException(), isNull);
           final l = t.element(find.byType(PolicySettings)).l10n;
-          for (final label in [l.permTools, l.permSkills]) {
+          for (final label in [l.permTools, l.permSkills, l.capsulePermissionTitle]) {
             expect(
               t.getSize(find.text(label)).height,
               lessThanOrEqualTo(24 * scale * 2),
@@ -177,6 +177,7 @@ void main() {
           l.profileDefault,
           l.permTools,
           l.permSkills,
+          l.capsulePermissionTitle,
         ])
           t.getRect(find.text(text)),
       ];

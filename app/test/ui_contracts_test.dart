@@ -72,7 +72,7 @@ void main() {
       }
       await t.tap(inside(find.text("Default permission").first));
       await t.pumpAndSettle();
-      expect(find.textContaining('still need consent for each source revision'), findsOneWidget);
+      expect(find.textContaining('running capsules in the browser after source changes'), findsOneWidget);
       expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);
       await t.pumpWidget(const SizedBox.shrink());
     });

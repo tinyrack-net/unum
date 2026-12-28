@@ -20,6 +20,24 @@ String permissionLabel(AppLocalizations l, String? value, {required bool skills}
   _ => l.profileInherit,
 };
 
+enum PermissionScope {
+  tools,
+  skills,
+  capsules;
+
+  String title(AppLocalizations l) => switch (this) {
+    tools => l.permTools,
+    skills => l.permSkills,
+    capsules => l.capsulePermissionTitle,
+  };
+
+  bool includes(String key) => switch (this) {
+    tools => !key.startsWith('skill:') && !key.startsWith('capsule:'),
+    skills => key.startsWith('skill:'),
+    capsules => key.startsWith('capsule:'),
+  };
+}
+
 class PermissionItem {
   const PermissionItem(
     this.key,
@@ -63,7 +81,7 @@ class PermissionEditor extends StatefulWidget {
     required this.session,
     required this.draft,
     this.ownerDirty,
-    required this.skills,
+    this.scope = PermissionScope.tools,
     this.profile = false,
     this.agentName,
     this.service,
@@ -82,7 +100,10 @@ class PermissionEditor extends StatefulWidget {
   /// Whether the covered page has unsaved edits. Leaving the route loses them
   /// too, while Back only leaves this page.
   final bool Function()? ownerDirty;
-  final bool skills, profile, loading;
+  final PermissionScope scope;
+  bool get skills => scope == PermissionScope.skills;
+  bool get capsules => scope == PermissionScope.capsules;
+  final bool profile, loading;
   final String? agentName;
 
   /// Limits the editor to one service, e.g. `service:<id>:*`. Rules outside it
@@ -132,7 +153,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   String get _root => widget.service ?? (widget.skills ? 'skill:*' : '*');
   bool _inScope(String key) {
     final service = widget.service;
-    if (service == null) return key.startsWith('skill:') == widget.skills;
+    if (service == null) return widget.scope.includes(key);
     return permissionKey(key).startsWith(service.substring(0, service.length - 1));
   }
 
@@ -181,6 +202,10 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
 
   String _limit(String value, bool readOnly) => readOnly && value == 'auto' ? 'ask' : value;
   String _inherited(PermissionGroup group, Map<String, String> rules, PermissionItem item) {
+    if (widget.capsules) {
+      final action = item.key.split(':').take(2).join(':');
+      return rules[action] ?? rules['*'] ?? item.global ?? widget.fallback;
+    }
     final inherited = widget.skills
         ? rules[group.key] ?? rules[_root]
         : inheritedToolRule(rules, item.key, advertised: widget.profile ? item.advertised : null);
@@ -269,8 +294,11 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     // Search by key still works. Expose the identifier in the open picker,
     // not as a permanent third line on each enabled row.
     final hint =
-        !enabled || readOnly || (id != null && _query.isNotEmpty && id.toLowerCase().contains(_query))
-        ? description ?? id
+        widget.capsules ||
+            !enabled ||
+            readOnly ||
+            (id != null && _query.isNotEmpty && id.toLowerCase().contains(_query))
+        ? description ?? (widget.capsules ? null : id)
         : null;
     final detail = [
       if (id != null && id != label && id != hint) id,
@@ -367,7 +395,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       onOpenChange: (open) => setState(() => open ? _expanded.add(id) : _expanded.remove(id)),
       content: TRDividedRows(
         children: [
-          if (group.key != _root) _groupRow(group),
+          if (!widget.capsules && group.key != _root) _groupRow(group),
           if (clearable)
             TRNavigationRow(
               label: Text(l.permClear),
@@ -393,32 +421,50 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
         if (_inScope(k) && k != _root) permissionKey(k),
     }.length;
     return [
-      TRFlowColumn.related(
-        children: [
-          Semantics(container: true, child: AppText.support(_scope(l))),
-          TRSettingsForm(children: [_row(_root, l.policyModeLabel)]),
-          // Its own node, or it is read as part of the next heading.
-          Semantics(
-            container: true,
-            child: AppText.support(
-              widget.service != null
-                  ? l.permNewServiceTools
-                  : widget.skills
-                  ? l.permNewSkills
-                  : l.permNewTools,
+      if (widget.capsules) ...[
+        TRFlowColumn.related(
+          children: [
+            AppText.support(_scope(l)),
+            Section.list(
+              title: widget.groups.first.label,
+              children: [for (final i in widget.groups.first.items) _itemRow(i)],
             ),
-          ),
-        ],
-      ),
-      // One service has nothing to group: show its tools directly.
-      if (widget.service != null)
-        for (final g in widget.groups.where((g) => g.items.isNotEmpty))
-          Section.list(title: g.label, children: [for (final i in g.items) _itemRow(i)])
-      else
-        Section.list(
-          title: widget.skills ? l.settingsSkills : l.capsuleTools,
-          children: [for (final g in widget.groups) _group(g)],
+            AppText.support(l.capsulePermissionHelp),
+          ],
         ),
+        if (widget.groups.length > 1)
+          Section.list(
+            title: l.capsulesInstalled,
+            children: [for (final g in widget.groups.skip(1)) _group(g)],
+          ),
+      ] else ...[
+        TRFlowColumn.related(
+          children: [
+            Semantics(container: true, child: AppText.support(_scope(l))),
+            TRSettingsForm(children: [_row(_root, l.policyModeLabel)]),
+            // Its own node, or it is read as part of the next heading.
+            Semantics(
+              container: true,
+              child: AppText.support(
+                widget.service != null
+                    ? l.permNewServiceTools
+                    : widget.skills
+                    ? l.permNewSkills
+                    : l.permNewTools,
+              ),
+            ),
+          ],
+        ),
+        // One service has nothing to group: show its tools directly.
+        if (widget.service != null)
+          for (final g in widget.groups.where((g) => g.items.isNotEmpty))
+            Section.list(title: g.label, children: [for (final i in g.items) _itemRow(i)])
+        else
+          Section.list(
+            title: widget.skills ? l.settingsSkills : l.capsuleTools,
+            children: [for (final g in widget.groups) _group(g)],
+          ),
+      ],
       if (exceptions > 0 && !widget.loading)
         TRSettingsGroup(
           children: [
@@ -555,13 +601,17 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       },
       child: SettingsPage(
         leading: const SettingsUp(),
-        heading: SettingsHeading.secondary(widget.skills ? l.permSkills : l.permTools, readingColumn: true),
+        heading: SettingsHeading.secondary(widget.scope.title(l), readingColumn: true),
         pattern: widget.save == null
             ? const Detail()
             : Editing(label: l.commonSave, busy: saving, save: widget.loading || !_changed ? null : _save),
         tools: BrowseTools(
           controller: _search,
-          placeholder: widget.skills ? l.permSearchSkills : l.permSearchTools,
+          placeholder: widget.capsules
+              ? l.capsuleSearch
+              : widget.skills
+              ? l.permSearchSkills
+              : l.permSearchTools,
           searching: _searching,
           toggle: () => setState(() => _searching = !_searching),
           changed: (_) => _browse(),

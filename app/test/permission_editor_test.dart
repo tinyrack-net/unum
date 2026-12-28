@@ -35,7 +35,6 @@ Widget _editor(
     body: PermissionEditor(
       session: _Session(),
       draft: SettingsDraft.permissions,
-      skills: false,
       fallback: 'inherit',
       policy: ToolPolicy(mode: 'auto', rules: rules, revision: 1),
       groups: const [
@@ -68,7 +67,7 @@ void main() {
               body: PermissionEditor(
                 session: _Session(),
                 draft: SettingsDraft.permissions,
-                skills: skills,
+                scope: skills ? PermissionScope.skills : PermissionScope.tools,
                 profile: profile,
                 fallback: 'inherit',
                 policy: ToolPolicy(mode: 'smart', rules: {}),
@@ -104,7 +103,6 @@ void main() {
             session: session,
             draft: SettingsDraft.permissions,
             loading: loading,
-            skills: false,
             fallback: 'inherit',
             policy: policy,
             groups: const [
@@ -179,7 +177,7 @@ void main() {
           body: PermissionEditor(
             session: _Session(),
             draft: SettingsDraft.permissions,
-            skills: true,
+            scope: PermissionScope.skills,
             fallback: 'auto',
             policy: ToolPolicy(mode: 'ask', rules: initial, revision: 4),
             groups: const [

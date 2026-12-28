@@ -121,7 +121,6 @@ impl Turn<'_> {
         crate::policy::retain_snapshot(&mut p, &self.policy);
         if let Some(approval) = self.refresh {
             approval.check(self).await?;
-            approval.apply(&mut p);
         }
         Ok(p)
     }
@@ -144,7 +143,7 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
             !unattended && !delegated
         }
         "file_send" | "instructions_write" | "agent_read" => !delegated,
-        "capsule_save" | "browser_dialog" => !unattended && !delegated,
+        "capsule_save" | "capsule_delete" | "browser_dialog" => !unattended && !delegated,
         "capsule_capture" => !unattended && !delegated && capture,
         _ => true,
     }
@@ -186,7 +185,7 @@ fn capture_requires_an_interactive_owner_and_renderer() {
     assert!(available_in_context("capsule_capture", false, false, true));
     assert!(!available_in_context("capsule_capture", false, false, false));
     assert!(available_in_context("capsule_save", false, false, false));
-    for name in ["capsule_capture", "capsule_save"] {
+    for name in ["capsule_capture", "capsule_save", "capsule_delete"] {
         assert!(!available_in_context(name, true, false, true));
         assert!(!available_in_context(name, false, true, true));
     }

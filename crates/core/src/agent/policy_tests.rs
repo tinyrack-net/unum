@@ -110,3 +110,67 @@ async fn profile_ask_ignores_chat_grants_and_rejects_stale_approval() -> Result<
     assert_eq!(app.store.policy().await?, saved);
     Ok(())
 }
+
+#[tokio::test]
+async fn two_agents_can_maintain_different_capsules_without_crossing_ids() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let conv = app.conversations.create("capsule permissions", None).await?;
+    let mut policy = app.store.policy().await?;
+    policy.rules.insert("capsule:edit".into(), Deny);
+    policy.rules.insert("capsule:delete".into(), Deny);
+    app.store.set_policy(policy).await?;
+    let mut profiles = app.store.agent_profiles().await?;
+    let mut maintainer = profiles.agents[0].clone();
+    let first = maintainer.id;
+    maintainer.id = Uuid::new_v4();
+    maintainer.name = "Maintainer".into();
+    let second = maintainer.id;
+    maintainer.permissions = [
+        ("capsule:edit:one".into(), Auto),
+        ("capsule:delete:one".into(), Auto),
+        ("capsule:read:two".into(), Deny),
+    ]
+    .into();
+    profiles.agents.push(maintainer);
+    app.store.set_agent_profiles(profiles).await?;
+    let call = async |agent: Uuid, name: &str, args: Value| -> Result<String> {
+        let deps = turn_deps(app, &conv, LlmClient::unconfigured(), Some(agent)).await?;
+        let turn = deps.turn(&conv);
+        let p = registry(&turn).await?;
+        let runner = Runner {
+            turn: &turn,
+            features: &p.features,
+            mcp: &p.mcp,
+            catalog: &p.catalog,
+            specs: &p.specs,
+            system: "",
+            worker: None,
+        };
+        let mut host = CodeHost::new(&runner);
+        crate::runtime::call(&mut host, &turn, name, &args).await
+    };
+    let save = |id: &str, rev: i64| json!({"capsule":id,"revision":rev,"title":"Demo","code":"export default ()=>'<p>ok</p>'"});
+    let delete = |id: &str, rev: i64| json!({"capsule":id,"revision":rev,"generation":0});
+    for id in ["one", "two"] {
+        call(first, "capsule_save", save(id, 0)).await?;
+    }
+    assert!(call(first, "capsule_save", save("one", 1)).await.is_err());
+    assert!(call(first, "capsule_delete", delete("one", 1)).await.is_err());
+    assert!(call(second, "capsule_save", save("two", 1)).await.is_err());
+    assert!(call(second, "capsule_delete", delete("two", 1)).await.is_err());
+    assert!(call(second, "capsule_read", json!({"capsule":"two"})).await.is_err());
+    let visible: Value = serde_json::from_str(&call(second, "capsule_list", json!({"library":true})).await?)?;
+    assert_eq!(visible.as_array().unwrap().len(), 1);
+    assert_eq!(visible[0]["id"], "one");
+    call(second, "capsule_save", save("one", 1)).await?;
+    assert!(call(second, "capsule_delete", delete("one", 1)).await.is_err());
+    call(second, "capsule_delete", delete("one", 2)).await?;
+    assert!(app.runtime.pod_source("one").await.is_err());
+    assert_eq!(app.runtime.pod_source("two").await?.revision, 1);
+    let profiles = app.store.agent_profiles().await?;
+    let rules = &profiles.resolve(Some(second)).permissions;
+    assert!(!rules.contains_key("capsule:edit:one") && !rules.contains_key("capsule:delete:one"));
+    assert_eq!(rules.get("capsule:read:two"), Some(&Deny));
+    Ok(())
+}

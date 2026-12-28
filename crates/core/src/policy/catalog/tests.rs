@@ -198,6 +198,7 @@ async fn keys_are_unique_sorted_and_owned_by_their_group() {
         ("goal_control", "goal_*"),
         ("schedule_run", "schedule_*"),
         ("capsule_save", "capsule_*"),
+        ("capsule_delete", "capsule_*"),
         ("capsule__demo__lookup", "capsule__*"),
         ("runtime_run", "*"),
         ("time_now", "*"),
@@ -232,7 +233,9 @@ async fn global_matches_what_enforcement_decides() {
             let policy = f.save(mode, rules).await;
             let tools = f.list().await;
             for (name, key, read) in &advertised {
-                let expected = if browser::confirms(name) {
+                let expected = if name.starts_with("capsule_") && !name.starts_with("capsule__") {
+                    crate::runtime::capsule_operation(&policy, name, &Value::Null, None, false)
+                } else if browser::confirms(name) {
                     browser_consent(&policy, name)
                 } else {
                     decide(&policy, name, key.as_deref(), *read, &Value::Null)
@@ -334,4 +337,23 @@ async fn endpoint_requires_a_session_and_returns_the_contract() {
     assert!(tabs["description"].is_string());
     assert!(matches!(tabs["global"].as_str(), Some("auto" | "ask" | "deny")));
     assert_eq!(tabs.as_object().unwrap().len(), 5);
+}
+
+#[test]
+fn capsule_discovery_requires_a_shared_exception() {
+    use Decision::*;
+    let mut p = Policy { mode: Mode::Deny, ..Default::default() };
+    assert_eq!(capsule_visible(&p, "capsule_delete"), Some(false));
+    p.rules.insert("capsule:delete:demo".into(), Auto);
+    p.rules.insert("capsule:run:demo".into(), Ask);
+    assert_eq!(capsule_visible(&p, "capsule_delete"), Some(true));
+    assert_eq!(capsule_visible(&p, "capsule__demo__lookup"), Some(true));
+    assert_eq!(capsule_visible(&p, "capsule__other__lookup"), Some(false));
+    crate::policy::delegate(
+        &mut p,
+        &[("capsule:delete".into(), Deny), ("capsule:delete:other".into(), Auto)].into(),
+    );
+    assert_eq!(capsule_visible(&p, "capsule_delete"), Some(false));
+    p.rules.insert("capsule:create".into(), Ask);
+    assert_eq!(capsule_visible(&p, "capsule_save"), Some(true));
 }

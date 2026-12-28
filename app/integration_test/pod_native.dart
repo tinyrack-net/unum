@@ -103,7 +103,7 @@ Future<void> checkNativePod(WidgetTester tester, String base, String token) asyn
     expect(shot.exitCode, 0, reason: shot.stderr.toString());
   }
   if (Platform.isAndroid) await tester.pump(const Duration(seconds: 4));
-  await api.setPodPermissions(pod, internet: false, personalData: false, browser: false);
+  await api.setPodPermissions(pod, browser: false);
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pumpAndSettle();
 }
