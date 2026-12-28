@@ -306,14 +306,15 @@ impl Browsers {
             return Ok(());
         }
         // Checked before an earlier grant, so a new block applies at once.
-        if !needs_answer(&turn.current_policy().await?, super::SITE)? {
+        let policy = turn.current_policy().await?;
+        if !needs_answer(&policy, super::SITE)? {
             return Ok(());
         }
         let conv = turn.conv;
         let origin = parsed.origin().ascii_serialization();
         let task = conv.browser_turn();
-        let key = format!("browser-access:{task:?}:{:?}:{origin}", self.profile);
-        if task.is_some() && conv.granted(0, &key) {
+        let key = turn.grant_key(&policy, &format!("browser-access:{task:?}:{:?}:{origin}", self.profile));
+        if task.is_some() && conv.granted(policy.revision, &key) {
             return Ok(());
         }
         confirm(
@@ -325,7 +326,11 @@ impl Browsers {
         )
         .await?;
         if task.is_some() && task == conv.browser_turn() {
-            conv.grant(0, key);
+            anyhow::ensure!(
+                turn.current_policy().await? == policy,
+                "Permissions changed during site approval"
+            );
+            conv.grant(policy.revision, key);
         }
         Ok(())
     }

@@ -75,6 +75,7 @@ impl McpTurn {
             });
             env.mcp_servers.retain_mut(|server| {
                 let Some(tools) = env.mcp_tools.get(&server.name) else { return false };
+                server.tool_names = None; // Settings-only discovery metadata.
                 server.tools = tools.len();
                 true
             });
@@ -139,7 +140,7 @@ mod tests {
                 generation: uuid::Uuid::new_v4(),
             };
             if tool == "read" {
-                p.rules.insert(route.key(), Decision::Auto);
+                crate::policy::apply_agent(&mut p, &[(route.key(), Decision::Auto)].into());
             }
             turn.local.insert(route.name(), route);
         }
@@ -147,7 +148,7 @@ mod tests {
             "name":"pc", "display_name":"pc", "description":"", "enabled":true, "state":"connected",
             "mcp_tools":{"s":["read","write"],"other":["unknown"]},
             "mcp_servers":[
-                {"name":"s","transport":"stdio","state":"ready","tools":2},
+                {"name":"s","transport":"stdio","state":"ready","tools":2,"tool_names":["write"]},
                 {"name":"hidden","transport":"stdio","state":"off","tools":1,"tool_names":["secret"]}
             ]
         }]))
@@ -156,8 +157,9 @@ mod tests {
         assert_eq!(envs[0].mcp_tools["s"], ["read"]);
         assert_eq!(envs[0].mcp_tools.len(), 1);
         assert_eq!((envs[0].mcp_servers.len(), envs[0].mcp_servers[0].tools), (1, 1));
+        assert!(envs[0].mcp_servers[0].tool_names.is_none());
         let mut current = p.clone();
-        crate::policy::restrict(
+        crate::policy::apply_agent(
             &mut current,
             &std::collections::BTreeMap::from([("envmcp__*".into(), Decision::Deny)]),
         );

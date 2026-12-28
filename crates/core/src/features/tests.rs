@@ -183,3 +183,23 @@ async fn scopes_and_revisions() -> Result<()> {
     assert!(local.read(n.id).await?.is_none());
     Ok(())
 }
+
+#[test]
+fn overrides_restore_aliases_but_not_disabled_features() {
+    use crate::policy::{apply_agent, delegate};
+    use Decision::*;
+    let mut p = Policy::default();
+    p.rules.insert("*".into(), Deny);
+    apply_agent(&mut p, &[("instructions_read".into(), Auto), ("notes_write".into(), Auto)].into());
+    let names = |p, notes| {
+        Prepared::prepare(&access(&FeatureSettings { notes }, p))
+            .specs()
+            .map(|s| s.function.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&p, Access::Off), ["agent_read"]);
+    assert_eq!(names(&p, Access::Read), ["agent_read"]);
+    assert!(names(&p, Access::ReadWrite).iter().any(|n| n == "notes_write"));
+    delegate(&mut p, &[("chats_search".into(), Auto)].into());
+    assert!(names(&p, Access::ReadWrite).is_empty());
+}
