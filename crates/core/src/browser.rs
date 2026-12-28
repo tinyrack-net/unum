@@ -801,18 +801,15 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             if let Some(dest) = &destination {
                 control.push_str(&format!(" → {dest}"));
             }
-            confirm(
-                turn,
-                name,
-                name,
-                format!("Confirm one action on {origin}"),
-                json!({
-                    "profile":browsers.profile_name,"tab":browsers.tab,"origin":origin,
-                    "destination":destination,"control":control,"ref":reference,
-                    "key":args["key"],"submit":args["submit"],"scope":"once"
-                }),
-            )
-            .await?;
+            let mut details = json!({
+                "profile":browsers.profile_name,"tab":browsers.tab,"origin":origin,
+                "destination":destination,"control":control,"ref":reference,
+                "key":args["key"],"submit":args["submit"],"scope":"once"
+            });
+            if name == "browser_resolve" {
+                details["id"] = json!(blockers::resolve_id(args)?);
+            }
+            confirm(turn, name, name, format!("Confirm one action on {origin}"), details).await?;
         }
         anyhow::ensure!(browsers.existing(conv.id).await?.id == session.id, "tab changed");
         if matches!(action, Action::Snapshot) {
