@@ -442,7 +442,7 @@ void main() {
     expect(find.text('Chat p5'), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byType(TRPaneHeader),
+        of: find.byType(TRNavigationGroup),
         matching: find.byWidgetPredicate((w) => w is TRTooltip && w.message == 'Waiting for your response'),
       ),
       findsOneWidget,

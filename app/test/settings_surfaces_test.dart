@@ -113,7 +113,7 @@ void main() {
     final inventory = <_Role, List<String>>{
       _Role.auth: ['/loading', '/connect', '/setup', '/login'],
       _Role.shell: ['/settings'],
-      _Role.chat: ['/', '/p/:project', '/c/:id', '/search/c/:id', '/search/p/:project'],
+      _Role.chat: ['/', '/new', '/p/:project', '/c/:id', '/search/c/:id', '/search/p/:project'],
       _Role.search: ['/search', for (final c in SettingsCategory.destinations) '/search/settings/${c.slug}'],
       _Role.collection: ['/notes', '/capsules', '/files', '/scheduled-tasks'],
       _Role.detail: ['/capsules/:id/manage', '/scheduled-tasks/:task', '/search/scheduled-tasks/:task'],

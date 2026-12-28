@@ -886,7 +886,11 @@ class _LibraryNavigation extends StatelessWidget {
           label: Text(l.commonSearch),
           disclosure: false,
           onPressed: onSearch,
-          trailing: _mobile(context) ? null : AppText.hintLabel(_paletteKey.label),
+          trailing: mainId == null && unmatched != null
+              ? _ActivityMarker(unmatched!)
+              : _mobile(context)
+              ? null
+              : AppText.hintLabel(_paletteKey.label),
         ),
         for (final (path, icon, label) in [
           (Routes.notes, LucideIcons.notebook, l.notesTitle),
