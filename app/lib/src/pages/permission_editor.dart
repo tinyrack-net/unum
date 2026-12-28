@@ -13,6 +13,13 @@ import '../text_roles.dart';
 import '../widgets.dart' show Section;
 import 'settings_page.dart' show SettingsUp;
 
+String permissionLabel(AppLocalizations l, String? value, {required bool skills}) => switch (value) {
+  'auto' => skills ? l.permWrite : l.permAllow,
+  'ask' => skills ? l.permRead : l.permAsk,
+  'deny' => l.permDeny,
+  _ => l.profileInherit,
+};
+
 class PermissionItem {
   const PermissionItem(
     this.key,
@@ -22,6 +29,7 @@ class PermissionItem {
     this.reads = false,
     this.pattern = false,
     this.global,
+    this.advertised,
     this.description,
   });
   final String key, label;
@@ -33,7 +41,9 @@ class PermissionItem {
   /// A stored wildcard outside the catalog. Bulk changes only touch exact keys.
   final bool pattern;
 
-  /// The global decision that an agent profile can only tighten.
+  final String? advertised;
+
+  /// Fallback only when the profile has no matching rule.
   final String? global;
   final String? description;
 }
@@ -167,55 +177,31 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     _kept.clear();
   });
 
-  String _label(String value) {
-    final l = context.l10n;
-    return switch (value) {
-      'auto' =>
-        widget.profile
-            ? l.permUnrestricted
-            : widget.skills
-            ? l.permWrite
-            : l.permAllow,
-      'ask' => widget.skills ? l.permRead : l.permAsk,
-      'deny' => widget.skills ? l.permOff : l.permDeny,
-      _ => widget.profile ? l.profileInherit : l.permMode,
-    };
-  }
+  String _label(String value) => permissionLabel(context.l10n, value, skills: widget.skills);
 
   String _limit(String value, bool readOnly) => readOnly && value == 'auto' ? 'ask' : value;
-  String _outer(Map<String, String> rules) => (widget.service == null ? null : rules['*']) ?? widget.fallback;
-  String _default(Map<String, String> rules) => rules[_root] ?? _outer(rules);
-  String _inherited(PermissionGroup group, Map<String, String> rules, [PermissionItem? item]) =>
-      rules[extendedPermissions[item?.key]] ?? rules[group.key] ?? _default(rules);
+  String _inherited(PermissionGroup group, Map<String, String> rules, PermissionItem item) {
+    final inherited = widget.skills
+        ? rules[group.key] ?? rules[_root]
+        : inheritedToolRule(rules, item.key, advertised: widget.profile ? item.advertised : null);
+    // Discovery and dispatch wrap the permitted catalog, not arbitrary calls.
+    final wrapper = item.key == 'tool_search' || item.key == 'tool_execute';
+    return inherited ?? (widget.profile ? item.global : null) ?? (wrapper ? 'auto' : widget.fallback);
+  }
 
   /// The item's own rule. Like the server, a remembered read yields to an exact
-  /// rule and to an inherited block.
-  String? _own(PermissionGroup group, PermissionItem item, Map<String, String> rules) =>
+  /// rule and to a blocking rule, but takes precedence over the mode.
+  String? _own(PermissionItem item, Map<String, String> rules) =>
       rules[item.key] ??
       (!widget.profile &&
               item.reads &&
               rules['read:${item.key}'] == 'auto' &&
-              _inherited(group, rules) != 'deny'
+              inheritedToolRule(rules, item.key) != 'deny'
           ? 'auto'
           : null);
 
-  static int _rank(String? value) => switch (value) {
-    'deny' => 2,
-    'ask' => 1,
-    _ => 0,
-  };
-
-  /// The global decision when it is stricter than the profile's draft.
-  String? _cap(PermissionGroup group, PermissionItem item, Map<String, String> rules) {
-    if (!widget.profile || !item.enabled) return null;
-    final draft = _rank(_own(group, item, rules) ?? _inherited(group, rules, item));
-    return _rank(item.global) > (item.readOnly && draft == 0 ? 1 : draft) ? item.global : null;
-  }
-
-  String _effective(PermissionGroup group, PermissionItem item, Map<String, String> rules) => !item.enabled
-      ? 'deny'
-      : _cap(group, item, rules) ??
-            _limit(_own(group, item, rules) ?? _inherited(group, rules, item), item.readOnly);
+  String _effective(PermissionGroup group, PermissionItem item, Map<String, String> rules) =>
+      !item.enabled ? 'deny' : _limit(_own(item, rules) ?? _inherited(group, rules, item), item.readOnly);
 
   void _edit(VoidCallback change) {
     setState(change);
@@ -271,13 +257,11 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
 
   Widget _row(
     String key,
-    String label,
-    String inherited, {
+    String label, {
     bool readOnly = false,
     String? description,
     String? id,
     String? own,
-    String? cap,
     bool enabled = true,
   }) {
     final l = context.l10n;
@@ -292,14 +276,12 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       if (id != null && id != label && id != hint) id,
       if (description != null && hint == null) description,
     ].join(' · ');
-    final helper = [if (cap != null) l.permGlobalLimit(_label(cap)), ?hint].join(' · ');
-    final helperText = helper.isEmpty ? null : helper;
     if (widget.loading) {
       return TRSelect<String>.loading(
         key: ValueKey(key),
         label: label,
         inlineValue: true,
-        helperText: helperText,
+        helperText: hint,
         loadingLabel: l.demoLoading,
       );
     }
@@ -307,18 +289,12 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       key: ValueKey(key),
       label: label,
       inlineValue: true,
-      helperText: helperText,
+      helperText: hint,
       presentation: TRSelectPresentation.adaptive(context),
       enabled: enabled && !_locked,
       value: value,
       items: [
-        TRSelectItem(
-          value: 'inherit',
-          description: detail.isEmpty ? null : detail,
-          label: inherited == 'inherit'
-              ? (key == _root ? _label('inherit') : l.policyUseDefault)
-              : l.permInherited(_label(_limit(inherited, readOnly))),
-        ),
+        TRSelectItem(value: 'inherit', description: detail.isEmpty ? null : detail, label: _label('inherit')),
         for (final v in ['auto', 'ask', 'deny'])
           if (!readOnly || v != 'auto') TRSelectItem(value: v, label: _label(v)),
       ],
@@ -332,30 +308,27 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
 
   Widget _groupRow(PermissionGroup group) => _row(
     group.key,
-    context.l10n.permGroup,
-    _default(_rules),
+    context.l10n.policyModeLabel,
     readOnly: _immutable(group),
     description: group.key == 'skill:system:*' ? context.l10n.permSystem : null,
   );
 
-  Widget _itemRow(PermissionGroup group, PermissionItem item) => _row(
+  Widget _itemRow(PermissionItem item) => _row(
     item.key,
     item.label,
-    _inherited(group, _rules, item),
     readOnly: item.readOnly,
     enabled: item.enabled,
-    own: _own(group, item, _rules),
-    cap: _cap(group, item, _rules),
+    own: _own(item, _rules),
     id: widget.skills || item.key.startsWith('service:') ? null : item.key,
     description: item.description,
   );
 
-  /// What differs from the inherited default, or null when nothing does.
+  /// Count explicit rules even when they match the current default.
   Widget? _summary(PermissionGroup group) {
     final counts = <String, int>{};
     for (final item in group.items) {
-      final own = _own(group, item, _rules);
-      final value = _cap(group, item, _rules) ?? (own == null ? null : _limit(own, item.readOnly));
+      final own = _own(item, _rules);
+      final value = own == null ? null : _limit(own, item.readOnly);
       if (value != null) counts[value] = (counts[value] ?? 0) + 1;
     }
     final rule = group.key == _root ? null : _rules[group.key];
@@ -407,7 +380,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
                       }
                     }),
             ),
-          for (final item in group.items) _itemRow(group, item),
+          for (final item in group.items) _itemRow(item),
         ],
       ),
     );
@@ -423,11 +396,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       TRFlowColumn.related(
         children: [
           Semantics(container: true, child: AppText.support(_scope(l))),
-          TRSettingsForm(
-            children: [
-              _row(_root, widget.service == null ? l.permDefault : l.policyServicePermission, _outer(_rules)),
-            ],
-          ),
+          TRSettingsForm(children: [_row(_root, l.policyModeLabel)]),
           // Its own node, or it is read as part of the next heading.
           Semantics(
             container: true,
@@ -444,7 +413,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
       // One service has nothing to group: show its tools directly.
       if (widget.service != null)
         for (final g in widget.groups.where((g) => g.items.isNotEmpty))
-          Section.list(title: g.label, children: [for (final i in g.items) _itemRow(g, i)])
+          Section.list(title: g.label, children: [for (final i in g.items) _itemRow(i)])
       else
         Section.list(
           title: widget.skills ? l.settingsSkills : l.capsuleTools,
@@ -509,7 +478,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
           for (final MapEntry(key: g, value: r) in results.entries)
             Section.list(
               title: g.label,
-              children: [if (r.group) _groupRow(g), for (final i in r.items) _itemRow(g, i)],
+              children: [if (r.group) _groupRow(g), for (final i in r.items) _itemRow(i)],
             ),
           if (targets.isNotEmpty) TRSettingsForm(children: [_bulk(targets)]),
         ],
@@ -526,7 +495,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     // A command: the rows above show the outcome.
     value: null,
     items: [
-      TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
+      TRSelectItem(value: 'inherit', label: _label('inherit')),
       for (final v in ['auto', 'ask', 'deny'])
         if (v != 'auto' || targets.any((i) => !i.readOnly)) TRSelectItem(value: v, label: _label(v)),
     ],
@@ -559,7 +528,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
           if (found) ...[
             _Filter.all,
             _effective(g, i, _rules) == 'deny' ? _Filter.denied : _Filter.available,
-            if (_own(g, i, _rules) != null) _Filter.exceptions,
+            if (_own(i, _rules) != null) _Filter.exceptions,
           ],
         ];
         filters.forEach(count);
@@ -575,7 +544,7 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
     final labels = {
       _Filter.all.name: l.permAll,
       _Filter.available.name: l.permAvailable,
-      _Filter.denied.name: widget.skills ? l.permOff : l.permDenied,
+      _Filter.denied.name: l.permDeny,
       _Filter.exceptions.name: l.permExceptions,
     };
     return PopScope<void>(

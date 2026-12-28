@@ -489,7 +489,10 @@ mod tests {
         );
         let names: Vec<String> = d.online().into_iter().map(|o| o.name).collect();
         assert_eq!(names, ["Pixel", "pixel 2"]);
-        let policy = Policy::default();
+        let mut policy = Policy::default();
+        policy.rules.insert("device_location".into(), Decision::Deny);
+        assert!(d.call("device_location", &json!({"device":"Pixel"}), &policy).await.is_err());
+        policy::apply_agent(&mut policy, &[("device_location".into(), Decision::Auto)].into());
         let specs = d.prepare(&policy);
         assert_eq!(specs.len(), 2, "invalid names are dropped, same tools merge");
         assert_eq!(specs[1].function.name, "device_location");

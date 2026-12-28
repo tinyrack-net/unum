@@ -38,6 +38,16 @@ class DemoCapsuleRefresh {
       'profile': '00000000-0000-4000-8000-000000000001',
       'profile_name': 'Work',
       'origins': ['https://store.example.com', 'https://reports.example.com'],
+      'blockers': [
+        {
+          'type': 'modal',
+          'message': 'Report not ready',
+          'button': 'Close',
+          'action': 'dismiss',
+          'onResolved': 'report_error',
+        },
+        {'type': 'loading', 'action': 'wait', 'timeoutMs': 5000},
+      ],
       'min_interval_seconds': 300,
     },
   };

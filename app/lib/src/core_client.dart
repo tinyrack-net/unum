@@ -634,10 +634,46 @@ class ToolPolicy {
 /// Tools that follow another tool's exact rule until they have their own, as on
 /// the server.
 const extendedPermissions = {
+  'agent_read': 'instructions_read',
   'browser_dialog': 'browser_click',
+  'browser_blockers': 'browser_snapshot',
+  'browser_resolve': 'browser_click',
   'browser_select': 'browser_click',
   'browser_wait': 'browser_snapshot',
 };
+
+/// Preview the same layer as the editor, excluding the exact rule being edited.
+/// Only an absent result falls through to the global catalog decision.
+String? inheritedToolRule(Map<String, String> rules, String key, {String? advertised}) {
+  String? pattern(String name) {
+    String? best;
+    for (final k in rules.keys) {
+      if (k.length <= (best?.length ?? 1) || !k.endsWith('*')) continue;
+      if (name.startsWith(k.substring(0, k.length - 1))) best = k;
+    }
+    return rules[best];
+  }
+
+  final base = extendedPermissions[key];
+  if (base != null &&
+      !rules.keys.any((k) {
+        if (!k.endsWith('*')) return false;
+        final prefix = k.substring(0, k.length - 1);
+        return key.startsWith(prefix) && !base.startsWith(prefix);
+      })) {
+    return rules[base] ?? pattern(base) ?? rules['*'];
+  }
+  final specific = pattern(key);
+  if (specific != null) return specific;
+  if (advertised != null) {
+    // Legacy agent profiles used the bare service key or advertised tool name.
+    return rules[key.substring(0, key.lastIndexOf(':'))] ??
+        rules[advertised] ??
+        pattern(advertised) ??
+        rules['*'];
+  }
+  return key == 'tool_search' || key == 'tool_execute' ? null : rules['*'];
+}
 
 /// One entry of the server's permission catalog. [key] is the exact rule key,
 /// [group] its wildcard and [global] the decision of the saved global policy.
@@ -973,6 +1009,44 @@ class CapsulePage {
   }
 }
 
+/// Keep the complete declaration for review. Unknown actions must not be
+/// silently omitted from a consent prompt.
+class RefreshBlocker {
+  RefreshBlocker._(this.type, this.action, this.message, this.button, this.onResolved, this.timeoutMs);
+  final String type, action;
+  final String? message, button, onResolved;
+  final int? timeoutMs;
+
+  factory RefreshBlocker.fromJson(Object? value) {
+    if (value case {'type': String type, 'action': String action}
+        when (type == 'modal' || type == 'loading') &&
+            (action == 'dismiss' || action == 'wait') &&
+            (value['onResolved'] == null || value['onResolved'] == 'report_error') &&
+            value['message'] is String? &&
+            value['button'] is String? &&
+            value['timeoutMs'] is int?) {
+      return RefreshBlocker._(
+        type,
+        action,
+        value['message'] as String?,
+        value['button'] as String?,
+        value['onResolved'] as String?,
+        value['timeoutMs'] as int?,
+      );
+    }
+    throw const FormatException('Invalid refresh blocker');
+  }
+
+  Map<String, Object?> toJson() => {
+    'type': type,
+    'action': action,
+    if (message != null) 'message': message,
+    if (button != null) 'button': button,
+    if (onResolved != null) 'onResolved': onResolved,
+    if (timeoutMs != null) 'timeoutMs': timeoutMs,
+  };
+}
+
 /// What a capsule declares it needs to refresh itself. Never a grant.
 class RefreshRequest {
   const RefreshRequest({
@@ -983,6 +1057,7 @@ class RefreshRequest {
     this.profile,
     this.profileName,
     this.origins = const [],
+    this.blockers = const [],
     this.minInterval = Duration.zero,
   });
   final String tool;
@@ -993,6 +1068,7 @@ class RefreshRequest {
   /// The profile's current name, for display only.
   final String? profileName;
   final List<String> calls, fetch, origins;
+  final List<RefreshBlocker> blockers;
 
   /// False once the profile was deleted. The server then refuses any grant.
   bool get available => profile == null || profileName != null;
@@ -1005,7 +1081,8 @@ class RefreshRequest {
   List<String> get sites => {...origins, ...fetch}.toList();
 
   /// Identifies the reviewed declaration, not a capsule revision.
-  String get fingerprint => jsonEncode([tool, calls, fetch, sends, profile, origins]);
+  String get fingerprint =>
+      jsonEncode([tool, calls, fetch, sends, profile, origins, if (blockers.isNotEmpty) blockers]);
 
   static List<String> _strings(Object? value) => switch (value) {
     null => const [],
@@ -1041,6 +1118,11 @@ class RefreshRequest {
       profile: json['profile'] as String?,
       profileName: json['profile_name'] as String?,
       origins: _strings(json['origins']),
+      blockers: switch (json['blockers']) {
+        null => const [],
+        final List items => items.map(RefreshBlocker.fromJson).toList(growable: false),
+        _ => throw const FormatException('Invalid refresh blockers'),
+      },
       minInterval: Duration(seconds: json['min_interval_seconds'] as int? ?? 0),
     ),
     _ => throw const FormatException('Invalid capsule refresh request'),

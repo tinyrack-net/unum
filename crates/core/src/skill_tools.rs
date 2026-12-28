@@ -31,21 +31,16 @@ impl<'a> Permissions<'a> {
         Self { policy, fallback }
     }
 
-    // Exact grants can override global defaults, never a profile or parent ceiling.
     fn access(self, group: &str, id: Option<uuid::Uuid>) -> Option<SkillAccess> {
         let key = id.map(|id| format!("skill:{id}"));
-        let rules = &self.policy.rules;
-        let rule = key
-            .as_ref()
-            .and_then(|k| rules.get(k))
-            .or_else(|| rules.get(group))
-            .or_else(|| rules.get("skill:*"));
-        let cap = policy::ceiling(self.policy, group, key.as_deref());
-        match (rule, cap) {
-            (Some(Decision::Deny), _) | (_, Decision::Deny) => None,
-            (Some(Decision::Ask), _) | (_, Decision::Ask) => Some(SkillAccess::Read),
-            (Some(Decision::Auto), _) => Some(SkillAccess::ReadWrite),
-            (None, _) => Some(self.fallback),
+        let fallback = match self.fallback {
+            SkillAccess::Read => Decision::Ask,
+            SkillAccess::ReadWrite => Decision::Auto,
+        };
+        match policy::skill_decision(self.policy, group, key.as_deref(), fallback) {
+            Decision::Deny => None,
+            Decision::Ask => Some(SkillAccess::Read),
+            Decision::Auto => Some(SkillAccess::ReadWrite),
         }
     }
 
@@ -301,7 +296,7 @@ mod tests {
     use SkillAccess::{Read, ReadWrite};
 
     #[tokio::test]
-    async fn skill_defaults_groups_and_profile_ceilings() -> Result<()> {
+    async fn skill_defaults_groups_and_profile_overrides() -> Result<()> {
         let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
         let mut p = Policy::default();
         let access = Permissions::new(&p, Read);
@@ -341,11 +336,11 @@ mod tests {
         assert_eq!(access.allowed(&agent), Some(ReadWrite));
         let key = format!("skill:{}", agent.id);
         p.rules.insert(key.clone(), Auto);
-        policy::restrict(&mut p, &[(USER.into(), Ask)].into());
+        policy::apply_agent(&mut p, &[(USER.into(), Ask)].into());
         assert_eq!(Permissions::new(&p, ReadWrite).allowed(&agent), Some(Read));
-        policy::restrict(&mut p, &[(key, Deny)].into());
+        policy::apply_agent(&mut p, &[(key, Deny)].into());
         assert_eq!(Permissions::new(&p, ReadWrite).allowed(&agent), None);
-        policy::restrict(&mut p, &[("skill:*".into(), Deny)].into());
+        policy::apply_agent(&mut p, &[("skill:*".into(), Deny)].into());
         assert!(!Permissions::new(&p, ReadWrite).project());
         Ok(())
     }
@@ -375,13 +370,24 @@ mod tests {
         for tool in WRITE {
             assert_eq!(access.call(&skills, tool, &args).await.unwrap_err().to_string(), "read-only skill");
         }
-        p.rules.insert(key, Auto);
+        p.rules.insert(key.clone(), Deny);
+        policy::apply_agent(&mut p, &[(key.clone(), Auto)].into());
         let access = Permissions::new(&p, Read);
         let catalog = access.catalog(&skills).await?;
         assert_eq!(catalog.specs().len(), READ.len() + WRITE.len());
         assert!(!catalog.create);
         let create = json!({"name":"other","description":"desc","body":"test"});
         assert!(access.call(&skills, "skill_write", &create).await.is_err());
+        // Neither a broader child grant nor an exact one can lift a parent restriction.
+        let mut child = p.clone();
+        policy::delegate(&mut child, &[(USER.into(), Auto)].into());
+        assert!(Permissions::new(&child, Read).call(&skills, "skill_write", &create).await.is_err());
+        let mut parent = p.clone();
+        policy::apply_agent(&mut parent, &[(USER.into(), Ask)].into());
+        policy::delegate(&mut parent, &[(key, Auto)].into());
+        let worker = Permissions::new(&parent, ReadWrite);
+        assert!(worker.call(&skills, "skill_read", &args).await?.contains("hello"));
+        assert!(worker.call(&skills, "skill_write", &args).await.is_err());
         access.call(&skills, "skill_write", &args).await?;
         assert!(skills.set_enabled(s.id, false).await?);
         assert!(!access.catalog(&skills).await?.contains("guide"));

@@ -252,12 +252,14 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
         danger: remove,
       );
     case 'browser_click':
+    case 'browser_resolve':
     case 'browser_select':
     case 'browser_type':
     case 'browser_press':
       return _ApprovalDecision(
         switch (tool) {
           'browser_click' => l.requestClickOnThePage,
+          'browser_resolve' => l.browserResolve,
           'browser_select' => l.activityChooseAnOptionOnThePage,
           'browser_press' => l.requestSendAKeystroke,
           _ => a['submit'] == true ? l.approvalTypeSubmit : l.requestEnterTextOnThePage,
@@ -268,6 +270,7 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
     case 'browser_open':
     case 'browser_back':
     case 'browser_snapshot':
+    case 'browser_blockers':
     case 'browser_wait':
     case 'browser_screenshot':
     case 'browser_scroll':
@@ -431,11 +434,27 @@ Widget? _browserFacts(AppLocalizations l, String tool, Map args) {
         'browser_open',
         'browser_click',
         'browser_select',
+        'browser_resolve',
+        'browser_blockers',
+        'browser_wait',
         'browser_back',
         'browser_press',
         'browser_type',
       }.contains(tool)) {
     line(l.scheduleAction, describeAction(tool, args, messages: l).label);
+  }
+  if (tool == 'browser_wait' && data['clear'] == true) data.remove('clear');
+  if (tool == 'browser_resolve') {
+    for (final key in ['message', 'button', 'control']) {
+      if (data[key] case final String text) {
+        data.remove(key);
+        line(switch (key) {
+          'message' => l.blockerMessage,
+          'button' => l.blockerButton,
+          _ => l.blockerControl,
+        }, quotedSiteText(text));
+      }
+    }
   }
   for (final (key, label) in [
     ('profile', l.browserProfileLabel),
@@ -497,8 +516,7 @@ class _ApprovalCard extends StatelessWidget {
     // if a historical client advertises an obsolete repeat flag.
     final shell = tool == 'env_exec' || tool == 'shell';
     final browser = tool.startsWith('browser_') && args is Map && _approvalHost(args['origin']) != null;
-    final scoped =
-        !shell && !browser && tool != 'browser_dialog' && (request.rememberChat || request.rememberService);
+    final scoped = !shell && !browser && (request.rememberChat || request.rememberService);
     // Consent to run files covers this chat, so repeated fixes stay unattended.
     final chatFirst = tool == 'file_preview' && scoped && request.rememberChat;
     final description = [

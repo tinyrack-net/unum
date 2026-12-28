@@ -1,7 +1,16 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'product_layout.dart';
+
+/// Quote untrusted labels and expose line breaks and direction overrides so
+/// they cannot rearrange the surrounding consent copy.
+String quotedSiteText(String text) => jsonEncode(text).replaceAllMapped(
+  RegExp(r'[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]'),
+  (m) => '\\u${m[0]!.codeUnitAt(0).toRadixString(16).padLeft(4, '0')}',
+);
 
 /// Product copy owns a role. Slots keep the original TRText widget and can
 /// still constrain line count or alignment without choosing a font or color.

@@ -1421,15 +1421,14 @@ class DemoBackend implements LocalBackend {
       if (code == 200) resources[path] = data;
       return reply(data, code);
     }
-    if (method == 'PUT' && path == '/api/agents') {
+    if (method == 'PUT' && (path == '/api/agents' || path == '/api/settings/policy')) {
       final input = body();
       final revision = (resources[path] as _Json)['revision'] as int;
       if (input['revision'] != revision) return reply({'error': 'Demo · HTTP 409'}, 409);
       resources[path] = {...input, 'revision': revision + 1};
       return reply(resources[path]!);
     }
-    if (method == 'PUT' &&
-        const {'/api/settings/skills', '/api/settings/mcp', '/api/settings/policy'}.contains(path)) {
+    if (method == 'PUT' && const {'/api/settings/skills', '/api/settings/mcp'}.contains(path)) {
       return reply(resources[path] = body());
     }
     if (method == 'PATCH' && (path == '/api/settings/features' || path == '/api/settings/chat')) {

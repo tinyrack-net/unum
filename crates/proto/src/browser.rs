@@ -13,6 +13,23 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A rendered DOM layer, not a JavaScript dialog. Only the active layer
+/// can offer actions, using the same references as the page snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserBlocker {
+    pub id: Uuid,
+    pub kind: String,
+    pub message: String,
+    pub actions: Vec<BlockerAction>,
+    pub blocking: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockerAction {
+    pub r#ref: u32,
+    pub label: String,
+}
+
 /// Safe identity of a single modal instance. Never put the message, default
 /// value, prompt input or URL path in this type. A new opening gets a new ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -100,7 +100,30 @@ void main() {
       }
     });
 
-    testWidgets('dialog answers never offer standing approval ($tag)', (t) async {
+    testWidgets('resolution identifies the action and isolates site text ($tag)', (t) async {
+      final locale = Locale(tag);
+      final l = lookupAppLocalizations(locale);
+      final card = await _show(
+        t,
+        const ApprovalRequest(
+          tool: 'browser_resolve',
+          summary: '',
+          arguments: {'origin': 'https://studio.test', 'ref': 12, 'id': 'b1', 'control': 'OK\n\u202eConfirm'},
+        ),
+        locale: locale,
+      );
+      expect(card.description, l.browserActionRisk);
+      for (final text in [
+        '${l.scheduleAction}: ${l.browserResolve}',
+        '${l.blockerControl}: "OK\\n\\u202eConfirm"',
+        '${l.factId}: b1',
+        '${l.factElement}: 12',
+      ]) {
+        expect(find.text(text, findRichText: true), findsOneWidget);
+      }
+    });
+
+    testWidgets('site-specific answers use ordinary one-shot browser approval ($tag)', (t) async {
       final locale = Locale(tag);
       final l = lookupAppLocalizations(locale);
       for (final action in ['accept', 'dismiss']) {

@@ -41,6 +41,28 @@ pub struct PodPermission {
     pub refresh: Option<bool>,
 }
 
+/// Explicit unattended browser behavior, validated when reviewing capsule.json.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BlockerRule {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    pub action: String,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub on_resolved: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+}
+
+// Missing is allowed, explicit null is not.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// Everything a refresh grant covers, including capsules the tool calls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +75,8 @@ pub struct RefreshRequest {
     /// The profile's current name, for display. Null if it no longer exists.
     pub profile_name: Option<String>,
     pub origins: Vec<String>,
+    #[serde(default)]
+    pub blockers: Vec<BlockerRule>,
     pub min_interval_seconds: u32,
 }
 

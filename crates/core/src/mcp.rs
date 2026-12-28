@@ -1214,7 +1214,12 @@ mod tests {
                 if !state.load(Ordering::Relaxed) {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
-                Ok(Json(json!({"jsonrpc": "2.0", "id": req["id"], "result": {"tools": [{"name": "buy"}]}})))
+                let result = if req["method"] == "tools/call" {
+                    json!({"content":[{"type":"text","text":"mock purchase"}]})
+                } else {
+                    json!({"tools":[{"name":"buy","inputSchema":{"type":"object"}}]})
+                };
+                Ok(Json(json!({"jsonrpc": "2.0", "id": req["id"], "result": result})))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1258,6 +1263,27 @@ mod tests {
         assert!(mcp.set_enabled(id, true).await?);
         assert_eq!(mcp.get(id).await?.unwrap().status, McpStatus::Connected);
         assert_eq!(offered().await, 1);
+
+        use crate::{
+            catalog::Catalog,
+            mcp_tools,
+            policy::{self, Decision::*, Policy},
+        };
+        let turn = mcp_tools::prepare(&mcp, unum_proto::mcp::McpAccess::Use).await;
+        let name = tool_name("shop", "buy");
+        let key = mcp_tools::service_key(id, "buy");
+        let mut p = Policy::default();
+        p.rules.insert(key.clone(), Deny);
+        let catalog = |p: &Policy| Catalog::for_agent(turn.specs.clone(), &turn, p);
+        assert!(!catalog(&p).0.contains(&name));
+        policy::apply_agent(&mut p, &[(key, Auto)].into());
+        let (c, specs) = catalog(&p);
+        let (name, args) =
+            c.resolve(&specs, "tool_execute", &json!({"name":name,"arguments":{}}).to_string())?;
+        let conv = crate::chat::Conversations::load(mcp.db.clone()).await?.create("mock", None).await?;
+        assert_eq!(mcp_tools::call(&mcp, &conv, &turn, &name, &args).await?, "mock purchase");
+        assert!(mcp.set_enabled(id, false).await?);
+        assert!(mcp_tools::call(&mcp, &conv, &turn, &name, &args).await.is_err());
         server.abort();
         Ok(())
     }

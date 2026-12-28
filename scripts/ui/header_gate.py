@@ -197,7 +197,7 @@ def check(page, origin, folder, scene):
             # Like agents.edit, an editor's title joins the route's banner.
             title, nav = None, button('뒤로$')
             actions = [button('검색$'), button('보기:'), button('저장$')]
-            marker = page.get_by_role('button', name=re.compile('^전체 기본값'))
+            marker = page.get_by_role('button', name=re.compile('^기본 권한'))
             marker.wait_for()
             image = settled(page)
             before = row()

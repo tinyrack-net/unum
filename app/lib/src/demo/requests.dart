@@ -35,6 +35,19 @@ const demoRequests = <String, AgentRequest>{
     Question(question: '제외할 발신자가 있나요?', other: true),
   ]),
   'ledger': ledgerRequest,
+  'resolve': ApprovalRequest(
+    tool: 'browser_resolve',
+    summary: '',
+    arguments: {
+      'profile': 'Studio',
+      'tab': 'main',
+      'origin': 'https://studio.example',
+      'scope': 'once',
+      'id': 'modal-12',
+      'ref': 17,
+      'control': 'Close notice',
+    },
+  ),
   'dialog': ApprovalRequest(
     tool: 'browser_dialog',
     summary: '',

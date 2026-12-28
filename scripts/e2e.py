@@ -802,7 +802,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     capture=execute('capsule_capture',dict(capsule=initial['id'],revision=before['revision'],changes=changes,
                                       viewports=['mobile','tablet','desktop'],theme='dark'))
     _, blocked=await chat(token,script(capture,'@say blocked'))
-    check(not requests(blocked) and 'browser consent' in outputs(blocked), 'Allow all never asks for unreviewed drafts or grants browser execution')
+    check(not requests(blocked) and 'browser consent' in outputs(blocked), 'Allow mode never asks for unreviewed drafts or grants browser execution')
     await save('smart', {})
     _, declined=await chat(token,script(capture,'@say dismissed'))
     check(not any(e['type']=='assistant_attachment' for e in declined), 'dismissed capture creates no images')
@@ -1819,7 +1819,7 @@ async def browser_permission_checks(c: httpx.AsyncClient, token: str, h: dict):
         call('browser_popup', {'destination': 'popup'}), call('browser_open', {'url': f'{SITE}/checkout'}), '@say {{last}}')
     _, ev = await chat(token, steps)
     results = [e['ok'] for e in ev if e['type'] == 'tool_result']
-    check(not prompts(ev) and results == [True] * 6, f'Allow all runs every browser operation without a prompt ({results})')
+    check(not prompts(ev) and results == [True] * 6, f'Allow mode runs every browser operation without a prompt ({results})')
     await browser_policy('auto', {'browser_click': 'ask', 'browser_download': 'deny'})
     _, ev = await chat(token, steps, on_request=lambda _: {'type': 'approve'})
     check(prompts(ev) == ['browser_click'], 'one browser rule asks exactly once and leaves the others alone')

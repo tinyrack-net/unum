@@ -62,6 +62,7 @@ class Carrier:
         self.sessions, self.loads, self.month, self.delay = set(), 0, 1, .9
         self.serial = 0
         self.interrupt = False
+        self.popup, self.dismissals = None, 0
 
     def used(self, line):
         return self.month * 10 + line + 1
@@ -86,6 +87,14 @@ USAGE = '''<!doctype html><link rel=icon href="data:,"><title>Usage</title><h1>D
 const pick=document.querySelector('select'); pick.value=localStorage.line??'0';
 pick.onchange=()=>{localStorage.line=pick.value;location.reload()};
 fetch('/api/usage?line='+pick.value).then(r=>r.json()).then(d=>{
+  if(d.popup){
+    const modal=document.createElement('div');modal.className='modal-popup show';
+    modal.style='position:fixed;inset:0;background:white;z-index:9000;display:grid;place-content:center';
+    const label=document.createElement('p'), action=document.createElement('button');
+    label.textContent=d.popup;action.textContent='OK';
+    action.onclick=()=>{modal.remove();fetch('/dismissed')};
+    modal.append(label,action);document.body.append(modal);
+  }
   if(d.interrupted){alert('Synthetic carrier notice');return;}
   used.textContent=d.used;state.remove();
 });
@@ -121,12 +130,15 @@ def handler(carrier):
             if url.path == '/usage':
                 carrier.loads += 1
                 return self.answer(USAGE)
+            if url.path == '/dismissed':
+                carrier.dismissals += 1
+                return self.answer('ok')
             if url.path == '/api/usage':
                 line = int(parse_qs(url.query)['line'][0])
                 time.sleep(carrier.delay)
                 if carrier.interrupt and line == 1:
                     return self.answer('{"interrupted":true}', kind='application/json')
-                return self.answer(json.dumps({'used': carrier.used(line)}), kind='application/json')
+                return self.answer(json.dumps({'used': carrier.used(line), 'popup': carrier.popup if line == 1 else None}), kind='application/json')
             self.answer('Not found', 404)
 
         def do_POST(self):
@@ -190,6 +202,11 @@ COLLECT = '''export default async (_, {tools, storage}) => {
     const ref = Number(page.match(/^\\[(\\d+)\\] combobox "Line"/m)[1]);
     await tools.call('browser_select', {profile:'PROFILE_ID', ref, value:line});
     page = await tools.call('browser_wait', {profile:'PROFILE_ID', text:'GB', gone:'Loading usage', timeout_ms:20000});
+    const layer = (await tools.call('browser_blockers', {profile:'PROFILE_ID'})).blockers.find(x => x.blocking);
+    if (layer?.actions.length === 1) {
+      await tools.call('browser_resolve', {profile:'PROFILE_ID', id:layer.id, ref:layer.actions[0].ref});
+      throw Error('Never treat a dismissal as a successful refresh');
+    }
     if (!page.startsWith('Matched: true')) throw Error('still loading');
     if (page.match(/combobox "Line" selected: "(.*)"/)[1] !== line) throw Error('wrong line');
     rows.push([line, Number(page.replace(/\\s+/g, ' ').match(/Used (\\d+) GB/)[1])]);
@@ -204,8 +221,10 @@ SERVER = '''export default {async fetch(request, env) {
 FILES = {
     'capsule.json': json.dumps({
         'tools': {'collect': {'description': 'Read each line', 'entry': 'collect.js', 'inputSchema': {'type': 'object'},
-                              'calls': ['browser_open', 'browser_select', 'browser_wait']}},
-        'refresh': {'tool': 'collect', 'minIntervalSeconds': 300, 'browser': {'profile': 'PROFILE_ID', 'origins': [SITE]}},
+                              'calls': ['browser_open', 'browser_select', 'browser_wait', 'browser_blockers', 'browser_resolve']}},
+        'refresh': {'tool': 'collect', 'minIntervalSeconds': 300, 'browser': {'profile': 'PROFILE_ID', 'origins': [SITE],
+            'blockers': [{'type': 'modal', 'message': 'Sample usage unavailable', 'button': 'OK',
+                          'action': 'dismiss', 'onResolved': 'report_error'}]}},
     }),
     'collect.js': COLLECT,
     'server.js': SERVER,
@@ -452,9 +471,22 @@ async def edges(app, api, carrier, capsule):
     await app.button('다시 시도').wait_for(timeout=10000)
     await app.notice(re.compile('사이트에서 대화상자를 열어'))
     await app.shot('09-dialog-interrupted')
-    running = await begin(interrupted['run'])
+    after = interrupted['run']
+    for message, count in [('Unexpected question', 0), ('Sample usage unavailable', 1)]:
+        carrier.popup = message
+        try:
+            await begin(after)
+            blocked = await capsule.finished(after)
+            check(blocked['state'] == 'needs_attention' and capsule.data() == prior
+                  and blocked['last_success_at'] == forced['last_success_at']
+                  and carrier.dismissals == count,
+                  f'only the exact approved popup can be dismissed; no partial rows ({blocked["state"]}, {carrier.dismissals})')
+            after = blocked['run']
+        finally:
+            carrier.popup = None
+    running = await begin(after)
     await app.leave()
-    done = await capsule.finished(interrupted['run'])
+    done = await capsule.finished(after)
     check(done['run'] == running['run'] and done['state'] == 'succeeded' and capsule.data()['rows'] == fresh(carrier),
           'closing the view does not stop the run')
     await app.library()

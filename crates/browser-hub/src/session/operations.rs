@@ -1,5 +1,7 @@
 use super::*;
+mod blockers;
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use blockers::Obscured;
 use unum_proto::client::MAX_FILE_BYTES;
 
 pub fn sensitive(url: &str) -> bool {
@@ -175,6 +177,8 @@ pub struct Target {
     pub(super) dialog_revision: u64,
     loader: String,
     url: String,
+    clear: bool,
+    blocker: Option<Uuid>,
     node: Option<u64>,
     focused: bool,
     edit: bool,
@@ -183,6 +187,12 @@ pub struct Target {
     details: Value,
 }
 impl Target {
+    /// Opt into refusing actions even when a blocking layer does not cover
+    /// the target point. Never grants permission to dismiss a layer.
+    pub fn require_clear(mut self) -> Self {
+        self.clear = true;
+        self
+    }
     /// Whether access to this page also covers `url`, as a scope would decide.
     pub(super) fn covers(&self, url: &str) -> bool {
         self.origin().is_ok_and(|o| web_origin(url).is_ok_and(|u| u == o))
@@ -247,7 +257,7 @@ impl Remote {
         Ok(result.pointer_mut("/result/value").context("browser operation unavailable")?.take())
     }
 }
-const INSPECT: &str = include_str!("inspect.js");
+const INSPECT: &str = concat!(include_str!("blockers.js"), "\n", include_str!("inspect.js"));
 impl Session {
     pub(super) async fn secure_focus(&self, node: u64, script: &str) -> Result<Value> {
         self.isolated(Some(node)).await?.invoke(script, Value::Null).await
@@ -344,6 +354,8 @@ impl Session {
             generation: self.shared.generation.load(std::sync::atomic::Ordering::Acquire),
             loader: frame["loaderId"].as_str().context("missing document")?.to_owned(),
             url,
+            clear: false,
+            blocker: None,
             node: None,
             focused: false,
             edit: false,
@@ -388,10 +400,22 @@ impl Session {
     }
     pub async fn perform(&self, action: Action, r: Option<u32>, target: Target) -> Result<PageView> {
         let _busy = self.agent_lock().await?;
-        anyhow::ensure!(
-            self.inspect_control(r, target.focused, target.edit, target.select.as_deref()).await? == target,
-            "page changed; approval expired"
-        );
+        let mut current = if let Some(id) = target.blocker {
+            let reference = r.context("blocker action required")?;
+            anyhow::ensure!(
+                matches!(action,Action::Click{r#ref} if r#ref==reference),
+                "blocker click required"
+            );
+            self.inspect_blocker(id, reference).await?
+        } else {
+            if matches!(action, Action::Click { .. } | Action::Select { .. }) && target.node.is_some() {
+                self.wait_loading(&target).await?;
+            }
+            self.inspect_control(r, target.focused, target.edit, target.select.as_deref()).await?
+        };
+        current.clear = target.clear;
+        anyhow::ensure!(current == target, "page changed; approval expired");
+        self.check_clear(&target).await?;
         let destination = target.destination().filter(|_| {
             matches!(
                 action,
@@ -438,14 +462,27 @@ impl Session {
     pub(super) async fn activate(&self, target: &Target) -> Result<()> {
         self.verification.lock().unwrap().take();
         let remote = self.isolated(target.node).await?;
-        let args = json!({"url":target.url,"click":target.details,"select":target.select});
-        anyhow::ensure!(remote.invoke(INSPECT, args).await? == true, "target changed, disabled or obscured");
+        let args = json!({"url":target.url,"click":target.details,"select":target.select,
+            "clear":target.clear,"binding":target.binding(),"blocker":target.blocker.map(|id|id.simple().to_string())});
+        let outcome = remote.invoke(INSPECT, args).await?;
+        if outcome == "obscured" {
+            return Err(Obscured.into());
+        }
+        anyhow::ensure!(outcome == true, "target changed, disabled or obscured");
         self.settle().await;
+        Ok(())
+    }
+    async fn check_clear(&self, target: &Target) -> Result<()> {
+        if target.clear && self.blockers_locked().await?.iter().any(|b| b.blocking) {
+            return Err(Obscured.into());
+        }
         Ok(())
     }
     async fn check_focus(&self, target: &Target) -> Result<()> {
         let mut current = self.inspect_control(None, true, target.edit, None).await?;
         current.focused = false;
+        current.clear = target.clear;
+        self.check_clear(target).await?;
         anyhow::ensure!(current == *target, "keyboard target changed; verify outcome");
         Ok(())
     }

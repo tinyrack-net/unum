@@ -353,6 +353,12 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
     let app = &test.app;
     let body = format!("await tools.call('time_now',{{}});{COUNT}");
     granted(app, "site", &body, json!(["time_now"]), minimal()).await?;
+    let mut blocked_default = app.store.policy().await?;
+    blocked_default.mode = Mode::Deny;
+    app.store.set_policy(blocked_default).await?;
+    start(app, "site", 2, true).await?;
+    let blocked_run = finished(app, "site", 2).await;
+    assert_eq!((blocked_run.state, blocked_run.generation), (RefreshState::Failed, 0));
     let run = async |rules: &[(&str, Decision)]| {
         let mut policy = app.store.policy().await.unwrap();
         policy.mode = Mode::Auto;
@@ -368,8 +374,11 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         assert_eq!((deny.state, deny.generation), (RefreshState::Failed, 0), "{name}");
         assert!(deny.message.unwrap().contains("blocked by your permissions"), "{name}");
     }
-    // An agent profile can only narrow what the owner approved.
+    // Refresh consent is separate from tool policy.
     let approval = app.runtime.refresh_approval("site", 2).await?;
+    let mut blocked = Policy { mode: Mode::Deny, ..Default::default() };
+    approval.apply(&mut blocked);
+    assert_eq!(crate::policy::decide(&blocked, "runtime_run", None, false, &Value::Null), Decision::Deny);
     let mut policy = Policy { mode: Mode::Smart, ..Default::default() };
     crate::policy::restrict(
         &mut policy,
@@ -390,6 +399,7 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         ("browser_click", BrowserUse::Act),
         ("browser_select", BrowserUse::Act),
         ("browser_snapshot", BrowserUse::Read),
+        ("browser_blockers", BrowserUse::Read),
         ("browser_wait", BrowserUse::Read),
     ] {
         assert_eq!(browser_use(tool), Some(class));
@@ -411,7 +421,19 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         );
         assert_eq!(browser_use(name).is_none(), owner, "{name}");
     }
-    assert_eq!(run(&[]).await.state, RefreshState::Succeeded);
+    let mut profiles = app.store.agent_profiles().await?;
+    profiles.agents[0].permissions.insert("*".into(), Decision::Auto);
+    profiles.agents[0].permissions.insert("time_now".into(), Decision::Ask);
+    let mut profiles = app.store.set_agent_profiles(profiles).await?;
+    let rules = [
+        ("runtime_run", Decision::Deny),
+        ("capsule__site__collect", Decision::Deny),
+        ("time_now", Decision::Deny),
+    ];
+    assert_eq!(run(&rules).await.state, RefreshState::NeedsAttention);
+    profiles.agents[0].permissions.remove("time_now");
+    app.store.set_agent_profiles(profiles).await?;
+    assert_eq!(run(&rules).await.state, RefreshState::Succeeded);
     Ok(())
 }
 
@@ -569,7 +591,7 @@ async fn http_contract() -> Result<()> {
     assert_eq!(row("site")["refresh"], true);
     assert_eq!(
         row("site")["refresh_request"],
-        json!({"tool":"collect","calls":[],"fetch":[],"profile":null,"profile_name":null,"origins":[],"min_interval_seconds":60})
+        json!({"tool":"collect","calls":[],"fetch":[],"profile":null,"profile_name":null,"origins":[],"blockers":[],"min_interval_seconds":60})
     );
     assert_eq!((&row("plain")["refresh"], &row("plain")["refresh_request"]), (&json!(false), &Value::Null));
     let idle: Value = send(http.get(format!("{site}2"))).await.json().await?;
@@ -727,5 +749,106 @@ async fn browser_refresh_stages_nested_writes_until_success() -> Result<()> {
     let done = finished(app, "pass", 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
     assert_eq!(app.runtime.snapshot("inner").await?.storage["n"], 2);
+    Ok(())
+}
+
+fn modal_rule() -> Value {
+    json!({"type":"modal","message":"Report unavailable","button":"Close","action":"dismiss","onResolved":"report_error"})
+}
+
+#[test]
+fn blocker_rules_are_exact_and_round_trip() -> Result<()> {
+    let loading = json!({"type":"loading","action":"wait","timeoutMs":30000});
+    let parse = |rules: Value| {
+        let refresh = json!({"tool":"collect","browser":{"profile":Uuid::nil(),"origins":["https://a.test"],"blockers":rules}});
+        declaration(&files("", json!(["browser_blockers", "browser_wait"]), refresh))
+    };
+    let rules = json!([modal_rule(), loading]);
+    let d = parse(rules.clone())?.unwrap();
+    assert_eq!(serde_json::to_value(d.request(&[]))?["blockers"], rules);
+    assert!(d.allows("browser_resolve"));
+    assert!(!parse(json!([loading]))?.unwrap().allows("browser_resolve"));
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!([modal_rule(), modal_rule()]),
+        json!([loading, loading]),
+        json!([{"type":"challenge","action":"dismiss"}]),
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+    for (mut rule, key, value) in [
+        (modal_rule(), "type", json!("dialog")),
+        (modal_rule(), "message", json!(" ")),
+        (modal_rule(), "button", json!("")),
+        (modal_rule(), "action", json!("wait")),
+        (modal_rule(), "onResolved", json!("continue")),
+        (modal_rule(), "timeoutMs", json!(10)),
+        (modal_rule(), "selector", json!("button")),
+        (loading.clone(), "button", Value::Null),
+        (loading.clone(), "action", json!("dismiss")),
+        (loading.clone(), "timeoutMs", json!(0)),
+        (loading.clone(), "timeoutMs", json!(30001)),
+        (loading.clone(), "timeoutMs", json!(1.5)),
+    ] {
+        rule[key] = value;
+        assert!(parse(json!([rule])).is_err(), "{rule}");
+    }
+    for mut rule in [modal_rule(), loading] {
+        for key in rule.as_object().unwrap().keys().cloned().collect::<Vec<_>>() {
+            let original = rule.as_object_mut().unwrap().remove(&key).unwrap();
+            assert!(parse(json!([rule])).is_err(), "{rule}");
+            rule[key] = original;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_resolution_needs_outer_consent_and_interrupts_all_writes() -> Result<()> {
+    let test = TestApp::new().await?;
+    let (app, r) = (&test.app, &test.app.runtime);
+    let profile = first_profile(app).await;
+    r.put_pod(source("inner", files(COUNT, json!(["browser_resolve"]), NO_BROWSER)), false).await?;
+    let mut refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":["https://a.test"]}});
+    let calls = json!(["capsule__inner__collect"]);
+    assert!(r.check_refresh(&source("outer", files("", calls.clone(), refresh.clone()))).await.is_err());
+    refresh["browser"]["blockers"] = json!([modal_rule()]);
+    granted(app, "outer", COUNT, calls, refresh).await?;
+    let request = summary(r, "outer").await.refresh_request.unwrap();
+    assert!(request.calls.contains(&"browser_resolve".to_string()));
+    let a = r.refresh_approval("outer", 2).await?;
+    assert_eq!(a.blocker_rules(), request.blockers);
+    assert!(a.blocker_aware());
+    a.tool("browser_resolve")?;
+    let (mut d, review) = r.refresh_review(&r.snapshot("outer").await?).await?.unwrap();
+    d.browser.as_mut().unwrap().blockers[0].button = Some("OK".into());
+    assert_ne!(d.digest(&review), a.digest);
+    let tab = Uuid::new_v4();
+    a.set_pending_blockers(tab, true);
+    a.tool("browser_wait")?;
+    a.set_pending_blockers(tab, false);
+    a.check_blockers().await?;
+    a.stage(
+        "inner",
+        &r.snapshot("inner").await?.generation,
+        &BTreeMap::from([("n".into(), json!(5))]),
+        None,
+        true,
+    )?;
+    a.blocker_interrupted();
+    a.set_pending_blockers(tab, false);
+    assert!(a.tool("browser_resolve").is_err());
+    assert!(a.stage("outer", "", &BTreeMap::new(), None, true).is_err());
+    let conv = app.conversations.unattended_draft();
+    let deps = crate::api::turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
+    assert!(a.commit(&deps.turn(&conv)).await.is_err());
+    assert_eq!(r.refresh_generation("inner").await?, 0);
+    assert_eq!(r.refresh_generation("outer").await?, 0);
+    let fresh = r.refresh_approval("outer", 2).await?;
+    fresh.set_pending_blockers(tab, true);
+    fresh.set_pending_blockers(Uuid::new_v4(), false);
+    assert!(fresh.check_blockers().await.is_err());
+    assert!(fresh.check_dialogs().is_err());
     Ok(())
 }

@@ -97,20 +97,28 @@ pub(crate) enum CaptureRenderer {
     Desktop(crate::devices::CaptureTarget),
 }
 impl Turn<'_> {
+    // A chat can switch profiles without a global policy revision change.
+    pub(crate) fn grant_key(&self, policy: &Policy, key: &str) -> String {
+        format!("{}:{}:{key}", self.agent_id, policy.agent_revision)
+    }
+
     /// Reload global policy without dropping turn or worker ceilings. A deleted
     /// profile must not silently switch an in-flight operation to the default.
     pub(crate) async fn current_policy(&self) -> Result<Policy> {
         let mut p = self.store.policy().await?;
         let profiles = self.store.agent_profiles().await?;
         p.delegated_by = self.policy.delegated_by;
-        p.ceilings.clone_from(&self.policy.ceilings);
-        if let Some(parent) = p.delegated_by {
-            let owner = profiles.agents.iter().find(|a| a.id == parent).context("Parent agent removed")?;
-            crate::policy::restrict(&mut p, &owner.permissions);
-        }
+        p.agent_revision = profiles.revision;
         let profile = profiles.agents.iter().find(|a| a.id == self.agent_id).context("Agent removed")?;
-        anyhow::ensure!(p.delegated_by.is_none() || profile.allow_subagent, "Delegated agent unavailable");
-        crate::policy::restrict(&mut p, &profile.permissions);
+        if let Some(parent) = p.delegated_by {
+            anyhow::ensure!(profile.allow_subagent, "Delegated agent unavailable");
+            let owner = profiles.agents.iter().find(|a| a.id == parent).context("Parent agent removed")?;
+            crate::policy::apply_agent(&mut p, &owner.permissions);
+            crate::policy::delegate(&mut p, &profile.permissions);
+        } else {
+            crate::policy::apply_agent(&mut p, &profile.permissions);
+        }
+        crate::policy::retain_snapshot(&mut p, &self.policy);
         if let Some(approval) = self.refresh {
             approval.check(self).await?;
             approval.apply(&mut p);
@@ -145,7 +153,14 @@ fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: 
 #[test]
 fn foreground_tools_are_owner_only() {
     // Like clicking and reading, for scheduled capsules and workers too.
-    for name in ["browser_click", "browser_select", "browser_snapshot", "browser_wait"] {
+    for name in [
+        "browser_click",
+        "browser_select",
+        "browser_snapshot",
+        "browser_wait",
+        "browser_blockers",
+        "browser_resolve",
+    ] {
         assert!(available_in_context(name, true, false, false));
         assert!(available_in_context(name, false, true, false));
     }
@@ -374,7 +389,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatComma
         system: &system,
         worker: None,
     };
-    Ok(matches!(runner.execute(command, resume).await?, Outcome::Cancelled))
+    Ok(matches!(Box::pin(runner.execute(command, resume)).await?, Outcome::Cancelled))
 }
 
 pub(crate) async fn scheduled(
@@ -421,10 +436,10 @@ pub(crate) async fn run_child(
         policy,
         ..*parent
     };
-    crate::policy::restrict(&mut turn.policy, &target.profile.permissions);
+    crate::policy::delegate(&mut turn.policy, &target.profile.permissions);
     turn.policy = turn.current_policy().await?;
     let (system, p) = prepare(&turn).await?;
-    Runner {
+    let runner = Runner {
         turn: &turn,
         features: &p.features,
         mcp: &p.mcp,
@@ -432,9 +447,9 @@ pub(crate) async fn run_child(
         specs: &p.specs,
         system: &system,
         worker: Some(worker),
-    }
-    .execute(None, false)
-    .await
+    };
+    // Avoid embedding the full agent loop in every worker future in join_all.
+    Box::pin(runner.execute(None, false)).await
 }
 
 pub(crate) struct Runner<'a> {
@@ -920,6 +935,8 @@ pub(crate) fn builtin_read(name: &str) -> bool {
 mod code_host;
 mod file_tools;
 mod goal;
+#[cfg(test)]
+mod policy_tests;
 pub(crate) mod questions;
 pub(crate) use code_host::CodeHost;
 
@@ -963,30 +980,23 @@ async fn authorize(
     }
     let decision = crate::policy::decide(&current, name, key.as_deref(), read_only, args);
     if name.starts_with("schedule_") && decision != Decision::Deny {
-        // Scheduler mutations already require confirmation. Its read handler
-        // only checks the global policy, so cover additional profile asks here.
-        let read = matches!(name, "schedule_get" | "schedule_list" | "schedule_history");
-        if !read
-            || decision != Decision::Ask
-            || crate::policy::global_decision(&current, name, None, false, args) != Decision::Auto
-        {
-            return Ok(());
-        }
+        // Scheduler validates the arguments and owns both read prompts and
+        // mandatory mutation confirmations, including calls from code.
+        return Ok(());
     }
     if name == "file_preview" && args["javascript"] == true {
         return authorize_script(turn, args, worker, current).await;
     }
     // Only reads may be remembered across different arguments. No blanket
     // approval for payments, messaging, browser clicks or shell commands.
-    let remember =
-        worker.is_none() && crate::policy::ceiling(&current, name, key.as_deref()) == Decision::Auto;
+    let remember = worker.is_none() && !crate::policy::agent_scoped(&current, name, key.as_deref());
     let repeatable = remember
         && (read_only
             || matches!(
                 name,
                 "device_list" | "time_now" | "env_list" | "skill_read" | "skill_list" | "skill_tree"
             ));
-    let grant = format!("{}:{env:?}", key.as_deref().unwrap_or(name));
+    let grant = turn.grant_key(&current, &format!("{}:{env:?}", key.as_deref().unwrap_or(name)));
     match decision {
         Decision::Deny => bail!("the user's policy does not allow {name}"),
         Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
@@ -1031,7 +1041,8 @@ async fn authorize(
                 Some(Answer::Approved) => {}
                 Some(Answer::ApprovedChat) if repeatable => turn.conv.grant(current.revision, grant),
                 Some(Answer::ApprovedService) if remember && read_only => {
-                    let mut next = current;
+                    let mut next = turn.store.policy().await?;
+                    anyhow::ensure!(next.revision == current.revision, "Permissions changed");
                     let key = key.context("unknown service")?;
                     next.rules.remove(&key);
                     next.rules.insert(format!("read:{key}"), Decision::Auto);
@@ -1056,7 +1067,7 @@ async fn authorize_script(
     worker: Option<&crate::subagents::Worker<'_>>,
     current: Policy,
 ) -> Result<()> {
-    const GRANT: &str = "file_preview:javascript";
+    let grant = turn.grant_key(&current, "file_preview:javascript");
     let consent = crate::policy::script_consent(&current, args);
     anyhow::ensure!(consent != ScriptConsent::Denied, "the user's policy does not allow file_preview");
     let conv = worker.map_or(turn.conv, |w| w.parent);
@@ -1066,8 +1077,10 @@ async fn authorize_script(
     );
     // Refuse files that can never run before interrupting the user.
     crate::file_preview::runnable(turn, args).await?;
-    let remember = consent == ScriptConsent::OncePerChat;
-    if consent == ScriptConsent::Allowed || remember && conv.granted(current.revision, GRANT) {
+    let remember = worker.is_none()
+        && consent == ScriptConsent::OncePerChat
+        && !crate::policy::agent_scoped(&current, "file_preview", None);
+    if consent == ScriptConsent::Allowed || remember && conv.granted(current.revision, &grant) {
         return Ok(());
     }
     let summary = "Run this file, written by Unum, in an isolated offline browser. Screenshots, text and errors go to the model. Isolation cannot rule out that scripts transmit data.";
@@ -1090,7 +1103,7 @@ async fn authorize_script(
     match answer {
         Some(Answer::Approved) => Ok(()),
         Some(Answer::ApprovedChat) if remember => {
-            conv.grant(current.revision, GRANT.into());
+            conv.grant(current.revision, grant);
             Ok(())
         }
         Some(Answer::Denied | Answer::Dismissed) => {
@@ -1191,21 +1204,27 @@ async fn dispatch(
         }
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
-        n if mcp.local.contains_key(n) => {
+        n if mcp.local.contains_key(n) || mcp.routes.contains_key(n) => {
             let current = turn.current_policy().await?;
-            let route = &mcp.local[n];
+            let key = service_key(mcp, n);
+            let decision = crate::policy::decide(&current, n, key.as_deref(), is_read(mcp, n), args);
+            // Remembering a read may just have made it Auto. An Ask, on the
+            // other hand, requires the exact policy used for authorization.
             anyhow::ensure!(
-                current.revision == turn.policy.revision
-                    && crate::policy::decide(&current, n, Some(&route.key()), false, args) != Decision::Deny,
+                decision == Decision::Auto || (decision == Decision::Ask && current == turn.policy),
                 "MCP policy changed; start a new turn"
             );
-            route.call(turn.hub, args).await
+            if let Some(route) = mcp.local.get(n) {
+                route.call(turn.hub, args).await
+            } else {
+                mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
+            }
         }
-        n if n == "mcp_add" || mcp.routes.contains_key(n) => {
-            if n == "mcp_add" && turn.store.mcp_access().await != unum_proto::mcp::McpAccess::Manage {
+        "mcp_add" => {
+            if turn.store.mcp_access().await != unum_proto::mcp::McpAccess::Manage {
                 bail!("MCP management disabled");
             }
-            mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
+            mcp_tools::call(turn.mcp, turn.conv, mcp, name, args).await
         }
         n if crate::devices::Devices::is_device_tool(n) => {
             turn.devices.call(n, args, &turn.current_policy().await?).await

@@ -17,6 +17,8 @@ const _builtIn = {
     'browser_tabs',
     'browser_snapshot',
     'browser_wait',
+    'browser_blockers',
+    'browser_resolve',
     'browser_click',
     'browser_select',
     'browser_dialog',
@@ -82,7 +84,7 @@ const _builtIn = {
 final _reads = RegExp(r'_(list|read|search|get|tree|history|info|tabs|now)$');
 
 /// A synthetic permission catalog with the server's shape. Its decisions only
-/// approximate the server: rules first, then the approval mode.
+/// approximate the server: rules first, then the default permission.
 List<Map<String, dynamic>> demoPolicyTools(
   ToolPolicy policy, {
   Iterable<McpServerInfo> servers = const [],
@@ -90,21 +92,19 @@ List<Map<String, dynamic>> demoPolicyTools(
 }) {
   Map<String, dynamic> tool(String key, String group, {String description = '', bool readOnly = false}) {
     final rules = policy.rules;
-    final inherited = rules[extendedPermissions[key]] ?? rules[group] ?? rules['*'];
+    final inherited = inheritedToolRule(rules, key);
+    final fallback = switch (policy.mode) {
+      'deny' => 'deny',
+      'auto' => 'auto',
+      _ => readOnly || _reads.hasMatch(key) ? 'auto' : 'ask',
+    };
     final remembered = readOnly && inherited != 'deny' && rules['read:$key'] == 'auto' ? 'auto' : null;
     return {
       'key': key,
       'group': group,
       'description': description,
       'read_only': readOnly,
-      // The catalog describes answers, not just status checks. A click
-      // block still wins even over an explicit dialog allow.
-      'global': key == 'browser_dialog'
-          ? (inherited == 'deny' || rules[key] == 'deny' ? 'deny' : 'ask')
-          : rules[key] ??
-                remembered ??
-                inherited ??
-                (policy.mode == 'auto' || readOnly || _reads.hasMatch(key) ? 'auto' : 'ask'),
+      'global': rules[key] ?? remembered ?? inherited ?? fallback,
     };
   }
 

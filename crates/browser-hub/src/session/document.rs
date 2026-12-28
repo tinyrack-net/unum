@@ -319,6 +319,7 @@ fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::MASK;
 
     fn fixture() -> Value {
         json!({"strings":["HTML","BODY","A","#text","visible","1","none","read-only","href","private-url","hello"],
@@ -513,8 +514,26 @@ mod tests {
         assert!(rows.len() > 4096);
         assert!(rows.iter().any(|r| r[3] == 200));
         assert!(rows.last().unwrap()[2].as_str().unwrap().ends_with("END"));
+        session
+            .shared
+            .cdp
+            .eval(
+                r#"
+            document.body.innerHTML = '<dialog open><p>hello secret</p><button>Confirm</button></dialog>';
+            true
+        "#,
+            )
+            .await?;
+        let layer = session.blockers().await?.remove(0);
+        assert_eq!(layer.message, format!("hello {MASK}"));
+        assert!(layer.actions.is_empty());
+        session.shared.cdp.eval("document.querySelector('p').textContent='abc '.repeat(150);true").await?;
+        let layer = session.blockers().await?.remove(0);
+        assert!(layer.actions.is_empty());
+        assert!(layer.message.chars().count() <= 320);
         session.mark_private().await?;
         assert!(session.document().await.is_err());
+        assert!(session.blockers().await.is_err());
         session.discard().await;
         Ok(())
     }

@@ -476,13 +476,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Run commands').hitTestable(), findsNothing);
-    expect(find.text('Allow all'), findsOneWidget);
+    expect(find.text('Allow'), findsOneWidget);
     final mode = find.descendant(
       of: find.byType(PermissionModePicker),
       matching: find.byType(TRSelect<String>),
     );
     expect(tester.widget<TRSelect<String>>(mode).value, 'auto');
-    expect(find.textContaining('Even in Allow all'), findsNothing);
+    expect(find.textContaining('Even in Allow'), findsNothing);
     expect(find.text('Smart'), findsNothing);
     final surface = tester.getRect(find.ancestor(of: mode, matching: find.byType(TRSettingsForm)));
     expect(tester.getRect(mode), surface);
@@ -490,26 +490,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(session.api.writes, isEmpty);
     expect(find.textContaining('each capsule'), findsOneWidget);
-    expect(find.textContaining('unless a rule requires approval or blocks'), findsOneWidget);
+    expect(find.textContaining('unless a global or agent rule requires approval or blocks'), findsOneWidget);
     expect(
       find.textContaining(
-        'Browser dialog responses, running capsules in the browser and schedule changes still require consent',
+        'Running capsules in the browser and automatic refresh still need consent for each source revision',
       ),
       findsOneWidget,
     );
-    await tester.ensureVisible(find.text('Smart'));
+    expect(find.textContaining('Schedule changes still need confirmation'), findsOneWidget);
+    expect(tester.widget<TRSelect<String>>(mode).items.map((i) => i.label), [
+      'Allow',
+      'Smart',
+      'Ask',
+      'Block',
+    ]);
+    await tester.ensureVisible(find.text('Block').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart'));
+    await tester.tap(find.text('Block').first);
     await tester.pumpAndSettle();
 
     final next = session.api.writes.single;
-    expect(next.mode, 'smart');
+    expect(next.mode, 'deny');
     expect(next.rules['custom'], 'deny');
     expect(next.rules['env_*'], 'ask');
-    session.api.response.complete(next);
+    session.api.response.complete(ToolPolicy.fromJson(next.toJson()));
     await tester.pumpAndSettle();
-    expect(tester.widget<TRSelect<String>>(mode).value, 'smart');
-    expect(find.textContaining('Even in Allow all'), findsNothing);
+    expect(tester.widget<TRSelect<String>>(mode).value, 'deny');
+    expect(find.textContaining('Even in Allow'), findsNothing);
   });
   for (final fail in [true, false]) {
     testWidgets('permissions use confirmed server rules on ${fail ? 'failure' : 'success'}', (tester) async {

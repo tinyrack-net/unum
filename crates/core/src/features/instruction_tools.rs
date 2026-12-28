@@ -38,7 +38,7 @@ impl Tool {
     pub(super) fn spec(self) -> ToolSpec {
         let (description, parameters) = match self {
             Self::Read => (
-                "Read agent settings. Without arguments: the global instructions and every agent's role, model and instruction source, with the current agent marked. With agent (a name): the instructions that agent follows, the instructions_write scope that edits them, and its permission limits.",
+                "Read agent settings. Without arguments: the global instructions and every agent's role, model and instruction source, with the current agent marked. With agent (a name): the instructions that agent follows, the instructions_write scope that edits them, and its permission overrides (permission_limits; omitted rules inherit).",
                 json!({"type":"object","properties":{"agent":{"type":"string"}},"additionalProperties":false}),
             ),
             Self::Write => (

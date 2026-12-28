@@ -760,7 +760,8 @@ pub(crate) async fn turn_deps(
     anyhow::ensure!(agent_id.is_none_or(|id| id == profile.id), "Agent removed. Select another agent.");
     let instructions = profiles.instructions(profile);
     let mut policy = app.store.policy().await?;
-    crate::policy::restrict(&mut policy, &profile.permissions);
+    policy.agent_revision = profiles.revision;
+    crate::policy::apply_agent(&mut policy, &profile.permissions);
     Ok(chat::TurnDeps {
         agent_id: profile.id,
         session: None,

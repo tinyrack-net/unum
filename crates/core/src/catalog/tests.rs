@@ -234,6 +234,8 @@ fn capability_ranking() {
         ("브라우저 클릭", "browser_click"),
         ("browser DOM", "browser_snapshot"),
         ("브라우저 대화상자", "browser_dialog"),
+        ("브라우저 차단요소", "browser_blockers"),
+        ("브라우저 해결", "browser_resolve"),
         ("browser select option", "browser_select"),
         ("browser wait text", "browser_wait"),
         ("브라우저 스크린샷", "browser_screenshot"),
@@ -301,7 +303,7 @@ fn exact_filters_do_not_expand_and_hints_stay_scoped() {
 }
 
 #[test]
-fn default_deny_routes_only_visible_targets_and_honors_ceilings() {
+fn default_deny_routes_only_visible_targets_and_honors_overrides() {
     use Decision::*;
     let mut tools = crate::tools::specs();
     tools.extend(crate::runtime::specs());
@@ -309,6 +311,15 @@ fn default_deny_routes_only_visible_targets_and_honors_ceilings() {
     tools.push(crate::subagents::spec());
     let prepare = |p: &Policy| Catalog::for_agent(tools.clone(), &empty_mcp(), p);
     let names = |specs: &[ToolSpec]| specs.iter().map(|s| s.function.name.clone()).collect::<Vec<_>>();
+    let mut blocked = Policy { mode: policy::Mode::Deny, ..Default::default() };
+    let (catalog, exposed) = prepare(&blocked);
+    assert!(catalog.entries.is_empty() && exposed.is_empty());
+    policy::apply_agent(&mut blocked, &BTreeMap::from([("capsule_list".into(), Auto)]));
+    let (catalog, exposed) = prepare(&blocked);
+    assert_eq!(names(&exposed), ["tool_execute", "tool_search"]);
+    assert!(catalog.contains("capsule_list") && !catalog.contains("capsule_read"));
+    blocked.rules.insert("tool_execute".into(), Deny);
+    assert_eq!(names(&prepare(&blocked).1), ["tool_search"]);
     let mut p = Policy::default();
     p.rules.insert("*".into(), Deny);
     let (c, exposed) = prepare(&p);
@@ -334,12 +345,12 @@ fn default_deny_routes_only_visible_targets_and_honors_ceilings() {
         assert_eq!(policy::decide(&p, wrapper, None, false, &Value::Null), Auto);
     }
     p.rules.insert("tool_execute".into(), Deny);
-    policy::restrict(&mut p, &BTreeMap::from([("tool_search".into(), Deny)]));
+    policy::apply_agent(&mut p, &BTreeMap::from([("tool_search".into(), Deny)]));
     assert_eq!(names(&prepare(&p).1), ["env_list"]);
     for wrapper in ["tool_search", "tool_execute"] {
         assert_eq!(policy::decide(&p, wrapper, None, false, &Value::Null), Deny);
     }
-    policy::restrict(&mut p, &BTreeMap::from([("capsule_*".into(), Deny), ("env_list".into(), Deny)]));
+    policy::apply_agent(&mut p, &BTreeMap::from([("capsule_*".into(), Deny), ("env_list".into(), Deny)]));
     let (c, exposed) = prepare(&p);
     assert!(exposed.is_empty() && c.entries.is_empty());
 }
@@ -366,14 +377,30 @@ fn hidden_prerequisites_and_partial_browser_prompt() {
 fn delegated_catalog_intersects_parent_and_worker_exceptions() {
     use Decision::*;
     let mut p = Policy::default();
-    policy::restrict(&mut p, &BTreeMap::from([("*".into(), Deny), ("capsule_list".into(), Auto)]));
-    policy::restrict(&mut p, &BTreeMap::from([("capsule_read".into(), Auto)]));
-    let (catalog, specs) = Catalog::for_agent(crate::runtime::specs(), &empty_mcp(), &p);
+    policy::apply_agent(&mut p, &BTreeMap::from([("*".into(), Deny), ("capsule_list".into(), Auto)]));
+    let mut child = p.clone();
+    policy::delegate(&mut child, &BTreeMap::from([("capsule_read".into(), Auto)]));
+    let (catalog, specs) = Catalog::for_agent(crate::runtime::specs(), &empty_mcp(), &child);
     assert_eq!(catalog.entries.len(), 1);
     assert!(catalog.contains("capsule_list"));
     assert!(catalog.resolve(&specs, "tool_search", "{}").is_ok());
     assert!(catalog.resolve(&specs, "tool_execute", r#"{"name":"capsule_list","arguments":{}}"#).is_ok());
-    policy::restrict(&mut p, &BTreeMap::from([("capsule_list".into(), Deny)]));
+    policy::delegate(&mut p, &BTreeMap::from([("capsule_list".into(), Deny)]));
     let (catalog, specs) = Catalog::for_agent(crate::runtime::specs(), &empty_mcp(), &p);
     assert!(catalog.entries.is_empty() && specs.is_empty());
+}
+
+#[test]
+fn browser_aliases_use_active_rules_for_discovery_and_resolution() {
+    use Decision::*;
+    let mut p = Policy::default();
+    p.rules.insert("browser_click".into(), Deny);
+    p.rules.insert("browser_snapshot".into(), Deny);
+    policy::apply_agent(&mut p, &[("browser_click".into(), Auto), ("browser_dialog".into(), Deny)].into());
+    let (catalog, specs) = Catalog::for_agent(crate::browser::specs(), &empty_mcp(), &p);
+    for (name, allowed) in [("browser_select", true), ("browser_dialog", false), ("browser_wait", false)] {
+        let args = json!({"name":name,"arguments":{"ref":1,"profile":"test","value":"item"}}).to_string();
+        assert_eq!(catalog.contains(name), allowed);
+        assert_eq!(catalog.resolve(&specs, "tool_execute", &args).is_ok(), allowed);
+    }
 }

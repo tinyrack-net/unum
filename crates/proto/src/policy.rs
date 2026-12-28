@@ -16,12 +16,22 @@ pub enum Mode {
     Ask,
     Smart,
     Auto,
+    Deny,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     #[serde(default)]
     pub rules: BTreeMap<String, Decision>,
+    /// Revision of the profile set used for this turn.
+    #[serde(skip)]
+    pub agent_revision: u64,
+    /// Active profile. These and the parent guards never cross the wire.
+    #[serde(skip)]
+    pub agent_overrides: BTreeMap<String, Decision>,
+    /// Each ancestor resolves against the global policy, even with no overrides.
+    #[serde(skip)]
+    pub parent_guards: Vec<BTreeMap<String, Decision>>,
     /// Turn-local restrictions, never persisted or accepted from clients.
     #[serde(skip)]
     pub ceilings: Vec<BTreeMap<String, Decision>>,
@@ -36,6 +46,9 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             delegated_by: None,
+            agent_revision: 0,
+            agent_overrides: BTreeMap::new(),
+            parent_guards: Vec::new(),
             ceilings: Vec::new(),
             rules: BTreeMap::new(),
             mode: Mode::Auto,
@@ -55,6 +68,6 @@ pub struct PolicyTool {
     pub description: String,
     /// Descriptive only. It does not change how the policy treats a built-in.
     pub read_only: bool,
-    /// What the saved global policy decides, without agent profile limits.
+    /// What the saved global policy decides, without agent overrides.
     pub global: Decision,
 }

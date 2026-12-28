@@ -49,7 +49,7 @@ pub struct AgentProfile {
     pub inherit_instructions: Option<bool>,
     pub model: Option<AgentModel>,
     pub allow_subagent: bool,
-    /// Additional restrictions only; never grants.
+    /// Sparse overrides. Missing keys inherit; an explicit Auto grants access for this profile.
     pub permissions: BTreeMap<String, Decision>,
     /// Whether agents may edit this agent's own text with tools.
     #[serde(default)]

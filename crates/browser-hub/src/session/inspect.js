@@ -67,10 +67,13 @@ const inspect = () => {
 const info = inspect();
 if (!op.click) return info;
 if (!info || info.error || typeof this.click !== 'function') return false;
-this.scrollIntoView({block:'center',inline:'center'});
+if (!op.blocker) this.scrollIntoView({block:'center',inline:'center'});
 const b = this.getBoundingClientRect();
 const hit = this.getRootNode().elementFromPoint(b.left+b.width/2, b.top+b.height/2);
-if (!hit || !this.contains(hit) || !this.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+if (!hit || !b.width || !b.height || !this.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+if (!this.contains(hit)) return layers.blocked(this);
+if (op.clear && layers.scan(op.binding)?.some(x=>x.blocking)!==false) return 'obscured';
+if (op.blocker && !layers.valid(op.binding,op.blocker,this)) return false;
 const now = inspect();
 if (!now || Object.keys(JSON.parse(JSON.stringify(now))).length !== Object.keys(op.click).length ||
     Object.keys(op.click).some(k => op.click[k] !== now[k])) return false;

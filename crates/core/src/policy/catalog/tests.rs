@@ -227,7 +227,7 @@ async fn global_matches_what_enforcement_decides() {
         [("*", Ask), ("env_*", Deny), ("env_list", Auto), ("browser_*", Auto), ("browser_click", Ask)];
     let services = [("*", Deny), (service.as_str(), Ask), (buy.as_str(), Auto), (read.as_str(), Auto)];
     let nested = [("subagent_run", Ask), ("file_read", Deny), ("capsule_*", Deny), ("env_service:*", Ask)];
-    for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+    for mode in [Mode::Auto, Mode::Smart, Mode::Ask, Mode::Deny] {
         for rules in [&[][..], &wildcard, &services, &nested] {
             let policy = f.save(mode, rules).await;
             let tools = f.list().await;
@@ -255,6 +255,18 @@ async fn global_matches_what_enforcement_decides() {
         }
     };
     let (buy, items) = (buy.as_str(), items.as_str());
+    check(
+        Mode::Auto,
+        &[],
+        &[("browser_dialog", Auto), ("browser_resolve", Auto), ("browser_blockers", Auto)],
+    )
+    .await;
+    check(
+        Mode::Auto,
+        &[("browser_click", Deny), ("browser_dialog", Ask)],
+        &[("browser_dialog", Ask), ("browser_resolve", Deny), ("browser_blockers", Auto)],
+    )
+    .await;
     check(Mode::Auto, &[], &[("env_exec", Auto), (buy, Auto), ("browser_share", Auto)]).await;
     check(
         Mode::Smart,
