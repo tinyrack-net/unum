@@ -277,6 +277,8 @@ while True:
     assert 'sessionId' not in cmd and not cmd['method'].startswith('Target.')
     if cmd['method'] == 'Crash': sys.exit(1)
     result = {'home':home}
+    if cmd['method'] == 'Page.getFrameTree':
+        result = {'frameTree':{'frame':{'id':'page'}}}
     if cmd['method'] in ('Storage.getCookies','Network.getAllCookies'):
         assert cmd['params'] == {}
         result = {'cookies':[]}
