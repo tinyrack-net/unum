@@ -169,11 +169,11 @@ async def exercise(ws, provider, model, args, result):
             total = after['fixed'] + after['history']
             result['checkpoints'].append(dict(stage=stage, trigger=expected, window=after['window'],
                 covered=m['covered_until'], before=m['before'], history=after['history'], fixed=after['fixed'],
-                total=total, limit=window * 3 // 10, seconds=round(time.monotonic()-start, 2)))
+                total=total, limit=after['fixed'] + after['budget'], seconds=round(time.monotonic()-start, 2)))
             assert before['model'] == after['model'] == m['model'] == model
             assert before['window'] == after['window'] == window and after['fixed'] > 0
             assert before['history'] == m['before'] > m['after'] == after['history'] >= after['summary'] > 0
-            assert total * 10 <= window * 3 and m['covered_until'] > covered and m['summary'].strip()
+            assert after['history'] < after['budget'] and m['covered_until'] > covered and m['summary'].strip()
             covered = m['covered_until']
             score('summary', m['summary'])
         assert any(e.get('usage', {}).get('window') == window for e in events)

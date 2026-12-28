@@ -20,7 +20,7 @@ Map<String, dynamic> _usage(int history) => {
   'history': history,
   'budget': 9900,
   'summary': 0,
-  'compact_at': 7920,
+  'compact_at': 8910,
 };
 
 Opened _snapshot(String? id, int request, int revision, {bool running = false}) => CoreEvent.fromJson({

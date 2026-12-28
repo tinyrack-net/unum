@@ -472,7 +472,6 @@ void main() {
       'Summary update',
       'Current task',
       'What to preserve',
-      'Summary length',
       'Earlier summary',
       'Summary handoff',
     ]);

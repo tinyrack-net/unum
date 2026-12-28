@@ -1535,7 +1535,7 @@ class _DemoChat extends ChatConnection {
         'history': 94000,
         'budget': 125000,
         'summary': 0,
-        'compact_at': 100000,
+        'compact_at': 112500,
       },
       id: id,
       revision: 0,
