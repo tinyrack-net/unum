@@ -690,9 +690,7 @@ class _Sidebar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: WindowPane(
-            scrollController: scrollController,
-            header: const _SidebarHeader(),
+          child: _SidebarPane(
             body: Builder(
               builder: (context) => CollectionContinuation(
                 controller: scrollController,
@@ -923,18 +921,24 @@ class _LibraryNavigation extends StatelessWidget {
   }
 }
 
-class _SidebarHeader extends StatelessWidget {
-  const _SidebarHeader();
+class _SidebarPane extends StatelessWidget {
+  const _SidebarPane({required this.body});
+  final Widget body;
 
   @override
   Widget build(BuildContext context) {
-    if (!WindowPane.integrated(context)) return const SizedBox.shrink();
-    return TRPaneHeader.standard(
-      leadingAlignment: TRPaneHeaderLeadingAlignment.box,
-      leading: TRPaneLeading.custom(
-        WindowPane.leading(HomeShell._toggle(context), paneWidth: TRMeasurements.sidebarCompactWidth),
+    // Only integrated window controls need a header. An empty floating
+    // header would apply a zero-height gradient mask to the entire list.
+    if (!WindowPane.integrated(context)) return body;
+    return WindowPane(
+      header: TRPaneHeader.standard(
+        leadingAlignment: TRPaneHeaderLeadingAlignment.box,
+        leading: TRPaneLeading.custom(
+          WindowPane.leading(HomeShell._toggle(context), paneWidth: TRMeasurements.sidebarCompactWidth),
+        ),
+        title: const TRPaneTitle.text(''),
       ),
-      title: const TRPaneTitle.text(''),
+      body: body,
     );
   }
 }
@@ -944,8 +948,7 @@ class SidebarLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return WindowPane(
-      header: const _SidebarHeader(),
+    return _SidebarPane(
       body: Builder(
         builder: (context) => ListView(
           primary: false,

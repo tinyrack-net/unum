@@ -381,6 +381,8 @@ void main() {
     await t.tap(find.byType(TRAppShellTrigger));
     await t.pumpAndSettle();
     final main = find.ancestor(of: find.text('Unum'), matching: find.byType(TRNavigationRow));
+    // Hit testing alone cannot detect a transparent header fade.
+    expect(find.ancestor(of: main, matching: find.byType(ShaderMask)), findsNothing);
     expect(main.hitTestable(), findsOneWidget);
     expect(t.getTopLeft(main).dy, TRSpacing.medium);
     expect(t.getTopLeft(main).dy, lessThan(t.getTopLeft(find.text('Search')).dy));
