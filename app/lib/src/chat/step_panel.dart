@@ -103,27 +103,25 @@ class _StepPanelBodyState extends State<_StepPanelBody> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final item = widget.panel.item;
-    return SelectionArea(
-      key: ValueKey(_id),
-      child: switch (item) {
-        _ToolItem() => ActionDetails(
-          tool: item.name,
-          arguments: item.arguments,
-          output: item.output,
-          status: _stepStatusLabel(context.l10n, item),
-        ),
-        _SummaryItem(:final live) => ValueListenableBuilder<String>(
-          valueListenable: live,
-          // Model reasoning must not load remote images.
-          builder: (_, text, _) => ChatMarkdown(text, localOnly: true, transcript: true),
-        ),
-        _ => const SizedBox.shrink(),
-      },
-    );
-  }
+  Widget build(BuildContext context) =>
+      SelectionArea(key: ValueKey(_id), child: _stepDetails(widget.panel.item));
 }
+
+Widget _inlineStep(BuildContext context, _Item item) => ConstrainedBox(
+  key: ValueKey(_stepId(item)),
+  constraints: const BoxConstraints(maxHeight: TRMeasurements.measureXl),
+  child: SingleChildScrollView(primary: false, child: SelectionArea(child: _stepDetails(item))),
+);
+
+Widget _stepDetails(_Item item) => switch (item) {
+  _ToolItem() => ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),
+  _SummaryItem(:final live) => ValueListenableBuilder<String>(
+    valueListenable: live,
+    // Model reasoning must not load remote images.
+    builder: (_, text, _) => ChatMarkdown(text, localOnly: true, transcript: true),
+  ),
+  _ => const SizedBox.shrink(),
+};
 
 class _StepPanelActions extends StatelessWidget {
   const _StepPanelActions(this.panel);

@@ -380,17 +380,10 @@ class _Facts {
 /// Everything one call sent and received, exactly as the agent saw it: nothing
 /// masked, shortened, translated or left out. Only labels are localized.
 class ActionDetails extends StatelessWidget {
-  const ActionDetails({
-    required this.tool,
-    required this.arguments,
-    required this.output,
-    this.status,
-    super.key,
-  });
+  const ActionDetails({required this.tool, required this.arguments, required this.output, super.key});
   final String tool;
   final Object? arguments;
   final String? output;
-  final String? status;
 
   static const _json = JsonEncoder.withIndent('  ');
 
@@ -452,7 +445,7 @@ class ActionDetails extends StatelessWidget {
     );
     return TRFlowColumn.group(
       children: [
-        if (status != null || place.isNotEmpty) AppText.support([?status, ...place].join(' · ')),
+        if (place.isNotEmpty) AppText.support(place.join(' · ')),
         if (rows.isNotEmpty) _ArgumentRows(rows),
         if (code != null)
           block(

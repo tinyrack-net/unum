@@ -56,7 +56,7 @@ class _Harness {
       .single;
 
   Finder group(int count) =>
-      find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label.startsWith('$count '));
+      find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Tool calls: $count');
   double y(Finder f) => t.getTopLeft(f).dy;
 
   Future<void> idle(int frames, [int ms = 16]) async {
@@ -194,7 +194,7 @@ void main() {
     await h.done();
   });
 
-  testWidgets('one call inside an open group opens above a still transcript', (t) async {
+  testWidgets('one call inside an open group expands inline below a fixed header', (t) async {
     final h = await _Harness.mount(t);
     final f = h.group(6);
     await h.place(f);
@@ -204,11 +204,12 @@ void main() {
     final top = h.y(call), height = t.getSize(f).height;
     await h.tap(call);
     expect(await h.watch(call, top: top, each: h.delta), lessThan(1));
-    expect(find.descendant(of: find.byType(TRDialog), matching: find.text('ok 2')), findsOneWidget);
-    expect(t.getSize(f).height, height);
-    await t.binding.handlePopRoute();
-    expect(await h.watch(call, top: top, each: h.delta), lessThan(1));
+    expect(find.descendant(of: call, matching: find.text('ok 2')), findsOneWidget);
     expect(find.byType(TRDialog), findsNothing);
+    expect(t.getSize(f).height, greaterThan(height));
+    await h.tap(call);
+    expect(await h.watch(call, top: top, each: h.delta), lessThan(1));
+    expect(t.getSize(f).height, height);
     await h.done();
   });
 

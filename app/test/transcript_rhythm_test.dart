@@ -32,12 +32,12 @@ void main() {
         const ErrorItem('Stopped'),
       ], width: width);
       Rect at(String s) => t.getRect(find.textContaining(s));
-      final first = at('2 actions'), answer = at('Ship it?'), second = at('3 actions');
+      final first = at('Tool calls: 2'), answer = at('Ship it?'), second = at('Tool calls: 3');
       expect(answer.left, first.left);
       expect(answer.center.dy - first.center.dy, closeTo(32, 0.5));
       expect(second.center.dy - answer.center.dy, closeTo(32, 0.5));
       final alert = t.getRect(find.byType(TRAlert));
-      final row = t.getRect(find.widgetWithText(TRChatToolDisclosure, '3 actions'));
+      final row = t.getRect(find.widgetWithText(TRChatToolDisclosure, 'Tool calls: 3'));
       expect(alert.top - row.bottom, 8);
       await t.pumpWidget(const SizedBox());
     });
@@ -53,7 +53,7 @@ void main() {
       const ErrorItem('Stopped'),
     ]);
     expect(find.byType(TRChatToolDisclosure), findsOneWidget);
-    expect(find.text('40 actions'), findsOneWidget);
+    expect(find.text('Tool calls: 40'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 
