@@ -430,6 +430,7 @@ class _SidebarScrollState extends State<_SidebarScroll> {
 class _SidebarDirectory {
   List<Project>? _folders;
   List<ConversationSummary>? _chats;
+  String? mainId;
   final projectIndices = <String, int>{};
   final byProject = <String?, List<ConversationSummary>>{};
   final chatIndices = <String, int>{};
@@ -450,9 +451,14 @@ class _SidebarDirectory {
     byProject.clear();
     chatIndices.clear();
     scopes.clear();
+    mainId = null;
     for (final c in chats ?? const <ConversationSummary>[]) {
-      final rows = byProject[c.project] ??= [];
       scopes[c.id] = c.project;
+      if (c.isMain) {
+        mainId = c.id;
+        continue;
+      }
+      final rows = byProject[c.project] ??= [];
       chatIndices[c.id] = rows.length;
       rows.add(c);
     }
@@ -601,6 +607,7 @@ class _Sidebar extends StatelessWidget {
     }
     // Opening a cached folder can restore its pages synchronously.
     directory.update(session);
+    final mainId = directory.mainId;
     final byProject = directory.byProject;
     final hidden = <String?, List<ConversationActivity>>{};
     for (final a in session.activity.all) {
@@ -678,7 +685,6 @@ class _Sidebar extends StatelessWidget {
       }
     }
 
-    void newChat() => onGo(Routes.chat);
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -686,11 +692,7 @@ class _Sidebar extends StatelessWidget {
         Expanded(
           child: WindowPane(
             scrollController: scrollController,
-            header: _SidebarHeader(
-              name: session.status?.name ?? 'Unum',
-              activity: unmatched,
-              newChat: newChat,
-            ),
+            header: const _SidebarHeader(),
             body: Builder(
               builder: (context) => CollectionContinuation(
                 controller: scrollController,
@@ -704,6 +706,10 @@ class _Sidebar extends StatelessWidget {
                         slivers: [
                           SliverToBoxAdapter(
                             child: _LibraryNavigation(
+                              mainId: mainId,
+                              mainSelected: mainId != null && mainId == open,
+                              activity: mainId == null ? null : session.activity[mainId],
+                              unmatched: unmatched,
                               location: location,
                               unread: unread,
                               onGo: onGo,
@@ -822,14 +828,7 @@ class _Sidebar extends StatelessWidget {
                       uiSize: UnumSize.touch,
                       onPressed: () => onGo(Routes.settings),
                     ),
-                    TRIconButton(
-                      intent: AppAction.commit,
-                      appearance: AppAction.submit,
-                      uiSize: UnumSize.touch,
-                      icon: const Icon(LucideIcons.squarePen),
-                      onPressed: newChat,
-                      label: context.l10n.chatNewConversation,
-                    ),
+                    TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
                   ],
                 )
               else
@@ -850,7 +849,20 @@ class _Sidebar extends StatelessWidget {
 }
 
 class _LibraryNavigation extends StatelessWidget {
-  const _LibraryNavigation({this.location, this.unread = 0, this.onGo, this.onSearch});
+  const _LibraryNavigation({
+    this.mainId,
+    this.mainSelected = false,
+    this.activity,
+    this.unmatched,
+    this.location,
+    this.unread = 0,
+    this.onGo,
+    this.onSearch,
+  });
+  final String? mainId;
+  final bool mainSelected;
+  final ConversationActivity? activity;
+  final _Signal? unmatched;
   final VoidCallback? onSearch;
   final String? location;
   final int unread;
@@ -860,6 +872,15 @@ class _LibraryNavigation extends StatelessWidget {
     final l = context.l10n;
     return TRNavigationGroup(
       children: [
+        if (mainId != null || onGo == null)
+          TRNavigationRow(
+            leading: const Icon(LucideIcons.sparkles),
+            label: _ActivityTitle('Unum', _Signal.of(activity), phase: activity?.phase),
+            disclosure: false,
+            selected: mainSelected,
+            onPressed: mainId == null ? null : () => onGo!(Routes.conversation(mainId!)),
+            trailing: unmatched == null ? null : _ActivityMarker(unmatched!),
+          ),
         TRNavigationRow(
           leading: const Icon(LucideIcons.search),
           label: Text(l.commonSearch),
@@ -886,44 +907,30 @@ class _LibraryNavigation extends StatelessWidget {
                   )
                 : null,
           ),
+        TRNavigationRow(
+          leading: const Icon(LucideIcons.squarePen),
+          label: Text(l.chatNewConversation),
+          disclosure: false,
+          selected: location == Routes.chat,
+          onPressed: onGo == null ? null : () => onGo!(Routes.chat),
+        ),
       ],
     );
   }
 }
 
 class _SidebarHeader extends StatelessWidget {
-  const _SidebarHeader({required this.name, this.activity, this.newChat});
-  final String name;
-  final _Signal? activity;
-  final VoidCallback? newChat;
+  const _SidebarHeader();
 
   @override
   Widget build(BuildContext context) {
-    final mobile = _mobile(context);
-    final integrated = WindowPane.integrated(context);
+    if (!WindowPane.integrated(context)) return const SizedBox.shrink();
     return TRPaneHeader.standard(
       leadingAlignment: TRPaneHeaderLeadingAlignment.box,
       leading: TRPaneLeading.custom(
-        integrated
-            ? WindowPane.leading(HomeShell._toggle(context), paneWidth: TRMeasurements.sidebarCompactWidth)
-            : Icon(LucideIcons.sparkles, color: context.tinyrackTheme.textMuted),
+        WindowPane.leading(HomeShell._toggle(context), paneWidth: TRMeasurements.sidebarCompactWidth),
       ),
-      // Unknown activity can also belong to a global chat, not a folder.
-      title: activity == null ? TRPaneTitle.text(name) : TRPaneTitle.custom(_ActivityTitle(name, activity)),
-      trailing: mobile
-          ? TRPaneTrailing.icons(
-              TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
-            )
-          : null,
-      paneActions: [
-        if (!mobile)
-          TRPaneAction(
-            iconOnly: true,
-            icon: LucideIcons.squarePen,
-            label: context.l10n.chatNewConversation,
-            onPressed: newChat,
-          ),
-      ],
+      title: TRPaneTitle.custom(const SizedBox.shrink()),
     );
   }
 }
@@ -934,7 +941,7 @@ class SidebarLoading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return WindowPane(
-      header: const _SidebarHeader(name: 'Unum'),
+      header: const _SidebarHeader(),
       body: Builder(
         builder: (context) => ListView(
           primary: false,

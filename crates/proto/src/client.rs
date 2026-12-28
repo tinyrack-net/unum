@@ -864,6 +864,9 @@ pub struct ConversationPageQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationPage {
+    /// Only on the first global page. Never counted in items or the cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<ConversationSummary>,
     pub items: Vec<ConversationSummary>,
     pub next_cursor: Option<String>,
 }
@@ -871,6 +874,9 @@ pub struct ConversationPage {
 /// `GET /api/conversations` (newest first) and `GET /api/conversations/{id}/summary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationSummary {
+    /// Permanent global conversation; not user-manageable.
+    #[serde(default)]
+    pub is_main: bool,
     pub id: Uuid,
     pub title: String,
     pub created_at: u64,

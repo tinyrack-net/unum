@@ -350,7 +350,7 @@ void main() {
     expect(find.text('Chat 23').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('scrolled phone sidebar keeps the brand throughout the swipe and route handoff', (t) async {
+  testWidgets('scrolled phone sidebar keeps the footer throughout the swipe and route handoff', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     addTearDown(t.view.resetPhysicalSize);
@@ -360,6 +360,13 @@ void main() {
       ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
       ..projects = []
       ..conversations = [
+        ConversationSummary.fromJson({
+          'id': 'main',
+          'title': 'Unum',
+          'is_main': true,
+          'created_at': 1,
+          'updated_at': 1,
+        }),
         for (var i = 0; i < 30; i++)
           ConversationSummary.fromJson({'id': '$i', 'title': 'Chat $i', 'created_at': 1, 'updated_at': 1}),
       ];
@@ -373,38 +380,39 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byType(TRAppShellTrigger));
     await t.pumpAndSettle();
-    void expectPinnedBrand() {
-      final brand = find.text('Unum');
-      expect(brand, findsOneWidget);
-      final pane = find.ancestor(of: brand, matching: find.byType(TRFloatingPane)).first;
-      expect(t.widget<TRFloatingPane>(pane).keepTitle, isTrue);
-      expect(t.widget<TRFloatingPane>(pane).titleSurface, isFalse);
-      final header = find.ancestor(of: brand, matching: find.byType(TRPaneHeader));
-      expect(t.getCenter(brand).dy, closeTo(t.getCenter(header).dy, .5));
-      expect(find.ancestor(of: brand, matching: find.byType(Opacity)), findsNothing);
+    final main = find.ancestor(of: find.text('Unum'), matching: find.byType(TRNavigationRow));
+    expect(main.hitTestable(), findsOneWidget);
+    expect(t.getTopLeft(main).dy, TRSpacing.medium);
+    expect(t.getTopLeft(main).dy, lessThan(t.getTopLeft(find.text('Search')).dy));
+    void expectPinnedFooter() {
+      expect(find.byType(TRAppShellClose), findsOneWidget);
+      expect(
+        find.ancestor(of: find.byType(TRAppShellClose), matching: find.byType(Scrollable)),
+        findsNothing,
+      );
     }
 
-    expectPinnedBrand();
     final list = find.byKey(const PageStorageKey('sidebar'));
     final position = t
         .state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first)
         .position;
     position.jumpTo(position.maxScrollExtent);
     await t.pumpAndSettle();
-    expectPinnedBrand();
+    expectPinnedFooter();
+    expect(main.hitTestable(), findsNothing);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     final swipe = await t.startGesture(const Offset(60, 400));
     await swipe.moveBy(const Offset(300, 0));
     await t.pump();
-    expectPinnedBrand();
+    expectPinnedFooter();
     await swipe.up();
     // The swipe preview is replaced by a modal route after the spring settles.
     // Skipping directly to pumpAndSettle misses a one-frame flash at handoff.
     final preview = t.element(list);
     do {
       await t.pump(const Duration(milliseconds: 16));
-      expectPinnedBrand();
+      expectPinnedFooter();
     } while (t.binding.hasScheduledFrame);
     expect(t.element(list), isNot(same(preview)));
   });
@@ -512,7 +520,7 @@ void main() {
     expect(find.text('Project chat'), findsNothing);
     await t.tap(find.text('Workspace'));
     await t.pumpAndSettle();
-    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'New chat'), findsOneWidget);
+    expect(find.ancestor(of: find.text('New chat'), matching: find.byType(TRNavigationRow)), findsOneWidget);
     for (final name in ['Project chat', 'General chat']) {
       final row = find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow));
       expect(row, findsOneWidget, reason: name);
@@ -1099,7 +1107,7 @@ void main() {
         }
       }
       router.go('/');
-      await check('/');
+      await check(Routes.chat);
       router.go('/settings/skills');
       await check('/settings/skills');
       expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Import ZIP'), findsOneWidget);
@@ -1111,7 +1119,7 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 90));
       expect(t.getTopLeft(find.byType(SettingsShell)).dx, greaterThan(0));
-      await check('/');
+      await check(Routes.chat);
       expect(find.byType(SettingsShell), findsNothing);
       expect(frameworkHandlesBack, isFalse, reason: 'Return Back to Android at the chat root');
       expect(t.getSize(find.byType(TRAppShellMain).last).width, width < 600 ? width : lessThan(width));

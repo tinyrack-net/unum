@@ -116,10 +116,12 @@ mod tests {
             oidc::identity_key(ISSUER, "original")
         );
         assert_eq!(
-            sqlx::query_scalar::<_, String>("SELECT title FROM conversations WHERE owner_id=$1")
-                .bind(PRIMARY.to_string())
-                .fetch_one(&db.pool)
-                .await?,
+            sqlx::query_scalar::<_, String>(
+                "SELECT title FROM conversations WHERE owner_id=$1 AND is_main=0"
+            )
+            .bind(PRIMARY.to_string())
+            .fetch_one(&db.pool)
+            .await?,
             "retained"
         );
         assert_eq!(

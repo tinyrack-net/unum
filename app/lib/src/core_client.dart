@@ -2875,16 +2875,20 @@ class SearchHit {
 
 class ConversationPage {
   ConversationPage.fromJson(Map<String, dynamic> j)
-    : items = [for (final item in j['items'] as List) ConversationSummary.fromJson(item)],
+    : main = j['main'] == null ? null : ConversationSummary.fromJson(j['main']),
+      items = [for (final item in j['items'] as List) ConversationSummary.fromJson(item)],
       nextCursor = j['next_cursor'] as String?;
 
+  final ConversationSummary? main;
   final List<ConversationSummary> items;
   final String? nextCursor;
 }
 
 class ConversationSummary {
+  final bool isMain;
   ConversationSummary.fromJson(Map<String, dynamic> j)
-    : id = j['id'] as String,
+    : isMain = j['is_main'] as bool? ?? false,
+      id = j['id'] as String,
       title = j['title'] as String,
       createdAt = DateTime.fromMillisecondsSinceEpoch((j['created_at'] as int) * 1000),
       updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000),

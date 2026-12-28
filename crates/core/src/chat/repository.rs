@@ -64,7 +64,7 @@ impl ConversationRepository {
     ) -> Result<Option<(Stored, entries::Progress, ConversationActivity, Option<Recovery>)>> {
         let mut tx = self.0.pool.begin().await?;
         let Some(row) = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports, goal FROM conversations WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL",
+            "SELECT id, is_main, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports, goal FROM conversations WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL",
         )
         .bind(id.to_string()).bind(self.0.owner.to_string())
         .fetch_optional(&mut *tx)
@@ -102,7 +102,7 @@ impl ConversationRepository {
 
     pub(super) async fn list(&self) -> Result<Vec<ConversationSummary>> {
         let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, project_id FROM conversations \
+            "SELECT id, is_main, title, created_at, updated_at, project_id FROM conversations \
              WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0 ORDER BY updated_at DESC, created_at DESC, id",
         ).bind(self.0.owner.to_string())
         .fetch_all(&self.0.pool)
@@ -112,7 +112,7 @@ impl ConversationRepository {
 
     pub(super) async fn summary(&self, id: Uuid) -> Result<Option<ConversationSummary>> {
         sqlx::query(
-            "SELECT id, title, created_at, updated_at, project_id FROM conversations \
+            "SELECT id, is_main, title, created_at, updated_at, project_id FROM conversations \
              WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL AND scheduled=0",
         )
         .bind(id.to_string())
@@ -138,8 +138,8 @@ impl ConversationRepository {
         macro_rules! page_sql {
             ($scope:literal, $seek:expr, $limit:literal) => {
                 concat!(
-                    "SELECT id, title, created_at, updated_at, project_id FROM conversations ",
-                    "WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0 AND ",
+                    "SELECT id, is_main, title, created_at, updated_at, project_id FROM conversations ",
+                    "WHERE owner_id=$1 AND archived_at IS NULL AND scheduled=0 AND is_main=0 AND ",
                     $scope,
                     $seek,
                     " ORDER BY updated_at DESC, created_at DESC, id LIMIT ",
@@ -171,6 +171,17 @@ impl ConversationRepository {
             (true, false) => page_sql!("project_id=$2", "", "$3"),
             (true, true) => page_sql!("project_id=$2", seek!("$3", "$4", "$5"), "$6"),
         };
+        let main = if project.is_none() && after.is_none() {
+            let row = sqlx::query(
+                "SELECT id, is_main, title, created_at, updated_at, project_id FROM conversations WHERE owner_id=$1 AND is_main=1",
+            )
+            .bind(self.0.owner.to_string())
+            .fetch_one(&self.0.pool)
+            .await?;
+            Some(summary_from(&row)?)
+        } else {
+            None
+        };
         let mut query = sqlx::query(sql).bind(self.0.owner.to_string());
         if let Some(project) = project {
             query = query.bind(project.to_string());
@@ -192,7 +203,7 @@ impl ConversationRepository {
         } else {
             None
         };
-        Ok(ConversationPage { items, next_cursor })
+        Ok(ConversationPage { main, items, next_cursor })
     }
 
     pub(super) async fn project_ids(&self, project: Uuid) -> Result<Vec<Uuid>> {
@@ -289,10 +300,11 @@ mod page_tests {
                 .bind(i64::from(n == 8)).bind((n == 9).then_some(10_i64)).bind(db.owner.to_string()).execute(&db.pool).await?;
         }
         let chats = Conversations::load(db.clone()).await?;
-        assert_eq!(chats.list().await?.len(), 7);
+        assert_eq!(chats.list().await?.len(), 8);
         let mut cursor = None;
         for n in [2, 3, 1, 4] {
             let page = chats.page(request(None, cursor, 1)).await?;
+            assert_eq!(page.main.is_some(), n == 2);
             assert_eq!(page.items.len(), 1);
             assert_eq!(page.items[0].id, id(n));
             cursor = page.next_cursor;
@@ -300,6 +312,7 @@ mod page_tests {
         }
         let first = chats.page(request(Some(project), None, 1)).await?;
         assert_eq!(chats.project_count(project).await?, 2);
+        assert!(first.main.is_none());
         assert_eq!(first.items[0].id, id(5));
         let cursor = first.next_cursor.unwrap();
         assert!(

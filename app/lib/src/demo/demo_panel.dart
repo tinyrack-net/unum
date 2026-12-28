@@ -50,7 +50,8 @@ class Scenario {
   static final all = [
     Scenario('chat.approval', '/c/demo', (l) => l.statusWaiting),
     for (final kind in demoRequests.keys) Scenario('chat.request.$kind', '/c/demo', (l) => 'Request · $kind'),
-    Scenario('chat.new', '/', (l) => l.chatNewConversation),
+    Scenario('chat.main', '/', (_) => 'Unum'),
+    Scenario('chat.new', '/new', (l) => l.chatNewConversation),
     Scenario('chat.activity', '/c/demo', (l) => l.homeActivityDemo),
     Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
     Scenario('chat.thinking', '/c/demo', (l) => l.chatThoughtProcess),

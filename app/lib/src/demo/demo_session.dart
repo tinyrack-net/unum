@@ -327,6 +327,7 @@ class DemoBackend implements LocalBackend {
       {'id': 'workspace', 'name': 'Workspace', 'env': 'studio-1', 'path': '/home/alex'},
   ];
   late final summaries = [
+    if (scenario == 'chat.main') summary('main', 'Unum')..['is_main'] = true,
     summary('demo', switch (scenario) {
       'chat.html' => 'Unum architecture',
       'chat.capsule' => 'Counter',

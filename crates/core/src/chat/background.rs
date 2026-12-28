@@ -420,8 +420,10 @@ mod tests {
         assert_eq!(c.active_history().2.len(), 2);
         assert_eq!(c.with(|s| s.stored.reports.len()), 6);
         c.persist().await?;
-        let saved: String =
-            sqlx::query_scalar("SELECT background_reports FROM conversations").fetch_one(&db.pool).await?;
+        let saved: String = sqlx::query_scalar("SELECT background_reports FROM conversations WHERE id=$1")
+            .bind(c.id.to_string())
+            .fetch_one(&db.pool)
+            .await?;
         let saved: Vec<Value> = serde_json::from_str(&saved)?;
         assert_eq!(saved.len(), ids.len());
         for (row, id) in saved.iter().zip(&ids) {

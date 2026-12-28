@@ -1017,7 +1017,10 @@ mod tests {
         sqlx::query("CREATE TRIGGER fail_tail BEFORE INSERT ON conversation_entries WHEN NEW.position=5 BEGIN SELECT RAISE(FAIL,'tail'); END").execute(&db.pool).await?;
         assert!(c.persist().await.is_err());
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations").fetch_one(&db.pool).await?,
+            sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations WHERE id=$1")
+                .bind(c.id.to_string())
+                .fetch_one(&db.pool)
+                .await?,
             5
         );
         sqlx::query("DROP TRIGGER fail_tail").execute(&db.pool).await?;
