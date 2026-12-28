@@ -223,7 +223,7 @@ void main() {
       '../editor': 'Danger AlertDialog',
       '../settings_framework': 'Menu Danger Danger Select Select',
       '../device/updates': 'AlertDialog AlertDialog',
-      '../files/viewer': 'Viewer',
+      '../files/viewer': 'Viewer Menu',
       '../files/viewer_info': 'Panel',
       '../chat/model_picker': 'Select Editor Select Select',
       '../l10n/localization': 'Select',
