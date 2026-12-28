@@ -144,6 +144,9 @@ protecting outputs in the same tree.
 
 ## Client
 
+* Minimize layout shifts throughout the app. Keep content and controls in place
+  as data loads or state changes so users can keep reading and interacting.
+
 * `~/Workspaces/tinyrack/tinest` is an abandoned, unfinished project. It may
   be read for ideas, but never copy from it or treat it as a correct
   reference; verify against the package source, docs and actual behavior.

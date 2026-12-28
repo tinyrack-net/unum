@@ -45,7 +45,6 @@ class StreamingReply extends StatefulWidget {
     required this.streaming,
     required this.complete,
     this.actions,
-    this.separateProgress = false,
     this.fresh = false,
     super.key,
   });
@@ -56,10 +55,6 @@ class StreamingReply extends StatefulWidget {
   final bool fresh;
   final bool complete;
   final Widget? actions;
-
-  /// The transcript already reserves a separate tool and action slot. A
-  /// standalone streaming reply still reserves its own eventual actions.
-  final bool separateProgress;
 
   @override
   State<StreamingReply> createState() => _StreamingReplyState();
@@ -135,9 +130,7 @@ class _StreamingReplyState extends State<StreamingReply> {
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
       body: document ? ReplySelectionScope(child: body) : body,
-      footer: widget.complete || (widget.streaming && !widget.separateProgress)
-          ? ReplyActions(fresh: _finishing, child: actions)
-          : null,
+      footer: widget.complete || widget.streaming ? ReplyActions(fresh: _finishing, child: actions) : null,
     );
   }
 }

@@ -103,7 +103,7 @@ void main() {
 
     TRChatToolDisclosure row() => t.widget(find.byType(TRChatToolDisclosure));
     await add(TurnActivity(TurnPhase.reasoning, null, now, now));
-    expect(find.byType(TRChatStatusRow), findsOneWidget);
+    expect(find.byType(TRChatStatusRow), findsNothing);
     await add(const SummaryDelta('s', 'first'));
     expect(find.byType(TRChatStatusRow), findsNothing);
     expect((row().label, row().status), ('Thinking', TRChatToolStatus.running));
@@ -113,12 +113,9 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     await add(const ThoughtEvent(5));
     await add(TurnActivity(TurnPhase.generating, 'env_exec', now, now));
-    expect(
-      (row().label, row().status, row().open),
-      ('Thought process · 5s', TRChatToolStatus.succeeded, true),
-    );
+    expect((row().label, row().status, row().open), ('Thought process · 5s', TRChatToolStatus.running, true));
     expect(t.getTopLeft(find.byType(TRChatToolDisclosure)), top);
-    expect(find.byType(TRChatStatusRow), findsOneWidget);
+    expect(find.byType(TRChatStatusRow), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
 

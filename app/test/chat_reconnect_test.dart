@@ -843,6 +843,8 @@ void main() {
         UserItem('', attachments: [ChatAttachment('a', 'notes.txt', 'text/plain', 12, null, null)]),
         ToolItem('b', 'env_list', {}, ok: true),
         UserItem('next'),
+        // End with actual output so TurnDone does not insert an empty-answer notice.
+        ToolItem('c', 'env_list', {}, ok: true),
       ], running: true);
       await t.pump();
       await t.pump(const Duration(seconds: 1));
@@ -1777,114 +1779,103 @@ void main() {
   });
 
   final progress = find.byWidgetPredicate(
-    (w) =>
-        w is TRChatStatusRow && w.status == TRChatToolStatus.running ||
-        w is TRChatToolDisclosure && w.status == TRChatToolStatus.running,
+    (w) => w is TRChatToolDisclosure && w.status == TRChatToolStatus.running,
   );
+  final ring = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(TRSpinner));
+  void expectRingOnly() {
+    expect(find.byType(TRChatStatusRow), findsNothing);
+    expect(progress, findsNothing);
+    expect(ring, findsOneWidget);
+  }
 
   for (final width in [390.0, 1024.0]) {
     for (final (prose, reading) in [(true, false), (false, false), (true, true)]) {
-      testWidgets('steady activity slot at $width after prose=$prose reading=$reading', (t) async {
-        t.view.devicePixelRatio = 1;
-        t.view.physicalSize = Size(width, 740);
-        addTearDown(t.view.reset);
-        final socket = (await _mount(t, adaptive: true)).sockets.single;
-        final now = DateTime.now();
-        socket.snapshot(
-          [
-            for (var i = 0; i < 14; i++) ...[UserItem('Earlier $i'), AssistantItem('Previous $i')],
-            const UserItem('Inspect'),
-            if (prose) const AssistantItem('I will check the workspace.'),
-          ],
-          running: true,
-          activity: TurnActivity(TurnPhase.generating, 'env_exec', now, now),
-        );
-        await t.pump();
-        for (var i = 0; i < 12; i++) {
-          await t.pump(const Duration(milliseconds: 80));
-        }
-        final pos = t
-            .widgetList<Scrollable>(find.byType(Scrollable))
-            .map((w) => w.controller)
-            .whereType<TranscriptController>()
-            .single
-            .position;
-        expect(pos.extentBefore, greaterThan(0));
-        expect(pos.extentAfter, 0);
-        if (reading) {
-          pos.pointerScroll(-40);
-          await t.pump();
-          expect(pos.extentAfter, 40);
-        }
-        final anchor = prose ? find.byType(StreamingReply).last : find.byType(TRChatUserBubble).last;
-        Finder inside(Finder target) => find.descendant(of: progress, matching: target);
-        final title = find.text('Preparing the next action…');
-        expect(title, findsOneWidget);
-        // Compare both horizontal edges, not only row heights. Include the
-        // first frame, before a scroll correction could hide a bad layout.
-        Object geometry() {
-          expect(inside(find.text('Running')), findsNothing);
-          final row = t.widget(progress);
-          final current = row is TRChatToolDisclosure ? row.label : (row as TRChatStatusRow).label;
-          return (
-            extent: pos.maxScrollExtent,
-            offset: pos.pixels,
-            anchor: t.getTopLeft(anchor),
-            activity: t.getRect(progress),
-            composer: t.getRect(find.byType(TRChatComposer)),
-            leading: t.getCenter(inside(find.byType(TRSpinner))),
-            label: t.getTopLeft(inside(find.text(current))),
+      testWidgets(
+        'review ↔ execution keeps tool geometry and scroll at $width after prose=$prose reading=$reading',
+        (t) async {
+          t.view.devicePixelRatio = 1;
+          t.view.physicalSize = Size(width, 740);
+          addTearDown(t.view.reset);
+          final socket = (await _mount(t, adaptive: true)).sockets.single;
+          final now = DateTime.now();
+          socket.snapshot(
+            [
+              for (var i = 0; i < 14; i++) ...[UserItem('Earlier $i'), AssistantItem('Previous $i')],
+              const UserItem('Inspect'),
+              if (prose) const AssistantItem('I will check the workspace.'),
+              const ToolItem('a', 'env_exec', {}),
+            ],
+            running: true,
+            activity: TurnActivity(TurnPhase.executing, 'env_exec', now, now),
           );
-        }
+          await t.pump();
+          for (var i = 0; i < 12; i++) {
+            await t.pump(const Duration(milliseconds: 80));
+          }
+          final pos = t
+              .widgetList<Scrollable>(find.byType(Scrollable))
+              .map((w) => w.controller)
+              .whereType<TranscriptController>()
+              .single
+              .position;
+          expect(pos.extentBefore, greaterThan(0));
+          expect(pos.extentAfter, 0);
+          if (reading) {
+            pos.pointerScroll(-40);
+            await t.pump();
+            expect(pos.extentAfter, 40);
+          }
+          final anchor = prose ? find.byType(StreamingReply).last : find.byType(TRChatUserBubble).last;
+          Finder inside(Finder target) => find.descendant(of: progress, matching: target);
+          // Measure the rendered header on every frame, before follow corrections can mask a jump.
+          Object geometry() {
+            expect(find.byType(TRChatStatusRow), findsNothing);
+            expect(find.byType(TRChatToolDisclosure), findsOneWidget);
+            final current = t.widget<TRChatToolDisclosure>(progress).label;
 
-        final before = geometry();
-        for (final event in const [
-          ToolCallEvent('a', 'env_exec', {}),
-          ToolResultEvent('a', true, 'ok'),
-          ToolCallEvent('b', 'env_exec', {}),
-          ToolResultEvent('b', true, 'ok'),
-        ]) {
-          socket.frames.add(event);
-          // Sample every vsync, including event delivery and the follow animation.
-          for (var frame = 0; frame < 30; frame++) {
-            final ms = frame == 0 ? 0 : 16;
-            await t.pump(Duration(milliseconds: ms));
-            final current = geometry();
-            if (event is ToolResultEvent) {
-              expect(t.widget(progress), isA<TRChatStatusRow>());
-              expect(
-                t.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure).first).status,
-                TRChatToolStatus.succeeded,
-              );
-              expect(
-                t.getRect(progress).top,
-                greaterThanOrEqualTo(t.getRect(find.byType(TRChatToolDisclosure).first).bottom),
-              );
-              continue;
-            }
-            if (event is ToolCallEvent && event.id == 'a') {
-              expect(current, before, reason: '${event.runtimeType} frame $frame');
+            return (
+              extent: pos.maxScrollExtent,
+              offset: pos.pixels,
+              anchor: t.getTopLeft(anchor),
+              activity: t.getRect(progress),
+              composer: t.getRect(find.byType(TRChatComposer)),
+              leading: t.getCenter(inside(find.byType(TRSpinner))),
+              label: t.getTopLeft(inside(find.text(current))),
+            );
+          }
+
+          final before = geometry();
+          for (final event in [
+            const ToolResultEvent('a', true, 'ok'),
+            TurnActivity(TurnPhase.reviewing, 'env_exec', now, now),
+            const ToolCallEvent('b', 'env_exec', {}),
+            TurnActivity(TurnPhase.executing, 'env_exec', now, now),
+            const ToolResultEvent('b', true, 'ok'),
+            TurnActivity(TurnPhase.reviewing, 'env_exec', now, now),
+          ]) {
+            socket.frames.add(event);
+            // Sample every vsync, including event delivery and the follow animation.
+            for (var frame = 0; frame < 30; frame++) {
+              final ms = frame == 0 ? 0 : 16;
+              await t.pump(Duration(milliseconds: ms));
+              expect(geometry(), before, reason: '${event.runtimeType} frame $frame');
             }
           }
-          if (event is ToolCallEvent) {
-            expect(t.widget(progress), isA<TRChatToolDisclosure>());
-            expect(geometry(), before);
-          }
-        }
-        await t.pumpWidget(const SizedBox.shrink());
-      });
+          await t.pumpWidget(const SizedBox.shrink());
+        },
+      );
     }
   }
-  testWidgets('send always has one live row, including the first frame and tool gaps', (tester) async {
+  testWidgets('send uses only the stop ring until the first tool', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('previous'), ToolItem('old', 'env_exec', {}, ok: true)]);
     await tester.pumpAndSettle();
     _composer(tester).onSend('inspect');
     await tester.pump();
-    expect(progress, findsOneWidget);
-    expect(find.text('Getting started…'), findsOneWidget);
+    expectRingOnly();
     await tester.pump(const Duration(seconds: 10));
-    expect(progress, findsOneWidget);
+    expectRingOnly();
+
     final now = DateTime.now();
     for (final event in [
       TurnActivity(TurnPhase.reasoning, null, now, now),
@@ -1899,7 +1890,18 @@ void main() {
       socket.frames.add(event);
       await tester.pump();
       await tester.pump();
+      if (event is TurnActivity) {
+        expectRingOnly();
+        continue;
+      }
+      expect(find.byType(TRChatStatusRow), findsNothing);
+      expect(ring, findsOneWidget);
+      if (event is AssistantDelta || event is ToolResultEvent && !event.ok) {
+        expect(progress, findsNothing);
+        continue;
+      }
       expect(progress, findsOneWidget, reason: event.runtimeType.toString());
+      expect(progress.evaluate().single, same(find.byType(TRChatToolDisclosure).evaluate().last));
       expect(find.descendant(of: progress, matching: find.byType(TRSpinner)), findsOneWidget);
     }
     socket.frames.add(const TurnDone());
@@ -1939,19 +1941,22 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('restored prompt has progress before text, during streaming and until stop', (tester) async {
+  testWidgets('restored prompt uses only the stop ring before text, during streaming and until stop', (
+    tester,
+  ) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('inspect')], running: true);
     await tester.pump();
     await tester.pump();
-    expect(progress, findsOneWidget);
+    expectRingOnly();
     socket.frames.add(const AssistantDelta('partial'));
     await tester.pump();
     await tester.pump();
-    expect(progress, findsOneWidget);
+    expectRingOnly();
     socket.frames.add(const TurnDone(stopped: true));
     await tester.pumpAndSettle();
     expect(progress, findsNothing);
+    expect(ring, findsNothing);
   });
 
   testWidgets('closing tools at the tail hides jump and resumes following without a drag', (tester) async {
@@ -2041,7 +2046,11 @@ void main() {
     );
     await frame();
     expect(choices(), [true, true, false]);
-    expect(tester.widget<TRChatToolDisclosure>(rows.at(1)).status, TRChatToolStatus.succeeded);
+    expect(tester.widgetList<TRChatToolDisclosure>(rows).map((row) => row.status), [
+      TRChatToolStatus.running,
+      TRChatToolStatus.succeeded,
+      TRChatToolStatus.succeeded,
+    ]);
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
     expect(choices(), [true, true, false]);
@@ -2066,6 +2075,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.widget<TRChatToolDisclosure>(rows).open, isTrue);
+    expect(tester.widget<TRChatToolDisclosure>(rows).status, TRChatToolStatus.succeeded);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2169,7 +2179,7 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('tool gaps finish the group and keep the stop ring', (tester) async {
+  testWidgets('tool gaps keep the group running and preserve the stop ring', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;
     socket.snapshot(const [
@@ -2185,7 +2195,7 @@ void main() {
 
     await frame();
     final group = find.byType(TRChatToolDisclosure);
-    final ring = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(TRSpinner));
+
     final stop = tester.element(ring);
     final spinner = find.descendant(of: group, matching: find.byType(TRSpinner));
     for (final event in const [
@@ -2195,15 +2205,10 @@ void main() {
     ]) {
       socket.frames.add(event);
       await frame();
-      final executing = event is ToolCallEvent;
-      expect(
-        tester.widget<TRChatToolDisclosure>(group).status,
-        executing ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
-      );
+      expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.running);
       expect(tester.element(ring), same(stop));
-      expect(spinner, executing ? findsOneWidget : findsNothing);
-      expect(find.byType(TRChatStatusRow), executing ? findsNothing : findsOneWidget);
-      expect(progress, findsOneWidget);
+      expect(spinner, findsOneWidget);
+      expect(find.byType(TRChatStatusRow), findsNothing);
     }
     socket.frames.add(const AssistantDelta('All done'));
     await frame();
@@ -2211,14 +2216,16 @@ void main() {
     expect(tester.widget<TRChatToolDisclosure>(group).label, 'Tool calls: 3');
     expect(tester.element(ring), same(stop));
     expect(spinner, findsNothing);
-    expect(progress, findsOneWidget);
+    expect(progress, findsNothing);
     socket.frames.add(const TurnDone());
     await frame();
     expect(ring, findsNothing);
+    expect(spinner, findsNothing);
+    expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('tool-only ending reveals actions after removing the progress row', (tester) async {
+  testWidgets('tool-only ending reveals actions without shifting the group', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot([
       for (var i = 0; i < 10; i++) ...[UserItem('question $i'), AssistantItem('previous $i')],
@@ -2248,10 +2255,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(progress, findsNothing);
     expect(tester.widget<Opacity>(fade).opacity, 1);
-    expect(scroll.position.maxScrollExtent, lessThan(extent));
+    expect(scroll.position.maxScrollExtent, extent);
     expect(scroll.position.extentAfter, 0);
-    expect(tester.getRect(group).left, rect.left);
-    expect(tester.getRect(group).width, rect.width);
+    expect(tester.getRect(group), rect);
+
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2386,7 +2393,7 @@ void main() {
     second.frames.add(const RequestUpdated('r', RequestChosen(1)));
     await tester.pump();
     await tester.pump();
-    expect(progress, findsOneWidget);
+    expectRingOnly();
     responder.dismiss('r');
     expect(second.writes, ['choose:1']);
     await tester.pumpWidget(const SizedBox.shrink());

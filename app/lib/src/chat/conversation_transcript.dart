@@ -196,6 +196,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   }) => _StepGroup(
     steps: steps,
     thinking: live && _thinking(steps.last),
+    progress: live ? _progressLabel() : null,
     open: _groupOpen(steps),
     pinnedInset: TRFloatingPane.topInsetOf(context),
     joinBefore: joinBefore,
@@ -219,9 +220,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     ),
   );
 
+  String _progressLabel() => progressLabel(widget.activity, DateTime.now(), messages: context.l10n);
+
   Widget _step(
     _Item step,
     List<_Item> group, {
+    String? progress,
     bool nested = false,
     bool thinking = false,
     bool joinBefore = false,
@@ -245,6 +249,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       });
     },
     nested: nested,
+    progress: progress,
     thinking: thinking,
     seconds: seconds,
     joinBefore: joinBefore,
@@ -528,28 +533,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
     final pending = widget.pendingRequests.where((r) => r.state is RequestPending);
     final live = widget.running && widget.online && !waiting && pending.isEmpty;
-    // Progress is the future tool row, not part of the preceding markdown.
-    // Keep the same list index, gap and trailing actions before the first call.
-    // Streaming reasoning is its own live row.
-    final tail = items.lastOrNull;
-    // Only a running call or streaming reasoning owns the turn indicator.
-    // A completed tail (including a collapsed group) is history, not progress.
-    bool ownsProgress(_Item item) => item is _ToolItem && item.status == TRChatToolStatus.running;
-    final tailIsLive =
-        _thinking(tail) ||
-        (tail != null && ownsProgress(tail)) ||
-        (grouped &&
-            items.reversed
-                .take(items.length - boundary.clamp(0, items.length))
-                .takeWhile(_isStep)
-                .any(ownsProgress));
-    final progress = live && !tailIsLive
-        ? _TurnProgress(
-            widget.activity,
-            responding: items.lastOrNull is _AssistantItem,
-            joinBefore: _compact(items.lastOrNull),
-          )
-        : null;
+    // Progress updates existing step headers only. Without a step, the
+    // composer already indicates that the turn is running.
     final padding = ChatLayout.transcriptInsets(
       top: TRFloatingPane.topInsetOf(context),
       bottom: widget.bottomInset,
@@ -624,7 +609,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           if (step case _ToolItem(savedPod: final saved?)) savedPods[saved.id] = saved;
         }
         final last = i == items.length - 1;
-        final joinAfter = _compact(items.elementAtOrNull(i + 1)) || last && progress != null;
+        final joinAfter = _compact(items.elementAtOrNull(i + 1));
         build = () =>
             _group(steps, durations, live: live && last, joinBefore: joinBefore, joinAfter: joinAfter);
       } else {
@@ -635,7 +620,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ? !widget.running
             : next is _UserItem;
         final retry = i == newestUser && unanswered;
-        final joinAfter = _compact(next) || (next == null && progress != null);
+        final joinAfter = _compact(next);
         build = () => _buildItem(
           item,
           joinBefore: joinBefore,
@@ -678,14 +663,10 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
         savedPods.clear();
       }
-      if (latest && progress != null) {
-        gap(_gap(item, null));
-        children.add(() => progress);
-      }
       if (turn >= 0 &&
           !(latest && widget.rejected != null) &&
           (widget.responder != null || (!partial && answer.isNotEmpty)) &&
-          (item is! _AssistantItem || (latest && progress != null)) &&
+          item is! _AssistantItem &&
           // A prompt sent before any reply leaves no response to act on.
           (latest || item is! _UserItem) &&
           (latest || items[i + 1] is _UserItem)) {
@@ -700,7 +681,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
     }
-    if (items.isEmpty && progress != null) children.add(() => progress);
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
     if (widget.snapshotStart != null && boundary == items.length) split = children.length;
@@ -724,7 +704,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
       if (insetRows.contains(index)) return _centered(_selectable(child));
-      final plain = child is _StepGroup || child is _StepRow || child is _TurnProgress || child is SizedBox;
+      final plain = child is _StepGroup || child is _StepRow || child is SizedBox;
       return _centered(TRChatInset(child: plain ? child : _selectable(child)));
     }
 
@@ -933,8 +913,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
               summary.checkpoint!.before.toString(),
               summary.checkpoint!.after.toString(),
             ),
-      status: streaming && _thinking(summary) ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
-      statusLabel: streaming && _thinking(summary)
+      status: streaming ? TRChatToolStatus.running : TRChatToolStatus.succeeded,
+      secondaryLabel: streaming && !_thinking(summary) ? _progressLabel() : null,
+      statusLabel: streaming
           ? context.l10n.chatRunning
           : summary.open
           ? context.l10n.chatHide
@@ -963,7 +944,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           text: text,
           latest: latest,
           streaming: streaming,
-          separateProgress: streaming,
           complete: endsTurn,
           actions: actions,
           fresh: fresh,
@@ -976,7 +956,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       title: Text(context.l10n.commonSomethingWentWrong),
       description: Text(context.l10n.serverError(message)),
     ),
-    _ToolItem() || _RunItem() => _step(item, [item], joinBefore: joinBefore, joinAfter: joinAfter),
+    _ToolItem() || _RunItem() => _step(
+      item,
+      [item],
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
+      progress: streaming && item is _ToolItem && item.status == TRChatToolStatus.succeeded
+          ? _progressLabel()
+          : null,
+    ),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
       absorbing: !widget.online || r.responding,
@@ -1094,35 +1082,13 @@ class _TickerState extends State<_Ticker> {
   Widget build(BuildContext context) => widget.builder(DateTime.now());
 }
 
-class _TurnProgress extends StatelessWidget {
-  const _TurnProgress(this.activity, {required this.responding, this.joinBefore = false});
-  final bool joinBefore;
-  final TurnActivity? activity;
-  final bool responding;
-
-  @override
-  Widget build(BuildContext context) => _Ticker(
-    builder: (now) {
-      final l = context.l10n;
-      final age = elapsed(activity?.updatedAt, now, messages: l);
-      final label = responding && activity == null
-          ? l.activityWritingAReply
-          : progressLabel(activity, now, messages: l);
-      return TRChatStatusRow.preparing(
-        label: age.isEmpty ? label : '$label \u00b7 $age',
-        statusLabel: l.chatRunning,
-        joinBefore: joinBefore,
-      );
-    },
-  );
-}
-
 /// One line for adjacent steps. Requests, answers and screenshots stay in
 /// transcript order and are never hidden inside a disclosure.
 class _StepGroup extends StatelessWidget {
   const _StepGroup({
     required this.steps,
     required this.thinking,
+    required this.progress,
     required this.open,
     required this.onOpenChange,
     required this.row,
@@ -1132,7 +1098,7 @@ class _StepGroup extends StatelessWidget {
   });
   final List<_Item> steps;
 
-  /// The turn is still running and nothing follows this group yet.
+  final String? progress;
   final bool thinking;
   final bool open, joinBefore, joinAfter;
   final double? pinnedInset;
@@ -1171,7 +1137,8 @@ class _StepGroup extends StatelessWidget {
       if (cancelled > 0) l.chatCancelledCount('$cancelled'),
     ];
     final working = thinking || active != null;
-    final running = working || runs.any((r) => r.run.active);
+    final busy = working || runs.any((r) => r.run.active);
+    final running = busy || progress != null;
     final finished = '${runs.where((r) => !r.run.active).length}/${runs.length}';
     final count = tools.isEmpty ? null : l.chatActionCount('${tools.length}');
     final current = active ?? steps.last;
@@ -1194,6 +1161,7 @@ class _StepGroup extends StatelessWidget {
       label: label,
       secondaryLabel: [
         if (working && current is! _RunItem && tools.length > 1) count!,
+        if (!busy && progress != null) progress!,
         if (duration.isNotEmpty) duration,
       ].join(' · '),
       issueLabel: issues.isEmpty ? null : issues.join(' · '),
@@ -1219,12 +1187,14 @@ class _StepRow extends StatelessWidget {
     required this.open,
     required this.onOpenChange,
     required this.thinking,
+    required this.progress,
     required this.joinBefore,
     required this.joinAfter,
     this.seconds,
   });
   final _Item item;
   final VoidCallback onPressed;
+  final String? progress;
   final bool nested, thinking, joinBefore, joinAfter, open;
   final ValueChanged<bool> onOpenChange;
   final int? seconds;
@@ -1250,7 +1220,7 @@ class _StepRow extends StatelessWidget {
   Widget _row(BuildContext context, String duration) {
     final l = context.l10n;
     final item = this.item;
-    final running = thinking;
+    final running = thinking || progress != null;
     // Only expose literal input after the reader opens a group. A skill's
     // name is safe to show on its own; never promote arbitrary input to chat.
     final subject = item is _ToolItem && (nested || item.name.startsWith('skill_'))
@@ -1269,7 +1239,7 @@ class _StepRow extends StatelessWidget {
         label: label,
         subject: subject,
         inlineSubject: true,
-        secondaryLabel: duration,
+        secondaryLabel: progress ?? duration,
         status: status,
         statusLabel: statusLabel,
         open: open,
@@ -1285,7 +1255,7 @@ class _StepRow extends StatelessWidget {
       label: label,
       subject: subject,
       inlineSubject: true,
-      secondaryLabel: duration,
+      secondaryLabel: progress ?? duration,
       status: status,
       statusLabel: statusLabel,
       onPressed: onPressed,
