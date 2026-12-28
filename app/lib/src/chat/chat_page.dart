@@ -2282,10 +2282,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       child: _messageActions([
         if (turn >= _turnStart && text.isNotEmpty)
           CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
-        if (_pendingBranch == (_open, turn)) ...[
-          const TRSpinner(),
-          Flexible(child: Semantics(liveRegion: true, child: TRText(context.l10n.chatBranching))),
-        ],
+        if (_pendingBranch == (_open, turn))
+          Semantics(
+            liveRegion: true,
+            label: context.l10n.chatBranching,
+            child: const TRSpinner(uiSize: TRVisualSize.sm),
+          ),
         if (enabled)
           _messageAction(
             label: context.l10n.chatBranch,

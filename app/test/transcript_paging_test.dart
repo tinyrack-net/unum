@@ -681,11 +681,14 @@ void main() {
         .lastWhere((w) => w.label == 'Branch from here');
     branch.onPressed!();
     await t.pump();
-    expect(find.text('Creating a new chat…'), findsOneWidget);
+    const status = 'Creating a new chat…';
+    expect(find.text(status), findsNothing);
+    expect(find.bySemanticsLabel(status), findsOneWidget);
+    expect(t.widget<TRSpinner>(find.byType(TRSpinner)).uiSize, TRVisualSize.sm);
     branch.onPressed!();
     b.branchReply.complete(http.Response('{}', 400));
     await t.pumpAndSettle();
-    expect(find.text('Creating a new chat…'), findsNothing);
+    expect(find.bySemanticsLabel(status), findsNothing);
     expect(b.branches, [
       {'turn': 26, 'regenerate': false},
     ]);
