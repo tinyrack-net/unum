@@ -206,7 +206,7 @@ impl Worker<'_> {
         let profiles = turn.store.agent_profiles().await?;
         let parent =
             profiles.agents.iter().find(|a| Some(a.id) == p.delegated_by).context("Parent agent removed")?;
-        policy::restrict(&mut owner, &parent.permissions);
+        policy::apply_agent(&mut owner, &parent.permissions);
         let key = agent::service_key(mcp, name);
         ensure!(
             policy::decide(&p, name, key.as_deref(), agent::is_read(mcp, name), &Value::Null)
@@ -475,7 +475,7 @@ fn launch(conv: Arc<Conversation>, deps: TurnDeps, jobs: Vec<Job>, targets: Vec<
                 async move {
                     execute(&worker, &mut cancel, async {
                         ensure!(saved, "Could not save background run");
-                        agent::run_child(turn, &worker, &target).await
+                        Box::pin(agent::run_child(turn, &worker, &target)).await
                     })
                     .await;
                     drop(worker);
@@ -531,7 +531,8 @@ pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
     turn.conv.persist_logged().await;
     let jobs =
         futures::future::join_all(workers.into_iter().map(|(worker, mut cancel, target)| async move {
-            let value = execute(&worker, &mut cancel, agent::run_child(turn, &worker, &target)).await;
+            let value =
+                execute(&worker, &mut cancel, Box::pin(agent::run_child(turn, &worker, &target))).await;
             drop(worker);
             turn.conv.persist_logged().await;
             value

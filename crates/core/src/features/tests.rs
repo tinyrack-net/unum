@@ -191,7 +191,7 @@ fn overrides_restore_aliases_but_not_disabled_features() {
     let mut p = Policy::default();
     p.rules.insert("*".into(), Deny);
     apply_agent(&mut p, &[("instructions_read".into(), Auto), ("notes_write".into(), Auto)].into());
-    let names = |p, notes| {
+    let names = |p: &Policy, notes| {
         Prepared::prepare(&access(&FeatureSettings { notes }, p))
             .specs()
             .map(|s| s.function.name)

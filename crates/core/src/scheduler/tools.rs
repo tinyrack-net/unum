@@ -189,7 +189,8 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
         !turn.conv.unattended() && allowed(settings(db).await?.access, name),
         "Scheduled tasks unavailable"
     );
-    let decision = policy::decide(&turn.store.policy().await?, name, None, false, args);
+    let current = turn.current_policy().await?;
+    let decision = policy::decide(&current, name, None, false, args);
     ensure!(decision != Decision::Deny, "Policy denies this action");
     let tasks = list(db).await?;
     let task = if matches!(name, "schedule_list" | "schedule_create") {
@@ -267,8 +268,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
             .await;
         ensure!(matches!(answer, Some(Answer::Approved)), "User did not approve");
         ensure!(
-            allowed(settings(db).await?.access, name)
-                && policy::decide(&turn.store.policy().await?, name, None, false, args) != Decision::Deny,
+            allowed(settings(db).await?.access, name) && turn.current_policy().await? == current,
             "Access changed"
         );
     }

@@ -368,7 +368,7 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         assert_eq!((deny.state, deny.generation), (RefreshState::Failed, 0), "{name}");
         assert!(deny.message.unwrap().contains("blocked by your permissions"), "{name}");
     }
-    // An agent profile can only narrow what the owner approved.
+    // Refresh consent is separate from tool policy.
     let approval = app.runtime.refresh_approval("site", 2).await?;
     let mut policy = Policy { mode: Mode::Smart, ..Default::default() };
     crate::policy::restrict(
@@ -412,7 +412,19 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         );
         assert_eq!(browser_use(name).is_none(), owner, "{name}");
     }
-    assert_eq!(run(&[]).await.state, RefreshState::Succeeded);
+    let mut profiles = app.store.agent_profiles().await?;
+    profiles.agents[0].permissions.insert("*".into(), Decision::Auto);
+    profiles.agents[0].permissions.insert("time_now".into(), Decision::Ask);
+    let mut profiles = app.store.set_agent_profiles(profiles).await?;
+    let rules = [
+        ("runtime_run", Decision::Deny),
+        ("capsule__site__collect", Decision::Deny),
+        ("time_now", Decision::Deny),
+    ];
+    assert_eq!(run(&rules).await.state, RefreshState::NeedsAttention);
+    profiles.agents[0].permissions.remove("time_now");
+    app.store.set_agent_profiles(profiles).await?;
+    assert_eq!(run(&rules).await.state, RefreshState::Succeeded);
     Ok(())
 }
 

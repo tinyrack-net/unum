@@ -434,9 +434,16 @@ pub(crate) async fn call(
 ) -> Result<String> {
     check_turn(turn)?;
     if let Some((capsule, tool)) = name.strip_prefix("capsule__").and_then(|s| s.split_once("__")) {
-        let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
-        return run(host, turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None)
-            .await;
+        let policy = turn.current_policy().await?;
+        return run(
+            host,
+            turn,
+            "runtime_run",
+            json!({"capsule":capsule,"tool":tool,"args":args}),
+            &policy,
+            None,
+        )
+        .await;
     }
     // Even direct calls that bypass catalog schema validation cannot provide a review.
     ensure!(
@@ -526,7 +533,7 @@ pub(crate) async fn call(
     let mut ask = decision == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
-        return run(host, turn, name, approval_card(args), ask, None).await;
+        return run(host, turn, name, approval_card(args), &current, None).await;
     }
     let save = if name == "capsule_save" { Some(r.prepare_save(args).await?) } else { None };
     let mut file_edit = if matches!(name, "capsule_write" | "capsule_edit" | "capsule_delete_file") {
@@ -539,6 +546,7 @@ pub(crate) async fn call(
     let create_epoch = uuid::Uuid::new_v4().to_string();
     let mut edit_id = None;
     if current.mode == Mode::Smart
+        && current.delegated_by.is_none()
         && policy::rule(&current, name).is_none()
         && matches!(name, "capsule_create" | "capsule_save" | "capsule_write" | "capsule_edit")
     {
@@ -550,14 +558,15 @@ pub(crate) async fn call(
         } else {
             (0, create_epoch.clone())
         };
-        if turn.conv.capsule_edit_allowed(id, current.revision, revision, &epoch) {
+        let grant = turn.grant_key(&current, id);
+        if turn.conv.capsule_edit_allowed(&grant, current.revision, revision, &epoch) {
             // A full replacement can implicitly remove files. Keep deletions separate.
             ask = save.as_ref().is_some_and(|(source, before, _)| {
                 let after = pods::source_files(source);
                 before.keys().any(|path| !after.contains_key(path))
             });
         }
-        edit_id = Some((id, epoch));
+        edit_id = Some((grant, epoch));
     }
     // A download also needs permission to write its destination.
     if name == "fetch" && args.get("save_to").is_some() {
@@ -647,7 +656,7 @@ pub(crate) async fn call(
     if let Some((id, epoch)) = edit_id
         && let Some(rev) = out["revision"].as_i64()
     {
-        turn.conv.record_capsule_edit(id, current.revision, rev, epoch);
+        turn.conv.record_capsule_edit(&id, current.revision, rev, epoch);
     }
     Ok(out.to_string())
 }
@@ -767,20 +776,25 @@ pub(crate) async fn scheduled(
     digest: &str,
 ) -> Result<String> {
     check_turn(turn)?;
-    let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
-    run(host, turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), ask, Some(digest)).await
+    let policy = turn.current_policy().await?;
+    run(host, turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), &policy, Some(digest))
+        .await
 }
 async fn run(
     host: &mut CodeHost<'_>,
     turn: &Turn<'_>,
     name: &str,
     mut data: Value,
-    mut ask: bool,
+    policy: &policy::Policy,
     digest: Option<&str>,
 ) -> Result<String> {
+    let decision = policy::decide(policy, name, None, false, &data);
+    ensure!(decision != Decision::Deny, "policy denies {name}");
+    let mut ask = decision == Decision::Ask;
     let dry = name == "dry_run";
     if dry && ask {
         approve(turn, name, data.clone()).await?;
+        ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
     }
     let r = turn.runtime;
     let obj = data.as_object_mut().context("run request")?;
@@ -919,7 +933,6 @@ async fn run(
     }
     let args = data.get("args").unwrap_or(&s.args);
     if ask {
-        let policy = turn.current_policy().await?;
         let mut card = json!({"capsule":capsule_name,"tool":selected,"args":args});
         if let Some(summary) = purpose {
             card["summary"] = summary;
@@ -928,7 +941,7 @@ async fn run(
             // No execution snapshot, KV, SQL image or duplicate module tree in history.
             card["script"] = json!({"read":s.read,"write":s.write,"fetch":s.fetch,"calls":s.calls});
             card["revision"] = json!(revision);
-            if can_review(&policy) {
+            if can_review(policy) {
                 attach_review(
                     &mut card,
                     capsule_name.as_ref().and_then(Value::as_str).context("capsule name")?,
@@ -942,8 +955,8 @@ async fn run(
             card["modules"] = json!(modules);
         }
         approve(turn, "runtime_run", card).await?;
-        ensure!(turn.current_policy().await? == policy, "Permissions changed; request the tool again");
     }
+    ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
     // Permission or source may have changed while the user was reviewing the call.
     if let (Some(name), Some(stamp)) = (capsule_name.as_ref().and_then(Value::as_str), original.as_deref()) {
         r.check_capsule_stamp(name, stamp).await?;

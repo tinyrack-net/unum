@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 pub use unum_proto::policy::{Decision, Mode, Policy};
 
 pub(crate) mod catalog;
+#[cfg(test)]
+mod inheritance;
 
 fn strictest(a: Decision, b: Decision) -> Decision {
     use Decision::*;
@@ -14,18 +16,45 @@ fn strictest(a: Decision, b: Decision) -> Decision {
     }
 }
 
-/// Resolve exceptions within ONE profile before intersecting independent limits.
-/// Auto means no extra restriction here, never an authorization. Never merge
-/// maps: a worker's exact exception cannot relax its parent's wildcard.
+type Rules = BTreeMap<String, Decision>;
+
+pub fn apply_agent(p: &mut Policy, permissions: &Rules) {
+    p.agent_overrides.clone_from(permissions);
+}
+
+pub fn delegate(p: &mut Policy, permissions: &Rules) {
+    // An empty parent still guards the whole global baseline.
+    p.parent_guards.push(std::mem::replace(&mut p.agent_overrides, permissions.clone()));
+}
+
+fn profiles(p: &Policy) -> impl Iterator<Item = &Rules> {
+    std::iter::once(&p.agent_overrides).chain(&p.parent_guards)
+}
+
+/// A revocation takes effect immediately, but a running turn must not gain
+/// access by losing an explicit restriction. Keep each exception map intact.
+pub fn retain_snapshot(live: &mut Policy, original: &Policy) {
+    for rules in profiles(original) {
+        if rules.values().any(|d| *d != Decision::Auto) && !profiles(live).any(|r| r == rules) {
+            restrict(live, rules);
+        }
+    }
+    for rules in &original.ceilings {
+        restrict(live, rules);
+    }
+}
+
+/// Independent restrictive boundary, not a profile or a grant.
 pub fn restrict(p: &mut Policy, permissions: &BTreeMap<String, Decision>) {
     if !permissions.is_empty() && !p.ceilings.contains(permissions) {
         p.ceilings.push(permissions.clone());
     }
 }
 
-/// The browser tool whose rules apply until this one has its own.
+/// The predecessor tool whose rules apply until this one has its own.
 fn extends(name: &str) -> Option<&'static str> {
     match name {
+        "agent_read" => Some("instructions_read"),
         "browser_select" | "browser_dialog" | "browser_resolve" => Some("browser_click"),
         "browser_wait" | "browser_blockers" => Some("browser_snapshot"),
         _ => None,
@@ -33,10 +62,6 @@ fn extends(name: &str) -> Option<&'static str> {
 }
 
 fn lookup(rules: &BTreeMap<String, Decision>, name: &str) -> Option<Decision> {
-    // It replaced instructions_read: saved rules for that tool or its group still hold.
-    if name == "agent_read" && !rules.contains_key(name) {
-        return lookup(rules, "instructions_read");
-    }
     // Rules saved for the tool each one extends still hold: a blocked click
     // must not become possible as a selection.
     if let Some(base) = extends(name)
@@ -48,80 +73,114 @@ fn lookup(rules: &BTreeMap<String, Decision>, name: &str) -> Option<Decision> {
     {
         return lookup(rules, base);
     }
-    rules.get(name).copied().or_else(|| {
-        rules
-            .iter()
-            .filter(|(k, _)| {
-                if k.as_str() == "*" && matches!(name, "tool_search" | "tool_execute") {
-                    return false;
-                }
-                k.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix))
-            })
-            .max_by_key(|(k, _)| k.len())
-            .map(|(_, d)| *d)
+    rules.get(name).copied().or_else(|| longest_pattern(rules, &[name])).or_else(|| {
+        // Discovery wrappers must remain usable for exact allowlist entries.
+        if matches!(name, "tool_search" | "tool_execute") { None } else { rules.get("*").copied() }
     })
 }
 
-pub fn ceiling(p: &Policy, name: &str, service: Option<&str>) -> Decision {
-    use Decision::Auto;
+fn longest_pattern(rules: &Rules, names: &[&str]) -> Option<Decision> {
+    rules
+        .iter()
+        .filter(|(k, _)| {
+            k.as_str() != "*"
+                && k.strip_suffix('*').is_some_and(|prefix| names.iter().any(|name| name.starts_with(prefix)))
+        })
+        .max_by_key(|(k, _)| k.len())
+        .map(|(_, d)| *d)
+}
+
+fn skill_rule(rules: &Rules, group: &str, key: Option<&str>) -> Option<Decision> {
+    key.and_then(|k| rules.get(k)).or_else(|| rules.get(group)).or_else(|| rules.get("skill:*")).copied()
+}
+
+/// Resource levels are independent of tool wildcards and approval modes.
+pub fn skill_decision(p: &Policy, group: &str, key: Option<&str>, fallback: Decision) -> Decision {
+    let global = skill_rule(&p.rules, group, key).unwrap_or(fallback);
+    profiles(p).map(|r| skill_rule(r, group, key).unwrap_or(global)).fold(ceiling(p, group, key), strictest)
+}
+
+fn profile_rule(rules: &Rules, name: &str, service: Option<&str>) -> Option<Decision> {
+    let Some(id) = service else { return lookup(rules, name) };
+    // Prefer connection rules. Older profiles used a bare server key or
+    // the advertised name. Neither changes the saved global service lookup.
+    rules
+        .get(id)
+        .copied()
+        .or_else(|| rules.get(name).copied())
+        .or_else(|| id.rsplit_once(':').and_then(|(server, _)| rules.get(server)).copied())
+        .or_else(|| longest_pattern(rules, &[id, name]))
+        .or_else(|| rules.get("*").copied())
+}
+
+/// Remembered approvals are global; never store one for a profile decision.
+pub fn agent_scoped(p: &Policy, name: &str, service: Option<&str>) -> bool {
+    profiles(p).chain(&p.ceilings).any(|r| profile_rule(r, name, service).is_some())
+        || (service.is_none()
+            && matches!(name, "file_edit" | "file_preview")
+            && agent_scoped(p, "file_read", None))
+}
+
+fn ceiling(p: &Policy, name: &str, service: Option<&str>) -> Decision {
     p.ceilings
         .iter()
-        .map(|rules| {
+        .filter_map(|r| {
             if name.starts_with("skill:") {
-                // Skill resource defaults are independent of the tool wildcard.
-                return service
-                    .and_then(|key| rules.get(key))
-                    .or_else(|| rules.get(name))
-                    .or_else(|| rules.get("skill:*"))
-                    .copied()
-                    .unwrap_or(Auto);
+                skill_rule(r, name, service)
+            } else {
+                profile_rule(r, name, service)
             }
-            let Some(id) = service else { return lookup(rules, name).unwrap_or(Auto) };
-            // Old profiles also used the bare server key, or the model-facing
-            // name. These independent limits must still hold after migration.
-            let server = id.rsplit_once(':').and_then(|(server, _)| rules.get(server)).copied();
-            let alias = rules
-                .iter()
-                .filter(|(k, _)| {
-                    k.as_str() != "*"
-                        && (k.as_str() == name
-                            || k.strip_suffix('*').is_some_and(|prefix| name.starts_with(prefix)))
-                })
-                .map(|(_, d)| *d)
-                .fold(Auto, strictest);
-            strictest(strictest(server.unwrap_or(Auto), alias), lookup(rules, id).unwrap_or(Auto))
         })
-        .fold(Auto, strictest)
+        .fold(Decision::Auto, strictest)
 }
 
 pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
-    let base = global_rule(p, name);
-    match ceiling(p, name, None) {
-        Decision::Auto => base,
-        cap => Some(strictest(base.unwrap_or(Decision::Auto), cap)),
-    }
+    override_for(p, name, None)
 }
 
-fn global_rule(p: &Policy, name: &str) -> Option<Decision> {
-    lookup(&p.rules, name)
+/// A missing rule means mode classification, not standing consent. It ranks
+/// between explicit Auto and Ask, since modes can ask but never deny.
+fn resolve(p: &Policy, name: &str, service: Option<&str>, global: Option<Decision>) -> Option<Decision> {
+    use Decision::*;
+    profiles(p).map(|r| profile_rule(r, name, service).or(global)).fold(
+        Some(ceiling(p, name, service)),
+        |a, b| match (a, b) {
+            (Some(Auto), d) | (d, Some(Auto)) => d,
+            (Some(Deny), _) | (_, Some(Deny)) => Some(Deny),
+            (Some(Ask), _) | (_, Some(Ask)) => Some(Ask),
+            _ => None,
+        },
+    )
 }
 
-/// Service rules are tied to the connection id, not a reusable display name.
 pub fn override_for(p: &Policy, name: &str, service: Option<&str>) -> Option<Decision> {
-    global_rule(p, service.unwrap_or(name))
+    resolve(p, name, service, lookup(&p.rules, service.unwrap_or(name)))
 }
 
 pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, args: &Value) -> Decision {
-    let mut cap = ceiling(p, name, service);
+    use Decision::*;
+    // A control requires spawn, which itself requires run. Without a rule
+    // for the derived action it inherits the prerequisite's classification.
     if service.is_none() && (name == "subagent_spawn" || crate::subagents::is_control(name)) {
-        cap = strictest(cap, ceiling(p, "subagent_run", None));
-        cap = strictest(cap, ceiling(p, "subagent_spawn", None));
+        let parent = if name == "subagent_spawn" { "subagent_run" } else { "subagent_spawn" };
+        return strictest(decide(p, parent, None, false, args), rule(p, name).unwrap_or(Auto));
     }
-    // Deriving a copy or a screenshot must not bypass a Files read restriction.
+    let mut global = lookup(&p.rules, service.unwrap_or(name));
+    // Remembered reads are part of the global baseline only. Reclassification,
+    // an exact rule, or a group block invalidates the remembered approval.
+    if read_only
+        && let Some(key) = service
+        && global != Some(Deny)
+        && !p.rules.contains_key(key)
+        && p.rules.get(&format!("read:{key}")) == Some(&Auto)
+    {
+        global = Some(Auto);
+    }
+    let result = resolve(p, name, service, global).unwrap_or_else(|| fallback(p.mode, name, read_only, args));
     if service.is_none() && matches!(name, "file_edit" | "file_preview") {
-        cap = strictest(cap, decide(p, "file_read", None, false, args));
+        return strictest(result, decide(p, "file_read", None, false, args));
     }
-    strictest(cap, global_decision(p, name, service, read_only, args))
+    result
 }
 
 /// Whether running agent-written HTML needs a prompt. Auto requires the owner's
@@ -141,7 +200,7 @@ pub(crate) fn script_consent(p: &Policy, args: &Value) -> ScriptConsent {
 
 /// Whether a browser effect needs its own confirmation. Only the owner's Allow
 /// all mode or an allowing rule is standing consent; other modes keep asking,
-/// even where they let the tool itself start. Agent profiles can only tighten.
+/// even where they let the tool itself start. Every delegating profile must consent.
 pub(crate) fn browser_consent(p: &Policy, key: &str) -> Decision {
     match decide(p, key, None, false, &Value::Null) {
         Decision::Auto if override_for(p, key, None) != Some(Decision::Auto) && p.mode != Mode::Auto => {
@@ -159,40 +218,11 @@ pub(crate) enum ScriptConsent {
     Denied,
 }
 
-pub(crate) fn global_decision(
-    p: &Policy,
-    name: &str,
-    service: Option<&str>,
-    read_only: bool,
-    args: &Value,
-) -> Decision {
+fn fallback(mode: Mode, name: &str, read_only: bool, args: &Value) -> Decision {
     use Decision::*;
-    // Background delegation cannot sidestep existing delegation restrictions.
-    if (name == "subagent_spawn" || crate::subagents::is_control(name)) && service.is_none() {
-        let parent = if name == "subagent_spawn" { "subagent_run" } else { "subagent_spawn" };
-        let inherited = global_decision(p, parent, None, false, args);
-        return match (inherited, global_rule(p, name)) {
-            (Deny, _) | (_, Some(Deny)) => Deny,
-            (Ask, _) | (_, Some(Ask)) => Ask,
-            _ => Auto,
-        };
-    }
-    // A remembered read stops applying if the service changes its annotations.
-    if read_only
-        && let Some(key) = service
-        && override_for(p, name, service) != Some(Deny)
-        && !p.rules.contains_key(key)
-        && p.rules.get(&format!("read:{key}")) == Some(&Decision::Auto)
-    {
-        return Decision::Auto;
-    }
-    if let Some(d) = override_for(p, name, service) {
-        return d;
-    }
-    if p.mode == Mode::Auto {
+    if mode == Mode::Auto {
         return Auto;
     }
-    let mode = p.mode;
     if read_only
         || matches!(
             name,
@@ -302,7 +332,7 @@ mod tests {
         assert_eq!(saved.rules, p.rules);
     }
     #[test]
-    fn profile_service_and_tool_rules_intersect_without_granting_global_access() {
+    fn independent_service_restrictions_intersect_without_granting_access() {
         use Decision::*;
         for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
             let mut p = Policy { mode, ..Default::default() };
@@ -322,10 +352,10 @@ mod tests {
     #[test]
     fn running_files_follows_the_owners_permission() {
         use ScriptConsent::*;
-        let consent = |mode, rules: &[(&str, Decision)], ceiling: &[(&str, Decision)]| {
+        let consent = |mode, rules: &[(&str, Decision)], profile: &[(&str, Decision)]| {
             let map = |v: &[(&str, Decision)]| v.iter().map(|(k, d)| (k.to_string(), *d)).collect();
             let mut p = Policy { mode, rules: map(rules), ..Default::default() };
-            restrict(&mut p, &map(ceiling));
+            apply_agent(&mut p, &map(profile));
             script_consent(&p, &Value::Null)
         };
         assert_eq!(consent(Mode::Auto, &[], &[]), Allowed);
@@ -339,12 +369,11 @@ mod tests {
             for tool in ["*", "file_preview", "file_read"] {
                 assert_eq!(consent(mode, &[(tool, Decision::Ask)], &[]), EachTime);
                 assert_eq!(consent(mode, &[(tool, Decision::Deny)], &[]), Denied);
-                // An agent profile can only tighten the owner's setting.
                 assert_eq!(consent(mode, &[], &[(tool, Decision::Ask)]), EachTime);
                 assert_eq!(consent(mode, &[], &[(tool, Decision::Deny)]), Denied);
             }
         }
-        assert_eq!(consent(Mode::Ask, &[], &[("*", Decision::Auto)]), OncePerChat);
+        assert_eq!(consent(Mode::Ask, &[], &[("*", Decision::Auto)]), Allowed);
     }
 
     #[test]
@@ -354,19 +383,19 @@ mod tests {
             let mut p = Policy { mode: Mode::Auto, ..Default::default() };
             assert_eq!(browser_consent(&p, tool), Auto);
             p.rules.insert(tool.into(), Ask);
-            restrict(&mut p, &BTreeMap::from([("*".into(), Deny), (tool.into(), Auto)]));
-            assert_eq!(browser_consent(&p, tool), Ask);
+            apply_agent(&mut p, &BTreeMap::from([("*".into(), Deny), (tool.into(), Auto)]));
+            assert_eq!(browser_consent(&p, tool), Auto);
             p.rules.insert(tool.into(), Deny);
-            assert_eq!(browser_consent(&p, tool), Deny);
+            assert_eq!(browser_consent(&p, tool), Auto);
             p.rules.clear();
             assert_eq!(browser_consent(&p, tool), Auto);
-            restrict(&mut p, &BTreeMap::from([("browser_*".into(), Ask)]));
+            apply_agent(&mut p, &BTreeMap::from([("browser_*".into(), Ask)]));
             assert_eq!(browser_consent(&p, tool), Ask);
         }
     }
 
     #[test]
-    fn browser_effects_follow_mode_rules_and_ceilings() {
+    fn browser_effects_follow_mode_rules_and_profiles() {
         use Decision::*;
         for key in [
             "browser_click",
@@ -399,15 +428,15 @@ mod tests {
                     assert_eq!(browser_consent(&p, key), exact);
                 }
                 p.rules = BTreeMap::from([(key.into(), Auto)]);
-                restrict(&mut p, &BTreeMap::from([(key.into(), Ask)]));
+                apply_agent(&mut p, &BTreeMap::from([(key.into(), Ask)]));
                 assert_eq!(browser_consent(&p, key), Ask);
-                restrict(&mut p, &BTreeMap::from([("browser_*".into(), Deny)]));
+                apply_agent(&mut p, &BTreeMap::from([("browser_*".into(), Deny)]));
                 assert_eq!(browser_consent(&p, key), Deny);
             }
         }
         let mut p = Policy { mode: Mode::Smart, ..Default::default() };
-        restrict(&mut p, &BTreeMap::from([("browser_click".into(), Auto)]));
-        assert_eq!(browser_consent(&p, "browser_click"), Ask, "a profile never grants");
+        apply_agent(&mut p, &BTreeMap::from([("browser_click".into(), Auto)]));
+        assert_eq!(browser_consent(&p, "browser_click"), Auto);
     }
 
     #[test]
@@ -575,9 +604,9 @@ mod tests {
                         same(&p);
                         p.rules.insert("browser_*".into(), other(rule));
                         same(&p);
-                        let mut capped = Policy { mode, ..Default::default() };
-                        restrict(&mut capped, &p.rules);
-                        same(&capped);
+                        let mut scoped = Policy { mode, ..Default::default() };
+                        apply_agent(&mut scoped, &p.rules);
+                        same(&scoped);
                     }
                     // The owner can still set each on its own.
                     p.rules = BTreeMap::from([(base.into(), other(rule)), (name.into(), rule)]);
@@ -589,7 +618,7 @@ mod tests {
         }
     }
     #[test]
-    fn profile_allowlist_is_not_a_grant() {
+    fn profile_allowlist_replaces_global_rules() {
         use Decision::*;
         let mut p = Policy::default();
         let limits = BTreeMap::from([
@@ -599,15 +628,15 @@ mod tests {
             ("skill:*".into(), Deny),
             ("skill:1".into(), Auto),
         ]);
-        restrict(&mut p, &limits);
+        apply_agent(&mut p, &limits);
         assert_eq!(rule(&p, "env_exec"), Some(Deny));
-        assert_eq!(rule(&p, "env_list"), None);
-        assert_eq!(ceiling(&p, "mcp__a__read", Some("service:1:read")), Auto);
-        assert_eq!(ceiling(&p, "skill:user:*", Some("skill:1")), Auto);
-        assert_eq!(ceiling(&p, "skill:user:*", Some("skill:2")), Deny);
+        assert_eq!(rule(&p, "env_list"), Some(Auto));
+        assert_eq!(override_for(&p, "mcp__a__read", Some("service:1:read")), Some(Auto));
+        assert_eq!(skill_decision(&p, "skill:user:*", Some("skill:1"), Ask), Auto);
+        assert_eq!(skill_decision(&p, "skill:user:*", Some("skill:2"), Auto), Deny);
         p.rules.insert("env_list".into(), Ask);
-        assert_eq!(rule(&p, "env_list"), Some(Ask));
-        restrict(&mut p, &BTreeMap::from([("env_*".into(), Deny)]));
+        assert_eq!(rule(&p, "env_list"), Some(Auto));
+        delegate(&mut p, &BTreeMap::from([("env_*".into(), Deny)]));
         assert_eq!(rule(&p, "env_list"), Some(Deny));
     }
     #[test]
