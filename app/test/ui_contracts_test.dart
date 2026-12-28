@@ -72,7 +72,7 @@ void main() {
       }
       await t.tap(inside(find.text("Approval mode").first));
       await t.pumpAndSettle();
-      expect(find.textContaining('still require consent'), findsOneWidget);
+      expect(find.textContaining('still need consent for each source revision'), findsOneWidget);
       expect(find.byType(TRDrawer), width < 600 ? findsOneWidget : findsNothing);
       await t.pumpWidget(const SizedBox.shrink());
     });

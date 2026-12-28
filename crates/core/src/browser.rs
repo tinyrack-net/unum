@@ -421,7 +421,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_blockers",
-            "Read state (blocked or ready) and untrusted page blockers with available button refs. JavaScript dialogs have metadata only; answer only via browser_dialog.",
+            "Inspect untrusted blockers (modals, overlays, banners, loading indicators) and state (blocked or ready) with available button refs. JavaScript dialogs have metadata only; answer only via browser_dialog.",
             json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
         spec(
@@ -473,7 +473,7 @@ pub fn specs() -> Vec<ToolSpec> {
         spec("browser_back", "Go back to the previous page.", json!({"type": "object", "properties": {}})),
         spec(
             "browser_snapshot",
-            "Read the page and any untrusted DOM blockers (id, action refs for browser_resolve). A dialog interruption returns metadata instead; do not repeat the action. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
+            "Read browser page structure, controls, visible text and any untrusted DOM blockers (id, action refs for browser_resolve). A dialog interruption returns metadata instead; do not repeat the action. Default: numbered controls and text. Use format dom for missing controls or ambiguous labels; inspect parent relationships and use the same ref for real actions.",
             json!({"type": "object", "properties": {"format":{"type":"string","enum":["text","dom"]}}}),
         ),
         spec(
