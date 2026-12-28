@@ -313,9 +313,10 @@ mod tests {
         let chats = Conversations::load(db.clone()).await?;
         let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { ref resources, .. } = snapshot else { panic!() };
+        let main = ConversationActivity { id: chats.list().await?[0].id, ..Default::default() };
         assert_eq!(
             serde_json::to_value(&snapshot)?,
-            json!({"type":"snapshot","activities":[],"resources":{"instance_id":resources.instance_id.to_string(),"projects":0,"conversations":0,"collections":resources.collections}})
+            json!({"type":"snapshot","activities":[main],"resources":{"instance_id":resources.instance_id.to_string(),"projects":0,"conversations":0,"collections":resources.collections}})
         );
         let hidden = chats.create_run("scheduled", None, true).await?;
         assert!(!hidden.mark_read(1).await?);
@@ -375,7 +376,8 @@ mod tests {
         let (snapshot, _) = restored.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { resources: restarted, activities } = snapshot else { panic!() };
         assert_ne!(resources.instance_id, restarted.instance_id);
-        assert_eq!(activities, vec![read]);
+        assert_eq!(activities.len(), 2);
+        assert!(activities.contains(&read) && activities.contains(&main));
         start(&c).await?;
         changed(&mut rx, Phase::Running, None);
         c.finish(Some(TurnOutcome::Stopped)).await?;
@@ -403,7 +405,7 @@ mod tests {
         start(&c).await?;
         for _ in 0..2 {
             let restored = Conversations::load(db.clone()).await?;
-            let (snapshot, rx) = restored.sidebar.subscribe(false).await?;
+            let (snapshot, rx) = restored.sidebar.subscribe(true).await?;
             assert_eq!(
                 serde_json::to_value(snapshot)?["activities"],
                 json!([{
@@ -445,9 +447,9 @@ mod tests {
         c.persist().await?;
         assert!(rx.is_empty());
         c.with(|st| st.stored.summary.title = "next".into());
-        assert_eq!(chats.list().await?[0].title, "first");
+        assert_eq!(chats.list().await?.into_iter().find(|s| !s.is_main).unwrap().title, "first");
         c.persist().await?;
-        assert_eq!(chats.list().await?[0].title, "next");
+        assert_eq!(chats.list().await?.into_iter().find(|s| !s.is_main).unwrap().title, "next");
         c.with(|st| st.stored.summary.updated_at += 1);
         c.persist().await?;
         for _ in 0..2 {

@@ -232,9 +232,10 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
     assert_eq!((done.run.clone(), done.generation), (first.run, 1));
     assert_eq!(done.last_success_at, done.finished_at);
-    assert!(app.conversations.list().await?.is_empty());
-    let saved: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM conversations").fetch_one(&app.store.db.pool).await?;
+    assert!(matches!(app.conversations.list().await?.as_slice(), [main] if main.is_main));
+    let saved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE is_main=0")
+        .fetch_one(&app.store.db.pool)
+        .await?;
     assert_eq!(saved, 0);
     // Within the interval the recent result is returned; force runs again.
     assert_eq!(start(app, "site", 2, false).await?.run, done.run);

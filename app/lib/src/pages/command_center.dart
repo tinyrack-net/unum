@@ -641,6 +641,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
       slots += 1 + items.length;
     }
 
+    final mainId = session.conversations?.where((c) => c.isMain).firstOrNull?.id;
     TRNavigationRow row(
       String title,
       IconData icon,
@@ -673,7 +674,14 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         ?project,
         if (h.count > 1) l.searchMatches(h.count),
       ].join(' · ');
-      return row(h.title, _icons[h.kind]!, index, open, detail: detail);
+      final main = h.kind == 'chat' && h.id == mainId;
+      return row(
+        main ? 'Unum' : h.title,
+        main ? LucideIcons.sparkles : _icons[h.kind]!,
+        index,
+        open,
+        detail: detail,
+      );
     }
 
     if (scope == 'all' && term.isEmpty) {
@@ -697,7 +705,8 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         action: l.searchClear,
         onAction: () => setState(() => _store.saveSearches([])),
       );
-      final recent = [...?session.conversations]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final recent = [...?session.conversations?.where((c) => !c.isMain)]
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       section(
         l.searchRecentChats,
         [

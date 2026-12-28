@@ -1349,6 +1349,11 @@ permissions and cannot be called by workers, scheduled agents or JavaScript.
 
 ## Conversation context
 
+Each account has one permanent global chat named Unum. Opening `/` resumes it;
+select Unum above Search in the sidebar to return to it. New chat (`/new`) still starts a
+separate conversation. The main chat uses the same agent, settings and context
+handling as ordinary chats, but cannot be archived, deleted or renamed.
+
 The `LLM token usage` tracing event reports provider counters when available.
 `cache_hit_ratio` is cache reads divided by total input, including cache writes;
 `uncached_input_tokens` is total input minus reads. Missing metrics are omitted,

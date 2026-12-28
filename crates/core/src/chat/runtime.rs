@@ -154,12 +154,14 @@ mod tests {
         c.grant(1, "read".into());
         assert!(Arc::ptr_eq(&c, &again.get(id).await?.unwrap()));
         assert!(a.current(id).is_none() && a.get(id).await?.is_none());
-        assert!(a.list().await?.is_empty() && a.summary(id).await?.is_none());
+        assert!(
+            matches!(a.list().await?.as_slice(), [main] if main.is_main) && a.summary(id).await?.is_none()
+        );
         assert!(a.transcript(id, 0, 10).await?.is_none());
         assert!(!a.archive(id).await? && !a.delete(id).await?);
         let (snapshot, _) = a.sidebar.subscribe(false).await?;
         assert!(
-            matches!(snapshot,unum_proto::client::ActivityEvent::Snapshot{activities,..} if activities.is_empty())
+            matches!(snapshot,unum_proto::client::ActivityEvent::Snapshot{activities,..} if activities.len()==1 && activities[0].id!=id)
         );
         drop((again, b));
         assert!(weak.upgrade().is_some());
@@ -302,11 +304,11 @@ mod tests {
         sqlx::query("INSERT INTO conversation_entries(conversation_id,stream,position,payload,owner_id) SELECT id,s.stream,0,'not-json',owner_id FROM conversations, (SELECT 'history' AS stream UNION ALL SELECT 'items') s")
             .execute(&db.pool).await?;
         let chats = Conversations::load(db).await?;
-        assert_eq!(chats.list().await?.len(), 1);
+        assert_eq!(chats.list().await?.len(), 2);
         assert_eq!(chats.project_ids(project).await?, vec![id]);
         let (event, _) = chats.sidebar.subscribe(false).await?;
         assert!(
-            matches!(event,unum_proto::client::ActivityEvent::Snapshot{activities,..} if activities.len()==1 && activities[0].id==id)
+            matches!(event,unum_proto::client::ActivityEvent::Snapshot{activities,..} if activities.len()==2 && activities.iter().any(|a| a.id==id))
         );
         assert!(chats.runtimes.live.lock().unwrap().is_empty());
         assert!(chats.get(id).await.is_err());

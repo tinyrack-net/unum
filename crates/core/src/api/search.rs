@@ -385,6 +385,16 @@ mod tests {
         Ok(result.items)
     }
 
+    #[tokio::test]
+    async fn main_conversation_is_searchable() -> anyhow::Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let hits = find(&db, Chat, "unum").await?;
+        assert_eq!(hits.len(), 1);
+        let chats = crate::chat::Conversations::load(db).await?;
+        assert!(chats.summary(hits[0].id.parse()?).await?.unwrap().is_main);
+        Ok(())
+    }
+
     #[test]
     fn scope_limits_and_offsets_apply_after_ranking_per_kind() {
         let query = SearchQuery { q: "  RED\t  Blue ".into(), ..Default::default() };

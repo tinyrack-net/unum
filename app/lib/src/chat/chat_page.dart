@@ -1709,7 +1709,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final browserApi = widget.session.config == null ? null : widget.session.api;
     final browserHelp = pendingRequests.any((item) => item.request is BrowserHelpRequest);
     final secureEntry = _secureEntry;
-    final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
+    final summary = widget.session.conversations?.where((c) => c.id == _open).firstOrNull;
+    final title = summary?.isMain == true ? 'Unum' : summary?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
     final queue = _queue;

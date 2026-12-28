@@ -202,14 +202,15 @@ class _BootLoading extends StatelessWidget {
 /// URL scheme. Every screen has an address, so the browser history, reload
 /// and deep links work on the web, and Android Back follows the same stack.
 ///
-/// * `/` new chat, `/c/<id>` a conversation (global or in a project)
+/// * `/` main chat, `/new` new chat, `/c/<id>` a conversation (global or in a project)
 /// * `/p/<id>` new chat in a project
 /// * `/notes`, `/capsules`, `/files`, `/scheduled-tasks` and their detail pages
 /// * `/settings` category list (phones) or the first category (wide)
 /// * `/settings/<category>`
 /// * `/connect`, `/setup`, `/login` before sign-in
 abstract final class Routes {
-  static const chat = '/';
+  static const home = '/';
+  static const chat = '/new';
   static const search = '/search';
   static String conversation(String id) => '/c/$id';
   static String project(String id) => '/p/$id';
@@ -534,7 +535,7 @@ GoRouter buildRouter(AppSession session) {
     observers: overlayHistory(),
     refreshListenable: session,
     extraCodec: RouteExtras(),
-    initialLocation: session.initialRoute ?? Routes.chat,
+    initialLocation: session.initialRoute ?? Routes.home,
     overridePlatformDefaultLocation: session.initialRoute != null,
     redirect: (context, state) {
       final uri = state.uri;
@@ -557,7 +558,7 @@ GoRouter buildRouter(AppSession session) {
               path: target,
               queryParameters: {
                 ...Map.of(uri.queryParameters)..remove('from'),
-                if (from != null && from != Routes.chat) 'from': from,
+                if (from != null && from != Routes.home) 'from': from,
               },
             )
             .toString();
@@ -581,9 +582,21 @@ GoRouter buildRouter(AppSession session) {
               !Uri.parse(from).hasAuthority &&
               !boot.contains(Uri.parse(from).path)
           ? from
-          : Routes.chat;
+          : Routes.home;
     },
     routes: [
+      GoRoute(
+        path: Routes.home,
+        redirect: (_, _) {
+          // Wait for the first sidebar snapshot. Never redirect an explicit
+          // new chat or a deep link when a later refresh arrives.
+          final rows = session.conversations;
+          if (rows == null && session.conversationError == null) return null;
+          final main = rows?.where((c) => c.isMain).firstOrNull;
+          return main == null ? Routes.chat : Routes.conversation(main.id);
+        },
+        builder: (_, _) => _BootLoading(session: session, destination: Routes.home),
+      ),
       GoRoute(
         path: Routes.loading,
         pageBuilder: (context, state) => NoTransitionPage(

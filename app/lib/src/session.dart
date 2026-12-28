@@ -1025,6 +1025,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     }
     final windows = <String?, _Window>{};
     final rows = <String, ConversationSummary>{};
+    if (global.main case final main?) rows[main.id] = main;
     // Include pending first pages so a watermark cannot skip an opening folder.
     // Replay loaded depth from fresh cursors,
     // with at most four requests in flight regardless of the number of folders.

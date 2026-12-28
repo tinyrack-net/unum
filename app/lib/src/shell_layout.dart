@@ -21,8 +21,10 @@ abstract final class ShellLayout {
   }
 
   static const sidebarFooter = EdgeInsets.all(TRSpacing.medium);
-  static EdgeInsets sidebarBody(BuildContext context, {required bool hasFooter}) =>
-      sidebarFooter.copyWith(top: TRFloatingPane.topInsetOf(context), bottom: hasFooter ? null : 0);
+  static EdgeInsets sidebarBody(BuildContext context, {required bool hasFooter}) => sidebarFooter.copyWith(
+    top: TRFloatingPane.topInsetOf(context) + sidebarFooter.top,
+    bottom: hasFooter ? null : 0,
+  );
   static const projectChildren = EdgeInsetsDirectional.only(start: TRSpacing.large);
   static const activitySlot = TRControlMetrics.compactIcon;
   static const activityDot = TRSpacing.small;

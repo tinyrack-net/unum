@@ -48,7 +48,7 @@ impl Conversations {
         let ArchiveRequest { q, after, limit } = request;
         let days = self.archive_days().await?;
         let mut sql = String::from(
-            "SELECT c.id,c.title,c.created_at,c.updated_at,c.project_id,c.archived_at,p.name AS project_name \
+            "SELECT c.id,c.is_main,c.title,c.created_at,c.updated_at,c.project_id,c.archived_at,p.name AS project_name \
              FROM conversations c LEFT JOIN projects p ON p.owner_id=c.owner_id AND p.id=c.project_id \
              WHERE c.owner_id=$1 AND c.archived_at IS NOT NULL",
         );

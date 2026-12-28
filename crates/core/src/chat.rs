@@ -465,6 +465,7 @@ impl Conversations {
     /// conversation would send.
     pub(crate) fn draft(&self, project: Option<Uuid>) -> Conversation {
         let summary = ConversationSummary {
+            is_main: false,
             id: Uuid::new_v4(),
             title: String::new(),
             created_at: now(),
@@ -515,6 +516,7 @@ impl Conversations {
             reports: vec![],
             scheduled,
             summary: ConversationSummary {
+                is_main: false,
                 id,
                 title: title_from(first_message),
                 created_at: now,
@@ -631,6 +633,7 @@ impl Conversations {
         stored.close_missing_calls(FORK_PENDING);
         let id = Uuid::new_v4();
         stored.summary.id = id;
+        stored.summary.is_main = false;
         stored.summary.created_at = now();
         stored.summary.updated_at = stored.summary.created_at;
         stored.summary.title = format!("⑂ {}", stored.summary.title);
@@ -653,6 +656,9 @@ impl Conversations {
 
     pub async fn archive(&self, id: Uuid) -> Result<bool> {
         let Some(c) = self.get(id).await? else { return Ok(false) };
+        if c.summary().is_main {
+            return Ok(false);
+        }
         // prepare_turn takes this lock before admitting a turn. Snapshot even if
         // finish just cleared activity and its final save is still queued.
         let _slot = self.runtimes.lock(id).await;
@@ -677,7 +683,7 @@ impl Conversations {
         let mut tx = self.db.pool.begin().await?;
         let result = sqlx::query(
             "UPDATE conversations SET archived_at=$1, updated_at=$2, history_count=$3, item_count=$4, usage=$5, running=0, activity=$7, background_reports=$8 \
-             WHERE id=$6 AND owner_id=$9 AND archived_at IS NULL AND scheduled=0",
+             WHERE id=$6 AND owner_id=$9 AND archived_at IS NULL AND scheduled=0 AND is_main=0",
         )
         .bind(now() as i64)
         .bind(updated as i64)
@@ -833,7 +839,7 @@ impl Conversations {
         };
         let _publication = self.sidebar.publication.read().await;
         let row = sqlx::query(
-            "DELETE FROM conversations WHERE id=$1 AND owner_id=$3 AND ($2=0 OR (scheduled<>0 AND archived_at IS NULL)) \
+            "DELETE FROM conversations WHERE id=$1 AND owner_id=$3 AND is_main=0 AND ($2=0 OR (scheduled<>0 AND archived_at IS NULL)) \
              RETURNING scheduled, archived_at",
         )
         .bind(id.to_string())
@@ -860,6 +866,7 @@ impl Conversations {
 
 fn summary_from(row: &sqlx::any::AnyRow) -> Result<ConversationSummary> {
     Ok(ConversationSummary {
+        is_main: row.try_get::<i64, _>("is_main")? != 0,
         id: row.get::<String, _>("id").parse()?,
         title: row.get("title"),
         created_at: row.get::<i64, _>("created_at") as u64,
@@ -980,6 +987,7 @@ impl Conversation {
         let mut summary = self.summary();
         summary.id = Uuid::new_v4();
         summary.title.clear();
+        summary.is_main = false;
         let mut child = Self::new(
             self.db.clone(),
             Stored {
@@ -2586,7 +2594,7 @@ mod recovery_tests {
         let chat = reloaded.get(source.id).await?.unwrap();
         assert_eq!(chat.open().items.len(), 2);
         assert_eq!(chat.active_history().2.len(), 2);
-        assert_eq!(reloaded.list().await?.len(), 1);
+        assert_eq!(reloaded.list().await?.len(), 2);
         assert_eq!(files.gallery(source.id).await?, vec![b]);
         assert_eq!(files.list(source.id).await?.len(), 2);
         Ok(())
@@ -2662,7 +2670,7 @@ mod recovery_tests {
         // A failure after the chat insert rolls back both the chat and its grants.
         sqlx::query("CREATE TRIGGER reject_link BEFORE INSERT ON conversation_files BEGIN SELECT RAISE(ABORT,'reject link'); END").execute(&db.pool).await?;
         assert!(chats.branch(&source, &request, &files).await.is_err());
-        assert_eq!(chats.list().await?.len(), 1);
+        assert_eq!(chats.list().await?.len(), 2);
         sqlx::query("DROP TRIGGER reject_link").execute(&db.pool).await?;
         let before = serde_json::to_value(files.timeline().await?)?;
         let copy = chats.branch(&source, &request, &files).await?;
@@ -3012,6 +3020,50 @@ mod archive_tests {
     }
 
     #[tokio::test]
+    async fn main_conversation_is_permanent_and_owner_scoped() -> Result<()> {
+        let db = Db::connect_until("sqlite::memory:", 51).await?;
+        let ordinary = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversations(id,owner_id,title,created_at,updated_at) VALUES($1,$2,'Unum',1,1)",
+        )
+        .bind(ordinary.to_string())
+        .bind(db.owner.to_string())
+        .execute(&db.pool)
+        .await?;
+        db.migrate().await?;
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'second@example.invalid','Second','user','active')")
+            .bind(other.to_string()).execute(&db.pool).await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let page = chats
+            .page(PageRequest::try_from(unum_proto::client::ConversationPageQuery::default()).unwrap())
+            .await?;
+        assert!(matches!(page.items.as_slice(), [s] if s.id == ordinary && !s.is_main));
+        let main = page.main.unwrap();
+        assert!(main.is_main && main.project.is_none() && main.title == "Unum");
+        let second = chats.scoped(other);
+        assert!(matches!(second.list().await?.as_slice(), [s] if s.is_main && s.id != main.id));
+        assert!(second.get(main.id).await?.is_none());
+        assert!(!chats.delete(main.id).await?);
+        let c = chats.get(main.id).await?.unwrap();
+        send(&c).await?;
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(!chats.archive(c.id).await? && !chats.delete(c.id).await?);
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let req = serde_json::from_value(serde_json::json!({"turn":0,"regenerate":false}))?;
+        let fork = chats.branch(&c, &req, &files).await?;
+        assert!(!fork.summary().is_main && chats.delete(fork.id).await?);
+        db.migrate().await?;
+        let restored = Conversations::load(db).await?;
+        let reopened = restored.get(main.id).await?.unwrap();
+        assert!(reopened.summary().is_main && reopened.summary().title == "Unum");
+        assert_eq!(reopened.active_history().2.len(), 1);
+        assert_eq!(restored.list().await?.iter().filter(|s| s.is_main).count(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn archive_windows_are_exclusive_and_never_read_restored_chats() -> Result<()> {
         let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
         let c = chats.create("many turns", None).await?;
@@ -3047,7 +3099,7 @@ mod archive_tests {
         assert!(chats.get(id).await?.is_none());
         assert!(send(&old).await.is_err());
         let chats = Conversations::load(db).await?;
-        assert!(chats.list().await?.is_empty());
+        assert!(matches!(chats.list().await?.as_slice(), [main] if main.is_main));
         let listing = chats.archived().await?;
         assert_eq!(listing.days, 0);
         assert_eq!(listing.conversations[0].conversation.id, id);
