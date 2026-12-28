@@ -107,9 +107,10 @@ fn profile_rule(rules: &Rules, name: &str, service: Option<&str>) -> Option<Deci
     rules
         .get(id)
         .copied()
-        .or_else(|| rules.get(name).copied())
+        .or_else(|| longest_pattern(rules, &[id]))
         .or_else(|| id.rsplit_once(':').and_then(|(server, _)| rules.get(server)).copied())
-        .or_else(|| longest_pattern(rules, &[id, name]))
+        .or_else(|| rules.get(name).copied())
+        .or_else(|| longest_pattern(rules, &[name]))
         .or_else(|| rules.get("*").copied())
 }
 
@@ -142,15 +143,18 @@ pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
 /// between explicit Auto and Ask, since modes can ask but never deny.
 fn resolve(p: &Policy, name: &str, service: Option<&str>, global: Option<Decision>) -> Option<Decision> {
     use Decision::*;
-    profiles(p).map(|r| profile_rule(r, name, service).or(global)).fold(
-        Some(ceiling(p, name, service)),
-        |a, b| match (a, b) {
-            (Some(Auto), d) | (d, Some(Auto)) => d,
-            (Some(Deny), _) | (_, Some(Deny)) => Some(Deny),
+    // A parent with no explicit decision can still be followed by a Deny.
+    // Do not short-circuit on None: it is a fallback, not a failed lookup.
+    let mut resolved = Some(ceiling(p, name, service));
+    for rules in profiles(p) {
+        resolved = match (resolved, profile_rule(rules, name, service).or(global)) {
+            (Some(Deny), _) | (_, Some(Deny)) => return Some(Deny),
             (Some(Ask), _) | (_, Some(Ask)) => Some(Ask),
+            (Some(Auto), Some(Auto)) => Some(Auto),
             _ => None,
-        },
-    )
+        };
+    }
+    resolved
 }
 
 pub fn override_for(p: &Policy, name: &str, service: Option<&str>) -> Option<Decision> {

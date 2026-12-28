@@ -81,6 +81,11 @@ fn remembered_reads_are_global_and_follow_connection_identity() {
         assert!(agent_scoped(&p, name, Some(key)));
         assert_eq!(check(&p, true), Ask);
     }
+    // Match the editor: current service rules take priority over legacy aliases.
+    apply_agent(&mut p, &rules(&[(name, Auto), ("service:123", Ask), ("service:123:*", Deny)]));
+    assert_eq!(check(&p, true), Deny);
+    apply_agent(&mut p, &rules(&[(name, Auto), ("service:123", Ask)]));
+    assert_eq!(check(&p, true), Ask);
     apply_agent(&mut p, &rules(&[("service:123:*", Deny), (key, Auto)]));
     assert_eq!(check(&p, true), Auto);
     delegate(&mut p, &Rules::new());
