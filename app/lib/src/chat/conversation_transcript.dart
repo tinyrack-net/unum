@@ -590,6 +590,25 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       gap(TRLayoutGap.group);
     }
     final sources = <int, _Item>{};
+    final rowKeys = <int, Key>{};
+    final occurrences = <Object, int>{};
+    void source(_Item item, int turn) {
+      // Snapshot refreshes recreate items. A file may occur in multiple grids
+      // in the same turn; count rows, not files or intervening tool calls.
+      final Object id = switch (item) {
+        _UserItem() => turn,
+        _AttachmentItem(:final file) => (turn, file.id),
+        _RequestItem(:final id) => id,
+        _AssistantItem(:final identity) => identity ?? item,
+        _ToolItem() || _RunItem() || _SummaryItem() => _stepId(item) ?? item,
+        _ => item,
+      };
+      final base = (item.runtimeType, id);
+      final occurrence = occurrences.update(base, (n) => n + 1, ifAbsent: () => 0);
+      sources[children.length] = item;
+      rowKeys[children.length] = ValueKey((base, occurrence));
+    }
+
     final insetRows = <int>{};
     final raw = widget.items;
     final origin = widget.snapshotStart == null ? 0 : raw.indexOf(widget.snapshotStart!);
@@ -729,7 +748,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
       if (i == boundary && widget.snapshotStart != null) split = children.length;
       if (anchored) anchorIndex = children.length;
-      sources[children.length] = item;
+      source(item, turn);
       if (item is _UserItem || item is _AssistantItem) insetRows.add(children.length);
       final number = turn;
       final parts = answer;
@@ -844,7 +863,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     // them reachable without inventing a turn or changing the last reply.
     for (final request in pending) {
       if (children.isNotEmpty) gap(ChatLayout.taskOrRequestGap);
-      sources[children.length] = request;
+      source(request, turn);
       children.add(() => _buildItem(request, endsTurn: false, latest: false, streaming: false));
     }
     Widget row(int index) {
@@ -893,6 +912,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         widget.scroll.page = page == null ? null : (row: page, available: available);
         TranscriptDelegate delegate({bool reverse = false}) => TranscriptDelegate(
           builder: row,
+          rowKeys: rowKeys,
           extents: extents,
           split: split,
           reverse: reverse,

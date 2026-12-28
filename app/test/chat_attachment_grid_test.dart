@@ -65,7 +65,92 @@ Widget _app(Widget child) => MaterialApp(
   home: Scaffold(body: child),
 );
 
+class _ImageApi extends _Api {
+  int thumbnails = 0;
+  bool missing = false;
+  @override
+  Future<Uint8List?> attachmentThumbnail(String id) {
+    thumbnails++;
+    if (missing) return Future.value();
+    return super.attachmentThumbnail(id);
+  }
+}
+
+class _ImageSession extends AppSession {
+  _ImageSession() : super.demo();
+  @override
+  final _ImageApi api = _ImageApi();
+}
+
 void main() {
+  const imageFile = ChatAttachment('image', 'sample.png', 'image/png', 123, 32, 32);
+
+  testWidgets('gallery and independent grids share only successful frames for one client', (t) async {
+    final a = _ImageApi(), b = _ImageApi();
+    addTearDown(() => evictAttachmentThumbnails(a));
+    addTearDown(() => evictAttachmentThumbnails(b));
+    Future<void> read(_ImageApi api, {bool available = true}) async {
+      final frame = await galleryThumbnail(FileSource.attachment(api, imageFile));
+      expect(frame != null, available);
+      frame?.dispose();
+    }
+
+    await t.runAsync(() async {
+      a.missing = true;
+      await read(a, available: false);
+      a.missing = false;
+      await Future.wait([read(a), read(a)]);
+      await read(b);
+    });
+    expect(a.thumbnails, 2);
+    expect(b.thumbnails, 1);
+    await t.pumpWidget(_app(AttachmentGrid(a, const [imageFile])));
+    expect(find.descendant(of: find.byType(FileThumbnail), matching: find.byType(RawImage)), findsOneWidget);
+    expect(a.thumbnails, 2);
+    await t.pumpWidget(const SizedBox());
+    evictAttachmentThumbnails(a, imageFile.id);
+    await t.runAsync(() async {
+      await read(a);
+      evictAttachmentThumbnails(a);
+      await read(a, available: false);
+      await read(b);
+    });
+    expect(a.thumbnails, 3);
+    expect(b.thumbnails, 1);
+    expect(a.reads, isEmpty);
+  });
+
+  testWidgets('scrolling back paints the previous thumbnail immediately without another request', (t) async {
+    final session = _ImageSession();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      _app(
+        ReadOnlyTranscript(
+          session: session,
+          items: [
+            const AssistantItem('Image preview'),
+            const AssistantAttachmentItem(imageFile),
+            for (var i = 0; i < 80; i++) AssistantItem('Message $i'),
+          ],
+        ),
+      ),
+    );
+    final image = find.descendant(of: find.byType(FileThumbnail), matching: find.byType(RawImage));
+    for (var i = 0; i < 100 && image.evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump();
+    }
+    expect(image, findsOneWidget);
+    final scroll = t.state<ScrollableState>(find.byType(Scrollable).first).position;
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await t.pumpAndSettle();
+    expect(find.byType(FileThumbnail), findsNothing);
+    scroll.jumpTo(0);
+    await t.pump();
+    expect(session.api.thumbnails, 1);
+    expect(image, findsOneWidget);
+  });
+
   testWidgets('grouped HTML cards opt into static previews independently', (t) async {
     const channel = MethodChannel('net.tinyrack.unum/capsule-capture');
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (_) async => false);

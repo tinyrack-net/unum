@@ -14,6 +14,7 @@ class TranscriptDelegate extends SliverChildBuilderDelegate {
   factory TranscriptDelegate({
     required Widget Function(int) builder,
     required List<TranscriptExtent> extents,
+    required Map<int, Key> rowKeys,
     required int split,
     bool reverse = false,
     int? prompt,
@@ -22,7 +23,11 @@ class TranscriptDelegate extends SliverChildBuilderDelegate {
   }) {
     int source(int index) => reverse ? split - index - 1 : split + index;
     final count = reverse ? split : extents.length - split;
+    // Each sliver owns a separate, zero-based index space around the center.
+    final indices = <Key, int>{for (var i = 0; i < count; i++) ?rowKeys[source(i)]: i};
     return TranscriptDelegate._(
+      (index) => rowKeys[source(index)],
+      (key) => indices[key],
       (index) => builder(source(index)),
       _Suffix(count, (index) => extents[source(index)], (index, delta) {
         if (page != null && prompt != null && source(index) >= prompt) page.height += delta;
@@ -31,9 +36,14 @@ class TranscriptDelegate extends SliverChildBuilderDelegate {
     );
   }
 
-  TranscriptDelegate._(Widget Function(int) builder, this._suffix)
-    : super(
-        (_, index) => _Measure(delegate: _suffix, index: index, child: builder(index)),
+  TranscriptDelegate._(
+    Key? Function(int) keyAt,
+    int? Function(Key) indexOf,
+    Widget Function(int) builder,
+    this._suffix,
+  ) : super(
+        (_, index) => _Measure(key: keyAt(index), delegate: _suffix, index: index, child: builder(index)),
+        findChildIndexCallback: indexOf,
         childCount: _suffix.count,
       );
 
@@ -78,7 +88,7 @@ class _Suffix {
 }
 
 class _Measure extends SingleChildRenderObjectWidget {
-  const _Measure({required this.delegate, required this.index, required super.child});
+  const _Measure({super.key, required this.delegate, required this.index, required super.child});
   final _Suffix delegate;
   final int index;
 
