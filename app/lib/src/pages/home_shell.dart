@@ -930,7 +930,7 @@ class _SidebarHeader extends StatelessWidget {
       leading: TRPaneLeading.custom(
         WindowPane.leading(HomeShell._toggle(context), paneWidth: TRMeasurements.sidebarCompactWidth),
       ),
-      title: TRPaneTitle.custom(const SizedBox.shrink()),
+      title: const TRPaneTitle.text(''),
     );
   }
 }
