@@ -153,19 +153,36 @@ void main() {
     expect(canSavePermissions(t), isFalse);
   });
 
-  test('browser extensions use exact, parent, group, wildcard and mode in order', () {
+  test('extended tools use exact, parent, group, wildcard and mode in order', () {
     for (final MapEntry(key: tool, value: parent) in extendedPermissions.entries) {
+      final group = tool == 'agent_read' ? 'instructions_*' : 'browser_*';
       String decision(Map<String, String> rules) =>
           policyCatalog(ToolPolicy(mode: 'auto', rules: rules, revision: 1))
               .singleWhere((t) => t.key == tool)
               .global;
       expect(decision({}), 'auto');
       expect(decision({'*': 'ask'}), 'ask');
-      expect(decision({'*': 'ask', 'browser_*': 'deny'}), 'deny');
-      expect(decision({'browser_*': 'deny', parent: 'ask'}), 'ask');
+      expect(decision({'*': 'ask', group: 'deny'}), 'deny');
+      expect(decision({group: 'deny', parent: 'ask'}), 'ask');
       expect(decision({parent: 'deny', tool: 'auto'}), 'auto');
       expect(decision({parent: 'auto', tool: 'deny'}), 'deny');
     }
+  });
+
+  test('tool-specific patterns and legacy service rules precede the profile default', () {
+    expect(inheritedToolRule({'browser_click': 'deny', 'browser_sel*': 'ask'}, 'browser_select'), 'ask');
+    expect(inheritedToolRule({'browser_click': 'deny', 'browser_*': 'auto'}, 'browser_select'), 'deny');
+    expect(inheritedToolRule({'*': 'deny'}, 'tool_search'), isNull);
+    const name = 'mcp__demo__list';
+    final rules = {'*': 'deny', name: 'auto'};
+    String? inherited() => inheritedToolRule(rules, 'service:demo:123', advertised: name);
+    expect(inherited(), 'auto');
+    rules['service:demo'] = 'ask';
+    expect(inherited(), 'ask');
+    rules['service:demo:*'] = 'deny';
+    expect(inherited(), 'deny');
+    rules['service:demo:1*'] = 'auto';
+    expect(inherited(), 'auto');
   });
 
   testWidgets('every browser confirmation has its own permission', (t) async {
@@ -318,28 +335,31 @@ void main() {
     expect(session.api.writes.single.rules, {'*': 'ask', 'env_*': 'deny', 'env_service:*': 'ask'});
   });
 
-  testWidgets('an agent profile counts global limits but keeps its own draft', (t) async {
+  testWidgets('profile controls keep explicit overrides distinct from inheritance', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'auto', rules: {'env_exec': 'deny', 'env_list': 'ask'});
     Map<String, String>? draft;
     await t.pumpWidget(_app(_profile(session, {'env_exec': 'auto'}, onDraft: (v) => draft = v)));
     await t.pumpAndSettle();
-    expect(find.text('Deny 1 · Ask first 1', findRichText: true), findsOneWidget);
+    expect(find.text('Allow 1', findRichText: true), findsOneWidget);
     await pressPermission(t, 'Environments');
     expect(permissionControl(t, 'env_exec').value, 'auto');
-    expect(permissionControl(t, 'env_exec').helperText, 'Global limit · Deny');
-    expect(permissionControl(t, 'env_list').helperText, 'Global limit · Ask first');
-    await setPermission(t, 'env_list', 'deny');
-    // The profile's own block is stricter, so the global setting adds nothing.
-    expect(permissionControl(t, 'env_list').helperText, isNull);
-    expect(find.text('Deny 2', findRichText: true), findsOneWidget);
-    await setPermission(t, 'env_exec', 'ask');
-    expect(permissionControl(t, 'env_exec').helperText, 'Global limit · Deny');
+    expect(permissionControl(t, 'env_exec').helperText, isNull);
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Default · Deny');
+    await setPermission(t, 'env_exec', 'inherit');
+    expect(draft, isEmpty);
+    await setPermission(t, '*', 'auto');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Default · Allow');
     await setPermission(t, 'env_exec', 'auto');
-    await filterPermissions(t, 'Denied', count: 2);
-    expect(find.byKey(const ValueKey('env_exec')), findsOneWidget);
+    expect(draft, {'*': 'auto', 'env_exec': 'auto'});
+    await setPermission(t, 'env_*', 'deny');
+    await setPermission(t, 'env_exec', 'ask');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Default · Deny');
+    await filterPermissions(t, 'Denied');
+    expect(find.byKey(const ValueKey('env_exec')), findsNothing);
+    expect(find.byKey(const ValueKey('env_list')), findsOneWidget);
     expect(permissionSave(), findsNothing);
-    expect(draft, {'env_exec': 'auto', 'env_list': 'deny'});
+    expect(draft, {'*': 'auto', 'env_*': 'deny', 'env_exec': 'ask'});
     expect(session.api.writes, isEmpty);
   });
 
@@ -352,8 +372,14 @@ void main() {
     await t.pumpWidget(_app(_profile(session, {}, skills: true)));
     await t.pumpAndSettle();
     await searchPermissions(t, 'review');
-    expect(permissionControl(t, 'skill:user').helperText, 'Global limit · Read only');
-    expect(permissionControl(t, 'skill:system').helperText, isNot(contains('Global limit')));
+    expect(permissionControl(t, 'skill:user').items.first.label, 'Default · Read only');
+    expect(permissionControl(t, 'skill:system').items.first.label, 'Default · Read only');
+    await setPermission(t, 'skill:user', 'auto');
+    expect(
+      permissionControl(t, 'skill:user').items.singleWhere((i) => i.value == 'auto').label,
+      'Read and write',
+    );
+    await setPermission(t, 'skill:user', 'inherit');
     expect(permissionControl(t, 'skill:user').value, 'inherit');
   });
 

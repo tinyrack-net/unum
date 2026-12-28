@@ -490,7 +490,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(session.api.writes, isEmpty);
     expect(find.textContaining('each capsule'), findsOneWidget);
-    expect(find.textContaining('unless a rule or agent limit requires approval or blocks'), findsOneWidget);
+    expect(find.textContaining('unless a global or agent rule requires approval or blocks'), findsOneWidget);
     expect(
       find.textContaining(
         'Running capsules in the browser and automatic refresh still need consent for each source revision',

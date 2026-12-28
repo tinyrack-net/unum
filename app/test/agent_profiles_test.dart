@@ -46,11 +46,17 @@ void main() {
     expect(result.agents.single.toJson(), migrated.toJson());
   });
 
-  testWidgets('duplicate, restrict, change default, preserve inactive instructions and delete', (t) async {
+  testWidgets('duplicate, override, change default, preserve inactive instructions and delete', (t) async {
     await t.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final session = DemoSession('settings.agents', '/settings/agents/a', AppStage.ready);
     session.backend.resources['/api/agents'] = profiles.toJson();
+    await session.api.savePolicy(
+      ToolPolicy(
+        mode: 'auto',
+        rules: {'subagent_spawn': 'deny', 'service:s:72656164': 'deny', 'skill:review': 'deny'},
+      ),
+    );
     session.backend.resources['/api/skills'] = [
       {
         'id': 'review',
@@ -108,12 +114,15 @@ void main() {
     await press('Use as the default agent');
     await press('Tool permissions');
     expect(find.text(l.permNamedScope('Reviewer')), findsOneWidget);
+    await setPermission(t, '*', 'auto');
+    await press('Environments');
+    await setPermission(t, 'env_exec', 'auto');
     await setPermission(t, '*', 'deny');
     await press('Subagents');
     await setPermission(t, 'subagent_run', 'inherit');
     expect(
       permissionControl(t, 'subagent_spawn').items.singleWhere((i) => i.value == 'auto').label,
-      'Use global policy',
+      l.permAllow,
     );
     await setPermission(t, 'subagent_spawn', 'auto');
     await press('Calendar');
@@ -142,6 +151,7 @@ void main() {
     expect(copy.allowSubagent, isTrue);
     expect(copy.permissions, {
       'unavailable': 'ask',
+      'env_exec': 'auto',
       '*': 'deny',
       'skill:*': 'deny',
       'skill:review': 'auto',

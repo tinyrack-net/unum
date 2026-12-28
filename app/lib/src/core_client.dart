@@ -634,12 +634,42 @@ class ToolPolicy {
 /// Tools that follow another tool's exact rule until they have their own, as on
 /// the server.
 const extendedPermissions = {
+  'agent_read': 'instructions_read',
   'browser_dialog': 'browser_click',
   'browser_blockers': 'browser_snapshot',
   'browser_resolve': 'browser_click',
   'browser_select': 'browser_click',
   'browser_wait': 'browser_snapshot',
 };
+
+/// Preview the same layer as the editor, excluding the exact rule being edited.
+/// Only an absent result falls through to the global catalog decision.
+String? inheritedToolRule(Map<String, String> rules, String key, {String? advertised}) {
+  String? pattern(String name) {
+    String? best;
+    for (final k in rules.keys) {
+      if (k.length <= (best?.length ?? 1) || !k.endsWith('*')) continue;
+      if (name.startsWith(k.substring(0, k.length - 1))) best = k;
+    }
+    return rules[best];
+  }
+
+  final base = extendedPermissions[key];
+  if (base != null && !rules.keys.any((k) {
+    if (!k.endsWith('*')) return false;
+    final prefix = k.substring(0, k.length - 1);
+    return key.startsWith(prefix) && !base.startsWith(prefix);
+  })) {
+    return rules[base] ?? pattern(base) ?? rules['*'];
+  }
+  final specific = pattern(key);
+  if (specific != null) return specific;
+  if (advertised != null) {
+    // Legacy agent profiles used the bare service key or advertised tool name.
+    return rules[key.substring(0, key.lastIndexOf(':'))] ?? rules[advertised] ?? pattern(advertised) ?? rules['*'];
+  }
+  return key == 'tool_search' || key == 'tool_execute' ? null : rules['*'];
+}
 
 /// One entry of the server's permission catalog. [key] is the exact rule key,
 /// [group] its wildcard and [global] the decision of the saved global policy.

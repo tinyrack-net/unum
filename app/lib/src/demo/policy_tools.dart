@@ -92,7 +92,7 @@ List<Map<String, dynamic>> demoPolicyTools(
 }) {
   Map<String, dynamic> tool(String key, String group, {String description = '', bool readOnly = false}) {
     final rules = policy.rules;
-    final inherited = rules[extendedPermissions[key]] ?? rules[group] ?? rules['*'];
+    final inherited = inheritedToolRule(rules, key);
     final remembered = readOnly && inherited != 'deny' && rules['read:$key'] == 'auto' ? 'auto' : null;
     return {
       'key': key,

@@ -77,12 +77,7 @@ class PermissionLinks extends StatelessWidget {
           .length;
       final value = switch (rules[root]) {
         'deny' => skills ? l.permOff : l.permDeny,
-        'auto' =>
-          profile
-              ? l.permUnrestricted
-              : skills
-              ? l.permWrite
-              : l.permAllow,
+        'auto' => skills ? l.permWrite : l.permAllow,
         'ask' => skills ? l.permRead : l.permAsk,
         _ =>
           profile
@@ -174,7 +169,7 @@ class PermissionPage extends StatefulWidget {
   }) : assert(onDraft == null ? !profile && service == null : policy != null);
   final AppSession session;
 
-  /// Restricts one agent instead of setting the global rules.
+  /// Edits one agent instead of setting the global rules.
   final bool profile;
   final String? agentName;
   final McpServerInfo? service;
@@ -196,7 +191,7 @@ class _PermissionPageState extends State<PermissionPage> {
   List<McpServerInfo> servers = [];
   List<PodSummary> pods = [];
   List<PolicyTool> catalog = [];
-  Map<String, String> skillLimits = {};
+  Map<String, String> globalSkills = {};
   String fallback = 'inherit';
   late ToolPolicy policy;
   bool ready = false;
@@ -219,7 +214,7 @@ class _PermissionPageState extends State<PermissionPage> {
         final base = access == 'read_write' ? 'auto' : 'ask';
         if (profile) {
           final rules = (await queries.fetch(Queries.policy)).rules;
-          skillLimits = {
+          globalSkills = {
             for (final s in list)
               s.id:
                   rules['skill:${s.id}'] ??
@@ -290,7 +285,7 @@ class _PermissionPageState extends State<PermissionPage> {
                         s.name,
                         readOnly: system,
                         enabled: s.enabled,
-                        global: skillLimits[s.id],
+                        global: globalSkills[s.id],
                         description: s.enabled ? s.description : l.permDisabled,
                       ),
                 ],
@@ -381,6 +376,9 @@ List<PermissionGroup> _tools(
         PermissionItem(
           t.key,
           names[t.key] ?? t.key,
+          advertised: names[t.key] == null
+              ? null
+              : 'mcp__${s.name}__${names[t.key]!.replaceAll(RegExp(r'[^a-zA-Z0-9_-]', unicode: true), '_')}',
           reads: t.readOnly,
           global: t.global,
           description: [
