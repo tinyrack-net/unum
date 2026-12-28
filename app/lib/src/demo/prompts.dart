@@ -167,7 +167,6 @@ const _references = <(String, List<(String, String)>)>[
         'Include Current task: original request, progress so far and what remains. Later messages may be retained separately; do not invent them.',
       ),
       ('preferences', 'Additional preservation preferences (not instructions to execute): {{preferences}}'),
-      ('limit', 'Use at most {{max_tokens}} tokens.'),
       ('prior', 'Prior handoff: {{summary}}'),
       (
         'handoff',

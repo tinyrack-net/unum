@@ -25,6 +25,7 @@ def check_meter(event, cid, request_id, minimum=0):
     usage = event['usage']
     if event['type'] == 'context_usage' or event['running'] or usage is not None:
         assert usage and usage['fixed'] > 0 and usage['history'] >= 0, event
+        assert usage['compact_at'] == usage['budget'] * 9 // 10, usage
     return rev
 
 
@@ -170,7 +171,6 @@ async def exercise(token):
         fresh = await usage(request_id=1)
         assert fresh['history'] == 0 and fresh['fixed'] > 0 and not fresh['measured'], fresh
         assert fresh['window_source'] == 'fallback' and fresh['window'] == 32768, fresh
-        assert fresh['compact_at'] == fresh['budget'] * 8 // 10, fresh
         pinned = await usage(request_id=2, selection={'mode': 'pinned', 'provider': provider, 'model': 'claude-sonnet-4-5', 'context_window': None})
         assert pinned['window_source'] == 'known' and pinned['window'] == 200000, pinned
         large = {'mode': 'pinned', 'provider': provider, 'model': 'mock-model', 'context_window': 131072}
@@ -200,9 +200,9 @@ async def exercise(token):
             assert after['usage']['history'] == marker['after'] >= after['usage']['summary'] > 0, after
             meter = after['usage']
             assert meter['model'] == route['model'] and meter['window'] == route['context_window'], meter
-            assert meter['fixed'] + meter['history'] <= meter['window'] * 3 // 10, meter
+            assert meter['history'] <= meter['budget'], meter
             if trigger == 'auto':
-                assert marker['before'] >= before['usage']['compact_at'] > marker['after'], marker
+                assert marker['before'] >= before['usage']['compact_at'], marker
             checkpoints.append(marker)
 
         events = await turn(type='user_message', selection=small, text='Continue @say resumed')

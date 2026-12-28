@@ -7,7 +7,12 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use unum_proto::client::{ChatCommand, Checkpoint, ContextUsage, CoreToClient, Phase};
 
-const MIN_TARGET: usize = 48;
+fn compact_at(budget: usize) -> usize {
+    budget * 9 / 10
+}
+fn keep_recent(budget: usize) -> usize {
+    (budget / 4).min(64_000)
+}
 // Initial attempt and one retry per checkpoint and model configuration.
 const MAX_PROACTIVE_ATTEMPTS: usize = 2;
 
@@ -189,7 +194,7 @@ impl<'a> Manager<'a> {
             window_source: self.llm.window_source,
             fixed: self.fixed,
             budget: self.budget,
-            compact_at: self.budget * 8 / 10,
+            compact_at: compact_at(self.budget),
             history,
             summary,
             measured: false,
@@ -326,10 +331,8 @@ impl<'a> Manager<'a> {
             .unwrap()
             .filter(|(key, start, _)| *key == self.key && *start == offset)
             .map_or(0, |(_, _, count)| count);
-        if manual || required || (before >= budget * 8 / 10 && failures < MAX_PROACTIVE_ATTEMPTS) {
-            // All three ratios use the history budget, after fixed and reserved costs.
-            let cap = budget * 6 / 10;
-            let tail = budget * 4 / 10;
+        if manual || required || (before >= compact_at(budget) && failures < MAX_PROACTIVE_ATTEMPTS) {
+            let tail = keep_recent(budget);
             let mut cut = cutoff(&history, &costs, tail, manual);
             if !manual && history.last().is_some_and(|m| m.role == "user") {
                 cut = cut.min(history.len() - 1);
@@ -368,14 +371,8 @@ impl<'a> Manager<'a> {
                 if !group.is_empty() {
                     records.push(group);
                 }
-                // The wrapped handoff plus verbatim tail must fit the 60% goal
-                // and be strictly smaller than both current size estimates.
-                // An indivisible latest user message can make the goal impossible.
-                let available = cap.saturating_sub(recent);
+                // The wrapped handoff must reduce both estimates and fit the actual budget.
                 let room = self.budget.min(raw).min(before).saturating_sub(recent);
-                let room = if available >= MIN_TARGET * 2 { room.min(available + 1) } else { room };
-                // Generation guidance only. Acceptance checks the complete wrapped result.
-                let target = (budget / 10).max(MIN_TARGET).min(room / 2);
                 let mode = if summary.is_empty() { compaction::CREATE } else { compaction::UPDATE };
                 let current = if history.iter().rposition(|m| m.role == "user").is_some_and(|i| i < cut) {
                     compaction::CURRENT_TASK
@@ -386,14 +383,13 @@ impl<'a> Manager<'a> {
                 let prompt = format!("{}\n{mode}\n{current}\n{preferences}", compaction::MAIN);
                 let fragment = format!("{}\n{preferences}", compaction::FRAGMENT);
                 let started = std::time::Instant::now();
-                match self
-                    .reduce(conv, records, (&prompt, &fragment), target, room, required && !manual)
-                    .await
-                {
+                match self.reduce(conv, records, (&prompt, &fragment), room, required && !manual).await {
                     Ok(candidate) => {
-                        *conv.proactive_failure.lock().unwrap() = None;
                         summary_tokens = self.summary_cost(&candidate);
                         let after = recent + summary_tokens;
+                        // A useful but small reduction must not cause an immediate compaction loop.
+                        *conv.proactive_failure.lock().unwrap() = (after >= compact_at(self.budget))
+                            .then_some((self.key, offset + cut, MAX_PROACTIVE_ATTEMPTS));
                         summary = candidate;
                         checkpoint = Some(Checkpoint {
                             covered_until: offset + cut,
@@ -482,16 +478,18 @@ impl<'a> Manager<'a> {
         conv: &Conversation,
         mut records: Vec<String>,
         (prompt, fragment): (&str, &str),
-        mut target: usize,
         room: usize,
         recover: bool,
     ) -> Result<String> {
         ensure!(
-            target >= MIN_TARGET && !records.is_empty(),
+            room > 1 && !records.is_empty(),
             "No room for a summary; increase context window or shorten the latest message."
         );
-        let mut limit = (self.llm.window.min(100_000_000) * 2 / 3)
-            .saturating_sub(self.tokens(prompt).max(self.tokens(fragment)) + 128);
+        // Leave the usual output reserve and message framing space. Split only
+        // when the rendered input cannot fit, or the provider rejects its size.
+        let window = self.llm.window.min(100_000_000);
+        let framing = self.tokens(prompt).max(self.tokens(fragment)) + 128;
+        let mut limit = window.saturating_sub(framing + (window / 8).min(16384));
         let mut calls = 0;
         let mut replans = 0;
         for level in 1..=12 {
@@ -501,22 +499,17 @@ impl<'a> Manager<'a> {
             let parts = chunks.len();
             calls += parts;
             ensure!(parts > 0 && calls <= 256, "Compaction request limit reached");
-            let visible = if parts == 1 { target } else { target.min(4096).min(limit / 4) };
-            // Reasoning models charge hidden tokens to the same completion cap.
-            // Leave generation headroom without relaxing the accepted summary size.
-            // Packed input (including prompt) uses at most 2/3 of the window.
-            let max = (visible + (self.llm.window / 8).min(4096)).min(self.llm.window / 4);
-            let instruction = if parts == 1 { prompt } else { fragment };
-            let cap = fill(compaction::LIMIT, &[("max_tokens", &(visible * 3 / 4).to_string())]);
-            let system = Message::system(format!("{instruction}\n{cap}"));
+            let system = Message::system(if parts == 1 { prompt } else { fragment });
             let summarize = async |i: usize| -> Result<String> {
                 conv.progress(Phase::Compacting, Some(&format!("{level} · {}/{parts}", i + 1)));
+                let available = window.saturating_sub(framing + self.tokens(&chunks[i]));
+                ensure!(available > 0, "Summary prompt too large or context window too small");
                 let (reply, actual) = self
                     .llm
                     .chat_stream(
                         &[system.clone(), Message::user(&chunks[i])],
                         &[],
-                        Some(max),
+                        Some(available.min(window / 4)),
                         |_| {},
                         |_| {},
                         |_| {},
@@ -555,7 +548,7 @@ impl<'a> Manager<'a> {
             let input = chunks.iter().map(|s| self.tokens(s)).sum::<usize>();
             // Only the complete handoff can be committed, never a fragment.
             let fits = parts == 1 && self.summary_cost(&summaries[0]) < room;
-            tracing::info!(conversation_id = %conv.id, level, parts, input, output, target, room, fits, "Compaction pass");
+            tracing::info!(conversation_id = %conv.id, level, parts, input, output, room, fits, "Compaction pass");
             if fits {
                 return Ok(summaries.into_iter().next().unwrap());
             }
@@ -564,17 +557,16 @@ impl<'a> Manager<'a> {
             if parts == 1 && level == 1 && !recover && output < input {
                 bail!("Compaction exceeded history budget");
             }
-            if (parts == 1 && output <= target) || output >= input {
+            if parts == 1 || output >= input {
                 // Repartition the inputs, not the inflated replies. Keep the
                 // same depth and call caps; never retry transport failures.
                 let smaller = (limit.min(input) / 2).max(256);
                 ensure!(
-                    recover && replans < 2 && ((smaller < limit && smaller < input) || target > MIN_TARGET),
+                    recover && replans < 2 && smaller < limit && smaller < input,
                     "Compaction made no progress"
                 );
                 replans += 1;
                 limit = smaller;
-                target = (target / 2).max(MIN_TARGET);
                 records = chunks;
                 continue;
             }
