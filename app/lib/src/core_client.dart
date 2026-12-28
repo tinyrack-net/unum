@@ -648,7 +648,7 @@ String? inheritedToolRule(Map<String, String> rules, String key, {String? advert
   String? pattern(String name) {
     String? best;
     for (final k in rules.keys) {
-      if (k.length <= (best?.length ?? 1) || !k.endsWith('*')) continue;
+      if (k == key || k.length <= (best?.length ?? 1) || !k.endsWith('*')) continue;
       if (name.startsWith(k.substring(0, k.length - 1))) best = k;
     }
     return rules[best];

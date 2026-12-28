@@ -159,9 +159,12 @@ void main() {
     for (final removed in ['internet', 'browser']) {
       expect(find.byKey(ValueKey('capsule:$removed')), findsNothing);
     }
+    expect(permissionControl(t, 'capsule:run').items.first.label, 'Inherit · Smart');
     await setPermission(t, 'capsule:run', 'ask');
+    expect(permissionControl(t, 'capsule:run').items.first.label, 'Inherit · Smart');
     await pressPermission(t, 'Dashboard');
     expect(find.byKey(const ValueKey('capsule:create:view')), findsNothing);
+    expect(permissionControl(t, 'capsule:run:view').items.first.label, 'Inherit · Ask');
     await setPermission(t, 'capsule:credential:view', 'deny');
     await pressPermission(t, 'Calendar');
     await setPermission(t, 'capsule:run:tools', 'auto');
@@ -301,7 +304,7 @@ void main() {
     expect(session.api.writes.single.mode, 'auto');
   });
 
-  testWidgets('derived browser actions show plain inheritance', (t) async {
+  testWidgets('derived browser actions show inherited permissions', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(
       mode: 'auto',
@@ -312,12 +315,12 @@ void main() {
     await t.pumpAndSettle();
     await pressPermission(t, 'Browser');
     String inherited(String key) => permissionControl(t, key).items.first.label;
-    expect(inherited('browser_dialog'), 'Inherit');
-    expect(inherited('browser_select'), 'Inherit');
-    expect(inherited('browser_resolve'), 'Inherit');
-    expect(inherited('browser_blockers'), 'Inherit');
-    expect(inherited('browser_wait'), 'Inherit');
-    expect(inherited('browser_type'), 'Inherit');
+    expect(inherited('browser_dialog'), 'Inherit · Block');
+    expect(inherited('browser_select'), 'Inherit · Block');
+    expect(inherited('browser_resolve'), 'Inherit · Block');
+    expect(inherited('browser_blockers'), 'Inherit · Ask');
+    expect(inherited('browser_wait'), 'Inherit · Ask');
+    expect(inherited('browser_type'), 'Inherit · Allow');
     await setPermission(t, 'browser_select', 'ask');
     await savePermissions(t);
     expect(session.api.writes.single.rules, {
@@ -431,7 +434,7 @@ void main() {
     expect(find.text('Default permission: Block', findRichText: true), findsOneWidget);
     await pressPermission(t, 'Environments');
     expect(permissionControl(t, 'env_service:*').value, 'inherit');
-    expect(permissionControl(t, 'env_service:*').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'env_service:*').items.first.label, 'Inherit · Block');
     await setPermission(t, 'env_service:*', 'ask');
     expect(find.text('Default permission: Block · Ask 1', findRichText: true), findsOneWidget);
     await savePermissions(t);
@@ -448,16 +451,16 @@ void main() {
     await pressPermission(t, 'Environments');
     expect(permissionControl(t, 'env_exec').value, 'auto');
     expect(permissionControl(t, 'env_exec').helperText, isNull);
-    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit · Block');
     await setPermission(t, 'env_exec', 'inherit');
     expect(draft, isEmpty);
     await setPermission(t, '*', 'auto');
-    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit · Allow');
     await setPermission(t, 'env_exec', 'auto');
     expect(draft, {'*': 'auto', 'env_exec': 'auto'});
     await setPermission(t, 'env_*', 'deny');
     await setPermission(t, 'env_exec', 'ask');
-    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'env_exec').items.first.label, 'Inherit · Block');
     await filterPermissions(t, 'Block');
     expect(find.byKey(const ValueKey('env_exec')), findsNothing);
     expect(find.byKey(const ValueKey('env_list')), findsOneWidget);
@@ -475,8 +478,8 @@ void main() {
     await t.pumpWidget(_app(_profile(session, {}, skills: true)));
     await t.pumpAndSettle();
     await searchPermissions(t, 'review');
-    expect(permissionControl(t, 'skill:user').items.first.label, 'Inherit');
-    expect(permissionControl(t, 'skill:system').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'skill:user').items.first.label, 'Inherit · Read only');
+    expect(permissionControl(t, 'skill:system').items.first.label, 'Inherit · Read only');
     await setPermission(t, 'skill:user', 'auto');
     expect(
       permissionControl(t, 'skill:user').items.singleWhere((i) => i.value == 'auto').label,
@@ -535,7 +538,7 @@ void main() {
     expect(permissionControl(t, _list).label, 'list');
     expect(permissionControl(t, _list).value, 'auto');
     // Without its own rule the service follows the overall default.
-    expect(permissionControl(t, 'service:demo:*').items.first.label, 'Inherit');
+    expect(permissionControl(t, 'service:demo:*').items.first.label, 'Inherit · Ask');
     expect(find.byType(TRDisclosureRow), findsNothing);
     expect(find.text('3 exceptions'), findsOneWidget);
     await pressPermission(t, 'Clear all exceptions');

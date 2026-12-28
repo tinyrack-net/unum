@@ -56,11 +56,12 @@ class PermissionLinks extends StatelessWidget {
     );
     // A long value beside the label would squeeze it out of a narrow row.
     final width = MediaQuery.sizeOf(context).width;
-    final scaled = MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) > TRTypography.labelSize;
-    final stacked =
-        width < 360 || (scaled && TRAdaptiveWidthClass.fromWidth(width) == TRAdaptiveWidthClass.compact);
+    final compact =
+        TRAdaptiveWidthClass.fromWidth(width) == TRAdaptiveWidthClass.compact ||
+        MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) > TRTypography.labelSize;
     TRNavigationRow row(PermissionScope scope) {
       final skills = scope == PermissionScope.skills;
+      final stacked = compact || skills;
       final service = this.service;
       final prefix = service == null ? null : 'service:${service.id}:';
       final root = prefix != null
@@ -83,9 +84,19 @@ class PermissionLinks extends StatelessWidget {
           },
         );
       }
-      final value = permissionLabel(l, rules[root], skills: skills);
+      final own = rules[root];
+      final value = permissionLabel(l, own, skills: skills);
       final exceptions = count > 0 ? Text(l.policyExceptionCount(count)) : null;
-      final setting = policy == null ? LoadingRegion(child: LoadingSlot(Text(value))) : Text(value);
+      final Widget setting;
+      if (policy == null) {
+        setting = LoadingRegion(child: LoadingSlot(Text(value)));
+      } else if (own != null) {
+        setting = Text(value);
+      } else if (!profile && !skills) {
+        setting = Text(inheritedLabel(l, rules['*'] ?? policy!.mode, skills: false));
+      } else {
+        setting = _InheritedDefault(session: session, profile: profile, skills: skills);
+      }
       return TRNavigationRow(
         label: Text(service != null ? l.settingsPolicy : scope.title(l)),
         description: stacked
@@ -125,6 +136,46 @@ class PermissionLinks extends StatelessWidget {
     if (!disabled) return links;
     return LoadingRegion(child: links);
   }
+}
+
+/// The agent draft contains only overrides. Do not present its placeholder
+/// mode as the global default while the real settings are loading.
+class _InheritedDefault extends StatefulWidget {
+  const _InheritedDefault({required this.session, required this.profile, required this.skills});
+  final AppSession session;
+  final bool profile, skills;
+  @override
+  State<_InheritedDefault> createState() => _InheritedDefaultState();
+}
+
+class _InheritedDefaultState extends State<_InheritedDefault> {
+  late Future<String> base = _load();
+  Future<String> _load() async {
+    final queries = widget.session.queries;
+    final skills = widget.skills;
+    if (widget.profile) {
+      final global = await queries.fetch(Queries.policy);
+      if (!skills) return global.rules['*'] ?? global.mode;
+      if (global.rules['skill:*'] case final value?) return value;
+    }
+    return await queries.fetch(Queries.skillAccess) == 'read_write' ? 'auto' : 'ask';
+  }
+
+  @override
+  void didUpdateWidget(_InheritedDefault oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != widget.session ||
+        oldWidget.profile != widget.profile ||
+        oldWidget.skills != widget.skills) {
+      base = _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String>(
+    future: base,
+    builder: (context, state) => Text(inheritedLabel(context.l10n, state.data, skills: widget.skills)),
+  );
 }
 
 Future<void> openPermissions(
@@ -194,7 +245,7 @@ class _PermissionPageState extends State<PermissionPage> {
   List<McpServerInfo> servers = [];
   List<PodSummary> pods = [];
   List<PolicyTool> catalog = [];
-  Map<String, String> globalCapsules = {};
+  Map<String, String> globalRules = {};
   Map<String, String> globalSkills = {};
   String fallback = 'inherit';
   late ToolPolicy policy;
@@ -212,10 +263,10 @@ class _PermissionPageState extends State<PermissionPage> {
       final profile = widget.profile;
       // Start from the latest saved rules unless the page below holds a draft.
       policy = widget.onDraft != null ? widget.policy! : await queries.fetch(Queries.policy);
+      final global = profile ? await queries.fetch(Queries.policy) : policy;
+      if (profile) globalRules = global.rules;
+      fallback = global.mode;
       if (widget.scope == PermissionScope.capsules) {
-        final base = profile ? await queries.fetch(Queries.policy) : policy;
-        if (profile) globalCapsules = base.rules;
-        if (base.mode == 'deny') fallback = 'deny';
         // The tool catalog omits view-only capsules. Read the whole library.
         final installed = <String, PodSummary>{};
         String? cursor;
@@ -232,8 +283,9 @@ class _PermissionPageState extends State<PermissionPage> {
         final (list, access) = await (queries.fetch(Queries.skills), queries.fetch(Queries.skillAccess)).wait;
         skills = list;
         final base = access == 'read_write' ? 'auto' : 'ask';
+        fallback = base;
         if (profile) {
-          final rules = (await queries.fetch(Queries.policy)).rules;
+          final rules = globalRules;
           globalSkills = {
             for (final s in list)
               s.id:
@@ -242,8 +294,6 @@ class _PermissionPageState extends State<PermissionPage> {
                   rules['skill:*'] ??
                   base,
           };
-        } else {
-          fallback = base;
         }
       } else {
         final (tools, connections, library) = await (
@@ -251,9 +301,6 @@ class _PermissionPageState extends State<PermissionPage> {
           queries.fetch(Queries.mcpServers),
           queries.fetch(Queries.capsuleTools),
         ).wait;
-        // A tool wildcard is a rule, not the mode. Removing it must reveal
-        // the mode immediately, even before saving the draft.
-        if (!profile && policy.mode == 'deny') fallback = 'deny';
         catalog = tools;
         servers = connections;
         pods = library;
@@ -295,7 +342,7 @@ class _PermissionPageState extends State<PermissionPage> {
     }
     final snapshot = ready ? policy : widget.policy ?? ToolPolicy(mode: 'auto', rules: {});
     final groups = widget.scope == PermissionScope.capsules
-        ? _capsules(l, pods, globalCapsules)
+        ? _capsules(l, pods, globalRules)
         : widget.skills
         ? [
             for (final system in [false, true])
@@ -362,6 +409,7 @@ class _PermissionPageState extends State<PermissionPage> {
       loading: !ready,
       groups: groups,
       fallback: fallback,
+      globalRules: globalRules,
       save: widget.onDraft == null ? save : null,
       onDraft: widget.onDraft,
     );
