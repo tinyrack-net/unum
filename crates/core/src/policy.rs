@@ -139,12 +139,16 @@ pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
     override_for(p, name, None)
 }
 
-/// A missing rule means mode classification, not standing consent. It ranks
-/// between explicit Auto and Ask, since modes can ask but never deny.
+/// Apply a blocking mode before intersecting independently resolved profiles.
+/// A child allow cannot lift a parent that inherited Block. Search/dispatch
+/// remain available only as wrappers around tools allowed by the catalog.
 fn resolve(p: &Policy, name: &str, service: Option<&str>, global: Option<Decision>) -> Option<Decision> {
     use Decision::*;
     // A parent with no explicit decision can still be followed by a Deny.
     // Do not short-circuit on None: it is a fallback, not a failed lookup.
+    let global = global.or_else(|| {
+        (p.mode == Mode::Deny && !matches!(name, "tool_search" | "tool_execute")).then_some(Deny)
+    });
     let mut resolved = Some(ceiling(p, name, service));
     for rules in profiles(p) {
         resolved = match (resolved, profile_rule(rules, name, service).or(global)) {
@@ -224,6 +228,9 @@ pub(crate) enum ScriptConsent {
 
 fn fallback(mode: Mode, name: &str, read_only: bool, args: &Value) -> Decision {
     use Decision::*;
+    if mode == Mode::Deny && !matches!(name, "tool_search" | "tool_execute") {
+        return Deny;
+    }
     if mode == Mode::Auto {
         return Auto;
     }
@@ -417,7 +424,9 @@ mod tests {
             "browser_share",
             "browser_link",
         ] {
-            for (mode, expected) in [(Mode::Auto, Auto), (Mode::Smart, Ask), (Mode::Ask, Ask)] {
+            for (mode, expected) in
+                [(Mode::Auto, Auto), (Mode::Smart, Ask), (Mode::Ask, Ask), (Mode::Deny, Deny)]
+            {
                 let mut p = Policy { mode, ..Default::default() };
                 assert_eq!(browser_consent(&p, key), expected);
                 for wildcard in ["*", "browser_*"] {

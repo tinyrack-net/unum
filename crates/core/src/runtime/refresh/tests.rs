@@ -353,6 +353,12 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
     let app = &test.app;
     let body = format!("await tools.call('time_now',{{}});{COUNT}");
     granted(app, "site", &body, json!(["time_now"]), minimal()).await?;
+    let mut blocked_default = app.store.policy().await?;
+    blocked_default.mode = Mode::Deny;
+    app.store.set_policy(blocked_default).await?;
+    start(app, "site", 2, true).await?;
+    let blocked_run = finished(app, "site", 2).await;
+    assert_eq!((blocked_run.state, blocked_run.generation), (RefreshState::Failed, 0));
     let run = async |rules: &[(&str, Decision)]| {
         let mut policy = app.store.policy().await.unwrap();
         policy.mode = Mode::Auto;
@@ -370,6 +376,9 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
     }
     // Refresh consent is separate from tool policy.
     let approval = app.runtime.refresh_approval("site", 2).await?;
+    let mut blocked = Policy { mode: Mode::Deny, ..Default::default() };
+    approval.apply(&mut blocked);
+    assert_eq!(crate::policy::decide(&blocked, "runtime_run", None, false, &Value::Null), Decision::Deny);
     let mut policy = Policy { mode: Mode::Smart, ..Default::default() };
     crate::policy::restrict(
         &mut policy,

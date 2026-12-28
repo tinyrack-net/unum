@@ -311,6 +311,15 @@ fn default_deny_routes_only_visible_targets_and_honors_overrides() {
     tools.push(crate::subagents::spec());
     let prepare = |p: &Policy| Catalog::for_agent(tools.clone(), &empty_mcp(), p);
     let names = |specs: &[ToolSpec]| specs.iter().map(|s| s.function.name.clone()).collect::<Vec<_>>();
+    let mut blocked = Policy { mode: policy::Mode::Deny, ..Default::default() };
+    let (catalog, exposed) = prepare(&blocked);
+    assert!(catalog.entries.is_empty() && exposed.is_empty());
+    policy::apply_agent(&mut blocked, &BTreeMap::from([("capsule_list".into(), Auto)]));
+    let (catalog, exposed) = prepare(&blocked);
+    assert_eq!(names(&exposed), ["tool_execute", "tool_search"]);
+    assert!(catalog.contains("capsule_list") && !catalog.contains("capsule_read"));
+    blocked.rules.insert("tool_execute".into(), Deny);
+    assert_eq!(names(&prepare(&blocked).1), ["tool_search"]);
     let mut p = Policy::default();
     p.rules.insert("*".into(), Deny);
     let (c, exposed) = prepare(&p);

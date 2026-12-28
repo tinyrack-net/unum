@@ -10,13 +10,17 @@ fn each_profile_resolves_against_global_before_delegation() {
     let tool = "env_exec";
     let map = |choice: Option<Decision>| choice.map(|d| rules(&[(tool, d)])).unwrap_or_default();
     let check = |p: &Policy| decide(p, tool, None, false, &Value::Null);
-    for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+    for mode in [Mode::Auto, Mode::Smart, Mode::Ask, Mode::Deny] {
         for global in choices {
-            let base = global.unwrap_or(if mode == Mode::Auto { Auto } else { Ask });
+            let base = global.unwrap_or(match mode {
+                Mode::Auto => Auto,
+                Mode::Deny => Deny,
+                Mode::Smart | Mode::Ask => Ask,
+            });
             for parent in choices {
                 let mut p = Policy { mode, rules: map(global), ..Default::default() };
                 apply_agent(&mut p, &map(parent));
-                assert_eq!(rule(&p, tool), parent.or(global));
+                assert_eq!(rule(&p, tool), parent.or(global).or((mode == Mode::Deny).then_some(Deny)));
                 assert_eq!(check(&p), parent.unwrap_or(base));
                 for child in choices {
                     let mut delegated = p.clone();

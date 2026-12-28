@@ -418,10 +418,11 @@ impl Approval {
         Ok(())
     }
 
-    /// Only the mode's default prompts are replaced. Explicit Ask and Deny rules and
-    /// agent limits are evaluated as before, and an Ask stops the run.
+    /// Consent replaces default prompts, never a blocking default or explicit rules.
     pub(crate) fn apply(&self, policy: &mut policy::Policy) {
-        policy.mode = Mode::Auto;
+        if policy.mode != Mode::Deny {
+            policy.mode = Mode::Auto;
+        }
     }
 
     pub(crate) fn tool(&self, name: &str) -> Result<()> {

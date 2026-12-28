@@ -146,7 +146,16 @@ async def permission_checks(c, token):
             await check(chat, agent, True)
             await configure({})
             await check(chat, agent, False)
-        assert (await c.get('settings/policy')).json()['rules'] == {key:'deny'}
+        current = (await c.get('settings/policy')).raise_for_status().json()
+        assert current['rules'] == {key:'deny'}
+        (await c.put('settings/policy', json=dict(current, mode='deny', rules={}))).raise_for_status()
+        assert (await c.get('settings/policy')).json()['mode'] == 'deny'
+        await configure({key:'auto'})
+        async with e2e.Chat(token) as chat:
+            await chat.open()
+            await check(chat, default, False)
+            await check(chat, agent, True)
+            await check(chat, default, False)
     finally:
         before = (await c.get('agents')).raise_for_status().json()
         (await c.put('agents', json=dict(profiles, revision=before['revision']))).raise_for_status()

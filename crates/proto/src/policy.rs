@@ -16,6 +16,7 @@ pub enum Mode {
     Ask,
     Smart,
     Auto,
+    Deny,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

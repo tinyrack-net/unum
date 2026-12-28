@@ -329,7 +329,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   and `dialog` (null or an opaque `id`, `kind` and untrusted `origin`). It never
   shows the message or prompt value. In a foreground chat, `action: "accept"`
   or `"dismiss"` requires that exact `id`. Responses follow the same permission
-  path as clicks. Under **Allow all**, no extra confirmation is requested unless
+  path as clicks. Under **Allow**, no extra confirmation is requested unless
   a rule requires one. This authorizes the requested response; it never means
   the browser automatically accepts every dialog.
   The agent cannot accept prompts or send dialog text; `browser_request_help`
@@ -346,7 +346,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   browser scope; a dismissal reports an error and discards partial data.
   Never treat a label like OK as evidence that an action is harmless.
 
-  Sensitive URL detection is heuristic. **Allow all**
+  Sensitive URL detection is heuristic. **Allow**
   can run browser operations without confirmation, including ones that may
   send data or pay. Settings → Permissions can set each to allow, ask or deny:
   clicks (including links), choosing options (`browser_select`, which follows the
@@ -710,6 +710,10 @@ default model only when its provider is removed.
 
 Settings → Agents manages profiles. Each has its own instructions, optional
 model override, delegation opt-in and optional permission overrides.
+Default permission: **Allow** (`auto`), **Smart** (`smart`), **Ask** (`ask`) or
+**Block** (`deny`). Block denies even reads unless a rule allows them. Discovery
+and dispatch wrappers only expose authorized tools. Choose **Inherit** to remove
+an override. Skill access uses **Inherit**, **Read/write**, **Read only** or **Block**.
 For agent calls, global mode supplies defaults and global rules refine them.
 The selected agent then overrides them with its own default (`*`), group and
 individual settings. Within each layer the exact key wins over the longest
@@ -770,7 +774,7 @@ description. Select a card to open a view, or inspect a tool-only automation.
 The + button starts a new conversation for building a capsule; importing a file
 does not run it. Old settings links redirect to the grid or inert management page. A capsule can provide a view, agent tools, or both. Each project shares its own SQL and KV across entry points. The agent can list Capsules, read source,
 preview new code on synthetic data and save an exact revision under tool policy.
-**Allow all** (`auto`) allows tools by default. Explicit Ask and Deny rules, disabled
+**Allow** (`auto`) allows tools by default. Explicit Ask and Deny rules, disabled
 features, scheduling confirmations and browser consent still apply. **Smart**
 automatically allows inspection, validation and creation. After creation or
 approval, edits to the same capsule continue for the rest of the turn while its
@@ -913,7 +917,7 @@ DOM events, not physical pointer gestures. A missing, ambiguous or unsupported
 target stops the sequence and reports the failing step alongside the screenshot.
 Inspect `actionsOk`, `actions` and API status; a click alone does not prove success.
 
-Allow all captures only an unchanged saved revision already authorized for browser
+Allow captures only an unchanged saved revision already authorized for browser
 execution. Drafts fail without prompting; use `capsule_preview` instead. Other
 modes request explicit consent for the batch. Capture never runs in scheduled,
 delegated or nested code and never saves source. Each viewport renders in a
@@ -1075,7 +1079,7 @@ not the Files timeline. Document screenshots stay in memory for that agent run a
 With `javascript: true` it runs an HTML file that Unum wrote with `file_write` (or edits
 of one), performs up to 12 click, fill, select and text checks, and returns the final
 screen, console output and errors. Uploads, environment files and copies of them never run.
-It runs without asking under **Allow all** or a rule that allows the tool. Otherwise it asks,
+It runs without asking under **Allow** or a rule that allows the tool. Otherwise it asks,
 and one consent can cover the chat until permissions change or the server restarts. Ask and
 block rules always apply. Scheduled tasks cannot run scripts. The opaque
 sandbox blocks network requests but is not an OS-level boundary. Static markup and
