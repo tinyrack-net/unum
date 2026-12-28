@@ -1483,6 +1483,13 @@ async def harness_checks(c, token, h):
     (await c.delete(f"{BASE}/api/projects/{proj['id']}", headers=h)).raise_for_status()
 
 
+def approve_origin(event):
+    r = event['request']
+    assert r['kind'] == 'approval' and r['tool'] == 'browser_open'
+    assert r['arguments']['scope'] == 'task' and r['arguments']['origin'] == SITE
+    return {'type': 'approve'}
+
+
 async def browser_prefix_checks(token: str):
     # Compare the provider-visible schema digest and complete system text while
     # no concurrent fixture is changing global skills, policies or MCP tools.
@@ -1495,7 +1502,7 @@ async def browser_prefix_checks(token: str):
           'browser guidance is static and browser schemas stay in the catalog')
     for tool, args in [('browser_open', {'url': f'{SITE}/app'}),
                        ('browser_snapshot', {'format':'dom'}), ('browser_close', {})]:
-        _, events = await chat(token, script(execute(tool, args), probe), cid)
+        _, events = await chat(token, script(execute(tool, args), probe), cid, on_request=approve_origin)
         check(any(e['type']=='tool_result' and e['ok'] for e in events) and answer(events)==prefix,
               f'{tool} preserves system prompt and direct schemas')
 
@@ -1538,7 +1545,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
         execute('runtime_run', {'calls':['browser_snapshot'],'code':dom}), '@say {{last}}'),
         on_request=lambda _: {'type':'approve'})
     check('projection:App signed out:1' in answer(ev), 'inline detached DOM sees rendered text with structural selectors')
-    _, ev = await chat(token, script(execute('browser_snapshot',{'format':'dom'}),'@say {{last}}'),dom_cid)
+    _, ev = await chat(token, script(execute('browser_snapshot',{'format':'dom'}),'@say {{last}}'),dom_cid,on_request=approve_origin)
     check('p parent=' in answer(ev) and 'App signed out' in answer(ev), 'catalog DOM inspection without runtime')
     _, ev = await chat(token, script(execute('browser_click',{'element':1}), '@say {{last}}'), dom_cid)
     check('INVALID_ARGUMENTS' in answer(ev) and 'ref' in answer(ev), 'catalog clicks still require ref')
@@ -1570,7 +1577,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     cid, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/account"}), *credentials, *verify(5),
         call("browser_screenshot"), "@say {{out:6}}"), on_request=sign_in)
-    check(approved == ['browser_fill_secret'] + ['browser_click']*3, 'link once and confirm each submission')
+    check(approved == ['browser_open', 'browser_fill_secret'] + ['browser_click']*3, 'link once and confirm each submission')
     check("Signed in as ••••" in answer(ev), "signed in with masked username")
     check([r["kind"] for r in seen] == ["credential", "verification"], f"only the forms the agent asked for ({[r['kind'] for r in seen]})")
     check(any(e["type"] == "image" for e in ev), "the screenshot is shown in the chat")
@@ -1583,8 +1590,8 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("password or code field" in answer(ev), "typing into a password field is refused")
 
     before = httpx.get(f"{SITE_LOCAL}/stats").json()["logins"]
-    _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/account"}), "@say {{last}}"))
-    check("Signed in as ada" in answer(ev) and not any(e["type"] == "request" for e in ev),
+    _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/account"}), "@say {{last}}"), on_request=approve_origin)
+    check("Signed in as ada" in answer(ev) and sum(e["type"] == "request" for e in ev) == 1,
           "a new conversation's browser is already signed in")
     check(httpx.get(f"{SITE_LOCAL}/stats").json()["logins"] == before, "no new sign-in was needed")
     async with Chat(token) as ch:
@@ -1601,7 +1608,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
         *credentials, call("browser_click", {"ref": 5}), call("ask_user", question),
         call("browser_click", {"ref": 6}), *verify(8),
         "@say {{out:4}} || {{out:5}} || {{out:9}}"), on_request=sign_in)
-    check(approved == ['browser_click']*5, 'linked login remains scoped to its profile')
+    check(approved == ['browser_open'] + ['browser_click']*5, 'linked login remains scoped to its profile')
     passkey, methods, done = answer(ev).split(" || ")
     check("Try another way" in passkey, "the passkey page reaches the agent as it is")
     listed = methods.split("\nText:")[0]
@@ -1636,9 +1643,9 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('unknown browser profile ID' in answer(ev), 'a profile name is not an identifier')
     _, ev = await chat(token, script(call('browser_open', {'profile':None,'url':f'{SITE}/app'}), '@say {{last}}'), cid)
     check('INVALID_ARGUMENTS' in answer(ev) or 'profile is required' in answer(ev), 'no profile is ever implied')
-    _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','url':f'{SITE}/account'}), '@say {{last}}'), cid)
+    _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','url':f'{SITE}/account'}), '@say {{last}}'), cid, on_request=approve_origin)
     check('Signed in as' not in answer(ev) and 'username' in answer(ev).lower(), 'new profile starts empty in same chat')
-    _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','tab':'docs','url':f'{SITE}/app'}), '@say {{last}}'), cid)
+    _, ev = await chat(token, script(call('browser_open', {'profile':'Studio','tab':'docs','url':f'{SITE}/app'}), '@say {{last}}'), cid, on_request=approve_origin)
     tabs_url=f'{BASE}/api/conversations/{cid}/browser'
     tabs=(await c.get(tabs_url,headers=h)).raise_for_status().json()
     check({(t['profile_name'],t['tab']) for t in tabs} == {('Studio','main'),('Studio','docs'),(PROFILE,'main')},'three independent tabs in one chat')
@@ -1666,10 +1673,10 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
             if (await ch.recv(10))['type']=='request_updated':break
     _, ev = await chat(token,script(call('browser_close',{'profile':'Studio'}),'@say {{last}}'),cid)
     check('Closed' in answer(ev),'close one named tab')
-    _, ev = await chat(token,script(call('browser_snapshot'),'@say {{last}}'),cid)
+    _, ev = await chat(token,script(call('browser_snapshot'),'@say {{last}}'),cid,on_request=approve_origin)
     check('Signed in as' in answer(ev),'the other profile remains active')
     _, ev = await chat(token,script(call('browser_open',{'url':f'{SITE}/checkout'}),'@say {{last}}'),cid)
-    check(any(r.get('arguments',{}).get('scope')=='task' for r in [e['request'] for e in ev if e['type']=='request']) and 'not approved' in answer(ev),'sensitive navigation fails closed')
+    check(any(r.get('arguments',{}).get('scope')=='task' for r in [e['request'] for e in ev if e['type']=='request']) and 'not approved' in answer(ev),'site approval fails closed')
     def approve_browser(e):
         assert e['request']['kind']=='approval' and e['request']['tool'].startswith('browser_')
         return {'type':'approve'}
@@ -1711,7 +1718,8 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     help_script = script(call("browser_open", {"url": f"{SITE}/help"}),
                          call("browser_request_help", {}),
                          "@say {{last}}")
-    cid, events = await chat(token, help_script)
+    cid, events = await chat(token, help_script, on_request=lambda e: approve_origin(e)
+                             if e["request"]["kind"] == "approval" else {"type":"dismiss"})
     pending = next(e for e in events if e["type"] == "request" and e["request"]["kind"] == "browser_help")
     check(pending["request"]["origin"] == SITE and "reason" not in pending["request"] and events[-1].get("stopped") is True,
           "dismissing direct control cancels the browser without returning page data")
@@ -1779,7 +1787,7 @@ async def browser_select_checks(c: httpx.AsyncClient, token: str, h: dict):
     def approve(e):
         asked.append(e['request'])
         return {'type':'approve'}
-    await policy('smart', {})
+    await policy('smart', {'browser_site':'auto'})
     _, ev = await chat(token, select, cid, on_request=approve)
     check([r['tool'] for r in asked] == ['browser_select'] and asked[0]['arguments']['control'].startswith('Line 1 · ')
           and 'selected: "Line 1"' in answer(ev), 'one confirmation names the option')
@@ -1824,9 +1832,19 @@ async def browser_permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token, steps, on_request=lambda _: {'type': 'approve'})
     check(prompts(ev) == ['browser_click'], 'one browser rule asks exactly once and leaves the others alone')
     check(not any(e['type'] == 'assistant_attachment' and e['file']['name'] == 'download.bin' for e in ev), 'a blocked browser operation never runs')
-    await browser_policy('auto', {'browser_site': 'deny'})
-    _, ev = await chat(token, script(call('browser_open', {'url': f'{SITE}/checkout'}), '@say {{last}}'))
-    check(not prompts(ev) and 'does not allow browser_site' in answer(ev), 'sensitive sites can be blocked on their own')
+    ordinary = call('browser_open', {'url': f'{SITE}/app'})
+    for key in ('browser_site', 'browser_action_url'):
+        await browser_policy('auto', {'browser_site': 'ask', key: 'deny'})
+        _, ev = await chat(token, script(ordinary, '@say {{last}}'))
+        check(not prompts(ev) and f'does not allow {key}' in answer(ev), f'{key} blocks before prompting')
+    await browser_policy('smart', {})
+    cid, ev = await chat(token, script(ordinary, call('browser_snapshot'), ordinary, '@say {{last}}'),
+                         on_request=lambda _: {'type': 'approve'})
+    cards = [e['request']['arguments'] for e in ev if e['type'] == 'request']
+    check([(a['scope'], a['navigation']) for a in cards] == [('task', True), ('once', True)],
+          'one site grant per task; each explicit navigation still needs confirmation')
+    _, ev = await chat(token, script(call('browser_snapshot'), '@say {{last}}'), cid, on_request=approve_origin)
+    check(prompts(ev) == ['browser_open'], 'next task requires new site access')
     await browser_policy(original['mode'], original['rules'])
 
 

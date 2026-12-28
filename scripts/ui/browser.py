@@ -128,6 +128,11 @@ async def main():
             '@call browser_enter_code {"profile":"' + profile + '","refs":[8]} @call browser_click {"profile":"' + profile + '","ref":9} '
             '@call browser_screenshot {"profile":"' + profile + '"} @say {{out:9}}')
         await page.keyboard.press("Enter")
+        async def allow(count):
+            for _ in range(count):
+                await sem(page).get_by_role('button', name='Allow once', exact=True).last.click(timeout=15000)
+        assert await wait(page, 'Allow access to this site for this task and open this address once', 15)
+        await allow(1)
         # The host is now the eyebrow, not a suffix on the sign-in title.
         await sem(page).get_by_role('button', name='Save & fill', exact=True).first.wait_for(timeout=30000)
         check(await wait(page, r'(?m)^Sign in$', 4) and await wait(page, re.escape(SITE), 4),
@@ -148,9 +153,6 @@ async def main():
         await page.keyboard.type("s3cret-Pa55")
         check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
         await sem(page).get_by_role("button", name=re.compile("^Save")).first.click()
-        async def allow(count):
-            for _ in range(count):
-                await sem(page).get_by_role('button', name='Allow once', exact=True).last.click(timeout=15000)
         assert await wait(page, 'Connect this Vault login', 10)
         await shots(page, '01-link')
         await allow(1)
@@ -244,6 +246,7 @@ async def main():
         await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {{\"profile\":\"{profile}\"}} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
+        await allow(1)
         assert await wait(page, r"Only you can see this tab", 10), (await labels(page))[-12:]
         check(await wait(page, r"Only you can see this tab", 2), "help card says the tab is private, briefly")
         await shots(page, "05-help")
@@ -305,6 +308,7 @@ async def main():
         await m.keyboard.type(f"Phone @call browser_open {direct} @call browser_request_help {{\"profile\":\"{profile}\"}} "
                               "@say {{out:1}}")
         await sem(m).get_by_role("button", name=re.compile("^Send")).first.click()
+        await sem(m).get_by_role('button', name='Allow once', exact=True).last.click(timeout=15000)
         assert await wait(m, r"Open browser", 10), (await labels(m))[-12:]
         await sem(m).get_by_role("button", name="Open browser", exact=True).click()
         assert await wait(m, r"Live browser page", 8), (await labels(m))[-12:]
@@ -356,6 +360,7 @@ async def main():
                      '@call browser_screenshot {"profile":"' + profile + '","tab":"reports","model":true} '
                      '@call browser_click {"profile":"' + profile + '","tab":"reports","ref":2} '
                      '@call browser_popup {"profile":"' + profile + '","tab":"reports","destination":"docs"} @say Reports ready')
+        await consent('Allow access to this site', '09-site')
         await consent('Save this link', '09-download')
         await consent('share with the model', '09-model')
         await allow(1)
@@ -377,8 +382,9 @@ async def main():
         checkout = json.dumps({'profile': profile, 'url': f'{SITE}/checkout'})
         await submit(f'Attach @call browser_open {upload} @call browser_upload {attach} '
                      f'@call browser_open {checkout} @say Finished')
+        await allow(1)
         await consent('Upload this file', '09-upload')
-        await consent('Allow this sensitive site', '09-site')
+        await consent('open this web address once', '09-navigation')
 
         await page.goto(BASE + "/settings/vault")
         await page.wait_for_timeout(2500)

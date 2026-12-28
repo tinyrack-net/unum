@@ -19,7 +19,7 @@ use unum_proto::browser::{
 use uuid::Uuid;
 
 mod operations;
-pub use operations::{Obscured, Target, action_url, sensitive};
+pub use operations::{Obscured, Target};
 const MASK: &str = "••••";
 
 /// Page-provided suggestions only. Never open a popup or follow a URL automatically.
@@ -286,10 +286,11 @@ struct Shared {
     profile: Arc<Profile>,
     cdp: Cdp,
     page: StdMutex<Option<Page>>,
-    // Fail closed on sensitive document redirects, before restoring site state.
+    // Fail closed on out-of-scope document requests, before restoring site state.
     allowed: StdMutex<operations::Documents>,
+    main_frame: String,
+    blocked_origin: StdMutex<Option<String>>,
     manual: std::sync::atomic::AtomicBool,
-    direct: std::sync::atomic::AtomicBool,
     generation: std::sync::atomic::AtomicU64,
 }
 
@@ -372,8 +373,12 @@ impl Session {
             cdp: cdp.clone(),
             page: StdMutex::new(Some(page)),
             allowed: Default::default(),
+            main_frame: cdp.call("Page.getFrameTree", json!({})).await?["frameTree"]["frame"]["id"]
+                .as_str()
+                .context("missing main frame")?
+                .to_owned(),
+            blocked_origin: Default::default(),
             manual: Default::default(),
-            direct: Default::default(),
             generation: Default::default(),
         });
         // Every request waits until the saved state of its site is loaded.
@@ -470,7 +475,6 @@ impl Session {
             return Ok(());
         }
         self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
-        self.shared.direct.store(false, std::sync::atomic::Ordering::Release);
         self.shared.dialogs.revoke();
         let mut saved = Ok(());
         self.observers.lock().unwrap().take();
@@ -533,7 +537,6 @@ impl Session {
             Action::Navigate { url } => url.clone(),
             _ => self.frame_value("url").await?,
         };
-        anyhow::ensure!(!sensitive(&url), "site approval required");
         let _scope = self.scope(
             [url.as_str()],
             Some(&url),
@@ -1000,14 +1003,21 @@ impl Shared {
         let url = p.pointer("/request/url").and_then(Value::as_str).unwrap_or_default();
         let document = p["resourceType"] == "Document";
         let grant = |consume: bool| {
-            if self.direct.load(std::sync::atomic::Ordering::Acquire) {
-                // Check redirects and page-driven navigations before restoring site state.
-                stream::direct_address(url).ok().map(|_| Uuid::nil())
-            } else if self.manual.load(std::sync::atomic::Ordering::Acquire) {
-                Some(Uuid::nil())
+            if self.manual.load(std::sync::atomic::Ordering::Acquire) {
+                // Only the owner's web navigation bypasses agent grants, including redirects.
+                stream::owner_address(url).ok().map(|_| Uuid::nil())
             } else {
                 let mut docs = self.allowed.lock().unwrap();
-                if consume { docs.request(&p, url) } else { Some(docs.id) }
+                if !consume {
+                    return Some(docs.id);
+                }
+                let grant = docs.request(&p, url);
+                if p["frameId"] == self.main_frame {
+                    // Owner-only hint. Never retain a URL, query, fragment or request body.
+                    *self.blocked_origin.lock().unwrap() =
+                        if grant.is_none() { operations::web_origin(url).ok() } else { None };
+                }
+                grant
             }
         };
         let before = document.then(|| grant(true));

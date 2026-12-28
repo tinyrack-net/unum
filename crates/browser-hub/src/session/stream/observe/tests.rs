@@ -209,3 +209,138 @@ async fn chromium_dialog_control() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires dedicated Chrome TEST_CDP"]
+async fn chromium_owner_navigation() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let site = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", site.local_addr()?);
+    let redirect = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let start = format!("http://{}/admin", redirect.local_addr()?);
+    let location = format!("HTTP/1.1 302 Found\r\nLocation: {origin}/login\r\nConnection: close\r\n\r\n");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = redirect.accept().await {
+            let _ = socket.read(&mut [0; 4096]).await;
+            let _ = socket.write_all(location.as_bytes()).await;
+        }
+    });
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = site.accept().await {
+            tokio::spawn(async move {
+                let mut bytes = [0; 4096];
+                let _ = socket.read(&mut bytes).await;
+                let page = if bytes.starts_with(b"GET /login ") {
+                    "<input type=password autofocus value=synthetic>"
+                } else {
+                    "<iframe srcdoc='ordinary'></iframe><canvas></canvas><video></video><div contenteditable>editor</div><input type=search value=query>"
+                };
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n{page}"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir()?;
+    let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
+    let services = Arc::new(crate::Services::new(std::env::var("TEST_CDP")?, vault.profile(Uuid::new_v4())));
+    for direct in [false, true] {
+        let tab = Arc::new(Session::open(services.clone()).await?);
+        let server = if direct {
+            tab.direct_control().await?
+        } else {
+            let handoff = tab.handoff().await?;
+            assert!(handoff.origin.is_empty());
+            handoff.public_key
+        };
+        let (tx, input) = mpsc::channel(8);
+        let (out, mut rx) = mpsc::channel(16);
+        let copy = tab.clone();
+        let task = tokio::spawn(async move { copy.stream(Uuid::new_v4(), input, out).await });
+        let key = SecretKey::generate(&mut OsRng);
+        let seal = SalsaBox::new(&PublicKey::from(server), &key);
+        let resize = StreamInput::Resize { width: 640, height: 480, scale: 1., touch: false };
+        tx.send([key.public_key().as_bytes().as_slice(), &command(&seal, 1, resize)].concat()).await?;
+        tx.send(command(&seal, 2, StreamInput::ServiceWorkers { enabled: true })).await?;
+        loop {
+            if let StreamEvent::ServiceWorkers { enabled, .. } = event(&seal, &mut rx).await?.0 {
+                assert_eq!(enabled, direct);
+                break;
+            }
+        }
+        if !direct {
+            tx.send(command(&seal, 3, StreamInput::Return)).await?;
+            while !matches!(event(&seal, &mut rx).await?.0, StreamEvent::ReturnRefused { .. }) {}
+        }
+        let nav = |url: &str| StreamInput::Navigate { url: url.to_owned() };
+        tx.send(at_origin(&seal, 4, nav(&start), "https://stale.invalid")).await?;
+        while !matches!(event(&seal, &mut rx).await?.0, StreamEvent::NavigationFailed { .. }) {}
+        tx.send(command(&seal, 5, nav(&start))).await?;
+        while !matches!(event(&seal,&mut rx).await?.0, StreamEvent::Page{origin:ref o,..} if o==&origin) {}
+        assert!(tab.preview().await.is_err() && tab.subscribe().await.is_none());
+        if direct {
+            // Offers disclose only the origin. A dismissed ID cannot answer a later offer.
+            let cdp = &tab.shared.cdp;
+            cdp.eval("window.open('/dismiss?private=first');window.open('/accepted?private=second')").await?;
+            let first = popup_event(&seal, &mut rx, &origin).await?.context("missing offer")?;
+            let answer = |seq, id, open| at_origin(&seal, seq, StreamInput::Popup { id, open }, &origin);
+            tx.send(answer(6, first, false)).await?;
+            assert!(popup_event(&seal, &mut rx, "").await?.is_none());
+            let second = popup_event(&seal, &mut rx, &origin).await?.context("missing offer")?;
+            assert_ne!(first, second);
+            assert_eq!(cdp.eval("location.pathname").await?, "/login");
+            tx.send(answer(7, first, true)).await?;
+            tx.send(answer(8, second, true)).await?;
+            assert!(popup_event(&seal, &mut rx, "").await?.is_none());
+            {
+                let _busy = timeout(Duration::from_secs(4), tab.busy.lock()).await?;
+                assert_eq!(cdp.eval("location.pathname").await?, "/accepted");
+            }
+            tab.discard().await;
+            assert!(task.await?.is_err());
+            continue;
+        }
+        tx.send(command(&seal, 6, StreamInput::Return)).await?;
+        while !matches!(event(&seal, &mut rx).await?.0, StreamEvent::ReturnRefused { .. }) {}
+        tx.send(at_origin(&seal, 7, nav("http://127.0.0.1:1/"), &origin)).await?;
+        while !matches!(event(&seal, &mut rx).await?.0, StreamEvent::NavigationFailed { .. }) {}
+        while !matches!(event(&seal,&mut rx).await?.0, StreamEvent::Page{origin,..} if origin.is_empty()) {}
+        tx.send(command(&seal, 8, StreamInput::Return)).await?;
+        while !matches!(event(&seal, &mut rx).await?.0, StreamEvent::ReturnRefused { .. }) {}
+        tx.send(command(&seal, 9, nav(&format!("{origin}/admin")))).await?;
+        while !matches!(event(&seal,&mut rx).await?.0, StreamEvent::Page{origin:ref o,..} if o==&origin) {}
+        tx.send(command(&seal, 10, StreamInput::Return)).await?;
+        assert!(timeout(Duration::from_secs(4), task).await???);
+        assert!(tab.preview().await.is_err());
+        tab.secrets.lock().unwrap().push("synthetic-echo".into());
+        tab.shared.cdp.eval("document.querySelector('input').value='synthetic-echo'").await?;
+        assert!(tab.checked_capture(72, Purpose::Sealed).await.is_err());
+        tab.shared.cdp.eval("document.querySelector('input').value='query'").await?;
+        let (mut frames, _) = tab.subscribe().await.unwrap();
+        timeout(Duration::from_secs(4), frames.wait_for(Option::is_some)).await??;
+        tab.shared.cdp.eval("document.querySelector('iframe').contentDocument.body.innerHTML='<input autocomplete=one-time-code value=123456>'").await?;
+        timeout(Duration::from_secs(4), frames.wait_for(Option::is_none)).await??;
+        tab.discard().await;
+    }
+    Ok(())
+}
+
+async fn popup_event(
+    seal: &SalsaBox,
+    rx: &mut mpsc::Receiver<Vec<u8>>,
+    expected: &str,
+) -> Result<Option<Uuid>> {
+    loop {
+        let (message, body) = event(seal, rx).await?;
+        if let StreamEvent::Popup { id, origin, .. } = message {
+            assert!(body.is_empty());
+            assert_eq!(origin, expected);
+            return Ok(id);
+        }
+    }
+}

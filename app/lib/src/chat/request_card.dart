@@ -115,7 +115,7 @@ class RequestCard extends StatelessWidget {
       final BrowserHelpRequest r => TRChatRequestCard(
         icon: LucideIcons.globe,
         eyebrow: context.l10n.browserTake,
-        title: context.l10n.requestHelp(_host(r.origin)),
+        title: r.origin.isEmpty ? context.l10n.browserEmpty : context.l10n.requestHelp(_host(r.origin)),
         description: context.l10n.requestHelpPrivate,
         resolvedLabel: pending
             ? null

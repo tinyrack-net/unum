@@ -65,17 +65,22 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
   if (_approvalHost(a['origin']) case final String origin when tool.startsWith('browser_')) {
     final profile = _approvalTarget(a['profile']);
     final site = tool == 'browser_open' && a['scope'] == 'task';
+    final navigation = tool == 'browser_open' && a['navigation'] == true;
     final link = tool == 'browser_fill_secret';
     return _ApprovalDecision(
       site
           ? l.browserSiteLabel
+          : navigation
+          ? l.permBrowserActionUrl
           : link
           ? l.browserLinkLabel
           : label,
       l.settingsBrowser,
       target: [origin, ?profile].join(' · '),
       question: switch (tool) {
+        'browser_open' when site && navigation => l.browserApproveSiteAndAddress,
         'browser_open' when site => l.browserApproveSite,
+        'browser_open' => l.browserApproveAddress,
         'browser_fill_secret' => l.browserApproveLogin,
         'browser_screenshot' => l.browserApproveModel,
         'browser_upload' => l.browserApproveUpload,
@@ -84,7 +89,9 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
         _ => l.browserApproveAction,
       },
       description: switch (tool) {
+        'browser_open' when navigation => null,
         'browser_open' when site => l.browserSiteScope,
+        'browser_open' => l.permBrowserActionUrlHelp,
         'browser_fill_secret' => l.browserLinkScope,
         'browser_download' when a['authenticated'] == true => l.browserDownloadRisk,
         'browser_screenshot' || 'browser_upload' || 'browser_popup' || 'browser_download' => null,
@@ -401,6 +408,7 @@ Widget? _browserFacts(AppLocalizations l, String tool, Map args) {
   if (data['scope'] == 'once' || (tool == 'browser_open' && data['scope'] == 'task')) {
     data.remove('scope');
   }
+  if (tool == 'browser_open' && data['navigation'] is bool) data.remove('navigation');
   const navigation = 'One navigation · may send data or make a payment';
   const download = ' · signed-in browser → Files (agent readable)';
   if (tool == 'browser_open' && args['scope'] == 'once' && data['control'] == navigation) {

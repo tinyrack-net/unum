@@ -318,6 +318,8 @@ class SettingsCategoryList extends StatelessWidget {
       ],
       SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
       SettingsCategory.browser => [
+        l.directBrowser,
+        l.directBrowserOpen,
         l.browserProfiles,
         l.browserNewProfile,
         l.browserLogins,
@@ -328,7 +330,6 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.capsules => <String>[],
       SettingsCategory.developer => [
         l.demoTitle,
-        l.directBrowser,
         l.settingsPrompts,
         l.promptSystem,
         for (final group in const ['compaction', 'goal', 'continuation', 'background', 'attachments'])

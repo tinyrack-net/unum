@@ -610,7 +610,7 @@ async fn http_contract() -> Result<()> {
     // Another account sees neither the capsule nor its runs.
     assert_eq!(send(http.get(format!("{site}1"))).await.status(), 409);
 
-    // The sign-in browser needs developer diagnostics or this exact consent.
+    // Direct browsing needs a profile owned by the signed-in account. Capsule sign-in also needs its grant.
     let direct = async |query: &str, profile: &str| {
         let url = format!("ws://{address}/ws/direct-browser/{profile}?token={token}{query}");
         match tokio_tungstenite::connect_async(url).await {
@@ -622,7 +622,8 @@ async fn http_contract() -> Result<()> {
     let (id, work) = (first.to_string(), work.to_string());
     // A name does not address a profile.
     assert_eq!(direct("", "Browser").await, 400);
-    assert_eq!(direct("", &id).await, 403);
+    assert_eq!(direct("", &id).await, 503);
+    assert_eq!(direct("", &Uuid::new_v4().to_string()).await, 404);
     // Granted, but without browser access there is no approved profile.
     assert_eq!(direct("&capsule=site&revision=2", &id).await, 403);
     assert_eq!(direct("&capsule=site&revision=1", &id).await, 409);

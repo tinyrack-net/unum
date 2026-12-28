@@ -1326,13 +1326,14 @@ class DemoBackend implements LocalBackend {
     }
     if (scenario == 'chat.browser' && path == '/api/conversations/demo/browser') {
       return reply([
-        for (final tab in ['main', 'docs'])
+        for (final tab in ['main', 'docs', 'blank', 'blocked'])
           {
             'id': tab,
             'tab': tab,
             'profile': 'studio',
             'profile_name': 'Studio',
-            'origin': 'https://demo.example',
+            'origin': tab == 'blank' ? '' : 'https://demo.example',
+            if (tab == 'blocked') 'blocked_origin': 'https://other.example',
             'manual': false,
             'activity': ['open', 'read'],
           },

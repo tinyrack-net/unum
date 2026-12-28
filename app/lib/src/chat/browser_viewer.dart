@@ -69,6 +69,15 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   final _address = TextEditingController();
   final _editing = FocusNode();
   bool _addressBlocked = false;
+  bool _serviceWorkers = false;
+  ({String id, String origin})? _popup;
+
+  void _answerPopup(String id, bool open) {
+    if (_popup?.id != id || _dialog != null || _returning || _link != BrowserLink.live) return;
+    setState(() => _popup = null);
+    _send('popup', {'id': id, 'open': open});
+  }
+
   void _failedNavigation() {
     if (_signIn && _opening + 1 < widget.addresses.length) {
       _send('navigate', {'url': widget.addresses[++_opening]});
@@ -78,18 +87,25 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   }
 
   void _navigate() {
+    if (_dialog != null || _link != BrowserLink.live || _returning || _signIn) return;
     var url = _address.text.trim();
-    if (!url.contains('://')) url = 'https://$url';
+    if (!RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:').hasMatch(url) ||
+        RegExp(r'^[^:/?#]+:\d+(?:[/?#]|$)').hasMatch(url)) {
+      url = 'https://$url';
+    }
     final uri = Uri.tryParse(url);
     if (uri == null ||
         !['http', 'https'].contains(uri.scheme) ||
         uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        RegExp(r'[\\\s\x00-\x1f\x7f]').hasMatch(url)) {
+      _address.clear();
       _failedNavigation();
       return;
     }
     setState(() => _addressBlocked = false);
-    _address.text = _page.origin;
+    _address.text = _direct ? _page.origin : '';
     _focus.requestFocus();
     _send('navigate', {'url': url});
   }
@@ -105,6 +121,13 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   late final BrowserStream _stream = BrowserStream(
     direct: _direct,
     onNavigationFailed: _failedNavigation,
+    onServiceWorkers: (enabled) {
+      if (mounted && !_signIn) setState(() => _serviceWorkers = enabled);
+    },
+    onPopup: (id, origin) {
+      if (!mounted) return;
+      setState(() => _popup = id == null || origin.isEmpty ? null : (id: id, origin: origin));
+    },
     serverKey: widget.request?.publicKey ?? const [],
     origin: widget.request?.origin ?? '',
     connect:
@@ -246,6 +269,10 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     }
     setState(() {
       _link = link;
+      if (link != BrowserLink.live) {
+        _popup = null;
+        _serviceWorkers = false;
+      }
       if (link != BrowserLink.live) _returning = false;
     });
     if (_signIn && link == BrowserLink.live) {
@@ -260,7 +287,11 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
 
   void _onPage(BrowserPageState page) {
     if (!mounted) return;
-    if (_page.origin != page.origin) _addressBlocked = false;
+    if (_page.origin != page.origin) {
+      _addressBlocked = false;
+      _popup = null;
+      _refused = false;
+    }
     if (_direct && !_editing.hasFocus && _page.origin != page.origin) _address.text = page.origin;
     // A tap that lands in another field asks for the keyboard again.
     final tapped = DateTime.now().difference(_tappedAt) < const Duration(seconds: 2);
@@ -700,12 +731,26 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
   Widget build(BuildContext context) {
     final l = context.l10n;
     final dialog = _dialog;
+    final popup = _popup;
     final ready = dialog == null && _link == BrowserLink.live && !_returning;
     Widget command(String label, IconData icon, VoidCallback action, {bool enabled = true}) => TRIconButton(
       appearance: AppAction.auxiliary,
       label: label,
       icon: Icon(icon),
       onPressed: ready && enabled ? action : null,
+    );
+    final address = TRTextField(
+      controller: _address,
+      focusNode: _editing,
+      enabled: ready,
+      placeholder: l.directBrowserAddress,
+      keyboardType: TextInputType.url,
+      textInputAction: TextInputAction.go,
+      invalid: _addressBlocked,
+      onChanged: (_) {
+        if (_addressBlocked) setState(() => _addressBlocked = false);
+      },
+      onSubmitted: (_) => _navigate(),
     );
     final travel = [
       (l.browserBack, LucideIcons.arrowLeft, () => _send('back')),
@@ -726,23 +771,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                   icon: LucideIcons.x,
                   onPressed: _returning ? null : () => Navigator.of(context).pop(),
                 ),
-                title: TRPaneTitle.custom(
-                  _direct && !_signIn
-                      ? TRTextField(
-                          controller: _address,
-                          focusNode: _editing,
-                          enabled: ready,
-                          placeholder: l.directBrowserAddress,
-                          keyboardType: TextInputType.url,
-                          textInputAction: TextInputAction.go,
-                          invalid: _addressBlocked,
-                          onChanged: (_) {
-                            if (_addressBlocked) setState(() => _addressBlocked = false);
-                          },
-                          onSubmitted: (_) => _navigate(),
-                        )
-                      : BrowserSite(_page.origin),
-                ),
+                title: TRPaneTitle.custom(_direct && !_signIn ? address : BrowserSite(_page.origin)),
                 paneActions: [
                   if (!rail)
                     for (final (label, icon, action) in travel)
@@ -781,19 +810,81 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                       message: _message,
                       answer: _stream.answer,
                     )
-                  : Stack(
-                      fit: StackFit.expand,
+                  : Column(
                       children: [
-                        LayoutBuilder(builder: _pageView),
-                        ?_status(context),
-                        if (_addressBlocked)
-                          Align(
-                            alignment: Alignment.topCenter,
-                            child: Padding(
-                              padding: const EdgeInsets.all(TRLayoutGap.group),
-                              child: InlineError(l.directBrowserBlocked),
+                        if (_direct && !_signIn)
+                          Padding(
+                            padding: const EdgeInsets.all(TRLayoutGap.inline),
+                            child: Row(
+                              spacing: TRLayoutGap.inline,
+                              children: [
+                                Flexible(child: Text(l.browserServiceWorkers)),
+                                TRSwitch(
+                                  checked: _serviceWorkers,
+                                  disabled: !ready,
+                                  semanticLabel: l.browserServiceWorkers,
+                                  onCheckedChange: (enabled) => _send('service_workers', {'enabled': enabled}),
+                                ),
+                              ],
                             ),
                           ),
+                        if (!_direct)
+                          Padding(
+                            padding: const EdgeInsets.all(TRLayoutGap.inline),
+                            child: Row(
+                              spacing: TRLayoutGap.inline,
+                              children: [
+                                Expanded(child: address),
+                                command(l.directBrowserGo, LucideIcons.arrowRight, _navigate),
+                              ],
+                            ),
+                          ),
+                        Expanded(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              LayoutBuilder(builder: _pageView),
+                              if (popup != null && ready && !_refused && !_addressBlocked)
+                                Align(
+                                  alignment: Alignment.topCenter,
+                                  child: SingleChildScrollView(
+                                    padding: const EdgeInsets.all(TRLayoutGap.group),
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: TRMeasurements.overlayWidthMd,
+                                      ),
+                                      child: TRAlert(
+                                        variant: TRStatusVariant.neutral,
+                                        title: Text(l.browserOpenHere),
+                                        description: Text(popup.origin, textDirection: TextDirection.ltr),
+                                        actions: [
+                                          TRButton(
+                                            appearance: AppAction.cancel,
+                                            onPressed: () => _answerPopup(popup.id, false),
+                                            child: Text(l.requestDismiss),
+                                          ),
+                                          TRButton(
+                                            intent: AppAction.commit,
+                                            onPressed: () => _answerPopup(popup.id, true),
+                                            child: Text(l.browserOpenLink),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ?_status(context),
+                              if (_addressBlocked && !_refused)
+                                Align(
+                                  alignment: Alignment.topCenter,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(TRLayoutGap.group),
+                                    child: InlineError(l.directBrowserBlocked),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
               // Every command keeps its place; one that cannot run is disabled.
@@ -953,6 +1044,7 @@ class BrowserSite extends StatelessWidget {
   final String origin;
   @override
   Widget build(BuildContext context) {
+    if (origin.isEmpty) return Text(context.l10n.browserEmpty, overflow: TextOverflow.ellipsis);
     final site = origin.replaceFirst('https://', '');
     return LayoutBuilder(
       builder: (context, box) {

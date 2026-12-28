@@ -294,22 +294,30 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   profile closes its tabs and removes its site data and connections. Neither
   operation deletes the login in Vault.
 
-  Settings → Developer options → Browser control opens a separate tab for
-  the selected profile without a chat. Its authenticated socket owns the tab,
-  not a conversation. The address bar displays only the current origin. The
-  hub accepts HTTP(S) addresses without credentials and blocks sensitive
-  document destinations instead of prompting an agent for approval. Closing
-  the viewer, losing the connection, disabling diagnostics or leaving it idle
-  for ten minutes closes the tab. Site data is saved to the selected profile;
-  concurrent saves have the same limitations as separate chats.
+  In Settings → Browser, choose a profile and open a new tab. This does not
+  require developer diagnostics or agent tool permissions. The authenticated
+  owner socket controls a separate disposable context. Closing the viewer,
+  disconnecting, revoking the session or leaving it idle for ten minutes ends
+  control. Site data is saved to that profile, so later sessions can reuse
+  sign-ins, not the owner's permissions. Concurrent saves have the same
+  limitations as separate chats. Only standalone tabs can opt into service
+  worker interception for the tab; this is not a persistent site permission.
+
+  During owner control, addresses and redirects may use HTTP(S) without
+  embedded credentials. The address bar shows the origin, not the full URL.
+  After a blocked navigation, the owner can take control and enter an address
+  even on a blank or error page. The blocked destination is not retried.
+  Queued popup links show only the destination origin in the sealed viewer.
+  Opening a link replaces the current page; there is no new window or opener.
 
   Only compact chat cards poll previews. Open viewers subscribe to sealed,
   read-only frames. Browser Hub uses screencast changes to trigger checked
   captures, not buffered pixels from an unidentified document. Slow viewers
   skip to the latest picture. Take control ends observation and opens a private handoff
   request. Closing that viewer keeps the agent locked out of this tab; hand
-  back explicitly. Dismissing the request discards the tab. Protected documents
-  do not produce previews. `browser_screenshot` with `model:true` follows
+  back explicitly. Dismissing the request discards the tab. Blank and error pages cannot
+  be returned to the agent. Sealed observation allows more content than
+  card previews but still withholds protected documents. `browser_screenshot` with `model:true` follows
   the `browser_share` permission and shares a capture through Files; private input and common
   sensitive widgets block capture, but arbitrary rendered pixels may still
   contain personal information. `browser_upload` accepts a published Files ID;
@@ -346,19 +354,19 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   browser scope; a dismissal reports an error and discards partial data.
   Never treat a label like OK as evidence that an action is harmless.
 
-  Sensitive URL detection is heuristic. **Allow**
+  URL keywords do not determine consent. **Allow**
   can run browser operations without confirmation, including ones that may
   send data or pay. Settings → Permissions can set each to allow, ask or deny:
   clicks (including links), choosing options (`browser_select`, which follows the
   click rule until it has its own), typing, keys, Back, popups, uploads, downloads,
-  model screenshots (`browser_share`), sensitive sites (`browser_site`),
-  recognized action URLs (`browser_action_url`) and first use of a Vault login
-  in a profile (`browser_link`). Other modes ask unless a rule allows it.
-  Approvals are single-use, except site grants, which last for one task,
-  profile and origin and never cover actions. Browser Hub checks the
-  document, control, declared destination and keyboard focus as applicable;
-  intercepted document requests outside the operation's origins or to an
-  unapproved sensitive URL are blocked. Intercepted document POSTs require a
+  model screenshots (`browser_share`), site access (`browser_site`), each
+  explicit `browser_open` address (`browser_action_url`) and first use of a
+  Vault login in a profile (`browser_link`). A site grant covers one task,
+  profile and origin, not actions. When both checks ask, one prompt covers
+  site access and one navigation. Either denial blocks the open. The hub
+  checks the document, control, declared destination and keyboard focus as
+  applicable. Intercepted document requests outside the operation's origins
+  are blocked. Intercepted document POSTs require a
   declared POST destination, are single-use, and cannot follow a redirect.
   GET forms with changing action URLs, some scripted controls requiring trusted
   mouse events, or service-worker-dependent sites may not work. A changed target can require starting
@@ -1049,7 +1057,7 @@ skips the interval. `GET` and `DELETE` with `?revision=2` read the state and sto
 409 means another revision, 403 no valid grant. A tool reports a lost sign-in by
 throwing `Error('LOGIN_REQUIRED https://www.example.com/login')`. For that case
 `/ws/direct-browser/{profile}?capsule={id}&revision={n}` opens the approved profile
-without developer diagnostics and closes when the grant or capsule changes. A
+only for the approved revision and closes when the grant or capsule changes. A
 following refresh waits (30 s at most) until closed tabs of the profile have saved
 their site data. It does not wait for, or see unsaved changes of, tabs still in use.
 It never replaces site data that another session saved while it was running.

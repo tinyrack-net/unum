@@ -135,6 +135,9 @@ class _Api implements CoreApi {
 
 class _Session extends ChangeNotifier implements AppSession {
   @override
+  bool get isDemo => false;
+
+  @override
   final settingsExits = SettingsExits();
   @override
   final activity = ActivityStore();
@@ -267,6 +270,9 @@ void main() {
     );
     await t.pumpAndSettle();
     final l = t.element(find.byType(BrowserSettings)).l10n;
+    final open = find.widgetWithText(TRButton, l.directBrowserOpen);
+    expect(find.text(l.browserChooseProfile), findsOneWidget);
+    expect(t.widget<TRButton>(open).onPressed, isNull);
     expect(find.text('default'), findsOneWidget);
     expect(find.text(l.browserDeleteAction), findsNothing);
     expect(find.byType(EditableText), findsNothing);

@@ -207,22 +207,23 @@ async def main():
         assert await profiles() == limit
         await save(default)
 
-        async def granted(token):
-            """The direct browser is the only consumer of the per-login grant."""
-            url = BASE.replace('http', 'ws', 1) + f'/ws/direct-browser/{uuid.uuid4()}?token={token}'
+        [profile] = (await c.get('browser/profiles')).raise_for_status().json()
+
+        async def browser_status(token, ident=profile['id']):
+            url = BASE.replace('http', 'ws', 1) + f'/ws/direct-browser/{ident}?token={token}'
             try:
                 async with websockets.connect(url):
-                    return True
-            except websockets.InvalidStatus as e:
-                # Past the grant, this stack has no browser to open.
-                assert e.response.status_code in (403, 503), e.response.status_code
-                return e.response.status_code == 503
+                    raise AssertionError('this fixture has no browser backend')
+            except websockets.InvalidStatus as error:
+                return error.response.status_code
 
+        assert await browser_status('invalid') == 401
+        assert await browser_status(token, uuid.uuid4()) == 404
         assert (await c.get('diagnostics/prompt')).status_code == 404
-        assert not await granted(token)
+        assert await browser_status(token) == 503
         assert (await c.put('diagnostics', headers={'authorization': ''}, json={'enabled': True})).status_code == 401
         await c.put('diagnostics', json={'enabled': True})
-        assert await granted(token) and not await granted(other)
+        assert await browser_status(token) == await browser_status(other) == 503
         _, reply = await e2e.chat(token, '@say {{system}}')
         baseline = e2e.answer(reply)
         assert baseline.startswith('You are Unum') and 'Custom instructions' not in baseline
@@ -415,28 +416,23 @@ async def main():
                 await host.get_by_role('switch', name='Let Unum edit global instructions').wait_for()
                 await capture('global-instructions')
                 assert await host.get_by_role('button', name='Unum version').count() == 0
-                await enable_developer()
+                # Profile choice and owner control are available with diagnostics off.
+                await visit('/settings/browser')
                 open_tab = host.get_by_role('button', name='Open new tab', exact=True).first
                 await open_tab.wait_for()
-                await capture('developer')
-                # Opening needs an explicitly chosen profile.
-                [profile] = (await c.get('browser/profiles')).raise_for_status().json()
                 await host.get_by_role('button', name=re.compile('^Profile')).last.click()
-                # The sidebar has a row with the same name: wait until the list adds its own.
                 assert profile['name'] == 'Browser'
                 choices = host.get_by_role('button', name='Browser', exact=True)
                 await choices.nth(1).wait_for()
-                await page.wait_for_timeout(700)  # A click during the opening animation misses the row.
+                await page.wait_for_timeout(700)
                 await choices.last.click()
                 await host.get_by_role('button', name='Profile Browser').wait_for()
-                # Simulate loss of the per-login diagnostics grant on server restart.
-                (await c.put('diagnostics', json={'enabled': False})).raise_for_status()
-                assert not await granted(token)
-                async with page.expect_response(lambda r: r.url.endswith('/api/diagnostics') and r.ok):
-                    await open_tab.click()
-                assert await granted(token)
+                assert await browser_status(token) == 503
+                await enable_developer()
+                await host.get_by_role('switch', name='Developer options').wait_for()
+                await capture('developer')
                 await disable_developer()
-                assert not await granted(token)
+                assert await browser_status(token) == 503
                 await save(default)
                 # The prompts page is part of developer options.
                 await visit('/settings/developer/prompts')
@@ -458,7 +454,7 @@ async def main():
                 blocks.insert(0, dict(id=str(uuid.uuid4()), enabled=True, name='Remote prompt', content='From another device'))
                 (await c.put('prompts', json={'revision': prompts['revision'], 'blocks': blocks})).raise_for_status()
                 await host.get_by_role('button', name=re.compile('Remote prompt')).first.wait_for()
-                print('ok   developer grant renewal and live system prompts', flush=True)
+                print('ok   owner browser independence and live system prompts', flush=True)
                 # Edit through the real client, then observe the text at the model.
                 await host.get_by_role('button', name=re.compile('Remote prompt')).first.click()
                 await page.wait_for_url('**/settings/developer/prompts/system/' + blocks[0]['id'])
@@ -491,7 +487,7 @@ async def main():
                 await host.get_by_role('button', name='Cancel', exact=True).last.click()
                 await host.get_by_role('button', name='Reset and turn off', exact=True).wait_for(state='detached')
                 assert await developer.get_attribute('aria-checked') == 'true'
-                assert (await c.get('prompts')).json() == edited and await granted(token)
+                assert (await c.get('prompts')).json() == edited and await browser_status(token) == 503
                 await developer.click()
                 confirm = host.get_by_role('button', name='Reset and turn off', exact=True).last
                 await confirm.wait_for()
@@ -500,7 +496,7 @@ async def main():
                     await confirm.click()
                 assert (await deleted.value).status == 200
                 await page.wait_for_url('**/settings')
-                assert not await granted(token)
+                assert await browser_status(token) == 503
                 current = (await c.get('prompts')).raise_for_status().json()
                 assert current == {**prompts, 'revision': edited['revision'] + 1}
                 assert all(b['kind'] != 'custom' and b['enabled'] and b['content'] == b['default_content'] for b in current['blocks'])

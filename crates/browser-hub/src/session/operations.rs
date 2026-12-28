@@ -4,98 +4,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub use blockers::Obscured;
 use unum_proto::client::MAX_FILE_BYTES;
 
-pub fn sensitive(url: &str) -> bool {
-    let parsed = reqwest::Url::parse(url).ok();
-    let lower = normalized_url(parsed.as_ref().map_or(url, |u| u.as_str()));
-    action_url(url)
-        || [
-            "bank",
-            "checkout",
-            "/admin",
-            "/settings",
-            "/security",
-            "mail.google.",
-            "outlook.",
-            "github.com/settings",
-            "password",
-            "security/",
-            "signin",
-            "pay.",
-            "tax.",
-            "insurance",
-            "wallet",
-            "billing",
-            "payment",
-            "paypal",
-            "stripe",
-            "finance",
-            "health",
-            "medical",
-            "hospital",
-            "patient",
-            "webmail",
-            "mail.",
-            "accounts.",
-            "admin.",
-            "console.",
-            "login.",
-            ".gov/",
-            ".go.kr",
-            "카드",
-            "결제",
-            "은행",
-        ]
-        .iter()
-        .any(|word| lower.contains(word))
-}
-
-fn normalized_url(url: &str) -> String {
-    percent_encoding::percent_decode_str(url).decode_utf8_lossy().to_lowercase()
-}
-
-// Direct GETs with action-like paths need a fresh execution approval as
-// well as site access. This is supplemental; it cannot classify arbitrary GETs.
-pub fn action_url(url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(url) else { return false };
-    let path = normalized_url(&format!(
-        "{}?{}#{}",
-        parsed.path(),
-        parsed.query().unwrap_or_default(),
-        parsed.fragment().unwrap_or_default()
-    ));
-    [
-        "/checkout",
-        "transfer",
-        "purchase",
-        "subscribe",
-        "donate",
-        "/pay",
-        "/send",
-        "/submit",
-        "/delete",
-        "/confirm",
-        "/order",
-        "/buy",
-        "決済",
-        "送金",
-        "송금",
-        "=send",
-        "=pay",
-        "=submit",
-        "=delete",
-        "=confirm",
-        "=buy",
-        "/execute",
-        "결제",
-        "구매",
-        "送信",
-        "支払",
-        "전송",
-    ]
-    .iter()
-    .any(|word| path.contains(word))
-}
-
 pub(super) fn web_origin(url: &str) -> Result<String> {
     let u = reqwest::Url::parse(url)?;
     anyhow::ensure!(
@@ -111,7 +19,7 @@ pub(super) fn web_origin(url: &str) -> Result<String> {
 pub(super) struct Documents {
     pub(super) id: Uuid,
     origins: HashSet<String>,
-    sensitive: HashSet<String>,
+    current: Option<String>,
     execution: Option<String>,
     post: bool,
 }
@@ -123,13 +31,17 @@ impl Drop for Scope<'_> {
 }
 impl Documents {
     pub(super) fn request(&mut self, p: &Value, url: &str) -> Option<Uuid> {
-        if !self.permits(url) {
+        let origin = web_origin(url).ok()?;
+        if !self.origins.contains(&origin) {
             return None;
         }
         // Only a declared destination can receive an agent-triggered document
         // POST. Do not replay even on same-origin 307/308, or reuse a read grant.
         let read = matches!(p["request"]["method"].as_str(), Some("GET" | "HEAD"));
-        if !read || action_url(url) {
+        // The source and a declared link/form can both be approved. That does
+        // not authorize a redirect between them or a different initial URL.
+        let crossing = self.current.as_ref().is_some_and(|o| o != &origin);
+        if !read || crossing {
             if p["redirectedRequestId"].is_string()
                 || self.execution.as_deref() != Some(url)
                 || (!read && (!self.post || p["request"]["method"] != "POST"))
@@ -137,15 +49,19 @@ impl Documents {
                 return None;
             }
             self.execution = None;
+            self.current = Some(origin);
         }
         Some(self.id)
     }
     pub(super) fn permits(&self, url: &str) -> bool {
-        web_origin(url)
-            .is_ok_and(|o| self.origins.contains(&o) && (!sensitive(url) || self.sensitive.contains(&o)))
+        web_origin(url).is_ok_and(|o| self.origins.contains(&o))
     }
 }
 impl Session {
+    pub fn blocked_origin(&self) -> Option<String> {
+        self.shared.blocked_origin.lock().unwrap().clone()
+    }
+
     pub(super) fn scope<'a>(
         &'a self,
         urls: impl IntoIterator<Item = &'a str>,
@@ -155,9 +71,7 @@ impl Session {
         let mut docs = Documents { id: Uuid::new_v4(), post, ..Default::default() };
         for url in urls {
             let origin = web_origin(url)?;
-            if sensitive(url) {
-                docs.sensitive.insert(origin.clone());
-            }
+            docs.current.get_or_insert_with(|| origin.clone());
             docs.origins.insert(origin);
         }
         if let Some(url) = execution {
@@ -196,7 +110,6 @@ impl Target {
     /// Whether access to this page also covers `url`, as a scope would decide.
     pub(super) fn covers(&self, url: &str) -> bool {
         self.origin().is_ok_and(|o| web_origin(url).is_ok_and(|u| u == o))
-            && (!sensitive(url) || sensitive(&self.url))
     }
     pub(super) fn generation(&self) -> u64 {
         self.generation
@@ -490,7 +403,6 @@ impl Session {
         let _busy = self.agent_lock().await?;
         anyhow::ensure!(
             self.inspect(None).await? == target
-                && !sensitive(&target.url)
                 && target.generation == 0
                 && self.secrets.lock().unwrap().is_empty(),
             "protected session"
@@ -627,20 +539,11 @@ mod tests {
         let docs = StdMutex::new(Documents::default());
         let scope = Scope(&docs);
         let url = "https://example.org/%63heckout";
-        assert!(sensitive(url));
-        assert!(sensitive("https://example.org/%EA%B2%B0%EC%A0%9C"));
-        assert!(sensitive("https://bank.example/"));
-        assert!(!action_url("https://pay.example/"));
-        assert!(action_url("https://shop.example/%70ay"));
-        assert!(action_url("https://shop.example/?op=send"));
-        assert!(!sensitive("https://docs.example/guide"));
         let mut state = docs.lock().unwrap();
         state.origins.insert("https://example.org".into());
         assert!(state.permits("https://example.org/read"));
-        assert!(!state.permits(url));
-        state.sensitive.insert("https://example.org".into());
         assert!(state.permits(url));
-        assert!(state.request(&json!({"request":{"method":"GET"}}), "https://example.org/pay").is_none());
+        assert!(state.request(&json!({"request":{"method":"GET"}}), "https://example.org/pay").is_some());
         let post = json!({"request":{"method":"POST"}});
         let dest = "https://example.org/post";
         assert!(state.request(&post, dest).is_none());
@@ -666,6 +569,26 @@ mod tests {
         drop(scope);
         assert!(!docs.lock().unwrap().permits(url));
     }
+    #[test]
+    fn approved_origins_are_not_redirect_grants() {
+        let source = "https://a.example";
+        let dest = "https://b.example";
+        let url = "https://b.example/go";
+        let mut docs = Documents {
+            origins: HashSet::from([source.into(), dest.into()]),
+            current: Some(source.into()),
+            execution: Some(url.into()),
+            ..Default::default()
+        };
+        let get = json!({"request":{"method":"GET"}});
+        let redirect = json!({"redirectedRequestId":"old","request":{"method":"GET"}});
+        assert!(docs.request(&redirect, url).is_none());
+        assert!(docs.request(&get, "https://b.example/other").is_none());
+        assert!(docs.request(&get, url).is_some());
+        assert!(docs.request(&redirect, "https://b.example/pay").is_some());
+        assert!(docs.request(&redirect, "https://a.example/return").is_none());
+    }
+
     #[test]
     fn no_literal_echo_across_chunks() -> Result<()> {
         let mut file = vec![b'x'; CHUNK - 2];
@@ -725,6 +648,17 @@ mod tests {
                             b"<body>Saved</body>".to_vec()
                         }
                         "/checkout" => {
+                            headers = "200 OK\r\nContent-Type: text/html".into();
+                            b"<body>Same origin</body>".to_vec()
+                        }
+                        "/cross" => {
+                            headers = format!(
+                                "302 Found\r\nLocation: http://localhost:{}/private?token=synthetic",
+                                stream.local_addr().unwrap().port()
+                            );
+                            vec![]
+                        }
+                        "/private?token=synthetic" => {
                             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             vec![]
                         }
@@ -814,7 +748,11 @@ mod tests {
         let result =
             s.perform(Action::Click { r#ref: button }, Some(button), s.target(Some(button)).await?).await?;
         assert!(result.text.contains("Saved"));
-        assert!(s.open_approved(format!("{base}/redirect"), s.target(None).await?).await.is_err());
+        let view = s.open_approved(format!("{base}/redirect"), s.target(None).await?).await?;
+        assert!(view.text.contains("Same origin"));
+        assert_eq!(s.blocked_origin(), None);
+        assert!(s.open_approved(format!("{base}/cross"), s.target(None).await?).await.is_err());
+        assert_eq!(s.blocked_origin(), Some(base.replace("127.0.0.1", "localhost")));
         assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
         s.discard().await;
         Ok(())

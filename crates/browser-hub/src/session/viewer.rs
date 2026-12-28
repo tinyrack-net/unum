@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 pub(super) struct Lease {
     pub(super) direct: bool,
+    pub(super) standalone: bool,
     pub(super) key: SecretKey,
     pub(super) owner: Option<(Uuid, [u8; 32], u64, Instant)>,
     /// Replacing or dropping this sender also stops a silent frame consumer.
@@ -34,26 +35,47 @@ impl Session {
     pub async fn control_key(&self) -> Option<[u8; 32]> {
         self.viewer.lock().await.as_ref().map(|lease| *lease.key.public_key().as_bytes())
     }
+    // The empty sentinel permits address entry, never page input or return.
+    pub(super) async fn owner_origin(&self) -> Result<String> {
+        if let Some(url) = self.pending_url() {
+            return Ok(super::origin_of(&url).unwrap_or_default());
+        }
+        let tree = self.shared.cdp.call("Page.getFrameTree", json!({})).await?;
+        let frame = &tree["frameTree"]["frame"];
+        Ok(if frame["unreachableUrl"].is_string() {
+            String::new()
+        } else {
+            super::origin_of(frame["url"].as_str().context("missing document")?).unwrap_or_default()
+        })
+    }
+
     pub async fn handoff(&self) -> Result<Handoff> {
         let _busy = self.agent_lock().await?;
-        self.start_control(self.origin().await?, false).await
+        self.start_control(self.owner_origin().await?, false, false).await
     }
 
     pub async fn direct_control(&self) -> Result<[u8; 32]> {
-        let _busy = self.agent_lock().await?;
-        ensure!(self.frame_value("url").await? == "about:blank", "expected fresh tab");
-        Ok(self.start_control(String::new(), true).await?.public_key)
+        self.open_control(true).await
     }
 
-    async fn start_control(&self, origin: String, direct: bool) -> Result<Handoff> {
+    pub async fn sign_in_control(&self) -> Result<[u8; 32]> {
+        self.open_control(false).await
+    }
+
+    async fn open_control(&self, standalone: bool) -> Result<[u8; 32]> {
+        let _busy = self.agent_lock().await?;
+        ensure!(self.frame_value("url").await? == "about:blank", "expected fresh tab");
+        Ok(self.start_control(String::new(), true, standalone).await?.public_key)
+    }
+
+    async fn start_control(&self, origin: String, direct: bool, standalone: bool) -> Result<Handoff> {
         self.verification.lock().unwrap().take();
         let key = SecretKey::generate(&mut OsRng);
         let public_key = *key.public_key().as_bytes();
         self.stop_observing().await;
         self.shared.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.shared.direct.store(direct, std::sync::atomic::Ordering::Release);
         self.shared.manual.store(true, std::sync::atomic::Ordering::Release);
-        *self.viewer.lock().await = Some(Lease { direct, key, owner: None, stream: None });
+        *self.viewer.lock().await = Some(Lease { direct, standalone, key, owner: None, stream: None });
         Ok(Handoff { origin, public_key })
     }
 
@@ -92,20 +114,22 @@ impl Session {
         lease.owner = Some((device, packet.public_key, seq, Instant::now()));
         self.touch();
         let cdp = &self.shared.cdp;
-        let origin = self.origin().await?;
+        let origin = self.owner_origin().await?;
         if !matches!(command.action, ViewerAction::Frame) {
-            ensure!(origin == command.origin, "site changed; refresh before continuing");
+            ensure!(
+                !origin.is_empty() && origin == command.origin,
+                "site changed; refresh before continuing"
+            );
         }
         let check_focus = matches!(command.action, ViewerAction::Click { .. })
             || matches!(&command.action, ViewerAction::Key { key } if key == "Tab");
         match command.action {
             ViewerAction::Frame => {}
             ViewerAction::Return => {
-                // Do not return a login form or an unfinished challenge to the agent.
-                let safe=cdp.eval(r#"!Array.from(document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],[data-unum-filled]')).some(e=>e.value && e.getClientRects().length)"#).await?;
-                ensure!(safe == true, "finish signing in or clear private fields before returning control");
+                ensure!(!lease.direct, "not a handoff");
+                let page = self.returnable_document().await?;
                 self.shared.save().await?;
-                ensure!(self.dialog().is_none(), "browser dialog pending");
+                ensure!(self.dialog().is_none() && page == self.returnable_document().await?, "page changed");
                 self.shared.manual.store(false, std::sync::atomic::Ordering::Release);
                 *state = None;
                 return Ok(ViewerReply { ciphertext: String::new(), returned: true });
@@ -146,7 +170,7 @@ impl Session {
                 json!({"format":"jpeg","quality":72,"captureBeyondViewport":false}),
             )
             .await?;
-        ensure!(origin == self.origin().await?, "site changed; refresh before continuing");
+        ensure!(origin == self.owner_origin().await?, "site changed; refresh before continuing");
         let jpeg = shot["data"].as_str().context("no frame")?.to_owned();
         let focus_input = check_focus && cdp.eval(r#"(() => {
             const el = document.activeElement;

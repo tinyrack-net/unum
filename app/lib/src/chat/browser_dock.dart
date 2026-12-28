@@ -47,6 +47,7 @@ class _BrowserTabsScopeState extends State<BrowserTabsScope> {
       final other = next[index];
       if (current.id != other.id ||
           current.origin != other.origin ||
+          current.blockedOrigin != other.blockedOrigin ||
           current.manual != other.manual ||
           current.label != other.label ||
           !listEquals(current.activity, other.activity)) {
@@ -213,6 +214,13 @@ class _BrowserDockState extends State<BrowserDock> {
       onValueChange: (value) => setState(() => selected = value),
       tabs: [for (final item in tabs) TRTabsTab(value: item.id, label: item.label, disabled: taking)],
     );
+    final notice = t == null
+        ? null
+        : t.blockedOrigin.isNotEmpty
+        ? l.browserNavigationBlocked(t.blockedOrigin)
+        : t.origin.isEmpty
+        ? l.browserEmptyHint
+        : null;
     final canTake = t != null && !t.manual && !taking && !unavailable;
     final activity = (t?.activity ?? const <String>[]).reversed
         .map(
@@ -294,6 +302,8 @@ class _BrowserDockState extends State<BrowserDock> {
                               child: Text(l.routerRetry),
                             ),
                           )
+                        : notice != null
+                        ? Center(child: Text(notice, textAlign: TextAlign.center))
                         : t == null || t.manual || taking
                         ? Center(child: AppText.secondary(l.browserProtected))
                         : _Observation(
@@ -319,12 +329,14 @@ class _BrowserDockState extends State<BrowserDock> {
       spacing: TRLayoutGap.inline,
       children: [
         strip,
-        AppText.label(t.origin, truncate: true),
+        AppText.label(t.origin.isEmpty ? l.browserEmpty : t.origin, truncate: true),
         ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: TRMeasurements.measureMd),
           child: AspectRatio(
             aspectRatio: 16 / 9,
-            child: t.manual || taking
+            child: notice != null
+                ? Center(child: Text(notice, textAlign: TextAlign.center))
+                : t.manual || taking
                 ? Center(child: AppText.secondary(l.browserProtected))
                 : _Preview(
                     key: ValueKey((widget.id, t.id, t.origin)),

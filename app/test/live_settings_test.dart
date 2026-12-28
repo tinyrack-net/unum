@@ -213,10 +213,10 @@ void main() {
     expect(find.text('lab-server'), findsOneWidget);
   });
 
-  testWidgets('developer options keep browser control and report a failed toggle once', (t) async {
+  testWidgets('developer options omit browser control and report a failed toggle once', (t) async {
     final s = await _mount(t, (s) => DeveloperPage(session: s));
     final l = t.element(find.byType(DeveloperPage)).l10n;
-    expect(find.text(l.directBrowserOpen), findsOneWidget);
+    expect(find.text(l.directBrowserOpen), findsNothing);
     await t.tap(find.text(l.developerHint));
     await t.pumpAndSettle();
     expect(find.text('Disable failed'), findsOneWidget);

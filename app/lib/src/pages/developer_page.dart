@@ -8,13 +8,10 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../action_roles.dart';
-import '../chat/browser_viewer.dart';
 import '../core_client.dart';
 import '../device/mobile_preview.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
-import '../widgets.dart';
 
 class DeveloperPage extends StatefulWidget {
   const DeveloperPage({required this.session, this.leading, super.key});
@@ -25,39 +22,8 @@ class DeveloperPage extends StatefulWidget {
 }
 
 class _DeveloperPageState extends State<DeveloperPage> {
-  List<BrowserProfile>? _profiles;
-
-  /// The selected profile ID.
-  String? _profile;
-  bool _profilesFailed = false;
   String? _error;
-  bool _disabling = false, _opening = false;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.session.developerActive) _loadProfiles();
-  }
-
-  Future<void> _loadProfiles() async {
-    final session = widget.session;
-    try {
-      final profiles = await session.api.browserProfiles();
-      if (!mounted || !session.developerActive) return;
-      setState(() {
-        _profiles = profiles;
-        _profilesFailed = false;
-        if (!profiles.any((p) => p.id == _profile)) _profile = null;
-      });
-    } on ApiException {
-      if (mounted) {
-        setState(() {
-          _profiles = [];
-          _profilesFailed = true;
-        });
-      }
-    }
-  }
+  bool _disabling = false;
 
   Future<void> _fail(ApiException e) async {
     if (e.unauthorized) {
@@ -65,31 +31,6 @@ class _DeveloperPageState extends State<DeveloperPage> {
     } else if (mounted) {
       setState(() => _error = e.message);
     }
-  }
-
-  Future<void> _openTab() async {
-    final session = widget.session;
-    final profile = _profile;
-    if (profile == null || _opening || !session.developerActive || session.isDemo) return;
-    final api = session.api;
-    setState(() {
-      _opening = true;
-      _error = null;
-    });
-    var ready = false;
-    try {
-      ready = await session.renewDiagnostics();
-    } on ApiException catch (e) {
-      await _fail(e);
-    } finally {
-      if (mounted) setState(() => _opening = false);
-    }
-    if (!ready || !mounted) return;
-    await showTRViewer<void>(
-      context: context,
-      builder: (_) => BrowserViewer.direct(api: api, profile: profile),
-    );
-    if (mounted && session.developerActive) await _loadProfiles();
   }
 
   /// Only this switch resets prompts. Signing out, changing servers and
@@ -172,42 +113,6 @@ class _DeveloperPageState extends State<DeveloperPage> {
               onPressed: () => context.go(Routes.prompts),
             ),
           ],
-        ),
-        Section(
-          title: l.directBrowser,
-          description: l.directBrowserHint,
-          child: TRSettingsForm(
-            children: [
-              if (_profiles == null)
-                TRSelect<String>.loading(label: l.browserProfileLabel, loadingLabel: l.demoLoading)
-              else if (_profilesFailed)
-                SettingsErrorState(l.directBrowserUnavailable, retry: _loadProfiles)
-              else
-                TRSelect<String>.controlled(
-                  presentation: TRSelectPresentation.adaptive(context),
-                  label: l.browserProfileLabel,
-                  placeholder: _profiles!.isEmpty ? l.browserNoProfiles : l.browserChooseProfile,
-                  enabled: _profiles!.isNotEmpty,
-                  value: _profile,
-                  items: [for (final p in _profiles!) TRSelectItem(value: p.id, label: p.name)],
-                  onValueChange: (value) {
-                    if (value != null) setState(() => _profile = value);
-                  },
-                ),
-              TRActionGroup(
-                alignment: WrapAlignment.end,
-                children: [
-                  TRButton(
-                    intent: AppAction.commit,
-                    onPressed: !_disabling && !_opening && !widget.session.isDemo && _profile != null
-                        ? _openTab
-                        : null,
-                    child: Text(l.directBrowserOpen),
-                  ),
-                ],
-              ),
-            ],
-          ),
         ),
       ],
     );

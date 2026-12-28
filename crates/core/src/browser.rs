@@ -574,8 +574,8 @@ pub(crate) const ACTION_URL: &str = "browser_action_url";
 pub(crate) const LINK: &str = "browser_link";
 pub(crate) const PERMISSIONS: [(&str, &str); 4] = [
     (SHARE, "Share a page screenshot with the model."),
-    (SITE, "Open a sensitive site."),
-    (ACTION_URL, "Open a URL that may send data or make a payment."),
+    (SITE, "Access a web origin for one task in one browser profile."),
+    (ACTION_URL, "Open an explicit URL once with browser_open."),
     (LINK, "Use a Vault login in a browser profile for the first time."),
 ];
 
@@ -608,7 +608,11 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
             .into_iter()
             .map(|(id, p)| json!({"id":id,"name":p.name,"description":p.description}))
             .collect();
-        return Ok(json!({"profiles":profiles,"tabs":browsers.tabs(conv.id).await}).to_string());
+        let mut tabs = browsers.tabs(conv.id).await;
+        for tab in &mut tabs {
+            tab.blocked_origin = None;
+        }
+        return Ok(json!({"profiles":profiles,"tabs":tabs}).to_string());
     }
     let mut browsers = browsers.select(args).await?;
     if turn.refresh.is_some() {
@@ -629,7 +633,9 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
 
 async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     let conv = turn.conv;
-    if !matches!(name, "browser_open" | "browser_close") {
+    // Handoff itself gives the owner control, never the agent. run_handoff
+    // checks the returning page before reading it, including after an error.
+    if !matches!(name, "browser_open" | "browser_close" | "browser_request_help") {
         let active = browsers.existing(conv.id).await?;
         browsers.access(turn, &active.agent_url().await?).await?;
     }
@@ -726,21 +732,7 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             Ok(s) => Some(s.target(None).await?),
             Err(_) => None,
         };
-        browsers.access(turn, url).await?;
-        if browser_hub::action_url(url) {
-            let origin = reqwest::Url::parse(url)?.origin().ascii_serialization();
-            confirm(
-                turn,
-                ACTION_URL,
-                "browser_open",
-                format!("Open a potentially consequential URL on {origin} once?"),
-                json!({
-                    "origin":origin,"profile":browsers.profile_name,"tab":browsers.tab,"scope":"once",
-                    "control":"One navigation · may send data or make a payment"
-                }),
-            )
-            .await?;
-        }
+        browsers.authorize_url(turn, url, true).await?;
         let (session, replaced) = browsers.session(conv.id).await?;
         if let Some(approval) = turn.refresh {
             approval.watch(&session);
@@ -1067,6 +1059,7 @@ mod tests {
                             let result = match req["method"].as_str().unwrap() {
                                 "Target.createBrowserContext" => json!({"browserContextId":"ctx"}),
                                 "Target.createTarget" => json!({"targetId":"page"}),
+                                "Page.getFrameTree" => json!({"frameTree":{"frame":{"id":"page"}}}),
                                 "Target.getTargetInfo" => {
                                     json!({"targetInfo":{"targetId":"page","browserContextId":"ctx"}})
                                 }

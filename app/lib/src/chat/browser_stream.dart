@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:pinenacl/x25519.dart' as nacl;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-import '../core_client.dart' show BrowserDialog, BrowserDialogKind;
+import '../core_client.dart' show BrowserDialog, BrowserDialogKind, browserOrigin;
 
 enum BrowserLink { connecting, live, elsewhere, failed, ended }
 
@@ -38,6 +38,8 @@ class BrowserStream {
   BrowserStream({
     this.direct = false,
     this.onNavigationFailed,
+    this.onPopup,
+    this.onServiceWorkers,
     required this.serverKey,
     required this.connect,
     required this.onLink,
@@ -56,6 +58,8 @@ class BrowserStream {
   }) : onProtected = protected,
        direct = false,
        onNavigationFailed = null,
+       onPopup = null,
+       onServiceWorkers = null,
        serverKey = const [],
        origin = '',
        onDialog = null,
@@ -74,6 +78,8 @@ class BrowserStream {
 
   final bool direct;
   final void Function()? onNavigationFailed;
+  final void Function(String?, String)? onPopup;
+  final void Function(bool)? onServiceWorkers;
   final List<int> serverKey;
   final WebSocketChannel? Function() connect;
   final void Function(BrowserLink) onLink;
@@ -247,7 +253,9 @@ class BrowserStream {
         onProtected!();
       case 'page':
         final field = event['field'] as List?;
-        origin = event['origin'] as String;
+        origin = browserOrigin(event['origin']);
+        // A blank page may never produce a frame. It can still accept navigation.
+        if (!_observer && !direct) onLink(BrowserLink.live);
         onPage(
           BrowserPageState(
             origin: origin,
@@ -258,6 +266,10 @@ class BrowserStream {
             field: field == null ? null : ((field[0] as num).toDouble(), (field[1] as num).toDouble()),
           ),
         );
+      case 'service_workers':
+        if (direct) onServiceWorkers?.call(event['enabled'] as bool);
+      case 'popup':
+        if (!_observer) onPopup?.call(event['id'], browserOrigin(event['origin']));
       case 'navigation_failed':
         onNavigationFailed?.call();
       case 'return_refused':
