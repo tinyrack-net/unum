@@ -5,6 +5,7 @@ pub(super) mod capture;
 mod grants;
 mod https;
 mod library;
+mod view_call;
 pub(crate) use library::LibraryRequest;
 mod personal;
 mod services;
@@ -35,7 +36,7 @@ const MAX_HTML: usize = 128 * 1024;
 fn new_id() -> String {
     format!("c{}", &uuid::Uuid::new_v4().simple().to_string()[..24])
 }
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     ensure!(
         !id.is_empty()
             && id.len() <= 64
@@ -66,6 +67,7 @@ return html;
 "#;
 
 struct Snapshot {
+    policy_revision: u64,
     internet: bool,
     personal_data: bool,
     revision: i64,
@@ -75,6 +77,38 @@ struct Snapshot {
     storage: BTreeMap<String, Value>,
 }
 
+use crate::policy::{Decision, Policy, capsule_decision};
+
+// Run covers the screen, scripts and public network access. Browser consent
+// is a revision-bound answer to Ask, never a separate policy or an Auto grant.
+fn run_decision(p: &Policy, id: &str) -> Decision {
+    capsule_decision(p, "run", Some(id), Decision::Ask)
+}
+fn browser_enabled(p: &Policy, id: &str, approved: bool) -> bool {
+    match run_decision(p, id) {
+        Decision::Deny => false,
+        Decision::Auto => true,
+        Decision::Ask => approved,
+    }
+}
+fn view_allowed(p: &Policy, id: &str) -> bool {
+    run_decision(p, id) != Decision::Deny
+}
+pub(super) fn personal_call(name: &str) -> bool {
+    ["notes_", "chats_", "conversation_", "archive_", "file_", "project_", "schedule_", "skill_", "mcp__"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+fn capability(p: &Policy, id: &str, action: &str, legacy: bool) -> bool {
+    capsule_decision(p, action, Some(id), if legacy { Decision::Auto } else { Decision::Ask })
+        == Decision::Auto
+}
+pub(super) fn resolve_access(p: &Policy, s: &mut PodSummary) {
+    s.run_allowed = view_allowed(p, &s.id);
+    s.browser = s.has_browser && browser_enabled(p, &s.id, s.browser);
+    s.internet = s.has_view && s.run_allowed && can_fetch(p);
+    s.personal_data = s.has_view && s.run_allowed && capability(p, &s.id, "personal", s.personal_data);
+}
 fn can_fetch(policy: &crate::policy::Policy) -> bool {
     crate::policy::decide(policy, "fetch", None, false, &Value::Null) == crate::policy::Decision::Auto
 }
@@ -436,14 +470,15 @@ fn summary(row: sqlx::any::AnyRow) -> Result<PodSummary> {
         super::project::manifest(&files).unwrap_or_default().into_keys().collect()
     };
     Ok(PodSummary {
+        run_allowed: true,
         has_view,
         has_history: !has_view && row.try_get::<i64, _>("has_history").unwrap_or_default() == 1,
         tools,
         browser: row.try_get::<i64, _>("browser")? == 1,
         has_browser: has_view && browser_files(&files).is_some(),
-        internet: row.try_get::<i64, _>("internet")? == 1,
+        internet: false, // Derived from Run and the public fetch transport.
         personal_data: row.try_get::<i64, _>("personal_data")? == 1,
-        refresh: !row.try_get::<String, _>("refresh_digest")?.is_empty(),
+        refresh: false, // resolved against live permissions after releasing the database cursor
         refresh_request: super::refresh::declaration(&files).ok().flatten().map(|d| d.request(&[])),
         id: row.try_get("id")?,
         title: row.try_get("title")?,
@@ -771,6 +806,7 @@ impl Resources {
     ) -> Result<PodSummary> {
         check_id(&source.id)?;
         let owner = self.db.owner.to_string();
+        let consent = consent && run_decision(&self.db.policy().await?, &source.id) == Decision::Ask;
         let mut tx = self.db.pool.begin().await?;
         let saved = if source.revision == 0 {
             create(&owner, &mut tx, source, consent).await?
@@ -800,6 +836,9 @@ impl Resources {
         consent: bool,
     ) -> Result<Option<PodSummary>> {
         check_existing_id(id)?;
+        let consent = consent
+            && !matches!(change, PodManage::Duplicate { .. })
+            && run_decision(&self.db.policy().await?, id) == Decision::Ask;
         let (revision, generation) = match &change {
             PodManage::Metadata { revision, generation, .. }
             | PodManage::Rename { revision, generation, .. }
@@ -811,15 +850,17 @@ impl Resources {
         let mut tx = self.db.pool.begin().await?;
         lock_pod(&owner, &mut tx, id, revision, Some(generation)).await?;
         ensure!(
-            matches!(&change, PodManage::Restore { .. } | PodManage::Metadata { .. })
-                || sqlx::query_scalar::<_, i64>(
-                    "SELECT has_view FROM capsule_projects WHERE owner_id=$1 AND id=$2"
-                )
-                .bind(&owner)
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?
-                    == 1,
+            matches!(
+                &change,
+                PodManage::Restore { .. } | PodManage::Metadata { .. } | PodManage::Delete { .. }
+            ) || sqlx::query_scalar::<_, i64>(
+                "SELECT has_view FROM capsule_projects WHERE owner_id=$1 AND id=$2"
+            )
+            .bind(&owner)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+                == 1,
             "use automation settings"
         );
         let result = match change {
@@ -851,6 +892,7 @@ impl Resources {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
+                self.db.clear_capsule_rules(&mut tx, id).await?;
                 // Cascades history. The durable reservation contains the ID alone.
                 sqlx::query("DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2")
                     .bind(&owner)
@@ -872,6 +914,10 @@ impl Resources {
             }
         };
         tx.commit().await?;
+        if result.is_none() {
+            self.db.changed("policy");
+            self.db.changed("instructions");
+        }
         self.changed();
         Ok(match result {
             Some(summary) => Some(self.resolve_refresh(summary).await?),
@@ -942,27 +988,25 @@ impl Resources {
         policy: &crate::policy::Policy,
     ) -> Result<()> {
         check_id(id)?;
-        ensure!(!change.internet || can_fetch(policy), "fetch is not auto-approved");
+        // Do not persist the retired Internet switch, even from older clients.
         if change.browser == Some(true) {
+            ensure!(view_allowed(policy, id), "browser not permitted");
             let source = self.pod_source(id).await?;
             ensure!(source.revision == change.revision, Changed);
             ensure!(browser_files(&source.files).is_some(), "missing browser files");
         }
-        // Consent binds to the reviewed digest. A later change of any part voids it.
-        let refresh = match change.refresh {
-            Some(true) => Some(self.refresh_digest(id, change.revision).await?),
-            Some(false) => Some(String::new()),
-            None => None,
-        };
+        // Validate the declaration for older clients. This bit never grants access.
+        if change.refresh == Some(true) {
+            self.refresh_digest(id, change.revision).await?;
+        }
         let result = sqlx::query(
-            "UPDATE capsule_projects SET internet=$2,browser=COALESCE($3,browser),personal_data=$4,refresh_digest=COALESCE($7,refresh_digest),revision=revision+1 WHERE owner_id=$1 AND id=$5 AND revision=$6 AND has_view=1",
+            "UPDATE capsule_projects SET internet=$2,browser=COALESCE($3,browser),personal_data=$4,refresh_digest='',revision=revision+1 WHERE owner_id=$1 AND id=$5 AND revision=$6 AND has_view=1",
         ).bind(self.db.owner.to_string())
-        .bind(i64::from(change.internet))
-        .bind(change.browser.map(i64::from))
+        .bind(0_i64)
+        .bind(change.browser.map(|yes|i64::from(yes && run_decision(policy,id)==Decision::Ask)))
         .bind(i64::from(change.personal_data))
         .bind(id)
         .bind(change.revision)
-        .bind(refresh)
         .execute(&self.db.pool)
         .await?;
         ensure!(result.rows_affected() == 1, Changed);
@@ -981,7 +1025,10 @@ impl Resources {
         .fetch_one(&self.db.pool)
         .await?;
         ensure!(row.try_get::<i64, _>("revision")? == revision, Changed);
-        ensure!(row.try_get::<i64, _>("browser")? == 1, "browser not permitted");
+        ensure!(
+            browser_enabled(&self.db.policy().await?, id, row.try_get::<i64, _>("browser")? == 1),
+            "browser not permitted"
+        );
         let files = serde_json::from_str(row.try_get("files")?)?;
         browser_bundle(files, revision, row.try_get("generation")?)
     }
@@ -1038,7 +1085,7 @@ impl Resources {
     // advance the local generation for external subresource requests.
     async fn check_internet(&self, id: &str, revision: i64, generation: i64) -> Result<()> {
         let row = sqlx::query(
-            "SELECT revision,generation,browser,internet FROM capsule_projects WHERE owner_id=$1 AND id=$2",
+            "SELECT revision,generation,browser FROM capsule_projects WHERE owner_id=$1 AND id=$2",
         )
         .bind(self.db.owner.to_string())
         .bind(id)
@@ -1049,10 +1096,9 @@ impl Resources {
                 && row.try_get::<i64, _>("generation")? == generation,
             Changed
         );
+        let p = self.db.policy().await?;
         ensure!(
-            row.try_get::<i64, _>("browser")? == 1
-                && row.try_get::<i64, _>("internet")? == 1
-                && can_fetch(&self.db.policy().await?),
+            browser_enabled(&p, id, row.try_get::<i64, _>("browser")? == 1) && can_fetch(&p),
             "internet not permitted"
         );
         Ok(())
@@ -1081,6 +1127,14 @@ impl Resources {
             });
             self.check_internet(id, revision, generation).await?;
             return Ok(PodHttpOutput { revision, generation, response });
+        }
+        // Reserved bridge routes never fall through to capsule-authored HTTP handlers.
+        if input.request.path.starts_with("/api/__unum/") {
+            ensure!(
+                matches!(access, Access::Browser) && input.request.path == "/api/__unum/call",
+                "unknown bridge operation"
+            );
+            return self.view_call(app, id, input).await;
         }
         let current = input.generation.is_none() && input.request.method == "GET";
         current_read(current, || async {
@@ -1118,7 +1172,7 @@ impl Resources {
         // A single statement snapshots both versions. Don't hold a connection
         // while the disposable child runs.
         let row = sqlx::query(
-            "SELECT code,files,revision,generation,storage,internet,browser,db_image,personal_data FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=1",
+            "SELECT code,files,revision,generation,storage,browser,db_image,personal_data FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=1",
         ).bind(self.db.owner.to_string())
         .bind(id)
         .fetch_optional(&self.db.pool)
@@ -1129,9 +1183,19 @@ impl Resources {
             revision == row.try_get::<i64, _>("revision")? && generation.is_none_or(|g| g == current),
             Changed
         );
-        let mut snapshot = Snapshot {
-            internet: row.try_get::<i64, _>("internet")? == 1,
-            personal_data: row.try_get::<i64, _>("personal_data")? == 1,
+        let live;
+        let p = match access {
+            Access::Owner(p) => p,
+            Access::Browser => {
+                live = self.db.policy().await?;
+                &live
+            }
+        };
+        ensure!(view_allowed(p, id), "capsule not permitted");
+        let snapshot = Snapshot {
+            policy_revision: p.revision,
+            internet: can_fetch(p),
+            personal_data: capability(p, id, "personal", row.try_get::<i64, _>("personal_data")? == 1),
 
             revision,
             generation: current,
@@ -1140,31 +1204,30 @@ impl Resources {
             storage: serde_json::from_str(row.try_get("storage")?)?,
         };
         let files = serde_json::from_str(row.try_get("files")?)?;
-        match access {
-            Access::Browser => {
-                ensure!(
-                    row.try_get::<i64, _>("browser")? == 1 && browser_files(&files).is_some(),
-                    "browser not permitted"
-                );
-                // Action::validate additionally rejects traversal and nonlocal paths.
-                ensure!(
-                    matches!(&action, Action::Http(r) if r.path.starts_with("/api/")),
-                    "expected API path"
-                );
-                if snapshot.internet {
-                    let policy = self.db.policy().await?;
-                    snapshot.internet = can_fetch(&policy);
-                }
-            }
-            Access::Owner(policy) => snapshot.internet &= can_fetch(policy),
+        if matches!(access, Access::Browser) {
+            ensure!(
+                browser_enabled(p, id, row.try_get::<i64, _>("browser")? == 1)
+                    && browser_files(&files).is_some(),
+                "browser not permitted"
+            );
+            // Action::validate additionally rejects traversal and nonlocal paths.
+            ensure!(matches!(&action, Action::Http(r) if r.path.starts_with("/api/")), "expected API path");
         }
-        let req = execution(
+        let manifest = if matches!(&action, Action::Http(r) if r.path == "/api/__unum/call") {
+            files.get("capsule.json").cloned()
+        } else {
+            None
+        };
+        let mut req = execution(
             row.try_get("code")?,
             files,
             action,
             snapshot.storage.clone(),
             row.try_get("db_image")?,
         )?;
+        if let Some(raw) = manifest {
+            req.args["view_manifest"] = Value::String(raw);
+        }
         Ok((snapshot, req))
     }
 
@@ -1175,9 +1238,16 @@ impl Resources {
         if s.claimed {
             return Ok(());
         }
+        let policy = self.db.policy().await?;
+        ensure!(
+            policy.revision == s.policy_revision
+                && view_allowed(&policy, id)
+                && capability(&policy, id, "personal", s.personal_data),
+            Changed
+        );
         let next = s.generation.checked_add(1).context("capsule generation overflow")?;
         let updated = sqlx::query(
-            "UPDATE capsule_projects SET generation=$2 WHERE owner_id=$1 AND id=$3 AND revision=$4 AND generation=$5 AND personal_data=1 AND has_view=1",
+            "UPDATE capsule_projects SET generation=$2 WHERE owner_id=$1 AND id=$3 AND revision=$4 AND generation=$5 AND has_view=1",
         ).bind(self.db.owner.to_string())
         .bind(next)
         .bind(id)
@@ -1197,6 +1267,8 @@ impl Resources {
         Ok(PodView { revision, generation, html })
     }
     async fn commit_pod(&self, id: &str, snapshot: Snapshot, out: Output) -> Result<(i64, i64)> {
+        let p = self.db.policy().await?;
+        ensure!(snapshot.policy_revision == p.revision && view_allowed(&p, id), Changed);
         let Snapshot { revision, mut generation, read_only, claimed, storage, .. } = snapshot;
         // A claim already consumed the submission. If local data also changes, advance
         // again: readers and tools could have observed the intermediate generation.
@@ -1512,7 +1584,7 @@ mod tests {
             .unwrap();
         assert_ne!(copy.id, "a");
         assert_eq!((copy.title.as_str(), copy.revision, copy.generation), ("copy", 1, 0));
-        assert!(!copy.internet && !copy.personal_data && !copy.browser);
+        assert!(copy.internet && copy.personal_data && !copy.browser);
         assert_eq!(r.pod_history(&copy.id).await?.len(), 1);
         assert!(r.prepare_pod(&copy.id, submit(0)).await?.0.storage.is_empty());
         assert_eq!(r.pod_history("a").await?.len(), 2);
@@ -1565,7 +1637,7 @@ mod tests {
         assert!(r.manage_pod("a", restore(7, 2), false).await.is_err());
         let saved = r.manage_pod("a", restore(7, 3), false).await?.unwrap();
         assert_eq!((saved.revision, saved.generation), (14, 7));
-        assert!(!saved.internet && !saved.personal_data && !saved.browser);
+        assert!(saved.internet && saved.personal_data && !saved.browser);
         assert_eq!(r.pod_source("a").await?.code, "// edit 2");
         assert_eq!(r.pod_revision("a", 13).await?.code, "// edit 11");
         assert!(r.pod_revision("a", 3).await.is_err());
@@ -1612,7 +1684,7 @@ mod tests {
         let second = r.import_pod(export, false).await?;
         assert_ne!(first.id, second.id);
         assert_eq!(r.pod_source(&first.id).await?.code, "throw Error()");
-        assert!(!first.browser && !first.internet && !first.personal_data);
+        assert!(!first.browser && first.internet && first.personal_data);
         assert!(
             serde_json::from_value::<PodManage>(
                 json!({"op":"delete","revision":1,"generation":0,"title":"unexpected"})
@@ -1665,10 +1737,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grants_are_owner_only_and_scoped_to_one_revision() -> Result<()> {
+    async fn global_allow_survives_edits_but_fetch_denial_wins() -> Result<()> {
         let r = resources().await?;
         let src = r.put_pod(source("a"), false).await?;
-        assert!(!src.internet && !src.personal_data);
+        assert!(src.internet && src.personal_data);
         let (old, req) = r.prepare_pod("a", submit(0)).await?;
         assert!(req.args.get("names").is_none());
         let change = PodPermission {
@@ -1680,14 +1752,13 @@ mod tests {
         };
         let mut policy = crate::policy::Policy::default();
         policy.rules.insert("fetch".into(), crate::policy::Decision::Deny);
-        assert!(r.set_pod_permission("a", change.clone(), &policy).await.is_err());
-        r.set_pod_permission("a", change, &Default::default()).await?;
+        r.set_pod_permission("a", change, &policy).await?;
         assert!(r.finish_pod("a", old, output()).await.is_err());
         let input = PodInput { revision: 2, ..submit(0) };
         assert!(r.prepare_pod("a", input.clone()).await?.0.internet);
         assert!(!r.prepare_pod_with_policy("a", input, &policy).await?.0.internet);
-        assert!(!r.put_pod(r.pod_source("a").await?, false).await?.internet);
-        assert!(!r.pods().await?[0].internet);
+        assert!(r.put_pod(r.pod_source("a").await?, false).await?.internet);
+        assert!(r.pods().await?[0].internet);
         Ok(())
     }
 
@@ -1800,20 +1871,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inherited_allow_runs_new_revisions_without_persisting_a_grant() -> Result<()> {
+        let r = resources().await?;
+        let store = crate::store::Store::new(r.db.clone());
+        let mut src = source("site");
+        src.code.clear();
+        src.files = Files::from([
+            ("server.js".into(), "export default {}".into()),
+            ("public/app.html".into(), "<main/>".into()),
+            ("public/app.js".into(), "// v1".into()),
+            ("public/app.css".into(), String::new()),
+        ]);
+        assert!(r.put_pod(src.clone(), false).await?.browser);
+        assert_eq!(r.pod_browser("site", 1).await?.js, "// v1");
+        src.revision = 1;
+        src.files.insert("public/app.js".into(), "// v2".into());
+        assert!(r.put_pod(src, true).await?.browser);
+        assert!(r.pod_browser("site", 1).await.is_err());
+        assert_eq!(r.pod_browser("site", 2).await?.js, "// v2");
+        r.check_internet("site", 2, 0).await?;
+        let mut p = store.policy().await?;
+        p.rules.insert("capsule:run".into(), Decision::Ask);
+        let mut p = store.set_policy(p).await?;
+        assert!(!r.pods().await?[0].browser);
+        assert!(r.pod_browser("site", 2).await.is_err());
+        assert!(r.check_internet("site", 2, 0).await.is_err());
+        let grant = PodPermission {
+            revision: 2,
+            browser: Some(true),
+            internet: false,
+            personal_data: false,
+            refresh: None,
+        };
+        r.set_pod_permission("site", grant, &p).await?;
+        assert!(r.pod_browser("site", 3).await.is_ok());
+        r.check_internet("site", 3, 0).await?;
+        p.rules.insert("capsule:run:site".into(), Decision::Deny);
+        let mut p = store.set_policy(p).await?;
+        assert!(!r.pods().await?[0].run_allowed);
+        assert!(r.pod_browser("site", 3).await.is_err());
+        assert!(
+            r.prepare_action(
+                "site",
+                3,
+                Some(0),
+                Action::Http(PodRequest {
+                    method: "POST".into(),
+                    path: "/api/test".into(),
+                    body: None,
+                    content_type: None
+                }),
+                Access::Browser
+            )
+            .await
+            .is_err()
+        );
+        assert!(r.check_internet("site", 3, 0).await.is_err());
+        p.rules.insert("capsule:run:site".into(), Decision::Auto);
+        let mut p = store.set_policy(p).await?;
+        r.pod_browser("site", 3).await?;
+        r.check_internet("site", 3, 0).await?;
+        p.rules.insert("fetch".into(), Decision::Deny);
+        store.set_policy(p).await?;
+        r.pod_browser("site", 3).await?;
+        assert!(r.check_internet("site", 3, 0).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn consent_attaches_to_reviewed_source_not_portable_json() -> Result<()> {
         let r = resources().await?;
         let export: PodExport = serde_json::from_value(
             json!({"format":"unum-capsule-v1","title":"Example","files":{"server.js":"export default {}","public/app.html":"<p>hi</p>","public/app.js":"// a","public/app.css":""}}),
         )?;
+        let store = crate::store::Store::new(r.db.clone());
+        let mut policy = store.policy().await?;
+        policy.rules.insert("capsule:run".into(), Decision::Ask);
+        store.set_policy(policy).await?;
         let old = r.import_pod(export.clone(), false).await?;
         assert!(!old.browser && r.pod_browser(&old.id, 1).await.is_err());
         let fresh = r.import_pod(export, true).await?;
-        assert!(fresh.browser && !fresh.internet && !fresh.personal_data);
+        assert!(fresh.browser && fresh.internet && fresh.personal_data);
         let copy = r
             .manage_pod(&fresh.id, PodManage::Duplicate { revision: 1, generation: 0, title: None }, true)
             .await?
             .unwrap();
-        assert!(copy.browser && !copy.personal_data);
+        assert!(!copy.browser && copy.personal_data);
         let mut edit = r.pod_source(&fresh.id).await?;
         edit.files.insert("public/app.js".into(), "// b".into());
         let saved = r.put_pod(edit, true).await?;
@@ -1827,7 +1970,10 @@ mod tests {
     #[tokio::test]
     async fn browser_grants_require_all_assets_and_invalidate_in_flight_requests() -> Result<()> {
         let r = resources().await?;
-        let policy = Default::default();
+        let store = crate::store::Store::new(r.db.clone());
+        let mut policy = store.policy().await?;
+        policy.rules.insert("capsule:run:site".into(), Decision::Ask);
+        let policy = store.set_policy(policy).await?;
         let mut src = source("site");
         src.code.clear();
         src.files = Files::from([
@@ -1955,7 +2101,7 @@ mod tests {
                 revision: 1,
                 internet: false,
                 browser: Some(true),
-                personal_data: true,
+                personal_data: false,
                 refresh: None,
             },
             &Default::default(),
@@ -2042,7 +2188,10 @@ mod tests {
         r.put_pod(src, false).await?;
         let policy = crate::policy::Policy::default();
         let read = |revision| PodInput { revision, generation: None, fields: BTreeMap::new() };
-        assert!(r.run_pod(&test.app, "many", read(1), &policy).await.is_err());
+        let mut denied = policy.clone();
+        denied.rules.insert("capsule:personal:many".into(), Decision::Deny);
+        assert!(r.run_pod(&test.app, "many", read(1), &denied).await.is_err());
+        assert_eq!(r.run_pod(&test.app, "many", read(1), &policy).await?.html, "<p>5</p>");
         let grant =
             PodPermission { revision: 1, internet: false, browser: None, personal_data: true, refresh: None };
         r.set_pod_permission("many", grant, &policy).await?;

@@ -7,6 +7,7 @@ import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/agent_permissions.dart';
+import 'package:unum_app/src/pages/permission_editor.dart';
 import 'package:unum_app/src/pages/policy_page.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/session.dart';
@@ -55,6 +56,13 @@ class _Api implements CoreApi {
 
   @override
   Future<List<PodSummary>> toolCapsules() async => [];
+
+  @override
+  Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async => cursor == null
+      ? const CapsulePage([PodSummary('view', 'Dashboard', 1, hasView: true)], 'next')
+      : const CapsulePage([
+          PodSummary('tools', 'Calendar', 1, tools: ['today']),
+        ]);
 
   @override
   Future<List<SkillSummary>> skills() async => [
@@ -115,7 +123,7 @@ PermissionPage _profile(
   ValueChanged<Map<String, String>>? onDraft,
 }) => PermissionPage(
   session: session,
-  skills: skills,
+  scope: skills ? PermissionScope.skills : PermissionScope.tools,
   profile: true,
   agentName: 'Reviewer',
   policy: ToolPolicy(mode: 'auto', rules: rules),
@@ -130,6 +138,82 @@ Widget _app(Widget body) => MaterialApp(
 );
 
 void main() {
+  const legacy = {
+    'capsule_*': 'ask',
+    'capsule_edit': 'deny',
+    'capsule__tools__today': 'auto',
+    'skill:*': 'deny',
+  };
+  testWidgets('capsule permissions span library pages and keep legacy tool rules', (t) async {
+    final session = _Session();
+    session.api.current = ToolPolicy(mode: 'smart', rules: legacy, revision: 7);
+    await t.pumpWidget(_app(PolicySettings(session: session)));
+    await t.pumpAndSettle();
+    await pressPermission(t, 'Capsule permissions');
+    for (final action in ['read', 'create', 'edit', 'delete', 'run', 'personal', 'credential']) {
+      expect(permissionControl(t, 'capsule:$action').value, 'inherit');
+    }
+    expect(find.textContaining('Ask approves only this version'), findsOneWidget);
+    expect(find.textContaining('send stored data to external sites'), findsOneWidget);
+    expect(find.textContaining('Vault'), findsWidgets);
+    for (final removed in ['internet', 'browser']) {
+      expect(find.byKey(ValueKey('capsule:$removed')), findsNothing);
+    }
+    await setPermission(t, 'capsule:run', 'ask');
+    await pressPermission(t, 'Dashboard');
+    expect(find.byKey(const ValueKey('capsule:create:view')), findsNothing);
+    await setPermission(t, 'capsule:credential:view', 'deny');
+    await pressPermission(t, 'Calendar');
+    await setPermission(t, 'capsule:run:tools', 'auto');
+    await savePermissions(t);
+    expect(session.api.writes.single.rules, {
+      ...legacy,
+      'capsule:run': 'ask',
+      'capsule:credential:view': 'deny',
+      'capsule:run:tools': 'auto',
+    });
+    await leavePermissions(t);
+    await pressPermission(t, 'Tool permissions');
+    await pressPermission(t, 'Clear all exceptions');
+    await savePermissions(t);
+    expect(session.api.writes.last.rules, {
+      'skill:*': 'deny',
+      'capsule:run': 'ask',
+      'capsule:credential:view': 'deny',
+      'capsule:run:tools': 'auto',
+    });
+  });
+
+  testWidgets('agent capsule rules inherit global limits and only change the agent draft', (t) async {
+    final session = _Session();
+    session.api.current = ToolPolicy(
+      mode: 'auto',
+      rules: {'capsule:run': 'deny', 'capsule:run:view': 'auto'},
+    );
+    Map<String, String>? draft;
+    await t.pumpWidget(
+      _app(
+        PermissionLinks(
+          session: session,
+          profile: true,
+          agentName: 'Reviewer',
+          policy: ToolPolicy(mode: 'auto', rules: legacy),
+          disabled: false,
+          onDraft: (v) => draft = v,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await pressPermission(t, 'Capsule permissions');
+    expect(find.text('Reviewer'), findsOneWidget);
+    await filterPermissions(t, 'Block', count: 2);
+    expect(find.byKey(const ValueKey('capsule:run:view')), findsNothing);
+    await setPermission(t, 'capsule:run:tools', 'ask');
+    expect(draft, {...legacy, 'capsule:run:tools': 'ask'});
+    expect(session.api.writes, isEmpty);
+    expect(permissionSave(), findsNothing);
+  });
+
   testWidgets('global skill exceptions preserve tool restrictions and limit system skills', (t) async {
     final session = _Session();
     const tools = {'*': 'deny', 'env_exec': 'auto', 'service:s:*': 'ask'};
@@ -188,7 +272,7 @@ void main() {
   testWidgets('every browser confirmation has its own permission', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'auto', rules: {}, revision: 3);
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpWidget(_app(PermissionPage(session: session)));
     await t.pumpAndSettle();
     await pressPermission(t, 'Browser');
     for (final key in [
@@ -224,7 +308,7 @@ void main() {
       rules: {'browser_click': 'deny', 'browser_snapshot': 'ask'},
       revision: 3,
     );
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpWidget(_app(PermissionPage(session: session)));
     await t.pumpAndSettle();
     await pressPermission(t, 'Browser');
     String inherited(String key) => permissionControl(t, key).items.first.label;
@@ -300,7 +384,7 @@ void main() {
   testWidgets('an unknown server tool appears under its key, a new group too', (t) async {
     final session = _Session();
     session.api.extra = [policyTool('env_teleport', 'env_*'), policyTool('orbit_scan', 'orbit_*')];
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpWidget(_app(PermissionPage(session: session)));
     await t.pumpAndSettle();
     await pressPermission(t, 'Environments');
     expect(find.text('env_teleport'), findsOneWidget);
@@ -323,7 +407,7 @@ void main() {
   testWidgets('clearing a wildcard reveals Block without replacing exact rules', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'deny', rules: {'*': 'auto', 'env_list': 'ask'});
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpWidget(_app(PermissionPage(session: session)));
     await t.pumpAndSettle();
     expect(permissionControl(t, '*').value, 'auto');
     await setPermission(t, '*', 'inherit');
@@ -342,7 +426,7 @@ void main() {
   testWidgets('environment services belong to Environments and inherit its rule', (t) async {
     final session = _Session();
     session.api.current = ToolPolicy(mode: 'auto', rules: {'*': 'ask', 'env_*': 'deny'}, revision: 3);
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpWidget(_app(PermissionPage(session: session)));
     await t.pumpAndSettle();
     expect(find.text('Default permission: Block', findRichText: true), findsOneWidget);
     await pressPermission(t, 'Environments');
@@ -500,7 +584,7 @@ void main() {
       final session = _Session();
       session.api.servers = [_server(readOnly: readOnly)];
       session.api.current = ToolPolicy(mode: 'smart', rules: {...rules, 'read:$_list': 'auto'});
-      await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+      await t.pumpWidget(_app(PermissionPage(session: session)));
       await t.pumpAndSettle();
       expect(find.text('Previous exceptions'), findsNothing);
       await pressPermission(t, 'demo');
@@ -546,7 +630,7 @@ void main() {
 
   testWidgets('a newer global revision keeps the draft and is never overwritten', (t) async {
     final session = _Session();
-    await t.pumpWidget(_app(PermissionPage(session: session, skills: false)));
+    await t.pumpWidget(_app(PermissionPage(session: session)));
     await t.pumpAndSettle();
     await setPermission(t, '*', 'deny');
     session.api.current = ToolPolicy(mode: 'ask', rules: {'fetch': 'deny'}, revision: 8);
@@ -566,7 +650,11 @@ void main() {
       const tools = {'*': 'ask', 'env_*': 'deny', 'env_exec': 'auto', 'read:service:other:6c': 'auto'};
       const skillRules = {'skill:*': 'ask', 'skill:user:*': 'deny', 'skill:user': 'auto'};
       session.api.current = ToolPolicy(mode: 'auto', rules: {...tools, ...skillRules}, revision: 4);
-      await t.pumpWidget(_app(PermissionPage(session: session, skills: skills)));
+      await t.pumpWidget(
+        _app(
+          PermissionPage(session: session, scope: skills ? PermissionScope.skills : PermissionScope.tools),
+        ),
+      );
       await t.pumpAndSettle();
       expect(find.text(skills ? '2 exceptions' : '3 exceptions'), findsOneWidget);
       await pressPermission(t, 'Clear all exceptions');

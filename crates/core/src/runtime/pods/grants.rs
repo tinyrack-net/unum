@@ -13,9 +13,12 @@ use serde_json::{Value, json};
 use unum_proto::runtime::{Execution, Frame, Output};
 
 fn permitted(policy: &Policy, name: &str) -> bool {
-    ["runtime_run", "capsule_list", name]
-        .into_iter()
-        .all(|n| policy::decide(policy, n, None, false, &Value::Null) == Decision::Auto)
+    target(name).is_ok_and(|(id, entry)| {
+        policy::capsule_tool_decision(policy, "capsule_list", &Value::Null, "read", Some(id), Decision::Auto)
+            == Decision::Auto
+            && super::super::run_approval(policy, "runtime_run", id, Some(entry), &Value::Null, Decision::Ask)
+                .is_ok_and(|ask| !ask)
+    })
 }
 fn isolated(script: &Script) -> bool {
     script.read.is_empty() && script.write.is_empty() && script.fetch.is_empty() && script.calls.is_empty()
@@ -34,6 +37,10 @@ fn target(name: &str) -> Result<(&str, &str)> {
 async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write: bool) -> Result<Value> {
     ensure!(permitted(policy, name), "capsule unavailable");
     let (id, entry) = target(name)?;
+    ensure!(
+        policy::capsule_tool_decision(policy, name, &args, "run", Some(id), Decision::Ask) == Decision::Auto,
+        "capsule unavailable"
+    );
     let source = r.snapshot(id).await?;
     let script = source.script(Some(entry), &args, false)?;
     ensure!(isolated(&script), "capsule requires host access");
@@ -86,15 +93,13 @@ async fn search(
     let filter: Option<Vec<String>> = q.get("names").cloned().map(serde_json::from_value).transpose()?;
     let mut names = personal::names(app, policy, write).await?;
     names.extend(services::names(app, policy, write).await?);
-    if permitted(policy, "capsule_list") {
-        names.extend(
-            app.runtime
-                .isolated_capsule_tools()
-                .await?
-                .into_iter()
-                .filter(|n| permitted(policy, n) && target(n).is_ok_and(|(id, _)| id != caller)),
-        );
-    }
+    names.extend(
+        app.runtime
+            .isolated_capsule_tools()
+            .await?
+            .into_iter()
+            .filter(|n| permitted(policy, n) && target(n).is_ok_and(|(id, _)| id != caller)),
+    );
     let matches = names
         .into_iter()
         .filter(|n| n.to_lowercase().contains(&query) && filter.as_ref().is_none_or(|f| f.contains(n)))
@@ -108,6 +113,7 @@ struct View<'a> {
     app: &'a crate::UserScope,
     id: &'a str,
     s: &'a mut Snapshot,
+    tool: Option<&'a Script>,
     budget: Budget,
 }
 impl Host for View<'_> {
@@ -134,6 +140,25 @@ impl View<'_> {
         .await?;
         ensure!(active == 1 && app.is_active(), Changed);
         let policy = app.store.policy().await?;
+        ensure!(policy.revision == s.policy_revision && super::view_allowed(&policy, id), Changed);
+        if let Some(script) = self.tool {
+            match &frame {
+                Frame::Fetch(f) => {
+                    let url = reqwest::Url::parse(&f.url)?;
+                    ensure!(
+                        script.fetch.iter().any(|g| g.credential.is_none()
+                            && g.methods.contains(&f.method)
+                            && super::super::in_scope(g, &url)),
+                        "outside tool scope"
+                    );
+                }
+                Frame::Tool { name, .. } => ensure!(
+                    script.calls.contains(name) && !name.starts_with("capsule__"),
+                    "undeclared view operation"
+                ),
+                _ => bail!("unavailable view operation"),
+            }
+        }
         Ok(match frame {
             Frame::Fetch(f) if s.internet && can_fetch(&policy) => {
                 ensure!(
@@ -144,6 +169,10 @@ impl View<'_> {
                         && f.credential.is_none(),
                     "only public JSON GET supported"
                 );
+                if self.tool.is_some() {
+                    let response = https::frontend(&f.url).await?;
+                    return Ok(Reply::Data(json!({"status":response.status,"body":response.body})));
+                }
                 let (status, body) = https::get(&f.url).await?;
                 Reply::Data(json!({"status":status,"body":body}))
             }
@@ -179,12 +208,12 @@ pub(super) async fn execute(
     mut req: Execution,
 ) -> Result<Output> {
     req.live = s.internet || s.personal_data;
-    exchange::live(&mut View { app, id, s, budget: Budget::default() }, req).await
+    exchange::live(&mut View { app, id, s, tool: None, budget: Budget::default() }, req).await
 }
 
 #[cfg(test)]
 pub(super) async fn assert_shared_limits(app: &crate::UserScope, id: &str, s: &mut Snapshot) {
-    let mut host = View { app, id, s, budget: Budget::default() };
+    let mut host = View { app, id, s, tool: None, budget: Budget::default() };
     let read = || Frame::Tool { name: "notes_search".into(), arguments: json!({"query":"none"}) };
     exchange::tests::assert_limits(&mut host, read).await;
     // Views never get browser tools, whatever else is granted.
@@ -193,4 +222,15 @@ pub(super) async fn assert_shared_limits(app: &crate::UserScope, id: &str, s: &m
         let frame = Frame::Tool { name: name.into(), arguments: json!({}) };
         assert!(host.call(frame).await.is_err(), "{name}");
     }
+}
+
+pub(super) async fn execute_tool(
+    app: &crate::UserScope,
+    id: &str,
+    s: &mut Snapshot,
+    tool: &Script,
+    mut req: Execution,
+) -> Result<Output> {
+    req.live = true;
+    exchange::live(&mut View { app, id, s, tool: Some(tool), budget: Budget::default() }, req).await
 }

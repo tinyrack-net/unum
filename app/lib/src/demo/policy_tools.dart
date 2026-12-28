@@ -73,6 +73,7 @@ const _builtIn = {
     'capsule_write',
     'capsule_edit',
     'capsule_delete_file',
+    'capsule_delete',
     'capsule_save',
     'capsule_validate',
     'capsule_preview',

@@ -89,6 +89,7 @@ class Scenario {
       '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0',
       (l) => '${l.profileAgents} · ${l.permTools}',
     ),
+    Scenario('policy.capsules', '/settings/policy', (l) => l.capsulePermissionTitle),
     Scenario('policy.tools', '/settings/policy', (l) => l.permTools),
     Scenario('prompts', Routes.prompts, (l) => l.settingsPrompts),
     Scenario('prompts.system', Routes.systemPrompts, (l) => '${l.settingsPrompts} · ${l.promptSystem}'),

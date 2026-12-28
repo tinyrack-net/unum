@@ -58,9 +58,10 @@ impl Sandbox {
 
 pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<bool> {
     let mut ask = false;
-    for name in ["capsule_capture", "browser_screenshot", "capsule_preview"] {
-        ask |= super::super::allowed(turn, name).await? == crate::policy::Decision::Ask;
-    }
+    let p = turn.current_policy().await?;
+    let preview = super::super::capsule_operation(&p, "capsule_preview", args, args["id"].as_str(), false);
+    ask |= super::super::requires_approval("capsule_preview", preview)?;
+    ask |= super::super::allowed(turn, "browser_screenshot").await? == crate::policy::Decision::Ask;
     if let Some(actions) = args["actions"].as_array() {
         for action in actions {
             let name = if action.get("fill").is_some() {
@@ -74,7 +75,6 @@ pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<b
         }
     }
     if let Some(id) = args["id"].as_str() {
-        ask |= super::super::allowed(turn, "capsule_read").await? == crate::policy::Decision::Ask;
         let rev: i64 =
             sqlx::query_scalar("SELECT revision FROM capsule_projects WHERE owner_id=$1 AND id=$2")
                 .bind(turn.store.db.owner.to_string())

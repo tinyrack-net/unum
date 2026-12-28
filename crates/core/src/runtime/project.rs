@@ -37,6 +37,8 @@ fn path(s: &str) -> Result<&str> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Definition {
+    #[serde(default)]
+    pub view: bool,
     description: String,
     entry: String,
     export: Option<String>,
@@ -105,6 +107,17 @@ impl Snapshot {
             tool,
             manifest(&self.files)?.remove(tool).context("unknown capsule tool")?,
         )?;
+        d.script(&self.files, args, validate)
+    }
+}
+impl Definition {
+    pub(super) fn script(
+        self,
+        files: &BTreeMap<String, String>,
+        args: &Value,
+        validate: bool,
+    ) -> Result<Script> {
+        let d = self;
         let schema = jsonschema::validator_for(&d.input_schema)?;
         if !validate {
             schema.validate(args).map_err(|e| anyhow::anyhow!("invalid arguments: {e}"))?;
@@ -119,7 +132,7 @@ impl Snapshot {
         }
         let tests = match d.tests {
             None => String::new(),
-            Some(p) => self.files.get(path(&p)?).with_context(|| format!("missing tests {p}"))?.clone(),
+            Some(p) => files.get(path(&p)?).with_context(|| format!("missing tests {p}"))?.clone(),
         };
         Ok(Script {
             code,
@@ -131,6 +144,8 @@ impl Snapshot {
             args: json!({}),
         })
     }
+}
+impl Snapshot {
     pub(super) fn modules(&self) -> BTreeMap<String, String> {
         self.files.iter().filter(|(p, _)| p.ends_with(".js")).map(|(p, s)| (p.clone(), s.clone())).collect()
     }

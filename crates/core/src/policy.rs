@@ -3,6 +3,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub use unum_proto::policy::{Decision, Mode, Policy};
 
+mod capsule;
+pub(crate) use capsule::validate_capsule_rules;
+pub use capsule::{capsule_decision, capsule_tool_decision};
 pub(crate) mod catalog;
 #[cfg(test)]
 mod inheritance;

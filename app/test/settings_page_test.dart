@@ -491,12 +491,8 @@ void main() {
     expect(session.api.writes, isEmpty);
     expect(find.textContaining('each capsule'), findsOneWidget);
     expect(find.textContaining('unless a global or agent rule requires approval or blocks'), findsOneWidget);
-    expect(
-      find.textContaining(
-        'Running capsules in the browser and automatic refresh still need consent for each source revision',
-      ),
-      findsOneWidget,
-    );
+    expect(find.textContaining('running capsules in the browser after source changes'), findsOneWidget);
+    expect(find.textContaining('Refresh on open follows the same permissions'), findsOneWidget);
     expect(find.textContaining('Schedule changes still need confirmation'), findsOneWidget);
     expect(tester.widget<TRSelect<String>>(mode).items.map((i) => i.label), [
       'Allow',

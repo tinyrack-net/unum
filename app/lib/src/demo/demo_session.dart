@@ -1040,8 +1040,6 @@ class DemoBackend implements LocalBackend {
       pod['revision'] = (pod['revision'] as int) + 1;
       if (input['browser'] case bool granted) pod['browser'] = granted;
       if (input['refresh'] case bool granted) pod['refresh'] = granted;
-      pod['internet'] = input['internet'] as bool;
-      pod['personal_data'] = input['personal_data'] as bool;
       return reply({});
     }
     if (request.url.pathSegments case ['api', 'capsules', 'sales', final action]

@@ -38,9 +38,58 @@ fn group(name: &str) -> &'static str {
         .unwrap_or("*")
 }
 
+fn installed_id(name: &str) -> Option<&str> {
+    name.strip_prefix("capsule__")?.split_once("__").map(|(id, _)| id)
+}
+
+/// Discovery is existential for tools taking a capsule argument. Check the same
+/// id against all delegating profiles; a grant for a different id cannot help.
+pub(crate) fn capsule_visible(p: &Policy, name: &str) -> Option<bool> {
+    use crate::runtime::capsule_operation;
+    use Decision::{Ask, Deny};
+    if let Some(id) = installed_id(name) {
+        return Some(
+            [name, "runtime_run"].into_iter().all(|tool| {
+                super::capsule_tool_decision(p, tool, &Value::Null, "run", Some(id), Ask) != Deny
+            }),
+        );
+    }
+    if !name.starts_with("capsule_") || !crate::runtime::is_tool(name) {
+        return None;
+    }
+    if name == "capsule_capture" && super::rule(p, "browser_screenshot") == Some(Deny) {
+        return Some(false);
+    }
+    let allowed = |id| {
+        capsule_operation(p, name, &Value::Null, id, false) != Deny
+            && (name != "capsule_capture"
+                || capsule_operation(p, "capsule_preview", &Value::Null, id, false) != Deny)
+    };
+    if allowed(None)
+        || (name == "capsule_save"
+            && capsule_operation(p, name, &serde_json::json!({"revision":0}), None, false) != Deny)
+    {
+        return Some(true);
+    }
+    Some(
+        std::iter::once(&p.rules)
+            .chain(super::profiles(p))
+            .chain(&p.ceilings)
+            .flat_map(|rules| rules.keys())
+            .filter_map(|key| key.strip_prefix("capsule:")?.split_once(':').map(|(_, id)| id))
+            .any(|id| allowed(Some(id))),
+    )
+}
+
 /// Browser effects confirm on their own, so their outcome is not `decide` alone.
 /// Built-ins never pass a read-only hint to the policy.
 fn global(policy: &Policy, name: &str) -> Decision {
+    if let Some(id) = installed_id(name) {
+        return super::capsule_tool_decision(policy, name, &Value::Null, "run", Some(id), Decision::Ask);
+    }
+    if name.starts_with("capsule_") && crate::runtime::is_tool(name) {
+        return crate::runtime::capsule_operation(policy, name, &Value::Null, None, false);
+    }
     if browser::confirms(name) || browser::PERMISSIONS.iter().any(|(key, _)| *key == name) {
         browser_consent(policy, name)
     } else {

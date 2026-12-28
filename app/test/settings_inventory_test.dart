@@ -380,7 +380,7 @@ void main() {
         l.capsuleHistory,
         l.capsuleRestore,
         l.capsuleOpen,
-        l.capsuleInternet,
+        l.capsuleCredential,
         l.capsulePersonalData,
       ]) {
         expect(

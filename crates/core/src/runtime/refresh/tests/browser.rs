@@ -170,8 +170,8 @@ async fn chromium_never_leaves_the_approved_sites_and_always_closes_tabs() -> Re
         }
     }
     assert_eq!(site.picked.load(Ordering::SeqCst), 1);
-    // Inside the approved site it may click and read without a prompt, in any mode.
-    app.store.set_policy(Policy { mode: Mode::Ask, ..Default::default() }).await?;
+    // Inside the approved site it may click and read without a prompt, under Allow.
+    app.store.set_policy(Policy { mode: Mode::Auto, ..Default::default() }).await?;
     capsule(app, "home", &site, &format!("{}await storage.set('n',1)", click("Home"))).await?;
     start(app, "home", 2, false).await?;
     assert_eq!(finished(app, "home", 2).await.state, RefreshState::Succeeded);
@@ -256,7 +256,7 @@ async fn chromium_selecting_and_waiting_inherit_click_and_snapshot_rules() -> Re
     calling(app, "wait", &site, wait, &["browser_open", "browser_wait"]).await?;
     let run = async |id: &str, rules: &[(&str, Decision)]| {
         let mut policy = app.store.policy().await.unwrap();
-        policy.mode = Mode::Ask;
+        policy.mode = Mode::Auto;
         policy.rules = rules.iter().map(|(k, d)| (k.to_string(), *d)).collect();
         app.store.set_policy(policy).await.unwrap();
         start(app, id, 2, true).await.unwrap();

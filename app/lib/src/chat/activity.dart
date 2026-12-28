@@ -13,6 +13,7 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
     'capsule_capture' => (LucideIcons.camera, l.activityCaptureCapsule),
+    'capsule_delete' => (LucideIcons.trash2, '${l.commonCapsule} · ${l.commonDelete}'),
     'capsule_save' => (LucideIcons.box, l.activitySaveCapsule),
     'capsule_preview' => (LucideIcons.circleCheck, l.activityPreviewCapsule),
     'capsule_list' => (LucideIcons.layers, l.activityInstalledCapsules),

@@ -78,7 +78,7 @@ fn oversized_schema_is_not_silently_truncated() {
 #[test]
 fn pods_expose_only_source_management_and_isolated_previews() {
     let (c, exposed) = catalog(crate::runtime::specs());
-    assert_eq!(search(&c, json!({"namespace":"capsule"}))["total"], 11);
+    assert_eq!(search(&c, json!({"namespace":"capsule"}))["total"], 12);
     assert_eq!(search(&c, json!({"query":"캡슐"}))["matches"][0]["namespace"], "capsule");
     let resolve = |name: &str, args: &Value| {
         c.resolve(&exposed, "tool_execute", &json!({"name":name,"arguments":args}).to_string())
@@ -87,6 +87,8 @@ fn pods_expose_only_source_management_and_isolated_previews() {
     for name in ["capsule_list", "capsule_read", "capsule_save", "capsule_preview", "capsule_capture"] {
         assert!(crate::runtime::is_tool(name));
     }
+    assert!(resolve("capsule_delete", &json!({"capsule":"todo","revision":1,"generation":0})).is_ok());
+    assert!(resolve("capsule_delete", &json!({"capsule":"todo"})).is_err());
     assert!(resolve("capsule_preview", &json!({"code":"a","steps":[{"capsule":"1"}]})).is_ok());
     assert!(resolve("capsule_preview", &json!({})).is_err());
     let files = json!({"server.js":"test","public/index.html":"view"});

@@ -219,8 +219,6 @@ pub(super) struct Snapshot {
     pub revision: i64,
     pub db_image: String,
     pub has_view: bool,
-    /// Digest the owner approved for refreshes, or empty.
-    pub refresh_digest: String,
 }
 impl Snapshot {
     pub fn legacy(&self) -> Result<Script> {
@@ -283,7 +281,7 @@ impl Resources {
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
     pub(super) async fn snapshot(&self, name: &str) -> Result<Snapshot> {
-        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,refresh_digest,epoch,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string()).bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
+        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,epoch,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string()).bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
         Ok(Snapshot {
             epoch: row.try_get("epoch")?,
             generation: row.try_get("stamp")?,
@@ -292,7 +290,6 @@ impl Resources {
             files: serde_json::from_str(row.try_get("files")?)?,
             db_image: row.try_get("db_image")?,
             has_view: row.try_get::<i64, _>("has_view")? == 1,
-            refresh_digest: row.try_get("refresh_digest")?,
         })
     }
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
@@ -337,10 +334,88 @@ impl Resources {
         } else {
             "DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=0"
         };
-        let result =
-            sqlx::query(stmt).bind(self.db.owner.to_string()).bind(name).execute(&self.db.pool).await?;
+        let mut tx = self.db.pool.begin().await?;
+        let result = sqlx::query(stmt).bind(self.db.owner.to_string()).bind(name).execute(&mut *tx).await?;
         ensure!(result.rows_affected() == 1, "automation not found");
+        if !reset {
+            self.db.clear_capsule_rules(&mut tx, name).await?;
+        }
+        tx.commit().await?;
+        if !reset {
+            self.db.changed("policy");
+            self.db.changed("instructions");
+        }
         self.changed();
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn automation_deletion_fences_old_grants_across_recreation() -> Result<()> {
+    use crate::store::Store;
+    use unum_proto::policy::Decision;
+
+    let r = Resources::memory().await?;
+    let other = r.test_user().await?;
+    let store = Store::new(r.db.clone());
+    let outsider = Store::new(other.db.clone());
+    r.create_automation("demo", "first").await?;
+    let mut policy = store.policy().await?;
+    for key in ["capsule:read", "capsule:create", "capsule:run:demo2", "capsule__demo2__go", "capsule__*"] {
+        policy.rules.insert(key.into(), Decision::Deny);
+    }
+    let retained = policy.rules.clone();
+    for action in ["read", "edit", "delete", "run", "personal", "credential"] {
+        policy.rules.insert(format!("capsule:{action}:demo"), Decision::Auto);
+    }
+    policy.rules.insert("capsule__demo__go".into(), Decision::Ask);
+    policy.rules.insert("capsule__demo__*".into(), Decision::Deny);
+    let mut profiles = store.agent_profiles().await?;
+    profiles.agents[0].permissions = policy.rules.clone();
+    let mut second = profiles.agents[0].clone();
+    second.id = Uuid::new_v4();
+    second.name = "Second".into();
+    profiles.agents.push(second);
+    let foreign = outsider.set_policy(policy.clone()).await?;
+    let foreign_profiles = outsider.set_agent_profiles(profiles.clone()).await?;
+    let policy = store.set_policy(policy).await?;
+    let profiles = store.set_agent_profiles(profiles).await?;
+    r.remove_capsule("demo", true).await?;
+    assert_eq!(store.policy().await?, policy);
+    assert_eq!(store.agent_profiles().await?, profiles);
+    r.remove_capsule("demo", false).await?;
+    r.create_automation("demo", "second").await?;
+    let current = store.policy().await?;
+    assert_eq!(current.revision, policy.revision + 1);
+    assert_eq!(current.rules, retained);
+    let agents = store.agent_profiles().await?;
+    assert_eq!(agents.revision, profiles.revision + 1);
+    assert_eq!(agents.agents.len(), 2);
+    assert!(agents.agents.iter().all(|a| a.permissions == retained));
+    assert!(store.set_policy(policy).await.is_err());
+    assert!(store.set_agent_profiles(profiles).await.is_err());
+    assert_eq!(outsider.policy().await?, foreign);
+    assert_eq!(outsider.agent_profiles().await?, foreign_profiles);
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_rule_cleanup_rolls_back_automation_and_policy() -> Result<()> {
+    let r = Resources::memory().await?;
+    r.create_automation("demo", "first").await?;
+    let store = crate::store::Store::new(r.db.clone());
+    let policy = store.policy().await?;
+    let mut profiles = store.agent_profiles().await?;
+    profiles.revision = u64::MAX;
+    sqlx::query("UPDATE settings SET value=$1 WHERE owner_id=$2 AND key='agent_profiles'")
+        .bind(serde_json::to_string(&profiles)?)
+        .bind(r.db.owner.to_string())
+        .execute(&r.db.pool)
+        .await?;
+    assert!(r.remove_capsule("demo", false).await.is_err());
+    assert_eq!(r.capsule_names().await?, ["demo"]);
+    assert_eq!(store.policy().await?, policy);
+    Ok(())
 }

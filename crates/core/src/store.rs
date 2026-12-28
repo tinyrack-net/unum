@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::db::Db;
 
 mod agents;
+mod capsule_rules;
 pub(crate) use agents::{AgentRevisionConflict, named_agent};
 mod prompts;
 pub(crate) use prompts::PromptRevisionConflict;
@@ -50,7 +51,6 @@ pub struct Store {
     pub llm_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) subagents: std::sync::Arc<crate::subagents::Coordinator>,
     pub(crate) features_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
-    policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Db {
@@ -119,7 +119,6 @@ impl Store {
             subagents: Default::default(),
             features_lock: Default::default(),
             llm_lock: Default::default(),
-            policy_lock: Default::default(),
         }
     }
 
@@ -250,13 +249,16 @@ impl Store {
     }
 
     pub async fn set_policy(&self, mut policy: crate::policy::Policy) -> Result<crate::policy::Policy> {
-        let _guard = self.policy_lock.lock().await;
+        crate::policy::validate_capsule_rules(&policy.rules)?;
+        let mut tx = self.db.pool.begin().await?;
         anyhow::ensure!(
-            self.policy().await?.revision == policy.revision,
+            self.db.lock_policy(&mut tx).await?.revision == policy.revision,
             "Permissions changed. Reopen settings and try again."
         );
-        policy.revision += 1;
-        self.put(POLICY, &policy).await?;
+        policy.revision = policy.revision.checked_add(1).context("Policy revision exhausted")?;
+        self.db.update_locked_setting(&mut tx, POLICY, &policy).await?;
+        tx.commit().await?;
+        self.db.changed(POLICY);
         Ok(policy)
     }
 

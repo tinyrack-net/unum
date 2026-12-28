@@ -7,7 +7,8 @@
       removeEventListener('message', start);
       const port = event.ports[0];
       const online = event.data.internet === true;
-      if (event.data.capture === true) {
+      const capture = event.data.capture === true;
+      if (capture) {
         // Peer connections may bypass normal HTTP interception. This is
         // defense in depth, not a browser-wide guarantee of zero egress.
         for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCIceTransport'])
@@ -18,17 +19,28 @@
       // The page learns only what the host sends. Hold the latest state until
       // its own scripts have run and could register a listener.
       let refreshing, settle, state, listening = false;
-      const announce = () => {
-        if (listening && state) dispatchEvent(new CustomEvent('unum:refresh', {detail:state}));
+      const updates = new EventTarget();
+      const on = (name, fn) => {
+        if (name !== 'refresh' || typeof fn !== 'function') throw new TypeError('Invalid subscription');
+        const notify = e => fn({...e.detail});
+        if (listening && state) fn({...state});
+        updates.addEventListener(name, notify);
+        return () => updates.removeEventListener(name, notify);
       };
-      const refresh = event.data.capture === true ?
+      const announce = () => {
+        if (!listening || !state) return;
+        // Sign-in completion is a one-shot event, never part of a later replay.
+        const detail = {...state};
+        delete state.signIn;
+        updates.dispatchEvent(new CustomEvent('refresh', {detail}));
+        dispatchEvent(new CustomEvent('unum:refresh', {detail}));
+      };
+      const refresh = capture ?
         async () => ({state:'idle', finishedAt:null, message:null}) :
         () => refreshing ??= new Promise(resolve => {
           settle = resolve;
           port.postMessage('refresh');
         });
-      // Replaceable, so capsules with their own global of this name still run.
-      window.unum = Object.freeze({refresh});
       port.onmessage = ({data}) => {
         if (!Array.isArray(data)) {
           if (data.requested) {
@@ -41,14 +53,16 @@
           return;
         }
         const [seq, status, type, text] = data;
-        const resolve = pending.get(seq);
-        if (!resolve) return;
+        const entry = pending.get(seq);
+        if (!entry) return;
         pending.delete(seq);
-        resolve(new Response([204, 205, 304].includes(status) ? null : text,
-          {status, headers:{'Content-Type':type}}));
+        try {
+          entry.resolve(new Response([204, 205, 304].includes(status) ? null : text,
+            {status, headers:{'Content-Type':type}}));
+        } catch (error) { entry.reject(error); }
       };
       // A convenience API only. Validation and authorization happen outside this realm.
-      window.fetch = async (path, init = {}) => {
+      const request = async (path, init = {}) => {
         const external = online && typeof path === 'string' && path.startsWith('https://');
         if (typeof path !== 'string' || (!external && !path.startsWith('/api/')) || pending.size >= 8)
           throw new TypeError('Capsule request not permitted');
@@ -56,13 +70,61 @@
           throw new TypeError('Only public HTTPS GET is supported');
         const method = String(init.method || 'GET').toUpperCase();
         const type = new Headers(init.headers).get('content-type')?.split(';')[0] ?? null;
-        const seq = ++id;
-        const packet = JSON.stringify([seq, method, path, init.body ?? null, type]);
-        return new Promise(resolve => {
-          pending.set(seq, resolve);
+        const body = init.body ?? null;
+        const seq = id + 1;
+        const packet = JSON.stringify([seq, method, path, body, type]);
+        if (packet.length > 70000) throw new TypeError('Capsule request too large');
+        id = seq;
+        return new Promise((resolve, reject) => {
+          pending.set(seq, {resolve, reject});
           port.postMessage(packet);
         });
       };
+      const failure = code => Object.assign(new Error(code), {code});
+      window.fetch = async (path, init) => {
+        if (typeof path === 'string' && path.startsWith('/api/__unum/')) throw failure('forbidden');
+        return request(path, init);
+      };
+      const post = async (operation, body) => {
+        let response;
+        try {
+          response = await request('/api/__unum/' + operation, {
+            method:'POST', headers:{'Content-Type':'application/json'}, body,
+          });
+        } catch { throw failure('network'); }
+        const reply = await response.json().catch(() => null);
+        if (reply?.ok === false && typeof reply.error === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(reply.error))
+          throw failure(reply.error);
+        // Legacy transport errors contain prose, not public error codes. Never retry a write.
+        if (response.status === 409) throw failure('conflict');
+        if (response.status >= 500) throw failure('network');
+        if (!response.ok || reply?.ok !== true) throw failure('invalid_response');
+        if (operation === 'sign-in') return {ok:true};
+        if (!Object.hasOwn(reply, 'result')) throw failure('invalid_response');
+        return reply.result;
+      };
+      const call = async (tool, args = {}) => {
+        if (capture) throw failure('forbidden');
+        if (typeof tool !== 'string' || !tool || !args || typeof args !== 'object' || Array.isArray(args))
+          throw failure('invalid_arguments');
+        let body;
+        try { body = JSON.stringify({tool, args}); }
+        catch { throw failure('invalid_arguments'); }
+        return post('call', body);
+      };
+      // Activation outlives dispatch. Only accept one request during the actual click.
+      // This is a UI guard, not authorization: the parent must independently approve.
+      let click;
+      addEventListener('click', e => { click = e.isTrusted ? e : null; }, true);
+      const signIn = async (...args) => {
+        if (capture) throw failure('forbidden');
+        if (args.length) throw failure('invalid_arguments');
+        if (!click?.eventPhase || !navigator.userActivation?.isActive) throw failure('user_activation_required');
+        click = null;
+        return post('sign-in', '{}');
+      };
+      // Replaceable, so capsules with their own global of this name still run.
+      window.unum = Object.freeze({refresh, on, call, browser:Object.freeze({signIn})});
       // Only the native capture shell installs an in-frame observer. Its
       // report is untrusted data; it never receives a native binding.
       const report = inspect?.(event.data.actions, () => pending.size);
@@ -154,8 +216,13 @@
     let start = performance.now(), calls = 0, chain = Promise.resolve();
     let announced = false, refreshing = false;
     function status(text) {
-      const {state, finishedAt, message} = JSON.parse(text);
-      return {state, finishedAt, message};
+      const {state, finishedAt = null, message = null, error, signIn} = JSON.parse(text);
+      const result = {state, finishedAt, message};
+      if (state === 'failed' && ['offline','changed','denied','failed'].includes(error)) result.error = error;
+      if (state === 'idle' && signIn?.ok === true) result.signIn = {ok:true};
+      if (state === 'idle' && signIn?.ok === false && ['cancelled','unavailable','stale'].includes(signIn.error))
+        result.signIn = {ok:false, error:signIn.error};
+      return result;
     }
     function dispose() {
       active = false;
@@ -211,6 +278,7 @@
         const [seq,method,path,body,type] = packet;
         const external = online && method === 'GET' && typeof path === 'string' && path.startsWith('https://') && body === null && type === null;
         if (seq !== ++last || !['GET','POST'].includes(method) || typeof path !== 'string' ||
+            (capture && path.startsWith('/api/__unum/')) ||
             (!external && !path.startsWith('/api/')) || path.length > 2048 || (body !== null && typeof body !== 'string') ||
             ![null,'application/json','text/plain'].includes(type)) return stop();
         const result = JSON.parse(await invoke(data));

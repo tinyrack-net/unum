@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -286,7 +285,7 @@ void main() {
     const old = {'id': 'a', 'title': 'A', 'revision': 1, 'has_view': true};
     final legacy = PodSummary.fromJson(old);
     expect((legacy.refresh, legacy.refreshRequest, legacy.canRefresh), (false, null, false));
-    expect(PodSummary.fromJson({...old, 'refresh': true}).canRefresh, isFalse);
+    expect(PodSummary.fromJson({...old, 'refresh': true}).canRefresh, isTrue);
     final full = PodSummary.fromJson({...old, 'refresh': true, 'refresh_request': _request});
     expect(full.canRefresh, isTrue);
     expect(full.refreshRequest!.sites, ['https://store.example.com', 'https://reports.example.com']);
@@ -350,6 +349,39 @@ void main() {
       addTearDown(queries.dispose);
       return PodBridge(queries: queries, pod: server.pod, refresh: refresh)..generation = server.generation;
     }
+
+    testWidgets('only one empty sign-in request can consume a challenge; call is a server POST', (t) async {
+      final server = _Server();
+      final pending = Completer<String?>();
+      var count = 0;
+      final refresh = CapsuleRefresh(
+        api: server.api,
+        id: 'sales',
+        revision: 1,
+        onSignIn: (_) {
+          count++;
+          return pending.future;
+        },
+      )..attach();
+      addTearDown(refresh.dispose);
+      final view = bridge(server, refresh: refresh);
+      Future<Object?> request(String body) async => jsonDecode(
+        (await view.request([1, 'POST', '/api/__unum/sign-in', body, 'application/json'])).last as String,
+      );
+      expect(await request('{}'), containsPair('ok', false));
+      refresh.pageStatus.value = refresh.status = const RefreshStatus(RefreshState.loginRequired, run: 'r');
+      expect(await request('{"profile":"other"}'), containsPair('error', 'invalid_arguments'));
+      expect(count, 0);
+      final first = request('{}');
+      expect(await request('{}'), containsPair('error', 'busy'));
+      pending.complete('cancelled');
+      expect(await first, {'ok': false, 'error': 'cancelled'});
+      expect(await request('{}'), containsPair('ok', false));
+      expect(count, 1);
+      expect(server.requests, isEmpty);
+      await view.request([2, 'POST', '/api/__unum/call', '{}', 'application/json']);
+      expect(server.requests.single['request'], containsPair('path', '/api/__unum/call'));
+    });
 
     test('a stale read adopts the new data; a stale write fails once and waits for a read', () async {
       final server = _Server();
@@ -491,24 +523,23 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       await flush(t);
       expect(refresh.status!.state, RefreshState.succeeded);
-      expect(refresh.dataAt!.millisecondsSinceEpoch, 5000);
+      expect(refresh.pageStatus.value!.finishedAt, 5000);
       await t.pump(const Duration(minutes: 1));
       expect(server.reads, 2);
     });
 
-    testWidgets('a failed attempt never dates the data', (t) async {
-      final server = _Server();
-      final refresh = start(server);
+    testWidgets('an uncertain opening POST only recovers via GET', (t) async {
+      final server = _Server()..offline = true;
+      final reconnected = ValueNotifier(0);
+      final refresh = start(server, reconnected: reconnected);
       await flush(t);
-      server
-        ..state = 'failed'
-        ..finishedAt = 9000;
-      await t.pump(const Duration(seconds: 1));
+      expect(jsonDecode(PodBridge.pageJson(refresh.pageStatus.value!))['error'], 'offline');
+      server.offline = false;
+      reconnected.value++;
       await flush(t);
-      expect(refresh.dataAt, isNull);
-      server.lastSuccessAt = 1000;
-      await refresh.force();
-      expect(refresh.dataAt!.millisecondsSinceEpoch, 1000);
+      expect(server.forced, isEmpty);
+      expect(server.reads, 1);
+      expect(refresh.pageStatus.value!.state, RefreshState.idle);
     });
 
     testWidgets('hiding stops reading, returning resumes, and nothing is cancelled', (t) async {
@@ -555,6 +586,10 @@ void main() {
         await flush(t);
         expect((refresh.denied, refresh.changed, refresh.busy), (denied, changed, false));
         expect(refresh.status!.state, RefreshState.failed);
+        expect(
+          jsonDecode(PodBridge.pageJson(refresh.pageStatus.value!))['error'],
+          changed ? 'changed' : 'denied',
+        );
       }
     });
 
@@ -571,58 +606,37 @@ void main() {
     });
   });
 
-  testWidgets('one consent covers browser and refresh, stating the whole scope', (t) async {
+  testWidgets('Run Ask approves only the view revision, not refresh or policy', (t) async {
     final server = _Server(browser: false, refresh: false);
     final shell = _Shell(t);
     await open(t, _Session(server.api));
     await press(t, 'Open capsule');
-    for (final text in [
-      'store.example.com',
-      'reports.example.com',
-      'Open page',
-      'Read page',
-      'Work',
-      'Automatically click the button',
-      'Report an error after it clears.',
-      r'Untrusted site message: "Report\nnot ready"',
-      'Untrusted button label: "Close"',
-      'Wait for it to disappear.',
-      'Time limit: 5000 ms',
-      'Each time you open this capsule',
-      'runs JavaScript',
-    ]) {
-      expect(find.textContaining(text), findsWidgets);
-    }
-    for (final text in ['Automatically click', 'Untrusted site message', 'Time limit:']) {
-      final paragraph = t.renderObject<RenderParagraph>(find.textContaining(text));
-      expect(paragraph.didExceedMaxLines, isFalse, reason: text);
-    }
+    expect(find.textContaining('run JavaScript'), findsOneWidget);
+    expect(find.textContaining('store.example.com'), findsNothing);
     await press(t, 'Cancel');
     expect((server.permissions.length, shell.starts), (0, 0));
     await press(t, 'Open capsule');
     await press(t, 'Allow and open');
     expect(server.permissions, [
-      {'revision': 1, 'browser': true, 'refresh': true, 'internet': false, 'personal_data': false},
+      {'revision': 1, 'browser': true},
     ]);
     await shell.load();
-    expect(server.forced, [false]);
+    expect(server.forced, isEmpty);
     await t.pumpWidget(const SizedBox.shrink());
   }, skip: Platform.isMacOS);
 
-  testWidgets('declining opens saved data and is remembered for this declaration', (t) async {
-    final server = _Server(browser: false, refresh: false);
+  testWidgets('Run Auto opens a newer version without saving a grant', (t) async {
+    final server = _Server(refresh: false)..revision = 2;
     final shell = _Shell(t);
     final session = _Session(server.api);
     await open(t, session);
     await press(t, 'Open capsule');
-    await press(t, 'Open saved data only');
-    expect(server.permissions.single['browser'], true);
-    expect(server.permissions.single.containsKey('refresh'), isFalse);
+    expect(server.permissions, isEmpty);
     await shell.load();
     expect((shell.starts, server.forced.length), (1, 0));
     await shell.send('refresh');
     expect(shell.replies.last, {
-      'requested': {'state': 'idle', 'finishedAt': null, 'message': null},
+      'requested': {'state': 'failed', 'finishedAt': null, 'message': null, 'error': 'denied'},
     });
     await t.tap(icon('Back'));
     await settle(t);
@@ -639,7 +653,8 @@ void main() {
     await press(t, 'Open capsule');
     expect(server.forced, isEmpty, reason: 'nothing runs before the page is up');
     await shell.load();
-    expect(find.textContaining('Getting new data'), findsOneWidget);
+    expect(find.textContaining('Getting new data'), findsNothing);
+    expect(find.textContaining('Update time unknown'), findsNothing);
     expect(shell.events, ['running']);
     expect(await shell.fetch('GET', '/api/sales'), [200, 'application/json', '{"version":3}']);
     server
@@ -649,13 +664,13 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     await flush(t);
     expect(shell.events, ['running', 'succeeded']);
-    expect(find.textContaining('Data from May 4, 2026'), findsOneWidget);
+    expect(find.textContaining('Data from'), findsNothing);
     expect((await shell.fetch('POST', '/api/sales', '{}')).first, 409);
     expect((await shell.fetch('GET', '/api/sales')).last, '{"version":4}');
     expect((await shell.fetch('POST', '/api/sales', '{}')).first, 200);
     expect(find.byType(PodBrowser), findsOneWidget);
-    await t.tap(icon('Refresh'));
-    await flush(t);
+    expect(icon('Refresh'), findsNothing);
+    await shell.send('refresh');
     expect(server.forced, [false, true]);
     expect(shell.starts, 1, reason: 'the page is not reloaded');
     await t.tap(icon('Back'));
@@ -684,10 +699,11 @@ void main() {
 
   for (final (state, title, action) in [
     ('failed', 'Could not get new data', 'Try again'),
+    ('cancelled', 'Refresh cancelled.', 'Try again'),
     ('needs_attention', 'Refresh needs your approval', 'Try again'),
     ('login_required', 'Sign in again to get new data', 'Sign in again'),
   ]) {
-    testWidgets('$state keeps the page and says how old its data is', (t) async {
+    testWidgets('$state keeps the page without a data timestamp', (t) async {
       final server = _Server();
       final shell = _Shell(t);
       await open(t, _Session(server.api));
@@ -700,31 +716,69 @@ void main() {
         ..finishedAt = DateTime(2026, 5, 4).millisecondsSinceEpoch;
       await t.pump(const Duration(seconds: 1));
       await flush(t);
-      expect(find.text(title), findsOneWidget);
-      expect(find.textContaining('Reason'), state == 'login_required' ? findsNothing : findsOneWidget);
-      expect(find.textContaining('Update time unknown'), findsOneWidget);
+      expect(find.text(title), findsNothing);
+      expect(shell.events.last, state);
+      expect(find.textContaining('Reason'), findsNothing);
+      expect(find.textContaining('Update time unknown'), findsNothing);
       expect(find.textContaining('2026'), findsNothing);
-      expect(find.text(action), findsOneWidget);
+      expect(find.text(action), findsNothing);
       expect(find.byType(PodBrowser), findsOneWidget);
       if (state == 'failed') {
-        await press(t, action);
+        await shell.send('refresh');
         expect(server.forced, [false, true]);
       }
       if (state == 'login_required') {
-        await t.tap(find.text(action));
+        await shell.send(jsonEncode([1, 'POST', '/api/__unum/sign-in', '{}', 'application/json']));
+        await settle(t);
+        expect(find.byType(BrowserViewer), findsNothing);
+        expect(find.textContaining('Work'), findsOneWidget);
+        await press(t, action);
         await flush(t);
         final viewer = t.widget<BrowserViewer>(find.byType(BrowserViewer));
         expect(viewer.profile, _request['profile'], reason: 'the ID, never the name');
         expect(viewer.addresses, ['https://store.example.com/login', 'https://store.example.com']);
         expect(find.byType(PodBrowser), findsNothing, reason: 'native views paint above overlays');
+        viewer.onClosed!(true);
         Navigator.of(t.element(find.byType(BrowserViewer))).pop();
         await settle(t);
         expect(find.byType(PodBrowser), findsOneWidget);
         expect(server.forced, [false]);
-        viewer.onClosed!(true);
+        await shell.load();
+        expect(shell.events.last, 'idle');
+        expect(shell.replies.last, containsPair('refresh', containsPair('signIn', {'ok': true})));
+        expect(server.forced, [false]);
       }
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump(const Duration(seconds: 30));
+    }, skip: Platform.isMacOS);
+  }
+
+  for (final reason in ['cancelled', 'stale']) {
+    testWidgets('host sign-in $reason: no viewer, no forced refresh, no repeated challenge', (t) async {
+      final server = _Server();
+      final shell = _Shell(t);
+      await open(t, _Session(server.api));
+      await press(t, 'Open capsule');
+      await shell.load();
+      server
+        ..state = 'login_required'
+        ..loginUrl = 'https://store.example.com.evil.test/login';
+      await t.pump(const Duration(seconds: 1));
+      await flush(t);
+      await shell.send(jsonEncode([1, 'POST', '/api/__unum/sign-in', '{}', 'application/json']));
+      await settle(t);
+      expect(find.textContaining('evil.test'), findsNothing);
+      if (reason == 'stale') server.state = 'succeeded';
+      await press(t, reason == 'stale' ? 'Sign in again' : 'Cancel');
+      expect(find.byType(BrowserViewer), findsNothing);
+      await shell.load();
+      expect(
+        shell.replies.last,
+        containsPair('refresh', containsPair('signIn', {'ok': false, 'error': reason})),
+      );
+      expect(shell.events.last, 'idle');
+      expect(server.forced, [false]);
+      await t.pumpWidget(const SizedBox.shrink());
     }, skip: Platform.isMacOS);
   }
 
@@ -732,11 +786,7 @@ void main() {
     final server = _Server(refresh: false)..profileName = null;
     final shell = _Shell(t);
     await open(t, _Session(server.api));
-    expect(find.textContaining('no longer exists'), findsOneWidget);
-    final row = find.widgetWithText(TRNavigationRow, 'Refresh when opened');
-    await t.ensureVisible(row);
-    await t.tap(row);
-    await settle(t);
+    expect(find.text('Refresh when opened'), findsNothing);
     expect(find.byType(TRDialog), findsNothing);
     await press(t, 'Open capsule');
     expect(find.byType(TRDialog), findsNothing);
@@ -745,36 +795,17 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   }, skip: Platform.isMacOS);
 
-  testWidgets('the toggle asks before granting and is absent without a declaration', (t) async {
-    final server = _Server(refresh: false);
-    _Shell(t);
-    await open(t, _Session(server.api));
-    final row = find.widgetWithText(TRNavigationRow, 'Refresh when opened');
-    await t.ensureVisible(row);
-    await t.tap(row);
-    await settle(t);
-    expect(find.text('store.example.com'), findsOneWidget);
-    await press(t, 'Cancel');
-    expect(server.permissions, isEmpty);
-    await t.tap(row);
-    await settle(t);
-    await press(t, 'Allow');
-    expect(server.permissions.single['refresh'], true);
-    await t.ensureVisible(row);
-    await t.tap(row);
-    await settle(t);
-    expect(server.permissions.last['refresh'], false);
-
+  testWidgets('no refresh controls without a declaration', (t) async {
     final old = _Server(declared: false);
     final shell = _Shell(t);
     await t.pumpWidget(const SizedBox.shrink());
     await open(t, _Session(old.api));
-    expect(row, findsNothing);
+    expect(find.text('Refresh when opened'), findsNothing);
     await press(t, 'Open capsule');
     await shell.load();
     expect((old.forced.length, old.reads), (0, 0));
     expect(find.textContaining('data'), findsNothing);
-    await t.tap(icon('Refresh'));
+    expect(icon('Refresh'), findsNothing);
     await settle(t);
     expect(find.byType(PodBrowser), findsOneWidget);
     expect(old.forced, isEmpty);

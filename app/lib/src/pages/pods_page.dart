@@ -1,7 +1,5 @@
 part of 'capsules_page.dart';
 
-enum _Permission { internet, personalData, refresh }
-
 class CapsulesSettings extends StatefulWidget {
   const CapsulesSettings({
     required this.session,
@@ -39,12 +37,14 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   void _startRefresh(PodSummary item) {
     _stopRefresh();
     _edited = false;
-    if (!item.canRefresh) return;
+    if (item.refreshRequest == null && !item.canRefresh) return;
     refresher = CapsuleRefresh(
+      permitted: item.canRefresh,
       api: widget.session.api,
       id: item.id,
       revision: item.revision,
       reconnected: widget.session.activity.resources.reconnected,
+      onSignIn: usesViewer(item) ? (challenge) => _confirmSignIn(item, challenge) : null,
     );
     if (!usesViewer(item)) refresher!.pageStatus.addListener(_refreshed);
     _followRefresh();
@@ -72,8 +72,104 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       final next = await widget.session.api.runPod(pod!.id, revision: current!.revision);
       if (mounted && current == refresher && view != null && !_edited && !busy) setState(() => view = next);
     } on Exception {
-      // The saved view and its time remain.
+      // Keep the saved view.
     }
+  }
+
+  Future<String?> _confirmSignIn(PodSummary item, RefreshStatus challenge) async {
+    final current = refresher;
+    final request = item.refreshRequest;
+    final route = ModalRoute.of(context);
+    bool active() =>
+        mounted &&
+        !failed &&
+        !busy &&
+        !_covered &&
+        route?.isCurrent == true &&
+        item == pod &&
+        current == refresher &&
+        current?.api == widget.session.api &&
+        current?.status == challenge;
+    if (!active() ||
+        paused ||
+        request == null ||
+        !request.available ||
+        request.profile == null ||
+        challenge.run == null ||
+        request.origins.isEmpty) {
+      return 'unavailable';
+    }
+    final addresses = _loginAddresses(request.origins, challenge.loginUrl);
+    if (addresses.isEmpty) return 'unavailable';
+    final l = context.l10n;
+    final queries = widget.session.queries;
+    // Native surfaces paint above dialogs. Remove the untrusted view first.
+    setState(() => paused = true);
+    _followRefresh();
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!active() || !mounted) return 'stale';
+      final confirmed = await confirmSettingsDanger(
+        context,
+        title: l.capsuleRefreshLogin,
+        description:
+            '${l.capsuleRefreshProfile}: ${request.profileName}\n${l.capsuleRefreshSites}: ${request.origins.join(', ')}',
+        action: l.capsuleSignInAgain,
+      );
+      // A modal can complete before the underlying route is current again.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!confirmed) return 'cancelled';
+      if (!active()) return 'stale';
+      final fresh = await queries.fresh(queries.capsule(item.id));
+      if (!active() ||
+          fresh == null ||
+          fresh.revision != item.revision ||
+          !fresh.canRunBrowser ||
+          !fresh.canRefresh ||
+          fresh.refreshRequest?.profileName != request.profileName ||
+          fresh.refreshRequest?.fingerprint != request.fingerprint) {
+        return 'stale';
+      }
+      final latest = await queries.api.capsuleRefreshStatus(item.id, item.revision);
+      if (!active() ||
+          latest.state != RefreshState.loginRequired ||
+          latest.run != challenge.run ||
+          latest.loginUrl != challenge.loginUrl ||
+          latest.finishedAt != challenge.finishedAt) {
+        return 'stale';
+      }
+      final shown = await _signIn(item, request.profile!, addresses);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!active()) return 'stale';
+      return shown ? null : 'cancelled';
+    } finally {
+      if (active()) {
+        setState(() {
+          paused = false;
+          instance++;
+        });
+        _followRefresh();
+      }
+    }
+  }
+
+  Future<bool> _signIn(PodSummary item, String profile, List<String> addresses) async {
+    final closed = Completer<bool>();
+    final api = widget.session.api;
+    await showTRViewer<void>(
+      context: context,
+      builder: (_) => BrowserViewer.signIn(
+        profile: profile,
+        addresses: addresses,
+        api: api,
+        connect: () => api.capsuleBrowserSocket(profile, item.id, item.revision),
+        onClosed: (shown) {
+          if (!closed.isCompleted) closed.complete(shown);
+        },
+      ),
+    );
+    // The server saves the session while closing. Never force a refresh here.
+    return closed.future;
   }
 
   Future<void> _entered(Animation<double>? animation) async {
@@ -86,43 +182,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     animation.addStatusListener(settled);
     await done.future;
     animation.removeStatusListener(settled);
-  }
-
-  Future<void> _signIn(PodSummary item) async {
-    final request = item.refreshRequest!;
-    final current = refresher;
-    final profile = request.profile;
-    if (current == null || profile == null || paused) return;
-    final addresses = [?current.status?.loginUrl, ?request.origins.firstOrNull].where((url) {
-      final uri = Uri.tryParse(url);
-      return uri != null && uri.isScheme('https') && uri.host.isNotEmpty && uri.userInfo.isEmpty;
-    }).toSet();
-    final closed = Completer<bool>();
-    final api = widget.session.api;
-    // Native views paint above dialogs. Close this one before opening another.
-    setState(() => paused = usesViewer(item));
-    _followRefresh();
-    await showTRViewer<void>(
-      context: context,
-      builder: (_) => BrowserViewer.signIn(
-        profile: profile,
-        addresses: addresses.toList(),
-        api: api,
-        connect: () => api.capsuleBrowserSocket(profile, item.id, item.revision),
-        onClosed: (shown) {
-          if (!closed.isCompleted) closed.complete(shown);
-        },
-      ),
-    );
-    if (!mounted || current != refresher) return;
-    setState(() {
-      paused = false;
-      instance++;
-    });
-    _followRefresh();
-    // The session saves the sign-in while closing.
-    final shown = await closed.future;
-    if (shown && mounted && current == refresher) await current.force();
   }
 
   @override
@@ -289,60 +348,20 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       return;
     }
     if (!pod!.hasView) return;
+    if (!pod!.runAllowed) {
+      error = context.l10n.capsuleRunBlocked;
+      return;
+    }
     browserAvailable = pod!.hasBrowser && await podBrowserAvailable();
   }
 
   bool usesViewer(PodSummary item) => browserAvailable && item.hasBrowser;
 
-  Future<void> toggle(PodSummary current, _Permission permission, bool enabled) async {
-    if (enabled) {
-      final l = context.l10n;
-      final (title, warning) = switch (permission) {
-        _Permission.internet => (l.capsuleInternet, l.capsuleInternetWarning),
-        _Permission.personalData => (l.capsulePersonalData, l.capsulePersonalDataWarning),
-        _Permission.refresh => ('', ''),
-      };
-      final confirmed = permission == _Permission.refresh
-          ? await _askRefresh(context, current.refreshRequest!, opening: false) == _Consent.allow
-          : await confirmSettingsDanger(context, title: title, description: warning, action: l.capsuleGrant);
-      if (!confirmed) return;
-    }
-    if (!mounted || busy || pod != current) return;
-    await run(() async {
-      _stopRefresh();
-      view = null;
-      try {
-        await widget.session.api.setPodPermissions(
-          current,
-          refresh: permission == _Permission.refresh ? enabled : null,
-          internet: permission == _Permission.internet ? enabled : current.internet,
-          personalData: permission == _Permission.personalData ? enabled : current.personalData,
-        );
-        widget.session.queries.changed('capsules');
-        pod = null;
-      } on ApiException catch (e) {
-        if (e.status != 409) rethrow;
-        if (mounted) error = context.l10n.capsuleChanged;
-      }
-    });
-    if (mounted && error == null) reload();
-  }
-
   Future<void> openCapsule(PodSummary current) async {
     if (busy || current != pod || !TickerMode.valuesOf(context).enabled) return;
     final browser = usesViewer(current);
-    // Older installations and unconfirmed copies need one owner decision.
-    final execute = browser && !current.browser;
-    var refresh = false;
-    final offered = current.refreshRequest?.available == true && !current.refresh;
-    if (offered && !await _Declined.contains(widget.session, current)) {
-      if (!mounted || busy || current != pod) return;
-      final answer = await _askRefresh(context, current.refreshRequest!, browser: execute);
-      if (answer == null || !mounted || busy || current != pod) return;
-      refresh = answer == _Consent.allow;
-      if (!refresh) await _Declined.add(widget.session, current);
-    } else if (execute) {
-      if (!mounted) return;
+    if (!current.runAllowed) return;
+    if (browser && !current.browser) {
       final l = context.l10n;
       final ok = await confirmSettingsDanger(
         context,
@@ -350,11 +369,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         description: l.capsuleBrowserWarning,
         action: l.capsuleBrowserGrant,
       );
-      if (!ok) return;
-    }
-    if (!mounted || busy || current != pod) return;
-    if (execute || refresh) {
-      final granted = await _grant(current, browser: execute, refresh: refresh);
+      if (!ok || !mounted || busy || current != pod) return;
+      final granted = await _grant(current);
       if (granted == null) return;
       current = granted;
     }
@@ -376,23 +392,14 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   }
 
   /// One write for one decision, then the exact version it produced.
-  Future<PodSummary?> _grant(PodSummary current, {required bool browser, required bool refresh}) async {
+  Future<PodSummary?> _grant(PodSummary current) async {
     PodSummary? granted;
     await run(() async {
-      await widget.session.api.setPodPermissions(
-        current,
-        browser: browser ? true : null,
-        refresh: refresh ? true : null,
-        internet: current.internet,
-        personalData: current.personalData,
-      );
+      await widget.session.api.setPodPermissions(current, browser: true);
       final queries = widget.session.queries;
       final updated = await queries.fresh(queries.capsule(current.id));
       if (!mounted) return;
-      if (updated == null ||
-          updated.revision != current.revision + 1 ||
-          (browser && !updated.canRunBrowser) ||
-          (refresh && !updated.canRefresh)) {
+      if (updated == null || updated.revision != current.revision + 1 || !updated.canRunBrowser) {
         error = context.l10n.capsuleChanged;
         return;
       }
@@ -400,39 +407,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     });
     if (!mounted || error != null || ModalRoute.of(context)?.isCurrent != true) return null;
     return granted;
-  }
-
-  Widget? _notice(PodSummary item) => switch (refresher) {
-    final refresh? => _RefreshNotice(
-      refresh,
-      signIn: item.refreshRequest?.profile == null ? null : () => _signIn(item),
-      reload: reload,
-    ),
-    null => null,
-  };
-
-  Widget _refreshButton(PodSummary item) {
-    final refresh = refresher;
-    Widget button({bool loading = false, VoidCallback? press}) => TRIconButton(
-      appearance: AppAction.auxiliary,
-      icon: const Icon(LucideIcons.refreshCw),
-      label: context.l10n.capsuleRefresh,
-      loading: loading,
-      onPressed: busy ? null : press,
-    );
-    if (refresh == null || failed || paused) return button(press: () => openCapsule(item));
-    return ListenableBuilder(
-      listenable: refresh,
-      builder: (_, _) => button(
-        loading: refresh.busy,
-        press: refresh.changed
-            ? null
-            : () {
-                _edited = false;
-                refresh.force();
-              },
-      ),
-    );
   }
 
   Widget running(PodSummary item) {
@@ -454,7 +428,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               leading: TRPaneLeading.icon(icon: LucideIcons.arrowLeft, label: l.commonBack, onPressed: close),
               title: TRPaneTitle.text(item.title),
               trailing: TRPaneTrailing.icons(
-                _refreshButton(item),
                 options(
                   item,
                   onOpen: () {
@@ -468,7 +441,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                 ),
               ),
             ),
-            if (!failed && !paused) ?_notice(item),
             Expanded(
               child: browser
                   ? failed || paused
@@ -604,43 +576,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       children: [
         if (pod case final item? when item.hasView && error == null && view == null)
           TRButton(onPressed: busy ? null : () => openCapsule(item), child: Text(l.capsuleOpen)),
-        if (pod case final item? when item.hasView)
-          for (final (row, hint) in [
-            (
-              TRNavigationRow.toggle(
-                leading: const Icon(LucideIcons.globe),
-                label: Text(l.capsuleInternet),
-                checked: item.internet,
-                onChanged: busy ? null : (v) => toggle(item, _Permission.internet, v),
-              ),
-              l.capsuleInternetHint,
-            ),
-            (
-              TRNavigationRow.toggle(
-                leading: const Icon(LucideIcons.database),
-                label: Text(l.capsulePersonalData),
-                checked: item.personalData,
-                onChanged: busy ? null : (v) => toggle(item, _Permission.personalData, v),
-              ),
-              l.capsulePersonalDataHint,
-            ),
-            if (item.refreshRequest case final request?)
-              (
-                TRNavigationRow.toggle(
-                  leading: const Icon(LucideIcons.refreshCw),
-                  label: Text(l.capsuleRefreshAuto),
-                  checked: item.refresh,
-                  onChanged: busy || !request.available ? null : (v) => toggle(item, _Permission.refresh, v),
-                ),
-                request.available ? l.capsuleRefreshHint : l.capsuleRefreshNoProfile,
-              ),
-          ])
-            TRFlowColumn.group(
-              children: [
-                TRSettingsGroup(children: [row]),
-                AppText.support(hint),
-              ],
-            ),
         if (showing) ...[
           if (_cursor != null && error == null)
             TRButton(loading: _reading, onPressed: more ? loadMore : null, child: Text(l.commonLoadMore)),
@@ -661,7 +596,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         else if (error != null)
           TRButton(onPressed: reload, child: Text(l.capsuleReload))
         else if (view case final current?) ...[
-          if (pod case final item?) ?_notice(item),
           document(current),
         ] else if (pod == null || busy)
           const LoadingRows(),

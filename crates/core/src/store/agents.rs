@@ -248,6 +248,9 @@ impl Store {
     }
 
     pub async fn set_agent_profiles(&self, mut value: AgentProfiles) -> Result<AgentProfiles> {
+        for agent in &value.agents {
+            crate::policy::validate_capsule_rules(&agent.permissions)?;
+        }
         validate(&value)?;
         let (current, raw) = self.load_agents().await?;
         ensure!(value.revision == current.revision, AgentRevisionConflict);

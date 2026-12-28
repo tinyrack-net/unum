@@ -33,11 +33,6 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
           )
         else ...[
           TRMenuItem(
-            leadingIcon: const Icon(LucideIcons.shieldCheck),
-            onPressed: () => navigate(Routes.capsuleManage(item.id)),
-            child: Text(l.capsulePermissions),
-          ),
-          TRMenuItem(
             leadingIcon: const Icon(LucideIcons.code),
             onPressed: () => history(item, currentOnly: true),
             child: Text(l.capsuleSourceCode),
@@ -207,7 +202,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
             title: Text(l.capsuleDuplicate),
             content: TRSettingsForm(
               children: [
-                if (item.hasBrowser) TRText(l.capsuleBrowserWarning),
+                if (item.hasBrowser) TRText(l.reviewNewBrowser),
                 TRTextField(
                   inlineValue: true,
                   label: l.commonName,

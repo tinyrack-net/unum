@@ -33,7 +33,6 @@ Widget _app(AppSession session, String id) => MaterialApp(
 );
 
 void main() {
-  Finder toggle(String label) => find.widgetWithText(TRNavigationRow, label);
   Future<void> press(WidgetTester tester, Finder target) async {
     if (target.hitTestable().evaluate().isEmpty) {
       await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
@@ -50,160 +49,38 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
   }
 
-  testWidgets('personal data needs consent and grant changes never replay submitted forms', (t) async {
-    var personalData = false;
-    var revision = 2;
-    final forms = <Object?>[];
-    final api = CoreApi(
-      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
-      client: MockClient((r) async {
-        expect(r.headers['authorization'], 'Bearer test');
-        switch (r.url.path) {
-          case '/api/capsules/-/library':
-            return http.Response(
-              jsonEncode([
-                {
-                  'has_view': true,
-                  'id': 'shop',
-                  'title': 'Shop',
-                  'revision': revision,
-                  'personal_data': personalData,
-                },
-              ]),
-              200,
-            );
-          case '/api/capsules/shop/permissions':
-            expect(r.method, 'PUT');
-            personalData = !personalData;
-            expect(jsonDecode(r.body), {
-              'revision': revision++,
-              'internet': false,
-              'personal_data': personalData,
-            });
-            return http.Response('{}', 200);
-          case '/api/capsules/shop/run':
-            forms.add(jsonDecode(r.body));
-            return http.Response(
-              jsonEncode({
-                'revision': revision,
-                'generation': 5,
-                'html': '<form><button name="action" value="read">Read report</button></form>',
-              }),
-              200,
-            );
-          default:
-            fail(r.url.path);
-        }
-      }),
-    );
-    await t.pumpWidget(_app(_Session(api), 'shop'));
-    await t.pumpAndSettle();
-    final data = toggle('Personal data access');
-    for (final decision in ['Cancel', 'I understand, allow access']) {
-      await press(t, data);
-      for (final text in [
-        'Only the capsule backend can use Unum tools',
-        'external sites',
-        'does not erase copies',
-        'cannot make it public',
-      ]) {
-        expect(find.textContaining(text), findsWidgets);
-      }
-      expect(personalData, isFalse);
-      expect(forms, isEmpty);
-      await press(t, find.text(decision));
-    }
-    expect(personalData, isTrue);
-    expect(forms, isEmpty);
-    await press(t, find.text('Open capsule'));
-    expect(forms, [
-      {'revision': 3, 'generation': null, 'fields': {}},
-    ]);
-    await press(t, find.text('Read report'));
-    await press(t, data);
-    expect(personalData, isFalse);
-    expect(forms, hasLength(2));
-    expect(forms[1], {
-      'revision': 3,
-      'generation': 5,
-      'fields': {'action': 'read'},
-    });
-  });
-
-  testWidgets('views with tools keep browser consent separate from the two grants', (t) async {
-    supportBrowser();
-    var personalData = false;
-    var revision = 1;
-
-    var internet = false;
-    final api = CoreApi(
-      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
-      client: MockClient((r) async {
-        if (r.url.path == '/api/capsules/-/library') {
+  for (final browser in [false, true]) {
+    testWidgets('blocked run (hasBrowser: $browser) cannot execute or ask for access', (t) async {
+      supportBrowser();
+      final api = CoreApi(
+        const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+        client: MockClient((r) async {
+          expect(r.url.path, '/api/capsules/-/library');
           return http.Response(
             jsonEncode([
               {
-                'has_view': true,
                 'id': 'shop',
                 'title': 'Shop',
-                'revision': revision,
-                'has_browser': true,
+                'revision': 1,
+                'has_view': true,
+                'has_browser': browser,
                 'browser': true,
-                'tools': ['total', 'add'],
-                'internet': internet,
-                'personal_data': personalData,
+                'run_allowed': false,
               },
             ]),
             200,
           );
-        }
-        expect(r.url.path, '/api/capsules/shop/permissions');
-        expect(r.method, 'PUT');
-        expect(jsonDecode(r.body), {
-          'revision': revision,
-          'internet': revision <= 2,
-          'personal_data': revision >= 2 && revision <= 3,
-        });
-        personalData = revision >= 2 && revision <= 3;
-        internet = revision <= 2;
-
-        revision++;
-        return http.Response('{}', 200);
-      }),
-    );
-    await t.pumpWidget(_app(_Session(api), 'shop'));
-    await t.pumpAndSettle();
-    expect(find.byType(TRSwitch), findsNWidgets(2));
-    expect(find.textContaining('This capsule can use Unum tools'), findsOneWidget);
-    expect(toggle('Run JavaScript in the browser'), findsNothing);
-    final net = toggle('Internet');
-    final data = toggle('Personal data access');
-    for (final row in [net, data]) {
-      expect(t.widget<TRNavigationRow>(row).description, isNull);
-    }
-    for (final (control, action) in [
-      (net, 'I understand, allow access'),
-      (data, 'I understand, allow access'),
-    ]) {
-      for (final decision in ['Cancel', action]) {
-        await press(t, control);
-        expect(
-          find.textContaining(control == data ? 'backend can use Unum tools' : 'previously stored data'),
-          findsOneWidget,
-        );
-        await press(t, find.text(decision));
-        expect(t.widget<TRNavigationRow>(control).checked, decision != 'Cancel');
-      }
-    }
-    expect(t.widget<TRNavigationRow>(data).checked, isTrue);
-    expect(find.text('Open capsule'), findsOneWidget);
-    await press(t, net);
-
-    expect(t.widget<TRNavigationRow>(data).checked, isTrue);
-    await press(t, data);
-    expect(revision, 5);
-    expect(find.text('Open capsule'), findsOneWidget);
-  });
+        }),
+      );
+      await t.pumpWidget(_app(_Session(api), 'shop'));
+      await t.pumpAndSettle();
+      final l = t.element(find.byType(CapsulesSettings)).l10n;
+      expect(find.text(l.capsuleRunBlocked), findsOneWidget);
+      expect(find.byType(TRSwitch), findsNothing);
+      expect(find.byType(PodBrowser), findsNothing);
+      expect(find.text('Open capsule'), findsNothing);
+    });
+  }
 
   test('large demo library supports paging, description search and off-page detail', () async {
     final session = Scenario.fromUri(Uri.parse('/?demo=settings.capsules&flags=many'))!.create();
@@ -307,45 +184,6 @@ void main() {
     expect(find.text('run'), findsOneWidget);
     expect(find.text('Run the job'), findsOneWidget);
     expect(find.byType(TRSwitch), findsNothing);
-  });
-
-  testWidgets('stale grant is never replayed on reload', (t) async {
-    var writes = 0;
-    final api = CoreApi(
-      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
-      client: MockClient((r) async {
-        switch (r.url.path) {
-          case '/api/capsules/-/library':
-            return http.Response(
-              jsonEncode([
-                {'has_view': true, 'id': 'shop', 'title': 'Shop', 'revision': 1 + writes},
-              ]),
-              200,
-            );
-          case '/api/capsules/shop/permissions':
-            writes++;
-            return http.Response('{"error":"stale"}', 409);
-          case '/api/capsules/shop/run':
-            expect(jsonDecode(r.body), {'revision': 1 + writes, 'generation': null, 'fields': {}});
-            return http.Response(
-              jsonEncode({'revision': 1 + writes, 'generation': 1, 'html': '<p>Native</p>'}),
-              200,
-            );
-          default:
-            fail(r.url.path);
-        }
-      }),
-    );
-    await t.pumpWidget(_app(_Session(api), 'shop'));
-    await t.pumpAndSettle();
-    await press(t, toggle('Internet'));
-    await press(t, find.text('I understand, allow access'));
-    await press(t, find.text('Reload capsule'));
-    expect(writes, 1);
-    expect(t.widget<TRNavigationRow>(toggle('Internet')).checked, isFalse);
-    expect(find.text('Native'), findsNothing);
-    await press(t, find.text('Open capsule'));
-    expect(find.text('Native'), findsOneWidget);
   });
 
   testWidgets('saved capsule card opens the current capsule and returns to the same chat', (t) async {
@@ -458,7 +296,7 @@ void main() {
     await expectLater(api.podBundle(pod), throwsFormatException);
   });
 
-  testWidgets('legacy view asks only on open, cancel and stale consent never launch', (t) async {
+  testWidgets('Run Ask prompts only on open, cancel and stale consent never launch', (t) async {
     supportBrowser();
     var writes = 0;
     final api = CoreApi(
@@ -480,15 +318,14 @@ void main() {
           );
         }
         expect(r.url.path, '/api/capsules/shop/permissions');
-        expect(jsonDecode(r.body)['revision'], 1);
-        expect(jsonDecode(r.body)['browser'], true);
+        expect(jsonDecode(r.body), {'revision': 1, 'browser': true});
         writes++;
         return http.Response('{}', 200);
       }),
     );
     await t.pumpWidget(_app(_Session(api), 'shop'));
     await t.pumpAndSettle();
-    expect(find.byType(TRSwitch), findsNWidgets(2));
+    expect(find.byType(TRSwitch), findsNothing);
     expect(find.byType(PodBrowser), findsNothing);
     for (final decision in ['Cancel', 'Allow and open']) {
       await press(t, find.text('Open capsule'));
@@ -531,19 +368,6 @@ void main() {
     expect(result.response.status, 404);
     expect(result.generation, 2);
     expect(result.response.body, 'missing');
-  });
-  testWidgets('demo personal data permission changes leave the counter untouched', (tester) async {
-    final session = Scenario.find('capsules.counter')!.create();
-    addTearDown(session.dispose);
-    await tester.pumpWidget(_app(session, 'counter-0'));
-    await tester.pumpAndSettle();
-    final data = toggle('Personal data access');
-    await press(tester, find.text('Personal data access'));
-    await press(tester, find.text('I understand, allow access'));
-    expect((await session.api.capsulePage()).items.first.personalData, isTrue);
-    await press(tester, data);
-    expect((await session.api.capsulePage()).items.first.personalData, isFalse);
-    expect(find.text('Count: 3'), findsNothing);
   });
   testWidgets('demo counter renders fresh state after each explicit action', (tester) async {
     final session = Scenario.find('capsules.counter')!.create();

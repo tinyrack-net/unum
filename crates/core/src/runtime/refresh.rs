@@ -1,6 +1,6 @@
 //! A capsule fetching its own fresh data. The declared tool runs through the chat
-//! path on an unsaved conversation nobody can answer in. Owner consent, bound to
-//! the reviewed digest, replaces the default prompts and nothing else.
+//! path on an unsaved conversation. Background execution never promotes
+//! Ask to Allow. The digest pins dependencies; it is not a separate permission.
 use super::{
     database::{Overtaken, Snapshot},
     pods::Changed,
@@ -243,11 +243,20 @@ fn callable(name: &str) -> bool {
     !matches!(name, "ask_user" | "request_credential")
 }
 
-/// What the owner approved, resolved against the current source.
+// No separate refresh switch. The owner view must permit execution and
+// each required capability; nested tool policy is still evaluated at dispatch.
+fn refresh_allowed(p: &policy::Policy, id: &str, req: &RefreshRequest) -> bool {
+    let allowed = |action| policy::capsule_decision(p, action, Some(id), Decision::Ask) == Decision::Auto;
+    allowed("run")
+        && (req.fetch.is_empty() || policy::decide(p, "fetch", None, false, &Value::Null) == Decision::Auto)
+        && (!req.calls.iter().any(|n| pods::personal_call(n)) || allowed("personal"))
+}
+
+/// Scope of one unattended run, resolved against the current source.
 pub(crate) struct Approval {
     id: String,
     revision: i64,
-    /// Compared with the stored consent.
+    /// Pinned for this execution, including the nested sources.
     digest: String,
     /// Digest and pins of the tool, verified again when it starts.
     reviewed: String,
@@ -404,25 +413,12 @@ impl Approval {
     pub(crate) async fn check(&self, turn: &Turn<'_>) -> Result<()> {
         self.check_dialogs()?;
         let r = turn.runtime;
-        let current: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND refresh_digest=$4 AND has_view=1",
-        )
-        .bind(r.db.owner.to_string())
-        .bind(&self.id)
-        .bind(self.revision)
-        .bind(&self.digest)
-        .fetch_one(&r.db.pool)
-        .await?;
-        let known = r.refresh_profile(&self.declared).await.is_ok();
-        ensure!(current == 1 && known && turn.server.is_active(), Blocked("The refresh permission changed."));
+        ensure!(
+            turn.server.is_active()
+                && r.refresh_approval(&self.id, self.revision).await.is_ok_and(|a| a.digest == self.digest),
+            Blocked("The refresh permission changed.")
+        );
         Ok(())
-    }
-
-    /// Consent replaces default prompts, never a blocking default or explicit rules.
-    pub(crate) fn apply(&self, policy: &mut policy::Policy) {
-        if policy.mode != Mode::Deny {
-            policy.mode = Mode::Auto;
-        }
     }
 
     pub(crate) fn tool(&self, name: &str) -> Result<()> {
@@ -500,7 +496,6 @@ impl Resources {
             revision: source.revision,
             db_image: String::new(),
             has_view: true,
-            refresh_digest: String::new(),
         };
         self.validate_refresh(&draft).await.context("invalid refresh in capsule.json")
     }
@@ -521,7 +516,11 @@ impl Resources {
         Ok(declared.digest(&review))
     }
 
-    pub(super) async fn resolve_refresh(&self, mut summary: PodSummary) -> Result<PodSummary> {
+    pub(super) async fn resolve_refresh(&self, summary: PodSummary) -> Result<PodSummary> {
+        self.resolve_access(summary, &self.db.policy().await?).await
+    }
+    async fn resolve_access(&self, mut summary: PodSummary, p: &policy::Policy) -> Result<PodSummary> {
+        pods::resolve_access(p, &mut summary);
         if summary.refresh_request.is_none() {
             summary.refresh = false;
             return Ok(summary);
@@ -533,7 +532,7 @@ impl Resources {
                     let mut request = d.request(&review.scripts);
                     // Without its profile it is still shown, but never granted.
                     let profile = self.refresh_profile(&d).await;
-                    let granted = s.has_view && profile.is_ok() && d.digest(&review) == s.refresh_digest;
+                    let granted = s.has_view && profile.is_ok() && refresh_allowed(p, &summary.id, &request);
                     request.profile_name = profile.ok().flatten();
                     Some((granted, request))
                 }
@@ -550,8 +549,9 @@ impl Resources {
 
     pub(super) async fn resolve_refreshes(&self, items: Vec<PodSummary>) -> Result<Vec<PodSummary>> {
         let mut resolved = Vec::with_capacity(items.len());
+        let p = self.db.policy().await?;
         for item in items {
-            resolved.push(self.resolve_refresh(item).await?);
+            resolved.push(self.resolve_access(item, &p).await?);
         }
         Ok(resolved)
     }
@@ -560,10 +560,14 @@ impl Resources {
     pub(crate) async fn refresh_approval(&self, id: &str, revision: i64) -> Result<Approval> {
         let s = self.snapshot(id).await.map_err(|_| Changed)?;
         ensure!(s.revision == revision, Changed);
-        ensure!(s.has_view && !s.refresh_digest.is_empty(), NotGranted);
+        ensure!(s.has_view, NotGranted);
         let Ok(Some((declared, review))) = self.refresh_review(&s).await else { bail!(NotGranted) };
         let digest = declared.digest(&review);
-        ensure!(digest == s.refresh_digest && self.refresh_profile(&declared).await.is_ok(), NotGranted);
+        ensure!(
+            refresh_allowed(&self.db.policy().await?, id, &declared.request(&review.scripts))
+                && self.refresh_profile(&declared).await.is_ok(),
+            NotGranted
+        );
         Ok(Approval {
             id: id.into(),
             revision,
@@ -583,10 +587,11 @@ impl Resources {
         })
     }
 
-    /// Resolves when the consent no longer holds.
+    /// Resolves when the revision, policy, dependency set or profile changes.
     pub(crate) async fn refresh_revoked(&self, id: &str, revision: i64) {
         let mut changes = self.refreshes.changes.subscribe();
-        while self.refresh_approval(id, revision).await.is_ok() {
+        let Ok(initial) = self.refresh_approval(id, revision).await else { return };
+        while self.refresh_approval(id, revision).await.is_ok_and(|a| a.digest == initial.digest) {
             if changes.changed().await.is_err() {
                 return;
             }
@@ -813,8 +818,7 @@ async fn attempt(app: &Arc<UserScope>, approval: &Approval, job: &Job, conv: &Co
 }
 
 async fn execute(app: &Arc<UserScope>, approval: &Approval, conv: &Conversation) -> Result<String> {
-    let mut deps = crate::api::turn_deps(app, conv, LlmClient::unconfigured(), None).await?;
-    approval.apply(&mut deps.policy);
+    let deps = crate::api::turn_deps(app, conv, LlmClient::unconfigured(), None).await?;
     let turn = Turn { refresh: Some(approval), ..deps.turn(conv) };
     let d = &approval.declared;
     let output = crate::agent::scheduled(

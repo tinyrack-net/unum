@@ -1188,6 +1188,7 @@ class PodSummary {
     this.icon = '',
     this.color = '',
     this.browser = false,
+    this.runAllowed = true,
     this.hasBrowser = false,
     this.hasView = false,
     this.hasHistory = false,
@@ -1199,15 +1200,16 @@ class PodSummary {
     this.refreshRequest,
   });
 
-  /// Granted by the owner. [refreshRequest] is only the capsule's declaration.
+  /// Effective policy decision. [refreshRequest] is only the capsule's declaration.
   final bool refresh;
   final RefreshRequest? refreshRequest;
-  bool get canRefresh => hasView && refresh && refreshRequest != null;
+  bool get canRefresh => hasView && runAllowed && refresh;
   final String description, icon, color;
   final int generation;
   final List<String> tools;
   final bool personalData, internet, browser, hasBrowser, hasView, hasHistory;
-  bool get canRunBrowser => hasView && browser && hasBrowser;
+  final bool runAllowed;
+  bool get canRunBrowser => hasView && runAllowed && hasBrowser && browser;
   final String id, title;
   final int revision;
   factory PodSummary.fromJson(Object? json) => switch (json) {
@@ -1219,6 +1221,7 @@ class PodSummary {
       icon: json['icon'] as String? ?? '',
       color: json['color'] as String? ?? '',
       browser: json['browser'] == true,
+      runAllowed: json['run_allowed'] as bool? ?? true,
       hasView: json['has_view'] == true,
       hasHistory: json['has_history'] == true,
       tools: switch (json['tools']) {
@@ -2221,11 +2224,7 @@ class CoreApi {
       PodSource.fromJson(await _json(_metadata(_podPath(id, 'source?revision=$revision'))));
   Future<PodSummary> importPod(String sourceJson) async => PodSummary.fromJson(
     await _json(
-      _http.post(
-        config.http('/api/capsules/-/import'),
-        headers: {..._headers, 'x-unum-capsule-execution': 'allow'},
-        body: utf8.encode(sourceJson),
-      ),
+      _http.post(config.http('/api/capsules/-/import'), headers: _headers, body: utf8.encode(sourceJson)),
     ),
   );
   Future<PodSummary> updatePodMetadata(
@@ -2256,7 +2255,7 @@ class CoreApi {
     final result = await _json(
       _http.post(
         _podPath(pod.id, 'manage'),
-        headers: {..._headers, if (op == 'restore' || op == 'duplicate') 'x-unum-capsule-execution': 'allow'},
+        headers: _headers,
         body: jsonEncode({
           'op': op,
           'revision': pod.revision,
@@ -2297,23 +2296,11 @@ class CoreApi {
     return CapsulePage.fromJson(await _json(_metadata(uri))).items;
   }
 
-  Future<void> setPodPermissions(
-    PodSummary pod, {
-    bool? browser,
-    bool? refresh,
-    required bool internet,
-    required bool personalData,
-  }) => _json(
+  Future<void> setPodPermissions(PodSummary pod, {required bool browser}) => _json(
     _http.put(
       _podPath(pod.id, 'permissions'),
       headers: _headers,
-      body: jsonEncode({
-        'revision': pod.revision,
-        'browser': ?browser,
-        'refresh': ?refresh,
-        'internet': internet,
-        'personal_data': personalData,
-      }),
+      body: jsonEncode({'revision': pod.revision, 'browser': browser}),
     ),
   );
 
