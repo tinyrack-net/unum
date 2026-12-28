@@ -49,7 +49,8 @@ void main() {
     await event('updated', [400.0, 200.0]);
     await show('b');
     expect(active(), isFalse);
-    await event('exited', []);
+    await event('performOperation', [File.fromUri(Directory.systemTemp.uri.resolve('stale.txt')).path]);
+    expect(names, isEmpty);
     await event('entered', [400.0, 200.0]);
     await event('performOperation', [File.fromUri(Directory.systemTemp.uri.resolve('example.txt')).path]);
     expect(names, ['example.txt']);

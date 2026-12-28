@@ -24,11 +24,14 @@ class ChatFileDrop extends StatefulWidget {
 
 class _ChatFileDropState extends State<ChatFileDrop> {
   bool _active = false;
+  // desktop_drop sends exit before done, so visibility alone cannot guard delivery.
+  bool _stale = false;
 
   @override
   void didUpdateWidget(ChatFileDrop oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.enabled || oldWidget.conversation != widget.conversation) _active = false;
+    if (_active && oldWidget.conversation != widget.conversation) _stale = true;
+    if (!widget.enabled || _stale) _active = false;
   }
 
   bool _current = true;
@@ -41,6 +44,7 @@ class _ChatFileDropState extends State<ChatFileDrop> {
   }
 
   void _hover(bool inside) {
+    if (inside) _stale = false;
     if (_active != inside && mounted && widget.enabled) setState(() => _active = inside);
   }
 
@@ -50,7 +54,9 @@ class _ChatFileDropState extends State<ChatFileDrop> {
     hover: _hover,
     onFolder: () =>
         TRToast.show(context, message: context.l10n.chatDropFolder, variant: TRStatusVariant.danger),
-    onFiles: widget.onFiles,
+    onFiles: (files) async {
+      if (!_stale && widget.enabled && _current) await widget.onFiles(files);
+    },
     child: TRDropOverlay(
       visible: _active && widget.enabled,
       label: context.l10n.chatDropFiles,
