@@ -107,6 +107,54 @@ async def prompt_checks(c, token, cid, second, baseline):
     print('ok   system prompts: order, templates, delegation, schedules and turn snapshots', flush=True)
 
 
+async def permission_checks(c, token):
+    """Two agents, same live chat, no environment or external services."""
+    profiles = (await c.get('agents')).raise_for_status().json()
+    policy = (await c.get('settings/policy')).raise_for_status().json()
+    default = next(a for a in profiles['agents'] if a['id'] == profiles['default_id'])
+    agent = dict(default, id=str(uuid.uuid4()), name='Override fixture', allow_subagent=False)
+    key = 'time_now'
+    probe = e2e.script(e2e.call(key), '@say done')
+
+    async def configure(rules):
+        current = (await c.get('agents')).raise_for_status().json()
+        body = dict(profiles, revision=current['revision'], agents=[*profiles['agents'], dict(agent, permissions=rules)])
+        (await c.put('agents', json=body)).raise_for_status()
+        assert (await c.get('agents')).json()['agents'][-1]['permissions'] == rules
+
+    async def check(chat, selected, allowed, asks=False):
+        events = await chat.turn(probe, selection={'mode':'agent','agent_id':selected['id']},
+                                 on_request=lambda _: {'type':'approve'})
+        assert [e['ok'] for e in events if e['type'] == 'tool_result'] == [allowed], (allowed, e2e.calls(events))
+        assert sum(e['type'] == 'request' for e in events) == int(asks)
+
+    try:
+        (await c.put('settings/policy', json=dict(policy, mode='auto', rules={key:'deny'}))).raise_for_status()
+        await configure({key:'auto'})
+        async with e2e.Chat(token) as chat:
+            await chat.open()
+            await check(chat, default, False)
+            await check(chat, agent, True)
+            await check(chat, default, False)
+            await configure({'*':'deny', key:'auto'})
+            await check(chat, agent, True)
+            await configure({key:'ask'})
+            await check(chat, agent, True, asks=True)
+            await configure({'*':'auto', key:'deny'})
+            await check(chat, agent, False)
+            await configure({'*':'auto'})
+            await check(chat, agent, True)
+            await configure({})
+            await check(chat, agent, False)
+        assert (await c.get('settings/policy')).json()['rules'] == {key:'deny'}
+    finally:
+        before = (await c.get('agents')).raise_for_status().json()
+        (await c.put('agents', json=dict(profiles, revision=before['revision']))).raise_for_status()
+        before = (await c.get('settings/policy')).raise_for_status().json()
+        (await c.put('settings/policy', json=dict(policy, revision=before['revision']))).raise_for_status()
+    print('ok   global deny, agent defaults, exact exceptions, switching and removal', flush=True)
+
+
 async def main():
     async with httpx.AsyncClient(base_url=BASE + '/api/') as c:
         url = (await c.get('status')).json()['llm_defaults']['base_url']
@@ -124,6 +172,7 @@ async def main():
             assert response.headers['cache-control'] == 'no-store'
             return response.json()
 
+        await permission_checks(c, token)
         initial = await profiles()
         [default] = initial['agents']
         assert default['id'] == initial['default_id'] and default['name'] == 'Unum'

@@ -471,6 +471,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_overrides_and_inheritance_stay_distinct_across_reopens() -> Result<()> {
+        use crate::policy::{apply_agent, decide};
+        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let key = "env_list";
+        let mut global = store.policy().await?;
+        global.rules.insert(key.into(), Decision::Deny);
+        let saved_global = store.set_policy(global).await?;
+        for value in [Some(Decision::Auto), Some(Decision::Ask), None] {
+            let mut profiles = store.agent_profiles().await?;
+            let rules = &mut profiles.agents[0].permissions;
+            if let Some(d) = value {
+                rules.insert(key.into(), d);
+            } else {
+                rules.remove(key);
+            }
+            store.set_agent_profiles(profiles).await?;
+            let reopened = Store::new(store.db.clone());
+            let mut effective = reopened.policy().await?;
+            assert_eq!(effective, saved_global);
+            let profiles = reopened.agent_profiles().await?;
+            let rules = &profiles.resolve(None).permissions;
+            assert_eq!(rules.get(key).copied(), value);
+            apply_agent(&mut effective, rules);
+            assert_eq!(
+                decide(&effective, key, None, false, &serde_json::Value::Null),
+                value.unwrap_or(Decision::Deny)
+            );
+            assert_eq!(serde_json::to_value(&effective)?, serde_json::to_value(&saved_global)?);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn profiles_round_trip_switch_default_and_delete() -> Result<()> {
         let store = Store::new(Db::connect("sqlite::memory:").await?);
         let mut profiles = store.agent_profiles().await?;

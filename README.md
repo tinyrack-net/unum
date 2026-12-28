@@ -340,7 +340,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   `browser_resolve` takes one current layer ID and button ref. These tools inherit
   snapshot and click rules respectively until configured separately. A global
   mode supplies defaults; exact rules beat wildcards within a policy. Each
-  agent's own rules are resolved independently and may only narrow global access.
+  agent's own rules override global decisions, subject to the delegation boundary.
   `browser_wait` accepts `clear: true` along with text conditions. A wait never
   clicks. For unattended refreshes, declare exact modal rules in the approved
   browser scope; a dismissal reports an error and discards partial data.
@@ -709,7 +709,15 @@ default model only when its provider is removed.
 ### Agents
 
 Settings → Agents manages profiles. Each has its own instructions, optional
-model override, delegation opt-in and additional permission restrictions.
+model override, delegation opt-in and optional permission overrides.
+For agent calls, global mode supplies defaults and global rules refine them.
+The selected agent then overrides them with its own default (`*`), group and
+individual settings. Within each layer the exact key wins over the longest
+matching wildcard. An explicit agent Allow can override a global Block; removing
+an override restores inheritance rather than copying the current global value.
+Skill resource rules form a separate read/write namespace. Disabled features,
+local pairing and device consent, capsule grants and scheduling confirmations
+are not tool rules. Owner-only requests without an agent use the global policy.
 A new installation starts with one profile, Unum, selected by default and
 available for delegation. New custom profiles are not delegation targets until
 opted in. On upgrade, a disabled global delegation switch clears all opt-ins;
@@ -727,8 +735,8 @@ An omitted selector resolves to the default profile if eligible, otherwise
 to the sole eligible profile. Multiple alternatives require an explicit choice.
 Every worker uses its profile's instructions and configured model, not the
 parent's temporary model override. With no targets, delegation tools disappear;
-controls remain available while background work is live. Tool restrictions accumulate
-across global, parent and worker policies. Restricting a file tool is not a
+controls remain available while background work is live. Delegation intersects the effective policies of parent and worker;
+a delegated worker cannot gain access its parent does not have. Restricting a file tool is not a
 filesystem sandbox: also restrict shell and other write-capable tools.
 
 The chat header's model select lists every provider's models by raw model ID with
