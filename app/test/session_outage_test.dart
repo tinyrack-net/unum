@@ -483,6 +483,70 @@ void main() {
     session.dispose();
   });
 
+  testWidgets('one timeout and a slow authenticated retry never establish an outage', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = AppSession.demo();
+    addTearDown(session.dispose);
+    final stalled = Completer<http.Response>();
+    final folders = Completer<http.Response>();
+    var calls = 0;
+    final backend = _Backend(
+      probe: () => ++calls == 2 ? stalled.future : null,
+      folders: () async => calls >= 3 ? folders.future : _json([]),
+    );
+    await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
+    await tester.pump();
+    final login = session.config;
+    session.checkConnection();
+    session.checkConnection();
+    await tester.pump(const Duration(seconds: 8));
+    expect(session.recovery.seconds, 3);
+    await tester.pump(const Duration(seconds: 3));
+    expect(calls, 3);
+    await tester.pump(const Duration(seconds: 9));
+    expect(session.recovery.busy, isTrue);
+    expect(session.recovery.showNotice, isFalse);
+    folders.complete(_json([]));
+    await tester.pump();
+    expect(session.recovery.active, isFalse);
+    expect(session.config, same(login));
+    expect(session.stage, AppStage.ready);
+  });
+
+  testWidgets('two failed probes confirm loss; API traffic prompts authenticated recovery', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = AppSession.demo();
+    addTearDown(session.dispose);
+    var down = false;
+    var checks = 0;
+    final backend = _Backend(
+      folders: () async {
+        checks++;
+        return down ? _html(401) : _json([]);
+      },
+      me: () async => _account('a'),
+    );
+    await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
+    await tester.pump();
+    final login = session.config;
+    down = true;
+    session.checkConnection();
+    await tester.pump();
+    expect(session.recovery.showNotice, isFalse);
+    await tester.pump(const Duration(seconds: 3));
+    expect(session.recovery.showNotice, isTrue);
+    expect(session.config, same(login));
+    expect(session.stage, AppStage.ready);
+    final before = checks;
+    down = false;
+    await session.api.me();
+    await tester.pump();
+    expect(checks, greaterThan(before));
+    expect(session.recovery.active, isFalse);
+    expect(session.config, same(login));
+    expect(session.accountId, 'a');
+  });
+
   testWidgets('a slow healthy probe and a brief outage stay silent', (tester) async {
     SharedPreferences.setMockInitialValues({'core.url': _url, 'core.token': _token});
     final session = AppSession.demo();
@@ -513,7 +577,7 @@ void main() {
     expect(session.recovery.showNotice, isFalse);
   });
 
-  testWidgets('outage covers but preserves a draft, then restores it on retry', (tester) async {
+  testWidgets('sustained outage keeps the draft interactive through manual retry', (tester) async {
     SharedPreferences.setMockInitialValues({'core.url': _url, 'core.token': _token});
     final session = AppSession.demo();
     var down = false;
@@ -531,24 +595,30 @@ void main() {
     await expectLater(session.api.status(), throwsA(isA<ApiException>()));
     await tester.pump();
     expect(session.recovery.active, isTrue);
-    expect(session.recovery.blocked, isFalse);
     final notice = find.text(currentMessages.connectionReconnecting);
     expect(notice, findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     expect(notice, findsOneWidget);
-    expect(DefaultTextStyle.of(tester.element(notice)).style.decoration, isNot(TextDecoration.underline));
-    expect(find.byType(TRAlert), findsOneWidget);
-    expect(find.text('draft'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 8));
-    expect(notice, findsNothing);
+    expect(find.byType(TRAlert), findsNothing);
+    final expectedTop = TRPaneHeader.restingHeightOf(tester.element(notice)) + TRLayoutGap.action;
+    expect(
+      tester.getTopLeft(find.widgetWithText(TRButton, currentMessages.connectionReconnecting)).dy,
+      expectedTop,
+    );
+    await tester.tap(notice);
     await tester.pump();
-    expect(find.text('draft'), findsNothing);
-    expect(find.text('Sign out'), findsOneWidget);
-    await tester.tap(find.text('Sign out'));
-    await tester.pumpAndSettle();
-    expect(find.text('Sign out on this device?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text(currentMessages.outageDetails), findsOneWidget);
+    expect(find.text(_url), findsOneWidget);
+    Navigator.of(tester.element(find.text(_url))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pump();
+    expect(tester.element(find.text('draft')), same(draft));
+    expect(find.text('Sign out'), findsNothing);
     down = false;
     await tester.tap(find.text(currentMessages.routerRetry));
     await tester.pumpAndSettle();

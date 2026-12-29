@@ -1,10 +1,12 @@
 import 'package:flutter/widgets.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../shell_layout.dart';
+
 /// Shared geometry for transcript rows, their placeholders and scroll estimates.
 abstract final class ChatLayout {
   static EdgeInsets transcriptInsets({double? top, required double bottom}) => EdgeInsets.only(
-    top: top == null ? TRLayoutGap.pageBlock : top + TRLayoutGap.pageBlock,
+    top: top == null ? ShellLayout.statusLane : top + ShellLayout.statusLane,
     bottom: bottom + TRLayoutGap.pageBlock,
   );
 

@@ -7,21 +7,37 @@ class Recovery extends ChangeNotifier {
   Recovery(this._probe);
   final Future<bool> Function() _probe;
   static const _delays = [3, 5, 10, 15, 30];
-  Timer? _tick, _grace, _noticeDelay;
+  Timer? _tick;
   AppLifecycleListener? _lifecycle;
   int _generation = 0, _index = 0;
-  bool active = false, blocked = false, busy = false;
+  bool active = false, busy = false;
   int seconds = 0;
   bool _paused = false;
 
-  // A failed request only triggers a check. Wait for a failed probe AND
-  // a sustained interruption before announcing an outage.
-  bool get showNotice => active && !blocked && _index > 0 && _noticeDelay == null;
+  // Only completed probes count. A slow request, concurrent failures and
+  // elapsed time in the background do not establish an outage.
+  bool showNotice = false;
+
+  // A healthy REST probe does not mean the conversation socket is usable.
+  final _sockets = <VoidCallback>{};
+  bool get interrupted => showNotice || _sockets.isNotEmpty;
+
+  void socketStatus(VoidCallback reconnect, {required bool offline}) {
+    final changed = offline ? _sockets.add(reconnect) : _sockets.remove(reconnect);
+    if (changed) notifyListeners();
+  }
+
+  void retryAll() {
+    for (final connect in _sockets.toList()) {
+      connect();
+    }
+    retry();
+  }
 
   void start({bool immediate = false}) {
     if (active) return;
     active = true;
-    blocked = immediate;
+    showNotice = immediate;
     _paused = const {
       AppLifecycleState.hidden,
       AppLifecycleState.paused,
@@ -33,19 +49,20 @@ class Recovery extends ChangeNotifier {
         retry();
       },
     );
-    if (!immediate) {
-      _noticeDelay = Timer(const Duration(seconds: 2), () {
-        _noticeDelay = null;
-        if (showNotice) notifyListeners();
-      });
-      _grace = Timer(const Duration(seconds: 10), () {
-        blocked = true;
-        notifyListeners();
-      });
-      if (!_paused) retry();
-    } else {
+    if (immediate) {
       _schedule();
+    } else if (!_paused) {
+      retry();
     }
+  }
+
+  // A successful API call can shorten a long backoff, but cannot replace
+  // the authenticated probe. Allow at most one early retry per timer cycle.
+  bool _expedited = false;
+  void received() {
+    if (!showNotice || busy || _paused || _expedited) return;
+    _expedited = true;
+    retry();
   }
 
   void _schedule() {
@@ -54,6 +71,7 @@ class Recovery extends ChangeNotifier {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_paused) return;
       if (--seconds == 0) {
+        _expedited = false;
         retry();
       } else {
         notifyListeners();
@@ -77,6 +95,7 @@ class Recovery extends ChangeNotifier {
         if (restored) {
           reset();
         } else {
+          if (_index > 0) showNotice = true;
           _schedule();
         }
       }
@@ -87,18 +106,16 @@ class Recovery extends ChangeNotifier {
     if (!active) return;
     _generation++;
     _tick?.cancel();
-    _grace?.cancel();
-    _noticeDelay?.cancel();
-    _noticeDelay = null;
     _lifecycle?.dispose();
     _lifecycle = null;
     _index = seconds = 0;
-    active = blocked = busy = _paused = false;
+    active = showNotice = busy = _paused = _expedited = false;
     notifyListeners();
   }
 
   @override
   void dispose() {
+    _sockets.clear();
     reset();
     super.dispose();
   }

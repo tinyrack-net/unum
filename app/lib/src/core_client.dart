@@ -1460,8 +1460,15 @@ class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
   final void Function(ApiException)? onFailure;
-  CoreApi(this.config, {http.Client? client, this.setupTicket, this.onMutation, this.onFailure})
-    : _http = config.backend?.client ?? client ?? http.Client();
+  final void Function()? onSuccess;
+  CoreApi(
+    this.config, {
+    http.Client? client,
+    this.setupTicket,
+    this.onMutation,
+    this.onFailure,
+    this.onSuccess,
+  }) : _http = config.backend?.client ?? client ?? http.Client();
 
   final CoreConfig config;
   final http.Client _http;
@@ -2865,11 +2872,13 @@ class CoreApi {
 
   Future<Object?> _json(Future<http.Response> request, {bool readOnly = false, Duration? limit}) async {
     try {
-      return await _decode(
+      final result = await _decode(
         request,
         readOnly: readOnly,
         limit: limit ?? (readOnly ? const Duration(seconds: 15) : null),
       );
+      onSuccess?.call();
+      return result;
     } on ApiException catch (e) {
       if (e.connectionFailure) onFailure?.call(e);
       rethrow;
@@ -2898,7 +2907,7 @@ class CoreApi {
       throw ApiException(
         resp.statusCode,
         currentMessages.serverError(message),
-        expired: resp.statusCode == 401 && message == 'session expired; sign in again',
+        expired: code == null && resp.statusCode == 401 && message == 'session expired; sign in again',
         code: code,
       );
     }

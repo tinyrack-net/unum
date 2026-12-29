@@ -391,6 +391,9 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       onFailure: (e) {
         if (identical(config, current)) checkConnection();
       },
+      onSuccess: () {
+        if (stage == AppStage.ready && identical(config, current)) recovery.received();
+      },
       onMutation: (uri) {
         if (identical(config, current)) _queries?.mutation(uri);
       },
@@ -610,7 +613,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       error = null;
       // A failed sidebar retry must not recursively start a new probe, or
       // keep a recovered chat blocked while pages finish loading.
-      if (recovery.blocked || (conversationError != null && !_retriedSidebar)) {
+      if (recovery.showNotice || (conversationError != null && !_retriedSidebar)) {
         _retriedSidebar = true;
         unawaited(refreshConversations());
       }

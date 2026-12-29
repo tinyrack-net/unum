@@ -249,8 +249,12 @@ class _UnumAppState extends State<UnumApp> {
                   enabled: widget.session.mobilePreview,
                   child: TRFeedbackRegion(
                     semanticLabel: context.l10n.toastNotifications,
-                    child: widget.scenario == null
-                        ? RecoveryLayer(session: widget.session, child: child!)
+                    child: widget.scenario == null || widget.session.stage == AppStage.unreachable
+                        ? RecoveryLayer(
+                            session: widget.session,
+                            navigatorKey: _router.routerDelegate.navigatorKey,
+                            child: child!,
+                          )
                         : Overlay.wrap(
                             child: DemoPanel(
                               scenario: widget.scenario!,

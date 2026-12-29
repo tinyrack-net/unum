@@ -31,10 +31,11 @@ Finder get _queuePill => find.byKey(const ValueKey('queue-pill'));
 class _Backend extends DemoBackend {
   _Backend() : super('chat.new', {});
   final sockets = <_Socket>[];
+  Completer<void>? handshake;
 
   @override
   ChatConnection chat(CoreConfig config, void Function()? onReceive) {
-    final socket = _Socket(config, onReceive);
+    final socket = _Socket(config, onReceive)..handshake = handshake;
     sockets.add(socket);
     return socket;
   }
@@ -54,8 +55,9 @@ class _Socket extends ChatConnection {
 
   @override
   Stream<CoreEvent> get events => frames.stream;
+  Completer<void>? handshake;
   @override
-  Future<void> connect() async {}
+  Future<void> connect() async => handshake?.future;
   @override
   Future<void> close() => frames.close();
   @override
@@ -187,6 +189,43 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('offline composer keeps focus and edits without a banner, spinner or send', (t) async {
+    final b = await _mount(t);
+    final first = b.sockets.single;
+    first.snapshot(const [UserItem('inspect')], running: true);
+    await t.pump();
+    await t.pump();
+    final focus = _composer(t).focusNode!..requestFocus();
+    b.handshake = Completer<void>();
+    await t.pump();
+    first.frames.add(const CoreError(ChatConnection.disconnected));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.descendant(of: find.byType(TRChatComposer), matching: find.byType(TRSpinner)), findsNothing);
+    expect(focus.hasFocus, isTrue);
+    expect(_composer(t).sendEnabled, isFalse);
+    t.testTextInput.enterText('offline draft');
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump(const Duration(seconds: 6));
+    await t.pump();
+    expect(find.text('Offline · reconnecting'), findsNothing);
+    expect(focus.hasFocus, isTrue);
+    b.handshake!.complete();
+    await t.pump();
+    expect(_composer(t).controller!.text, 'offline draft');
+    expect(_composer(t).sendEnabled, isFalse);
+    b.sockets.last.snapshot(const [UserItem('inspect')]);
+    await t.pump();
+    await t.pump();
+    expect(focus.hasFocus, isTrue);
+    expect(_composer(t).controller!.text, 'offline draft');
+    expect(_composer(t).sendEnabled, isTrue);
+    expect(b.sockets.expand((s) => s.writes), isEmpty);
+    expect(b.sockets.expand((s) => s.adds), isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('heartbeat does not extend open deadline; keep draft and ignore late snapshot', (t) async {
     final b = await _mount(t);
     final first = b.sockets.single;
@@ -200,7 +239,7 @@ void main() {
     await t.pump(const Duration(seconds: 7));
     slow.onReceive!();
     expect(find.text('Syncing conversation…'), findsOneWidget);
-    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 18));
     slow.snapshot(const []);
     await t.pump();
     expect(_composer(t).sendEnabled, isFalse);

@@ -3,6 +3,11 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 /// Geometry specific to Unum's navigation, overlays and simulated OS chrome.
 abstract final class ShellLayout {
+  // Keep the first transcript row clear without moving it on reconnect.
+  static const statusGap = TRLayoutGap.action;
+  static const statusSize = TRUiSize.md;
+  static double get statusLane => TRControlMetrics.heightOf(statusSize) + statusGap * 2;
+
   static const resizeHandle = TRSpacing.small;
   static const resizeOutline = TRSpacing.threeExtraSmall;
 
