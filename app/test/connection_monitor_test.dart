@@ -3,6 +3,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:unum_app/src/connection_monitor.dart';
 
 void main() {
+  testWidgets('slow handshake and late heartbeat do not force a reconnect', (tester) async {
+    var attempts = 0, pings = 0;
+    final monitor = ConnectionMonitor(reconnect: () => attempts++, ping: () => pings++, changed: () {});
+    monitor.start();
+    await tester.pump(const Duration(seconds: 12));
+    expect(monitor.offline, isFalse);
+    monitor.connected();
+    await tester.pump(const Duration(seconds: 30));
+    expect(pings, 1);
+    expect(monitor.online, isTrue);
+    monitor.received();
+    await tester.pump(const Duration(seconds: 6));
+    expect(monitor.online, isTrue);
+    expect(attempts, 1);
+    monitor.dispose();
+  });
+
   testWidgets('a desktop device reconnects while hidden in the tray', (tester) async {
     var attempts = 0;
     final monitor = ConnectionMonitor(
@@ -50,7 +67,7 @@ void main() {
     await tester.pump(const Duration(seconds: 20));
     expect(pings, 1);
     monitor.received();
-    await tester.pump(const Duration(seconds: 27));
+    await tester.pump(const Duration(seconds: 36));
     expect(attempts, 2);
     monitor.connected();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -79,7 +96,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump(const Duration(seconds: 20));
     expect(pings, 1);
-    await tester.pump(const Duration(seconds: 7));
+    await tester.pump(const Duration(seconds: 16));
     expect(attempts, 2);
     monitor.connected();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);

@@ -582,6 +582,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ping: () => _conn?.ping(),
     changed: () {
       if (!mounted) return;
+      if (_monitor.offline != (_link == _Link.offline)) {
+        widget.session.recovery.socketStatus(_monitor.start, offline: _monitor.offline);
+      }
       setState(
         () => _link = _monitor.online
             ? _Link.online
@@ -793,7 +796,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       ..reset()
       ..start();
     _slowOpen = Timer(const Duration(seconds: 2), () => setState(() => _syncing = true));
-    _openDeadline = Timer(const Duration(seconds: 12), () => _failedOpen('open timeout'));
+    _openDeadline = Timer(const Duration(seconds: 25), () => _failedOpen('open timeout'));
     _write(
       (conn) => conn.open(
         _open,
@@ -911,6 +914,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _cancelChecks();
     widget.session.activity.removeListener(_watchResult);
     widget.session.activity.networkChange.removeListener(_monitor.start);
+    if (_monitor.offline) {
+      final recovery = widget.session.recovery;
+      final restart = _monitor.start;
+      scheduleMicrotask(() => recovery.socketStatus(restart, offline: false));
+    }
     _monitor.dispose();
     _sub?.cancel();
     _conn?.close();
@@ -1786,9 +1794,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return l.chatQueueHint;
     }
 
-    final status = _link == _Link.offline
-        ? l.chatOfflineReconnecting
-        : _link != _Link.online
+    final status = _link != _Link.online
         ? null
         : _openFailed
         ? l.chatSyncFailed
@@ -1871,11 +1877,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   },
                 ),
               ),
-              transcript: (bottomInset) => waiting && _link == _Link.offline
-                  ? Center(
-                      child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
-                    )
-                  : waiting
+              transcript: (bottomInset) => waiting
                   ? Padding(
                       padding: EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)),
                       child: _DelayedReveal(
@@ -1957,7 +1959,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                 mainAxisSize: MainAxisSize.min,
                                 spacing: QueuePanel.gap,
                                 children: [
-                                  if (status != null && !(waiting && _link == _Link.offline))
+                                  if (status != null)
                                     // The transcript shows through the dock, not through this text.
                                     Semantics(
                                       liveRegion: true,
@@ -2146,8 +2148,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                               controller: _input,
                                               focusNode: _inputFocus,
                                               enabled: !secureEntry,
-                                              running: _running && !hasDraft,
-                                              showStopProgress: _synced && !_approvalNeeded.value,
+                                              running: _synced && _running && !hasDraft,
+                                              showStopProgress: !_approvalNeeded.value,
                                               onStop: _synced && !_stopping ? _stop : null,
                                               // The draft stays editable while the socket reconnects.
                                               sendEnabled: canSend,

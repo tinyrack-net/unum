@@ -1,5 +1,5 @@
 import 'action_roles.dart';
-import 'text_roles.dart';
+import 'connection_pill.dart';
 
 import 'dart:convert';
 import 'dart:math';
@@ -558,8 +558,8 @@ GoRouter buildRouter(AppSession session) {
       final path = uri.path;
       const boot = {Routes.loading, Routes.connect, Routes.setup, Routes.login};
       final target = switch (session.stage) {
-        AppStage.loading => Routes.loading,
-        AppStage.connect || AppStage.unreachable => Routes.connect,
+        AppStage.loading || AppStage.unreachable => Routes.loading,
+        AppStage.connect => Routes.connect,
         AppStage.setup => Routes.setup,
         AppStage.login => Routes.login,
         AppStage.ready => null,
@@ -626,14 +626,12 @@ GoRouter buildRouter(AppSession session) {
       GoRoute(
         path: Routes.connect,
         pageBuilder: (context, state) => NoTransitionPage(
-          child: session.stage == AppStage.unreachable
-              ? _Unreachable(session: session)
-              : ConnectPage(
-                  initialUrl: session.config?.baseUrl,
-                  error: session.error,
-                  onConnect: session.connect,
-                  onLocal: session.device.server?.bundled == true ? session.startLocal : null,
-                ),
+          child: ConnectPage(
+            initialUrl: session.config?.baseUrl,
+            error: session.error,
+            onConnect: session.connect,
+            onLocal: session.device.server?.bundled == true ? session.startLocal : null,
+          ),
         ),
       ),
       GoRoute(
@@ -845,148 +843,111 @@ GoRouter buildRouter(AppSession session) {
 }
 
 /// Keep the router, focus history, drafts and scroll positions mounted.
-class RecoveryLayer extends StatelessWidget {
-  const RecoveryLayer({required this.session, required this.child, super.key});
+class RecoveryLayer extends StatefulWidget {
+  const RecoveryLayer({required this.session, required this.child, this.navigatorKey, super.key});
   final AppSession session;
   final Widget child;
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session.recovery,
-    child: child,
-    builder: (context, child) {
-      final recovery = session.recovery;
-      final active = session.stage == AppStage.ready && recovery.active;
-      final blocked = active && recovery.blocked;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          ExcludeFocus(
-            excluding: blocked,
-            child: Offstage(
-              offstage: blocked,
-              child: TickerMode(enabled: !blocked, child: child!),
-            ),
-          ),
-          if (blocked)
-            Overlay.wrap(child: _Unreachable(session: session))
-          else if (active && recovery.showNotice)
-            IgnorePointer(
-              child: TRSurface.overlay(
-                child: SafeArea(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: TRMeasurements.headerHeight),
-                      child: IntrinsicWidth(
-                        child: TRAlert(
-                          variant: TRStatusVariant.info,
-                          icon: const TRSpinner(),
-                          title: Text(context.l10n.connectionReconnecting),
-                        ),
-                      ),
-                    ),
+  State<RecoveryLayer> createState() => _RecoveryLayerState();
+}
+
+class _RecoveryLayerState extends State<RecoveryLayer> {
+  bool _detailsOpen = false;
+
+  Future<void> _details() async {
+    if (_detailsOpen) return;
+    final session = widget.session;
+    final nav = widget.navigatorKey?.currentState?.overlay?.context ?? context;
+    setState(() => _detailsOpen = true);
+    try {
+      await showTRDialog<void>(
+        context: nav,
+        builder: (dialog) => ListenableBuilder(
+          listenable: session.recovery,
+          builder: (context, _) {
+            final l = context.l10n;
+            final recovery = session.recovery;
+            final origin = Uri.tryParse(session.config?.baseUrl ?? '');
+            final saved = session.config?.token != null;
+            return TRDialog(
+              title: Text(l.outageDetails),
+              content: TRFlowColumn.fields(
+                children: [
+                  if (origin != null &&
+                      (origin.scheme == 'http' || origin.scheme == 'https') &&
+                      origin.host.isNotEmpty)
+                    TRText(origin.origin),
+                  TRText(
+                    !recovery.interrupted
+                        ? l.connectionRestored
+                        : recovery.busy || !recovery.active
+                        ? l.connectionReconnecting
+                        : l.outageRetry(recovery.seconds),
                   ),
-                ),
+                  if (recovery.interrupted) ...[
+                    if (saved) TRText(l.outageSaved),
+                    if (session.error case final message?) TRText(message),
+                    if (!saved && session.canChangeServer)
+                      TRButton(
+                        appearance: AppAction.auxiliary,
+                        onPressed: () {
+                          Navigator.pop(dialog);
+                          session.changeServer();
+                        },
+                        child: Text(l.authChangeServer),
+                      ),
+                  ],
+                ],
               ),
-            ),
-        ],
+              actions: TRButton(
+                onPressed: () {
+                  Navigator.pop(dialog);
+                  if (recovery.interrupted && !recovery.busy) recovery.retryAll();
+                },
+                child: Text(recovery.interrupted && !recovery.busy ? l.routerRetry : l.windowClose),
+              ),
+            );
+          },
+        ),
       );
-    },
-  );
-}
-
-class _Unreachable extends StatefulWidget {
-  const _Unreachable({required this.session});
-  final AppSession session;
-
-  @override
-  State<_Unreachable> createState() => _UnreachableState();
-}
-
-class _UnreachableState extends State<_Unreachable> {
-  bool confirming = false;
+    } finally {
+      if (mounted) setState(() => _detailsOpen = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final session = widget.session;
     final recovery = session.recovery;
-    final l = context.l10n;
-    return ListenableBuilder(
-      listenable: recovery,
-      builder: (context, _) {
-        final config = session.config;
-        final saved = config?.token != null;
-        final origin = Uri.tryParse(config?.baseUrl ?? '');
-        final address =
-            origin != null && (origin.scheme == 'http' || origin.scheme == 'https') && origin.host.isNotEmpty
-            ? origin.origin
-            : '';
-        if (confirming && saved) {
-          return AuthScaffold(
-            title: l.outageSignOut,
-            description: l.outageWarning,
-            fields: [TRText(address)],
-            actions: [
-              TRButton(
-                appearance: AppAction.cancel,
-                onPressed: () => setState(() => confirming = false),
-                child: Text(l.commonCancel),
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: TRLayoutGap.pageInset)
+                  .copyWith(top: TRPaneHeader.restingHeightOf(context) + ShellLayout.statusGap),
+              child: Offstage(
+                offstage: _detailsOpen,
+                child: ListenableBuilder(
+                  listenable: recovery,
+                  builder: (context, _) => ConnectionPill(
+                    offline:
+                        session.stage == AppStage.unreachable ||
+                        (session.stage == AppStage.ready && recovery.interrupted),
+                    onRetry: recovery.retryAll,
+                    onDetails: _details,
+                  ),
+                ),
               ),
-              TRButton(
-                intent: AppAction.destructive,
-                onPressed: session.signOut,
-                child: Text(l.settingsSignOut),
-              ),
-            ],
-          );
-        }
-        return AuthScaffold(
-          title: session.signedOut && !saved ? l.authSignedOut : l.routerCannotReachTheServer,
-          description: l.outageHint,
-          fields: [
-            TRAlert(
-              variant: TRStatusVariant.info,
-              title: Text(address),
-              description: saved ? Text(l.outageSaved) : null,
             ),
-            if (session.error case final message?)
-              TRCollapsible(trigger: Text(l.outageDetails), content: TRText(message)),
-            if (recovery.active || session.isDemo)
-              AppText.secondary(
-                recovery.busy
-                    ? l.chatOfflineReconnecting
-                    : l.outageRetry(recovery.active ? recovery.seconds : 3),
-              ),
-          ],
-          actions: [
-            if (saved)
-              TRButton(
-                appearance: AppAction.auxiliary,
-                onPressed: () => setState(() => confirming = true),
-                child: Text(l.settingsSignOut),
-              )
-            else if (session.canChangeServer)
-              TRButton(
-                appearance: AppAction.auxiliary,
-                onPressed: session.changeServer,
-                child: Text(l.authChangeServer),
-              ),
-            TRButton(
-              intent: AppAction.commit,
-              loading: recovery.busy,
-              onPressed: recovery.busy
-                  ? null
-                  : () => recovery.active
-                        ? recovery.retry()
-                        : config == null
-                        ? session.boot()
-                        : session.open(config),
-              child: Text(l.routerRetry),
-            ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 }

@@ -6,6 +6,22 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('coded 401 cannot expire a login or signal successful transport recovery', () async {
+    var successes = 0;
+    final failures = <ApiException>[];
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      onFailure: failures.add,
+      onSuccess: () => successes++,
+      client: MockClient(
+        (_) async => http.Response('{"error":"session expired; sign in again","code":"provider_auth"}', 401),
+      ),
+    );
+    await expectLater(api.me(), throwsA(isA<ApiException>().having((e) => e.expired, 'expired', false)));
+    expect(successes, 0);
+    expect(failures, isEmpty);
+  });
+
   test('pairing sends only a name and optional WSL origin', () async {
     const origin = WslOrigin('studio', 'Ubuntu', 2);
     for (final wsl in [null, origin]) {

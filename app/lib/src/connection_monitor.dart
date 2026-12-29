@@ -40,10 +40,11 @@ class ConnectionMonitor {
     _retry = null;
     _heartbeat?.cancel();
     online = false;
-    _wait();
+    // A pending handshake alone is not evidence of an outage. Only lost()
+    // starts the grace period; retries must not reset it.
     changed();
     _deadline?.cancel();
-    _deadline = Timer(const Duration(seconds: 8), lost);
+    _deadline = Timer(const Duration(seconds: 15), lost);
     reconnect();
   }
 
@@ -69,7 +70,7 @@ class ConnectionMonitor {
     _deadline?.cancel();
     _heartbeat?.cancel();
     _heartbeat = Timer(idle, () {
-      _deadline = Timer(const Duration(seconds: 6), lost);
+      _deadline = Timer(const Duration(seconds: 15), lost);
       try {
         ping();
       } catch (_) {
