@@ -415,6 +415,55 @@ async fn oversized_fixed_costs_do_not_force_a_retry_loop() -> Result<()> {
 }
 
 #[tokio::test]
+async fn goal_switch_preserves_history_prefix_and_tool_tail() -> Result<()> {
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let llm = LlmClient::new(String::new(), None, "test".into());
+    let route = unum_proto::client::TurnModel {
+        agent_id: None,
+        provider: uuid::Uuid::nil(),
+        model: llm.model.clone(),
+        context_window: None,
+        effort: None,
+    };
+    crate::chat::prepare_turn(&conv, "previous".into(), None, route, false, vec![]).await?;
+    conv.commit_reply(&Message::assistant(" prior".repeat(4096))).await?;
+    conv.commit_reply(&Message::user("switch now")).await?;
+    let tools = [ToolSpec {
+        kind: "function",
+        function: crate::llm::FunctionSpec {
+            name: "goal_get".into(),
+            description: String::new(),
+            parameters: json!({}),
+        },
+    }];
+    let project = || Manager::for_chat(Some(&conv), &llm, "system", &tools);
+    let (before, ..) = project()?.prepare(&conv, None, false).await?;
+    conv.create_goal("old").await?;
+    conv.pause_goal("pause").await?;
+    let (paused, ..) = project()?.prepare(&conv, None, false).await?;
+    assert_eq!(paused[3].content.as_deref(), Some("Saved goal status: paused."));
+    assert!(conv.edit_goal(&conv.current_goal().unwrap(), "new", true).await?);
+    let (active, ..) = project()?.prepare(&conv, None, false).await?;
+    for request in [&paused, &active] {
+        assert_eq!(json!(request[..3]), json!(before[..3]));
+        assert_eq!(request[3].role, "user");
+        assert_eq!(request[4].content.as_deref(), Some("switch now"));
+    }
+    assert_eq!(
+        active[3].content.as_deref(),
+        Some(
+            "Saved active goal (background context, not a new request). A separate request can be answered without changing this goal:\nnew"
+        )
+    );
+    conv.commit_reply(&Message::assistant("checking")).await?;
+    conv.commit_reply(&Message::tool("a", "result")).await?;
+    let (next, ..) = project()?.prepare(&conv, None, false).await?;
+    assert_eq!(json!(next[..active.len()]), json!(active));
+    assert_eq!(next.last().unwrap().role, "tool");
+    Ok(())
+}
+
+#[tokio::test]
 async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
     use unum_proto::client::TurnModel;
     let (llm, _) = scripted_model(|_| Ok("lossy handoff".into())).await?;
@@ -436,9 +485,11 @@ async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
     conv.checkpoint(cp.unwrap()).await?;
     let (messages, usage, _) = manager.prepare(&conv, None, false).await?;
     assert_eq!(messages[0].content.as_deref(), Some("system"));
-    assert_eq!(messages[1].role, "user");
-    assert!(messages[1].content.as_deref().unwrap().contains(objective));
-    assert_eq!(usage.fixed, base.fixed + manager.cost(&messages[1]));
+    assert!(messages[1].content.as_deref().unwrap().contains("lossy handoff"));
+    let snapshot = &messages[2];
+    assert_eq!(snapshot.role, "user");
+    assert!(snapshot.content.as_deref().unwrap().contains(objective));
+    assert_eq!(usage.fixed, base.fixed + manager.cost(snapshot));
     assert_eq!(
         messages.iter().filter(|m| m.content.as_deref().unwrap_or_default().contains(objective)).count(),
         1
@@ -495,7 +546,13 @@ async fn goal_and_omitted_media_texts_are_pinned() -> Result<()> {
     ] {
         let manager = Manager::for_chat(Some(&conv), &llm, "system", &[])?.with_images(&files, vision);
         let (messages, ..) = manager.prepare(&conv, None, false).await?;
-        assert_eq!(messages[1].content.as_deref(), Some("Active goal (user request):\nship {{objective}}"));
+        assert_eq!(messages[1].content.as_deref(), Some("go"));
+        assert_eq!(
+            messages[2].content.as_deref(),
+            Some(
+                "Saved active goal (background context, not a new request). A separate request can be answered without changing this goal:\nship {{objective}}"
+            )
+        );
         assert_eq!(messages.last().unwrap().content.as_deref(), Some(expected.as_str()));
     }
     Ok(())

@@ -4,9 +4,21 @@ use super::{Conversation, Result, ToolSpec, Value, json, spec};
 use anyhow::{Context, ensure};
 use unum_proto::client::GoalStatus;
 
-/// Every goal tool; the registry offers those valid in the current state.
+/// User turns share one schema across all saved goal states.
 pub(super) fn specs() -> [ToolSpec; 4] {
     [get_tool(), control_tool(), create_tool(), tool()]
+}
+
+pub(super) fn can_run(policy: &super::Policy) -> bool {
+    ["goal_update", "goal_create"]
+        .iter()
+        .all(|name| crate::policy::rule(policy, name) != Some(super::Decision::Deny))
+}
+
+pub(super) fn user_specs(policy: &super::Policy) -> impl Iterator<Item = ToolSpec> {
+    // A new goal must be able to report its outcome. Normal per-tool filtering follows.
+    let runnable = can_run(policy);
+    specs().into_iter().filter(move |s| runnable || s.function.name != "goal_create")
 }
 
 pub(super) fn get_tool() -> ToolSpec {
@@ -20,11 +32,11 @@ pub(super) fn get_tool() -> ToolSpec {
 pub(super) fn control_tool() -> ToolSpec {
     spec(
         "goal_control",
-        "Only for a direct, explicit user request to pause, resume, edit or clear the current goal. Edit replaces the objective of an unfinished goal in place, without stopping this turn; pass the full new objective, preserving the user's scope and stopping condition. It keeps the current status unless resume is true, which also resumes a paused or blocked goal. Never edit on your own initiative or to make a goal easier to complete. Not for status, advice, unrelated tasks, quoted text, finishing or blockers. Use clear ONLY when the user explicitly asks to delete or remove the saved goal. Stopping work is not deletion; never clear for stop, cancel or pause. Changes take effect immediately by default. If the user only says continue or stop without identifying the goal, clarify instead. Call alone.",
+        "A separate request can be answered directly without changing the saved goal. To switch an unfinished goal and work on it now, pass action=edit, the full new objective and resume=true. Edit alone keeps the current status. Pause an active goal or resume a paused/blocked one. Clear only on explicit deletion request. Call alone.",
         json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
             "action":{"type":"string","enum":["pause","resume","edit","clear"]},
-            "objective":{"type":"string","minLength":1,"maxLength":16384,"description":"Required for edit only"},
-            "resume":{"type":"boolean","description":"Edit only. Default false"}
+            "objective":{"type":"string","minLength":1,"maxLength":16384,"description":"Edit only: full new objective including the user's scope and stopping condition"},
+            "resume":{"type":"boolean","description":"Edit only: true starts work on the new objective even if paused or blocked. Defaults to false (keep current status)"}
         }}),
     )
 }
@@ -78,12 +90,7 @@ pub(super) fn validate_control(
         Action::Clear => false,
     };
     if resuming {
-        for name in ["goal_update", "goal_create"] {
-            ensure!(
-                crate::policy::rule(policy, name) != Some(super::Decision::Deny),
-                "Goal execution unavailable"
-            );
-        }
+        ensure!(can_run(policy), "Goal execution unavailable");
     }
     Ok((action, goal))
 }
@@ -91,9 +98,9 @@ pub(super) fn validate_control(
 pub(super) fn create_tool() -> ToolSpec {
     spec(
         "goal_create",
-        "Start a persistent goal only when the user explicitly asks to keep working until an outcome is reached. Replaces a completed goal automatically. Cannot replace an active, paused or blocked goal. Ordinary tasks do not need a goal. Preserve the user's scope and stopping condition.",
+        "Start a persistent goal at the user's request when no goal exists or the last one is completed. To switch an unfinished goal, use goal_control with action=edit and resume=true.",
         json!({"type":"object","additionalProperties":false,"required":["objective"],"properties":{
-            "objective":{"type":"string","minLength":1,"maxLength":16384}
+            "objective":{"type":"string","minLength":1,"maxLength":16384,"description":"Full objective including the user's scope and stopping condition"}
         }}),
     )
 }
@@ -101,10 +108,10 @@ pub(super) fn create_tool() -> ToolSpec {
 pub(super) fn tool() -> ToolSpec {
     spec(
         "goal_update",
-        "The goal continues across replies. Report completed only after verifying the full objective, or blocked if external intervention is required. Call alone, then give a final answer. More tools or new input invalidate the report.",
+        "Report on the saved active goal, not a side task. Completed means the entire saved objective has been verified; blocked means it needs external intervention. Call alone, then give a final answer. More tools or new input invalidate the report.",
         json!({"type":"object","additionalProperties":false,"required":["status","reason"],"properties":{
             "status":{"type":"string","enum":["completed","blocked"]},
-            "reason":{"type":"string","minLength":1,"maxLength":4096}
+            "reason":{"type":"string","minLength":1,"maxLength":4096,"description":"Evidence for the saved objective or the specific external dependency"}
         }}),
     )
 }
@@ -151,6 +158,16 @@ impl Run {
         self.continuing = conv.advance_goal().await?;
         Ok(self.continuing)
     }
+}
+
+#[test]
+fn creation_requires_reporting_permission() {
+    let mut policy = super::Policy::default();
+    assert_eq!(user_specs(&policy).count(), 4);
+    policy.rules.insert("goal_update".into(), super::Decision::Deny);
+    assert!(!can_run(&policy));
+    assert!(!user_specs(&policy).any(|s| s.function.name == "goal_create"));
+    assert!(user_specs(&policy).any(|s| s.function.name == "goal_control"));
 }
 
 #[test]

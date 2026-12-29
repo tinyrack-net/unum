@@ -505,8 +505,27 @@ async def goals(token):
     def changes(events):
         return [e['goal'] for e in events if e['type'] == 'goal_changed']
 
+    schema = None
+
+    def check_tools(events):
+        nonlocal schema
+        digest, names = answer(events).removesuffix('done').split(':', 1)
+        assert len(digest) == 64
+        if schema is None:
+            schema = digest
+        assert digest == schema, 'ordered tool schemas changed with goal state'
+        names = names.split(',')
+        assert sorted(n for n in names if n.startswith('goal_')) == [
+            'goal_control', 'goal_create', 'goal_get', 'goal_update'], events
+
+    report = '@call goal_update {"status":"completed","reason":"verified"}'
+
     async with Socket(token) as chat:
         await chat.open()
+        await chat.send('user_message', text='@call goal_control {"action":"pause"} ' + report + ' @say {{schemas}}:{{tools}}')
+        missing = await collect(chat)
+        check_tools(missing)
+        assert not changes(missing) and [e['ok'] for e in missing if e['type'] == 'tool_result'] == [False, False]
         await start(chat, '@call goal_control {"action":"pause"} @say should-not-run')
         paused = await collect(chat)
         assert changes(paused)[-1]['status'] == 'paused' and paused[-1]['stopped'], paused
@@ -537,6 +556,11 @@ async def goals(token):
         kept = await collect(chat)
         assert [(g['objective'], g['status']) for g in changes(kept)] == [('Third', 'paused')], kept
         assert answer(kept) == 'kept', kept
+        await chat.send('user_message', text='@call goal_create {"objective":"Rejected"} ' + report + ' @say {{schemas}}:{{tools}}')
+        paused = await collect(chat)
+        check_tools(paused)
+        assert [e['ok'] for e in paused if e['type'] == 'tool_result'] == [False, False], paused
+        assert not changes(paused), paused
         await chat.send('user_message', text='@call goal_control '
                         '{"action":"edit","objective":"Fourth","resume":true} ' + finish)
         resumed = await collect(chat)
@@ -549,41 +573,40 @@ async def goals(token):
 
     async with Socket(token) as chat:
         await chat.open()
-        report = '@call goal_update {"status":"completed","reason":"verified"}'
-        await chat.send('user_message', text='@say {{tools}}')
+        await chat.send('user_message', text='@say {{schemas}}:{{tools}}')
         ordinary = await collect(chat)
-        assert 'goal_get' in answer(ordinary) and 'goal_control' not in answer(ordinary)
-        assert not changes(ordinary) and 'goal_create' in answer(ordinary) and 'goal_update' not in answer(ordinary)
+        check_tools(ordinary)
+        assert not changes(ordinary)
         cid = next(e['conversation']['id'] for e in ordinary if e['type'] == 'created')
         async with Socket(token) as peer:
             assert (await peer.open(cid)).get('goal') is None
             await peer.snapshot([])
             script = ('@call goal_create {"objective":"Verify release"} '
-                      '@call goal_create {"objective":"Replacement"} @say {{tools}} ' + report + ' @say done')
+                      '@call goal_create {"objective":"Replacement"} @say {{schemas}}:{{tools}} ' + report + ' @say done')
             await chat.send('user_message', text=script)
             event = changes(await collect(peer, 'goal_changed'))[-1]
             assert event['status'] == 'active' and event['objective'] == 'Verify release', event
             events = await collect(chat)
             assert [e['ok'] for e in events if e['type'] == 'tool_result'] == [True, False, True], events
-            assert 'goal_control' in answer(events)
-            assert 'goal_update' in answer(events) and 'goal_create' not in answer(events)
+            check_tools(events)
             assert [(g['status'], g['continuations']) for g in changes(events)] == [
                 ('active', 0), ('active', 1), ('completed', 1)]
             assert changes(events)[-1]['objective'] == 'Verify release'
         async with Socket(token) as peer:
             opened = await peer.open(cid)
             assert opened['goal'] == changes(events)[-1]
-            assert [i['text'] for i in opened['items'] if i['type'] == 'user'] == ['@say {{tools}}', script]
-        await chat.send('user_message', text='@say {{tools}}')
+            assert [i['text'] for i in opened['items'] if i['type'] == 'user'] == ['@say {{schemas}}:{{tools}}', script]
+        await chat.send('user_message', text='@say {{schemas}}:{{tools}}')
         available = await collect(chat)
-        assert not changes(available) and 'goal_create' in answer(available)
+        check_tools(available)
+        assert not changes(available)
         await chat.send('user_message', text='@call goal_create {"objective":"Replacement"} ' + report + ' @say done')
         replaced = changes(await collect(chat))
         assert [(g['objective'], g['status']) for g in replaced] == [
             ('Replacement', 'active'), ('Replacement', 'completed')], replaced
         assert replaced[0]['continuations'] == 0 and not replaced[0].get('reason')
         assert replaced[0]['id'] != opened['goal']['id']
-        print('ok:   agent switches schemas, protects unfinished goals and replaces completed goals')
+        print('ok:   agent keeps goal tools stable, protects unfinished goals and replaces completed goals')
 
     async with Socket(token) as chat:
         await chat.open()
@@ -599,17 +622,18 @@ async def goals(token):
             opened = await peer.open(cid)
             assert opened['goal'] == states[-1] and opened['goal']['reason'] == 'verified'
             assert [i['text'] for i in opened['items'] if i['type'] == 'user'] == [objective]
-        await chat.send('user_message', text='@say {{tools}}')
-        assert 'goal_update' not in answer(await collect(chat))
-        print('ok:   goal continuation, explicit completion, clean transcript and owner-only tool lifetime')
+        await chat.send('user_message', text='@say {{schemas}}:{{tools}}')
+        check_tools(await collect(chat))
+        print('ok:   goal continuation, explicit completion, clean transcript and stable goal tools')
 
         await start(chat, report + ' @call time_now {} @say again '
                     '@call goal_update {"status":"blocked","reason":"dependency"} @say blocked')
         state = changes(await collect(chat))[-1]
         assert state['status'] == 'blocked' and state['reason'] == 'dependency', state
-        await chat.send('user_message', text='@call goal_create {"objective":"Unauthorized"} @say {{tools}}')
+        await chat.send('user_message', text='@call goal_create {"objective":"Unauthorized"} @say {{schemas}}:{{tools}}')
         rejected = await collect(chat)
-        assert not changes(rejected) and 'goal_create' not in answer(rejected)
+        check_tools(rejected)
+        assert not changes(rejected)
         assert [e['ok'] for e in rejected if e['type'] == 'tool_result'] == [False]
         replacement = dict(name='goal', objective='@say x ' * 21 + report + ' @say done')
         for attempt in (replacement, dict(replacement, replace_goal=dict(state, id=str(uuid4())))):
