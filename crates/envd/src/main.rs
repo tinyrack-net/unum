@@ -6,6 +6,10 @@ mod config;
 mod mcp;
 mod ops;
 mod search;
+#[cfg(unix)]
+mod unix_locale;
+#[cfg(windows)]
+mod windows_shell;
 mod wsl;
 
 use std::{sync::Arc, time::Duration};

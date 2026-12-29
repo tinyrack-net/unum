@@ -64,10 +64,8 @@ impl State {
                 let limit = max_bytes.unwrap_or(MAX_READ_BYTES).min(MAX_READ_BYTES);
                 let file = tokio::fs::File::open(&path).await?;
                 let mut buf = Vec::new();
-                file.take(limit + 1).read_to_end(&mut buf).await?;
-                let truncated = buf.len() as u64 > limit;
-                buf.truncate(limit as usize);
-                Ok(OpValue::File { content: String::from_utf8_lossy(&buf).into_owned(), truncated })
+                file.take(limit + UTF8_LOOKAHEAD as u64).read_to_end(&mut buf).await?;
+                Ok(capped_file(&buf, limit as usize))
             }
             Op::ReadBytes { path } => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -213,7 +211,10 @@ impl State {
         let mut cmd = if let Some(wsl) = &self.wsl {
             wsl.shell(&req)?
         } else {
+            #[cfg(unix)]
             let mut cmd = shell_command(&req.cmd);
+            #[cfg(windows)]
+            let mut cmd = crate::windows_shell::command(&req.cmd).await;
             if let Some(cwd) = &req.cwd {
                 cmd.current_dir(cwd);
             }
@@ -284,36 +285,88 @@ impl State {
     }
 }
 
+// Up to three more bytes distinguish a split scalar from malformed UTF-8.
+pub(crate) const UTF8_LOOKAHEAD: usize = 3;
+
+fn capped_text(data: &[u8], limit: usize) -> (String, bool) {
+    let truncated = data.len() > limit;
+    let mut end = limit.min(data.len());
+    if truncated {
+        for start in limit.saturating_sub(UTF8_LOOKAHEAD)..limit {
+            let valid = data[start..].utf8_chunks().next().unwrap().valid();
+            if valid.chars().next().is_some_and(|c| start + c.len_utf8() > limit) {
+                end = start;
+                break;
+            }
+        }
+    }
+    (String::from_utf8_lossy(&data[..end]).into_owned(), truncated)
+}
+
+pub(crate) fn capped_file(data: &[u8], limit: usize) -> OpValue {
+    let (content, truncated) = capped_text(data, limit);
+    OpValue::File { content, truncated }
+}
+
 async fn read_capped<R: AsyncRead + Unpin>(mut r: R) -> (String, bool) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
-    let mut truncated = false;
     loop {
         match r.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let room = ExecRequest::MAX_OUTPUT_BYTES.saturating_sub(buf.len());
-                if n > room {
-                    truncated = true;
-                }
+                let room = ExecRequest::MAX_OUTPUT_BYTES + UTF8_LOOKAHEAD - buf.len();
                 buf.extend_from_slice(&chunk[..n.min(room)]);
             }
         }
     }
-    (String::from_utf8_lossy(&buf).into_owned(), truncated)
+    capped_text(&buf, ExecRequest::MAX_OUTPUT_BYTES)
+}
+
+#[cfg(test)]
+mod capped_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn output_drains_past_a_split_scalar() {
+        let prefix = "x".repeat(ExecRequest::MAX_OUTPUT_BYTES - 1);
+        let input = format!("{prefix}\u{1f600}{}", "y".repeat(16384));
+        let mut bytes = input.as_bytes();
+        assert_eq!(read_capped(&mut bytes).await, (prefix, true));
+        assert!(bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn file_read_respects_utf8_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("unicode.txt");
+        let text = "a\u{d55c}\u{1f600}";
+        tokio::fs::write(&file, text).await.unwrap();
+        let state = State::new(None);
+        for limit in 0..=text.len() {
+            let op =
+                Op::ReadFile { path: file.to_string_lossy().into_owned(), max_bytes: Some(limit as u64) };
+            let OpValue::File { content, truncated } = state.dispatch(op).await.unwrap() else {
+                panic!("expected file");
+            };
+            let end = (0..=limit).rev().find(|&i| text.is_char_boundary(i)).unwrap();
+            assert_eq!(content, &text[..end]);
+            assert_eq!(truncated, limit < text.len());
+        }
+    }
+
+    #[test]
+    fn malformed_bytes_remain_lossy() {
+        assert_eq!(capped_text(b"\xff\xe2x", 2), ("\u{fffd}\u{fffd}".into(), true));
+        assert_eq!(capped_text(b"\xe2", 1), ("\u{fffd}".into(), false));
+    }
 }
 
 #[cfg(unix)]
 fn shell_command(cmd: &str) -> tokio::process::Command {
     let mut c = tokio::process::Command::new("/bin/sh");
+    crate::unix_locale::configure(&mut c);
     c.arg("-c").arg(cmd);
-    c
-}
-
-#[cfg(windows)]
-fn shell_command(cmd: &str) -> tokio::process::Command {
-    let mut c = tokio::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", cmd]);
     c
 }
 

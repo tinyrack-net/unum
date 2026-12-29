@@ -141,11 +141,9 @@ cat > "$1""#,
             }
             Op::ReadFile { path, max_bytes } => {
                 let max = max_bytes.unwrap_or(1048576).min(1048576) as usize;
-                let mut data =
-                    self.run(&format!(r#"head -c {} < "$1""#, max + 1), &path, None, max + 1).await?;
-                let truncated = data.len() > max;
-                data.truncate(max);
-                Ok(OpValue::File { content: String::from_utf8_lossy(&data).into_owned(), truncated })
+                let size = max + crate::ops::UTF8_LOOKAHEAD;
+                let data = self.run(&format!(r#"head -c {size} < "$1""#), &path, None, size).await?;
+                Ok(crate::ops::capped_file(&data, max))
             }
             Op::ReadBytes { path } => {
                 let data = self.run(r#"test -f "$1" && cat < "$1""#, &path, None, MAX_FILE_BYTES).await?;
