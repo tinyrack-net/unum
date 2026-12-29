@@ -46,12 +46,14 @@ class StreamingReply extends StatefulWidget {
     required this.complete,
     this.actions,
     this.fresh = false,
+    this.reserveActions = true,
     super.key,
   });
 
   final String text;
   final bool latest;
   final bool streaming;
+  final bool reserveActions;
   final bool fresh;
   final bool complete;
   final Widget? actions;
@@ -130,7 +132,9 @@ class _StreamingReplyState extends State<StreamingReply> {
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
       body: document ? ReplySelectionScope(child: body) : body,
-      footer: widget.complete || widget.streaming ? ReplyActions(fresh: _finishing, child: actions) : null,
+      footer: widget.complete || widget.streaming && widget.reserveActions
+          ? ReplyActions(fresh: _finishing, child: actions)
+          : null,
     );
   }
 }

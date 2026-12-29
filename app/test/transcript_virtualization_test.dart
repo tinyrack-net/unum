@@ -103,7 +103,7 @@ void main() {
 
     TRChatToolDisclosure row() => t.widget(find.byType(TRChatToolDisclosure));
     await add(TurnActivity(TurnPhase.reasoning, null, now, now));
-    expect(find.byType(TRChatStatusRow), findsNothing);
+    expect(find.byType(TRChatStatusRow), findsOneWidget);
     await add(const SummaryDelta('s', 'first'));
     expect(find.byType(TRChatStatusRow), findsNothing);
     expect((row().label, row().status), ('Thinking', TRChatToolStatus.running));

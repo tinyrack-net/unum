@@ -1782,99 +1782,162 @@ void main() {
     (w) => w is TRChatToolDisclosure && w.status == TRChatToolStatus.running,
   );
   final ring = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(TRSpinner));
-  void expectRingOnly() {
-    expect(find.byType(TRChatStatusRow), findsNothing);
+  final statusRow = find.byType(TRChatStatusRow);
+  void expectPreparing(WidgetTester t) {
+    expect(statusRow, findsOneWidget);
+    final row = t.widget<TRChatStatusRow>(statusRow);
+    expect(row.status, TRChatToolStatus.running);
+    expect(row.statusLabel, isNotNull);
+    expect(find.descendant(of: statusRow, matching: find.byType(TRSpinner)), findsOneWidget);
     expect(progress, findsNothing);
     expect(ring, findsOneWidget);
   }
 
+  void expectRunningHeader() {
+    expect(statusRow, findsNothing);
+    expect(progress, findsOneWidget);
+    expect(progress.evaluate().single, same(find.byType(TRChatToolDisclosure).evaluate().last));
+    expect(find.descendant(of: progress, matching: find.byType(TRSpinner)), findsOneWidget);
+    expect(ring, findsOneWidget);
+  }
+
   for (final width in [390.0, 1024.0]) {
-    for (final (prose, reading) in [(true, false), (false, false), (true, true)]) {
-      testWidgets(
-        'review ↔ execution keeps tool geometry and scroll at $width after prose=$prose reading=$reading',
-        (t) async {
-          t.view.devicePixelRatio = 1;
-          t.view.physicalSize = Size(width, 740);
-          addTearDown(t.view.reset);
-          final socket = (await _mount(t, adaptive: true)).sockets.single;
-          final now = DateTime.now();
-          socket.snapshot(
-            [
-              for (var i = 0; i < 14; i++) ...[UserItem('Earlier $i'), AssistantItem('Previous $i')],
-              const UserItem('Inspect'),
-              if (prose) const AssistantItem('I will check the workspace.'),
-              const ToolItem('a', 'env_exec', {}),
-            ],
-            running: true,
-            activity: TurnActivity(TurnPhase.executing, 'env_exec', now, now),
-          );
-          await t.pump();
-          for (var i = 0; i < 12; i++) {
-            await t.pump(const Duration(milliseconds: 80));
-          }
-          final pos = t
-              .widgetList<Scrollable>(find.byType(Scrollable))
-              .map((w) => w.controller)
-              .whereType<TranscriptController>()
-              .single
-              .position;
-          expect(pos.extentBefore, greaterThan(0));
-          expect(pos.extentAfter, 0);
-          if (reading) {
-            pos.pointerScroll(-40);
-            await t.pump();
-            expect(pos.extentAfter, 40);
-          }
-          final anchor = prose ? find.byType(StreamingReply).last : find.byType(TRChatUserBubble).last;
-          Finder inside(Finder target) => find.descendant(of: progress, matching: target);
-          // Measure the rendered header on every frame, before follow corrections can mask a jump.
-          Object geometry() {
-            expect(find.byType(TRChatStatusRow), findsNothing);
-            expect(find.byType(TRChatToolDisclosure), findsOneWidget);
-            final current = t.widget<TRChatToolDisclosure>(progress).label;
-
-            return (
-              extent: pos.maxScrollExtent,
-              offset: pos.pixels,
-              anchor: t.getTopLeft(anchor),
-              activity: t.getRect(progress),
-              composer: t.getRect(find.byType(TRChatComposer)),
-              leading: t.getCenter(inside(find.byType(TRSpinner))),
-              label: t.getTopLeft(inside(find.text(current))),
+    for (final preparing in [false, true]) {
+      final transition = preparing ? 'preparing to first tool' : 'review ↔ execution';
+      for (final (prose, reading) in [(true, false), (false, false), (true, true)]) {
+        testWidgets(
+          '$transition keeps tool geometry and scroll at $width after prose=$prose reading=$reading',
+          (t) async {
+            t.view.devicePixelRatio = 1;
+            t.view.physicalSize = Size(width, 740);
+            addTearDown(t.view.reset);
+            final socket = (await _mount(t, adaptive: true)).sockets.single;
+            final now = DateTime.now();
+            socket.snapshot(
+              [
+                for (var i = 0; i < 14; i++) ...[UserItem('Earlier $i'), AssistantItem('Previous $i')],
+                const UserItem('Inspect'),
+                if (prose) const AssistantItem('I will check the workspace.'),
+                if (!preparing) const ToolItem('a', 'env_exec', {}),
+              ],
+              running: true,
+              activity: preparing ? null : TurnActivity(TurnPhase.executing, 'env_exec', now, now),
             );
-          }
-
-          final before = geometry();
-          for (final event in [
-            const ToolResultEvent('a', true, 'ok'),
-            TurnActivity(TurnPhase.reviewing, 'env_exec', now, now),
-            const ToolCallEvent('b', 'env_exec', {}),
-            TurnActivity(TurnPhase.executing, 'env_exec', now, now),
-            const ToolResultEvent('b', true, 'ok'),
-            TurnActivity(TurnPhase.reviewing, 'env_exec', now, now),
-          ]) {
-            socket.frames.add(event);
-            // Sample every vsync, including event delivery and the follow animation.
-            for (var frame = 0; frame < 30; frame++) {
-              final ms = frame == 0 ? 0 : 16;
-              await t.pump(Duration(milliseconds: ms));
-              expect(geometry(), before, reason: '${event.runtimeType} frame $frame');
+            await t.pump();
+            for (var i = 0; i < 12; i++) {
+              await t.pump(const Duration(milliseconds: 80));
             }
-          }
-          await t.pumpWidget(const SizedBox.shrink());
-        },
-      );
+            final pos = t
+                .widgetList<Scrollable>(find.byType(Scrollable))
+                .map((w) => w.controller)
+                .whereType<TranscriptController>()
+                .single
+                .position;
+            expect(pos.extentBefore, greaterThan(0));
+            expect(pos.extentAfter, 0);
+            if (reading) {
+              pos.pointerScroll(-40);
+              await t.pump();
+              expect(pos.extentAfter, 40);
+            }
+            final anchor = prose ? find.byType(StreamingReply).last : find.byType(TRChatUserBubble).last;
+            final stop = t.element(ring);
+            // Measure every frame, before follow corrections can mask a jump.
+            Object geometry() {
+              expect(t.element(ring), same(stop));
+              final waiting = preparing && statusRow.evaluate().isNotEmpty;
+              final activity = waiting ? statusRow : progress;
+              Finder inside(Finder target) => find.descendant(of: activity, matching: target);
+              if (waiting) {
+                expectPreparing(t);
+                expect(find.byType(TRChatToolDisclosure), findsNothing);
+              } else {
+                expectRunningHeader();
+                expect(find.byType(TRChatToolDisclosure), findsOneWidget);
+              }
+              final current = waiting
+                  ? t.widget<TRChatStatusRow>(activity).label
+                  : t.widget<TRChatToolDisclosure>(activity).label;
+
+              return (
+                extent: pos.maxScrollExtent,
+                offset: pos.pixels,
+                anchor: t.getTopLeft(anchor),
+                activity: t.getRect(activity),
+                composer: t.getRect(find.byType(TRChatComposer)),
+                leading: t.getCenter(inside(find.byType(TRSpinner))),
+                label: t.getTopLeft(inside(find.text(current))),
+              );
+            }
+
+            if (preparing) expectPreparing(t);
+            final before = geometry();
+            for (final event in [
+              if (preparing) const ToolCallEvent('a', 'env_exec', {}),
+              const ToolResultEvent('a', true, 'ok'),
+              TurnActivity(TurnPhase.reviewing, 'env_exec', now, now),
+              const ToolCallEvent('b', 'env_exec', {}),
+              TurnActivity(TurnPhase.executing, 'env_exec', now, now),
+              const ToolResultEvent('b', true, 'ok'),
+              TurnActivity(TurnPhase.reviewing, 'env_exec', now, now),
+            ]) {
+              socket.frames.add(event);
+              // Sample every vsync, including event delivery and the follow animation.
+              for (var frame = 0; frame < 30; frame++) {
+                final ms = frame == 0 ? 0 : 16;
+                await t.pump(Duration(milliseconds: ms));
+                expect(geometry(), before, reason: '${event.runtimeType} frame $frame');
+              }
+              expectRunningHeader();
+            }
+            await t.pumpWidget(const SizedBox.shrink());
+          },
+        );
+      }
     }
   }
-  testWidgets('send uses only the stop ring until the first tool', (tester) async {
+
+  testWidgets('reasoning uses its own running header', (t) async {
+    final socket = (await _mount(t)).sockets.single;
+    final now = DateTime.now();
+    socket.snapshot(
+      const [UserItem('inspect'), SummaryItem('s', 'Checking options')],
+      running: true,
+      activity: TurnActivity(TurnPhase.reasoning, null, now, now),
+    );
+    await t.pump();
+    await t.pump();
+    expectRunningHeader();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pending approval has no separate progress row', (t) async {
+    final socket = (await _mount(t)).sockets.single;
+    socket.snapshot(const [
+      UserItem('inspect'),
+      RequestItem(
+        'r',
+        ApprovalRequest(tool: 'env_exec', arguments: {}, summary: 'Inspect'),
+        RequestPending(),
+      ),
+    ], running: true);
+    await t.pump();
+    await t.pump();
+    expect(find.byType(RequestCard), findsOneWidget);
+    expect(statusRow, findsNothing);
+    expect(ring, findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('send keeps one progress indicator across tools, prose and a failed call', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('previous'), ToolItem('old', 'env_exec', {}, ok: true)]);
     await tester.pumpAndSettle();
     _composer(tester).onSend('inspect');
     await tester.pump();
-    expectRingOnly();
+    expectPreparing(tester);
     await tester.pump(const Duration(seconds: 10));
-    expectRingOnly();
+    expectPreparing(tester);
 
     final now = DateTime.now();
     for (final event in [
@@ -1890,23 +1953,23 @@ void main() {
       socket.frames.add(event);
       await tester.pump();
       await tester.pump();
-      if (event is TurnActivity) {
-        expectRingOnly();
-        continue;
+      if (event is TurnActivity || event is AssistantDelta) {
+        expectPreparing(tester);
+      } else if (event is ToolResultEvent && !event.ok) {
+        final failed = tester.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure).last);
+        expect(failed.status, TRChatToolStatus.failed);
+        expect(failed.secondaryLabel, isNotEmpty);
+        expect(statusRow, findsNothing);
+        expect(ring, findsOneWidget);
+      } else {
+        expectRunningHeader();
       }
-      expect(find.byType(TRChatStatusRow), findsNothing);
-      expect(ring, findsOneWidget);
-      if (event is AssistantDelta || event is ToolResultEvent && !event.ok) {
-        expect(progress, findsNothing);
-        continue;
-      }
-      expect(progress, findsOneWidget, reason: event.runtimeType.toString());
-      expect(progress.evaluate().single, same(find.byType(TRChatToolDisclosure).evaluate().last));
-      expect(find.descendant(of: progress, matching: find.byType(TRSpinner)), findsOneWidget);
     }
     socket.frames.add(const TurnDone());
     await tester.pumpAndSettle();
+    expect(statusRow, findsNothing);
     expect(progress, findsNothing);
+    expect(ring, findsNothing);
   });
 
   testWidgets('a running tool shows its own elapsed time, not the turn age', (tester) async {
@@ -1941,20 +2004,21 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('restored prompt uses only the stop ring before text, during streaming and until stop', (
-    tester,
-  ) async {
+  testWidgets('restored prompt keeps preparing before and during streaming until stop', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot(const [UserItem('inspect')], running: true);
     await tester.pump();
     await tester.pump();
-    expectRingOnly();
+    expectPreparing(tester);
     socket.frames.add(const AssistantDelta('partial'));
     await tester.pump();
     await tester.pump();
-    expectRingOnly();
+    expectPreparing(tester);
     socket.frames.add(const TurnDone(stopped: true));
     await tester.pumpAndSettle();
+    final notice = tester.widget<TRChatStatusRow>(statusRow);
+    expect(notice.label, 'Stopped');
+    expect(notice.status, TRChatToolStatus.denied);
     expect(progress, findsNothing);
     expect(ring, findsNothing);
   });
@@ -2216,9 +2280,10 @@ void main() {
     expect(tester.widget<TRChatToolDisclosure>(group).label, 'Tool calls: 3');
     expect(tester.element(ring), same(stop));
     expect(spinner, findsNothing);
-    expect(progress, findsNothing);
+    expectPreparing(tester);
     socket.frames.add(const TurnDone());
     await frame();
+    expect(statusRow, findsNothing);
     expect(ring, findsNothing);
     expect(spinner, findsNothing);
     expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
@@ -2367,6 +2432,7 @@ void main() {
     first.snapshot(const [UserItem('original'), request], running: true);
     await tester.pumpAndSettle();
     expect(_composer(tester).showStopProgress, isFalse);
+    expect(statusRow, findsNothing);
     expect(progress, findsNothing);
     final responder = tester.widget<RequestCard>(find.byType(RequestCard)).responder;
     final stop = _composer(tester).onStop!;
@@ -2393,7 +2459,7 @@ void main() {
     second.frames.add(const RequestUpdated('r', RequestChosen(1)));
     await tester.pump();
     await tester.pump();
-    expectRingOnly();
+    expectPreparing(tester);
     responder.dismiss('r');
     expect(second.writes, ['choose:1']);
     await tester.pumpWidget(const SizedBox.shrink());

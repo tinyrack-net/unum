@@ -533,8 +533,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
     final pending = widget.pendingRequests.where((r) => r.state is RequestPending);
     final live = widget.running && widget.online && !waiting && pending.isEmpty;
-    // Progress updates existing step headers only. Without a step, the
-    // composer already indicates that the turn is running.
+    // Before the next step exists, use its row and clearance. A completed
+    // tool still owns that slot while the model reviews its result.
+    final tail = items.lastOrNull;
+    final preparing = live && tail is! _SummaryItem && tail is! _ToolItem && tail is! _RunItem;
+    Widget prepare() => _PreparingStep(
+      activity: widget.activity,
+      responding: tail is _AssistantItem,
+      joinBefore: _compact(tail),
+    );
     final padding = ChatLayout.transcriptInsets(
       top: TRFloatingPane.topInsetOf(context),
       bottom: widget.bottomInset,
@@ -620,7 +627,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ? !widget.running
             : next is _UserItem;
         final retry = i == newestUser && unanswered;
-        final joinAfter = _compact(next);
+        final joinAfter = _compact(next) || (next == null && preparing);
         build = () => _buildItem(
           item,
           joinBefore: joinBefore,
@@ -663,10 +670,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
         savedPods.clear();
       }
+      if (latest && preparing) {
+        gap(_gap(item, null));
+        children.add(prepare);
+      }
       if (turn >= 0 &&
           !(latest && widget.rejected != null) &&
           (widget.responder != null || (!partial && answer.isNotEmpty)) &&
-          item is! _AssistantItem &&
+          (item is! _AssistantItem || latest && preparing) &&
           // A prompt sent before any reply leaves no response to act on.
           (latest || item is! _UserItem) &&
           (latest || items[i + 1] is _UserItem)) {
@@ -681,6 +692,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
     }
+    if (items.isEmpty && preparing) children.add(prepare);
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
     if (widget.snapshotStart != null && boundary == items.length) split = children.length;
@@ -704,7 +716,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
       if (insetRows.contains(index)) return _centered(_selectable(child));
-      final plain = child is _StepGroup || child is _StepRow || child is SizedBox;
+      final plain = child is _StepGroup || child is _StepRow || child is _PreparingStep || child is SizedBox;
       return _centered(TRChatInset(child: plain ? child : _selectable(child)));
     }
 
@@ -944,6 +956,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           text: text,
           latest: latest,
           streaming: streaming,
+          reserveActions: !streaming,
           complete: endsTurn,
           actions: actions,
           fresh: fresh,
@@ -961,9 +974,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       [item],
       joinBefore: joinBefore,
       joinAfter: joinAfter,
-      progress: streaming && item is _ToolItem && item.status == TRChatToolStatus.succeeded
-          ? _progressLabel()
-          : null,
+      progress: streaming && _stepStatus(item) != TRChatToolStatus.running ? _progressLabel() : null,
     ),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
@@ -1080,6 +1091,29 @@ class _TickerState extends State<_Ticker> {
 
   @override
   Widget build(BuildContext context) => widget.builder(DateTime.now());
+}
+
+/// Occupies the next compact step's position, never a second status below it.
+class _PreparingStep extends StatelessWidget {
+  const _PreparingStep({required this.activity, required this.responding, required this.joinBefore});
+  final TurnActivity? activity;
+  final bool responding, joinBefore;
+
+  @override
+  Widget build(BuildContext context) => _Ticker(
+    builder: (now) {
+      final l = context.l10n;
+      final age = elapsed(activity?.updatedAt, now, messages: l);
+      final label = responding && activity == null
+          ? l.activityWritingAReply
+          : progressLabel(activity, now, messages: l);
+      return TRChatStatusRow.preparing(
+        label: age.isEmpty ? label : '$label ? $age',
+        statusLabel: l.chatRunning,
+        joinBefore: joinBefore,
+      );
+    },
+  );
 }
 
 /// One line for adjacent steps. Requests, answers and screenshots stay in
@@ -1220,7 +1254,8 @@ class _StepRow extends StatelessWidget {
   Widget _row(BuildContext context, String duration) {
     final l = context.l10n;
     final item = this.item;
-    final running = thinking || progress != null;
+    // Keep failure/denial visible while the turn continues in the same row.
+    final running = thinking || (progress != null && _stepStatus(item) == TRChatToolStatus.succeeded);
     // Only expose literal input after the reader opens a group. A skill's
     // name is safe to show on its own; never promote arbitrary input to chat.
     final subject = item is _ToolItem && (nested || item.name.startsWith('skill_'))
