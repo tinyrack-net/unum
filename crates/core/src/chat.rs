@@ -1438,6 +1438,13 @@ impl Conversation {
 
     // ---- turn steps, used by the agent loop
 
+    pub(crate) fn skill_in_context(&self, args: &serde_json::Value, output: &str) -> bool {
+        self.with(|st| {
+            let start = st.handoff().0 - st.persisted.history_base;
+            crate::skill_tools::already_loaded(&st.stored.history[start..], args, output)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn active_history(&self) -> (usize, String, Vec<Message>) {
         self.with(|st| {

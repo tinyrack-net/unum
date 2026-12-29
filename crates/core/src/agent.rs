@@ -829,6 +829,11 @@ impl Runner<'_> {
                     return Ok(Outcome::Cancelled);
                 };
                 let (ok, output) = match result {
+                    // Only shorten direct model reads after authorization and rendering.
+                    // Code and capsule callers always receive the literal file.
+                    Ok(o) if name == "skill_read" && conv.skill_in_context(&args, &o) => {
+                        (true, "SKILL.md is already in the active context (unchanged).".to_owned())
+                    }
                     Ok(o) => (true, o),
                     Err(e) if e.is::<crate::browser::Interrupted>() => (false, e.to_string()),
                     Err(e) => (false, format!("error: {e:#}")),

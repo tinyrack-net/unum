@@ -12,6 +12,29 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use unum_proto::skills::{PutSkill, SkillAccess, SkillFile, SkillSource, SkillSummary};
 
+// Use the actual model history, not the UI transcript or a session-wide cache.
+// Rendered SKILL.md includes the name, revision, capability projection and file list.
+// Reference documents are literal file reads, not activations.
+pub(crate) fn already_loaded(history: &[crate::llm::Message], args: &Value, output: &str) -> bool {
+    if args["file"].as_str().is_some_and(|path| path != "SKILL.md") {
+        return false;
+    }
+    let mut calls = &[][..];
+    for message in history {
+        if message.role != "tool" {
+            calls = message.tool_calls.as_slice();
+        } else if message.content.as_deref() == Some(output)
+            && calls.iter().any(|call| {
+                call.function.name == "skill_read"
+                    && message.tool_call_id.as_deref() == Some(call.id.as_str())
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 const READ: &[&str] = &["skill_list", "skill_tree", "skill_read"];
 const WRITE: &[&str] = &["skill_write", "skill_edit", "skill_move", "skill_delete"];
 pub fn is_skill_tool(name: &str) -> bool {
@@ -321,6 +344,28 @@ mod tests {
     use super::*;
     use Decision::{Ask, Auto, Deny};
     use SkillAccess::{Read, ReadWrite};
+
+    #[test]
+    fn activation_requires_full_matching_body_in_active_history() {
+        use crate::llm::Message;
+        let args = json!({"name":"guide"});
+        let mut request = Message::assistant("");
+        request.tool_calls.push(
+            serde_json::from_value(json!({
+                "id":"a", "function":{"name":"skill_read", "arguments":args.to_string()}
+            }))
+            .unwrap(),
+        );
+        let body = "guide\nFiles and revision: 1\nSKILL.md";
+        let mut history = [request, Message::tool("a", body), Message::user("continue")];
+        assert!(already_loaded(&history, &args, body));
+        assert!(already_loaded(&history, &json!({"name":"guide","file":"SKILL.md"}), body));
+        assert!(!already_loaded(&history, &args, "new revision"));
+        assert!(!already_loaded(&history, &json!({"name":"guide","file":"ref.md"}), body));
+        assert!(!already_loaded(&history[2..], &args, body));
+        history[0].tool_calls[0].function.name = "env_exec".into();
+        assert!(!already_loaded(&history, &args, body));
+    }
 
     #[tokio::test]
     async fn skill_defaults_groups_and_profile_overrides() -> Result<()> {
