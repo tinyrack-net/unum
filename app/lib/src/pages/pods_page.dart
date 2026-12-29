@@ -28,6 +28,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   PodView? view;
   final search = TextEditingController();
   bool searching = false, viewing = false, failed = false, paused = false;
+  bool _menuOpen = false;
   int instance = 0;
 
   /// Present while a view that may refresh is open.
@@ -85,6 +86,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         !failed &&
         !busy &&
         !_covered &&
+        !_menuOpen &&
         route?.isCurrent == true &&
         item == pod &&
         current == refresher &&
@@ -430,14 +432,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               trailing: TRPaneTrailing.icons(
                 options(
                   item,
-                  onOpen: () {
-                    if (browser) {
-                      setState(() {
-                        paused = true;
-                      });
-                      _followRefresh();
-                    }
-                  },
+                  onOpen: browser ? () => setState(() => _menuOpen = true) : null,
+                  onClose: browser ? () => setState(() => _menuOpen = false) : null,
                 ),
               ),
             ),
@@ -455,6 +451,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                           )
                         : PodBrowser(
                             key: ValueKey(instance),
+                            // A menu action can keep a dialog above the view after the menu closes.
+                            covered: _menuOpen || busy,
                             queries: widget.session.queries,
                             pod: item,
                             refresh: refresher,

@@ -153,6 +153,7 @@ class PodBrowser extends StatefulWidget {
   const PodBrowser({
     required this.queries,
     required this.pod,
+    this.covered = false,
     required this.onFailure,
     this.refresh,
     this.onLoaded,
@@ -162,12 +163,16 @@ class PodBrowser extends StatefulWidget {
   final VoidCallback? onLoaded;
   final SessionQueries queries;
   final PodSummary pod;
+  final bool covered;
   final VoidCallback onFailure;
   @override
   State<PodBrowser> createState() => _PodBrowserState();
 }
 
 class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
+  @override
+  bool get _covered => widget.covered;
+
   Timer? _watch;
   bool _busy = false, _checking = false, _loaded = false, _refreshing = false;
   int _sequence = 0;
@@ -277,6 +282,7 @@ abstract class _NativeSurfaceState<T extends StatefulWidget> extends State<T> wi
   static String? _owner;
   final _id = 'view-${++_next}';
   final _surface = GlobalKey();
+  bool get _covered => false;
   bool get _overlay => Platform.isWindows || Platform.isLinux;
   MethodChannel? _channel;
   Timer? _startup;
@@ -412,7 +418,10 @@ abstract class _NativeSurfaceState<T extends StatefulWidget> extends State<T> wi
       final box = _surface.currentContext?.findRenderObject() as RenderBox?;
       if (box == null || !box.hasSize || box.size.isEmpty) return;
       final ratio = View.of(context).devicePixelRatio;
-      final rect = (box.localToGlobal(Offset.zero) * ratio) & (box.size * ratio);
+      // Desktop child windows paint above Flutter. Empty bounds hide the
+      // native surface without destroying its document or bridge.
+      if (_covered && _channel == null) return;
+      final rect = _covered ? Rect.zero : (box.localToGlobal(Offset.zero) * ratio) & (box.size * ratio);
       if (rect == _rect) return;
       _rect = rect;
       final args = {

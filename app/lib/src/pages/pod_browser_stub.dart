@@ -8,6 +8,7 @@ class PodBrowser extends StatelessWidget {
   const PodBrowser({
     required SessionQueries queries,
     required PodSummary pod,
+    bool covered = false,
     required VoidCallback onFailure,
     CapsuleRefresh? refresh,
     VoidCallback? onLoaded,

@@ -373,7 +373,7 @@ const char* text(FlValue* args, const char* key) {
              ? fl_value_get_string(value) : nullptr;
 }
 
-bool bounds(Host* host, FlValue* args) {
+bool bounds(Host* host, FlValue* args, int minimum = 1) {
   auto number = [args](const char* key, int min, int* out) {
     auto* value = fl_value_lookup_string(args, key);
     if (!value || fl_value_get_type(value) != FL_VALUE_TYPE_INT) return false;
@@ -384,7 +384,7 @@ bool bounds(Host* host, FlValue* args) {
   };
   auto& p = host->pixels;
   return number("x", -65535, &p.x) && number("y", -65535, &p.y) &&
-         number("width", 1, &p.width) && number("height", 1, &p.height);
+         number("width", minimum, &p.width) && number("height", minimum, &p.height);
 }
 
 bool reply(Host* host, const char* data) {
@@ -503,7 +503,9 @@ bool dispatch(Host* host, const char* method, FlValue* args) {
     close_view(host, false);
     return true;
   }
-  if (!strcmp(method, "bounds") && bounds(host, args)) {
+  if (!strcmp(method, "bounds") && bounds(host, args, 0)) {
+    gtk_widget_set_visible(GTK_WIDGET(host->view),
+                           host->pixels.width > 0 && host->pixels.height > 0);
     gtk_widget_queue_resize(host->overlay);
     return true;
   }
