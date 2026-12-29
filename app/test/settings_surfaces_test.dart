@@ -211,7 +211,8 @@ void main() {
       'mcp_editor': 'Select Select',
       'mcp_page': 'Editor Zone',
       'notes_page': 'Danger Select AccessChoice',
-      'pod_management': 'Menu Dialog Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',
+      'pod_management':
+          'Menu Dialog Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',
       'pods_page': 'Danger Viewer Danger',
       'policy_page': 'Select Danger',
       'provider_options': 'Select Select',
