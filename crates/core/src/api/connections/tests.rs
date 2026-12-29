@@ -19,7 +19,10 @@ struct Upstream {
 async fn upstream() -> Upstream {
     let account = Arc::new(AtomicU16::new(200));
     let status = account.clone();
-    let list = || json!({"data":[{"id":"model-b"},{"id":"model-a","context_window":123456}]});
+    let list = || {
+        json!({"data":[{"id":"model-b"},{"id":"model-a","context_window":123456,
+        "max_input_tokens":120000,"max_output_tokens":8192}]})
+    };
     let router = Router::new()
         .route(
             "/token",
@@ -510,6 +513,58 @@ async fn first_run_can_sign_in_to_an_account() {
 }
 
 #[tokio::test]
+async fn model_limits_are_independent_of_each_other_and_discovery() {
+    let s = Server::new().await;
+    let token = s.setup().await;
+    let draft = s.check(&token, s.local("ok")).await["draft_id"].clone();
+    let saved = s.ok("POST", PROVIDERS, &token, json!({"draft_id":draft,"default_model":"model-b"})).await;
+    let path = format!("{PROVIDERS}/{}", saved["providers"][0]["id"].as_str().unwrap());
+    let options = format!("{path}/options?model=model-a");
+    let hints = s.ok("GET", &options, &token, Value::Null).await;
+    assert_eq!(hints["automatic_window"], json!({"window":123456,"window_source":"provider"}));
+    assert_eq!(hints["automatic_input"], 120000);
+    assert_eq!(hints["automatic_output"], 8192);
+
+    let app = s.app.for_owner(crate::PRIMARY);
+    let effective = async || {
+        let p = app.store.llm().await.unwrap().providers.remove(0);
+        let llm = LlmClient::for_model(&p, &app.vault, Uuid::nil(), &app.models, "model-a".into(), None);
+        (llm.input_limit, llm.known_output_limit())
+    };
+    assert_eq!(effective().await, (Some(120000), Some(8192)));
+    let initial = json!({"model_overrides":{"m":{"context_window":4096}},"model_efforts":{"m":"high"}});
+    let before = s.ok("PATCH", &path, &token, initial).await;
+    let inputs = json!({"model-a":1024,"m":100000000});
+    let outputs = json!({"model-a":1,"m":100000000});
+    s.ok("PATCH", &path, &token, json!({"model_input_overrides":inputs})).await;
+    let edited = s.ok("PATCH", &path, &token, json!({"model_output_overrides":outputs})).await;
+    let p = &edited["providers"][0];
+    assert_eq!(effective().await, (Some(1024), Some(1)));
+    assert_eq!(p["model_input_overrides"], inputs);
+    assert_eq!(p["model_output_overrides"], outputs);
+    assert_eq!(p["automatic_inputs"], json!({"model-a":120000}));
+    assert_eq!(p["automatic_outputs"], json!({"model-a":8192}));
+    assert_eq!(s.ok("GET", &options, &token, Value::Null).await, hints);
+    for body in [
+        json!({"model_input_overrides":{" m":1024}}),
+        json!({"model_output_overrides":{"":1}}),
+        json!({"model_input_overrides":{"m":1023}}),
+        json!({"model_input_overrides":{"m":100000001}}),
+        json!({"model_input_overrides":{},"model_output_overrides":{"m":0}}),
+        json!({"model_output_overrides":{"m":100000001}}),
+    ] {
+        assert_eq!(s.call("PATCH", &path, &token, body).await.0, 400);
+    }
+    assert_eq!(s.ok("GET", PROVIDERS, &token, Value::Null).await, edited);
+    let partial = s.ok("PATCH", &path, &token, json!({"model_input_overrides":{}})).await;
+    assert_eq!(effective().await, (Some(120000), Some(1)));
+    assert_eq!(partial["providers"][0]["model_output_overrides"], outputs);
+    s.ok("PATCH", &path, &token, json!({"model_output_overrides":{}})).await;
+    assert_eq!(s.ok("GET", PROVIDERS, &token, Value::Null).await, before);
+    s.finish().await;
+}
+
+#[tokio::test]
 async fn a_failed_change_leaves_the_connection_and_credential_intact() {
     let s = Server::new().await;
     let token = s.setup().await;
@@ -519,8 +574,8 @@ async fn a_failed_change_leaves_the_connection_and_credential_intact() {
     let path = format!("{PROVIDERS}/{id}");
     assert!(saved["providers"][0]["codex_default_version"].is_null());
     let credential = s.credentials().await;
-    let edits =
-        json!({"name":"Mine","model_overrides":{"m":{"context_window":2048}},"model_efforts":{"m":"high"}});
+    let edits = json!({"name":"Mine","model_input_overrides":{"m":2048},"model_output_overrides":{"m":512},
+            "model_overrides":{"m":{"context_window":2048}},"model_efforts":{"m":"high"}});
     let before = s.ok("PATCH", &path, &token, edits).await;
     assert_eq!(
         before["providers"][0]["automatic_windows"]["model-a"],
@@ -568,7 +623,15 @@ async fn a_failed_change_leaves_the_connection_and_credential_intact() {
     let p = &custom["providers"][0];
     assert_eq!((&p["kind"], &p["name"], &p["id"]), (&json!("custom"), &json!("Mine"), &json!(id)));
     assert!(p.get("preset").is_none());
-    for field in ["model_overrides", "model_efforts", "automatic_windows"] {
+    for field in [
+        "model_overrides",
+        "model_input_overrides",
+        "model_output_overrides",
+        "model_efforts",
+        "automatic_windows",
+        "automatic_inputs",
+        "automatic_outputs",
+    ] {
         assert_eq!(p[field], before["providers"][0][field], "{field}");
     }
     assert_eq!(custom["default_model"], before["default_model"]);
@@ -652,7 +715,10 @@ async fn a_configured_window_wins_without_hiding_the_reported_one() {
         let manager = crate::context::Manager::for_chat(Some(&draft), &llm, "system", &[]).unwrap();
         let usage = manager.estimate(&draft).await.unwrap();
         assert_eq!((usage.window, usage.window_source), (expected, Configured));
-        assert!(usage.budget < expected && usage.budget > expected / 2);
+        // A larger configured window does not discard the separate provider input limit.
+        let expected_budget =
+            crate::context::history_budget(expected, usage.fixed).min(120_000 - 120_000 / 20 - usage.fixed);
+        assert_eq!(usage.budget, expected_budget);
     }
     assert_eq!(app.models.for_provider(&p, "claude-x", None), (200_000, Known));
     s.finish().await;

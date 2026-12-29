@@ -55,6 +55,8 @@ pub struct LlmClient {
     // Messages requires a positive generation limit even when the caller
     // requested no cap. Never use the input context window as that limit.
     messages_output: std::sync::Arc<tokio::sync::OnceCell<usize>>,
+    pub(crate) input_limit: Option<usize>,
+    output_override: Option<usize>,
     pub window: usize,
     pub window_source: unum_proto::client::WindowSource,
 }
@@ -161,16 +163,26 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
 pub struct Discovered {
     pub id: String,
     pub window: Option<usize>,
+    pub input: Option<usize>,
     pub output: Option<usize>,
     pub efforts: Option<Vec<String>>,
 }
-fn detected(item: &Value) -> Option<usize> {
-    ["context_window", "max_input_tokens", "context_length", "max_model_len", "inputTokenLimit"]
-        .iter()
-        .find_map(|key| item[*key].as_u64())
-        .filter(|n| (1024..=100_000_000).contains(n))
-        .map(|n| n as usize)
+impl Discovered {
+    fn from_item(id: &str, item: &Value, output: Option<usize>, efforts: Option<Vec<String>>) -> Self {
+        let limit =
+            |key: &str| item[key].as_u64().filter(|n| (1024..=100_000_000).contains(n)).map(|n| n as usize);
+        let input = limit("max_input_tokens").or_else(|| limit("inputTokenLimit"));
+        // An input ceiling doubles as the window only when no total was advertised.
+        let window =
+            ["context_window", "context_length", "max_model_len"].into_iter().find_map(limit).or(input);
+        Self { id: id.to_owned(), window, input, output, efforts }
+    }
 }
+
+fn reported_output(value: &Value) -> Option<usize> {
+    value.as_u64().filter(|n| (1..=100_000_000).contains(n)).map(|n| n as usize)
+}
+
 fn window_key(provider: uuid::Uuid, binding: &str, model: &str, version: Option<&str>) -> String {
     // Isolate version-dependent catalog hints without changing continuation identity
     // or losing existing default-version rows.
@@ -265,9 +277,11 @@ impl LlmClient {
         override_window: Option<usize>,
     ) -> Self {
         let mut client = Self::provider(provider, vault, session);
-        client.messages_output = std::sync::Arc::new(tokio::sync::OnceCell::new_with(
-            catalog.get(&client.window_key(&model)).output,
-        ));
+        let info = catalog.get(&client.window_key(&model));
+        client.input_limit = provider.model_input_overrides.get(&model).copied().or(info.input);
+        client.output_override = provider.model_output_overrides.get(&model).copied();
+        client.messages_output =
+            std::sync::Arc::new(tokio::sync::OnceCell::new_with(client.output_override.or(info.output)));
         (client.window, client.window_source) = catalog.for_provider(provider, &model, override_window);
         client.effort = provider.model_efforts.get(&model).cloned();
         client.transport.context.model.clone_from(&model);
@@ -291,6 +305,8 @@ impl LlmClient {
             account: p.config.account().map(str::to_owned),
             effort: None,
             messages_output: Default::default(),
+            input_limit: None,
+            output_override: None,
             window: default_window(&model),
             window_source: default_source(&model),
             protocol: Protocol::from_protocol(&endpoint.protocol),
@@ -312,6 +328,8 @@ impl LlmClient {
             account: None,
             effort: None,
             messages_output: Default::default(),
+            input_limit: None,
+            output_override: None,
             window: default_window(&model),
             window_source: default_source(&model),
             model,
@@ -424,6 +442,10 @@ fn binding(base: &str, preset: &str, credential: Option<uuid::Uuid>) -> String {
 }
 
 impl LlmClient {
+    pub(crate) fn known_output_limit(&self) -> Option<usize> {
+        self.messages_output.get().copied().filter(|&n| n > 0)
+    }
+
     fn continuation(&self, parts: Vec<Value>) -> Continuation {
         Continuation {
             binding: self.binding.clone(),
@@ -440,6 +462,25 @@ impl LlmClient {
 }
 
 impl Message {
+    // Estimate visible text, not transport bytes. Never mutate the replay payload.
+    pub(crate) fn for_token_count(&self) -> std::borrow::Cow<'_, Self> {
+        if self.media.is_empty() && self.continuation.is_none() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut text = self.clone();
+        text.media.clear();
+        if let Some(c) = &mut text.continuation {
+            for part in &mut c.parts {
+                if part["type"] == "reasoning"
+                    && let Some(obj) = part.as_object_mut()
+                {
+                    obj.remove("encrypted_content");
+                }
+            }
+        }
+        std::borrow::Cow::Owned(text)
+    }
+
     pub fn strip_private(&mut self) {
         self.reasoning_content = None;
         self.continuation = None;

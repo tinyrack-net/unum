@@ -61,6 +61,68 @@ void main() {
     ]);
   });
 
+  final maxInput = find.byKey(const ValueKey('provider-input'));
+  final maxOutput = find.byKey(const ValueKey('provider-output'));
+
+  testWidgets('independent input and output ranges and automatic hints', (t) async {
+    final server = await openProvider(
+      t,
+      presetProvider(
+        extra: {
+          'automatic_inputs': {'alpha': 96000},
+        },
+      ),
+    );
+    await t.tap(find.byKey(const ValueKey('provider-add-model')));
+    await t.pumpAndSettle();
+    t.widget<TRSelect<String>>(modelSelect).onValueChange!('alpha');
+    await t.pumpAndSettle();
+    expect(t.widget<TRTextField>(maxInput).placeholder, 'Auto: 96,000');
+    expect(t.widget<TRTextField>(maxOutput).placeholder, l.providerLimitMissing);
+    for (final (input, output) in [('1023', '0'), ('100000001', '100000001'), ('1.5', 'a')]) {
+      await type(t, maxInput, input);
+      await type(t, maxOutput, output);
+      await press(t, 'Apply');
+      expect(errorOf(t, maxInput), l.providerWindowRange);
+      expect(errorOf(t, maxOutput), l.providerOutputRange);
+    }
+    await type(t, maxInput, '1024');
+    await type(t, maxOutput, '1');
+    await press(t, 'Apply');
+    expect(find.textContaining('Max input tokens: 1,024'), findsOneWidget);
+    expect(find.textContaining('Max output tokens: 1'), findsOneWidget);
+    await press(t, 'Save changes');
+    expect(server.sent(_patch), [
+      {
+        'model_input_overrides': {'alpha': 1024},
+        'model_output_overrides': {'alpha': 1},
+      },
+    ]);
+  });
+
+  testWidgets('blank removes an output-only override without patching other limits', (t) async {
+    final server = await openProvider(
+      t,
+      presetProvider(
+        extra: {
+          'model_output_overrides': {'alpha': 256},
+          'model_input_overrides': {'beta': 100000000},
+          'automatic_outputs': {'alpha': 4096},
+        },
+      ),
+    );
+    await press(t, 'alpha');
+    expect(t.widget<TRTextField>(maxOutput).controller!.text, '256');
+    await type(t, maxOutput, '');
+    expect(t.widget<TRTextField>(maxOutput).placeholder, 'Auto: 4,096');
+    await press(t, 'Apply');
+    expect(find.text('alpha'), findsNothing);
+    await press(t, 'Save changes');
+    expect(server.sent(_patch), [
+      {'model_output_overrides': {}},
+    ]);
+  });
+
   testWidgets('a provider without a listing takes typed model settings', (t) async {
     final server = await openProvider(t, presetProvider());
     server.models = <String>[];

@@ -184,7 +184,7 @@ pub(super) async fn commit(app: &UserScope, draft: Draft, saved: &Provider) {
 
 /// Discovery metadata is a hint; failure to persist it must not fail the request.
 pub(super) async fn record(app: &UserScope, p: &Provider, models: &[Discovered]) {
-    let limits: Vec<_> = models.iter().map(|m| (p.window_key(&m.id), m.window, m.output)).collect();
+    let limits: Vec<_> = models.iter().map(|m| (p.window_key(&m.id), m.window, m.input, m.output)).collect();
     let _ = app.models.record_limits(limits).await;
     let efforts: Vec<_> = models.iter().map(|m| (p.window_key(&m.id), m.efforts.clone())).collect();
     let _ = app.models.record_efforts(efforts).await;
@@ -388,6 +388,8 @@ fn build(
         bearer,
         header_names,
         model_overrides: Default::default(),
+        model_input_overrides: Default::default(),
+        model_output_overrides: Default::default(),
         model_efforts: Default::default(),
         codex_version: previous.and_then(|p| p.codex_version.clone()),
         binding_key: None,
@@ -438,6 +440,8 @@ pub(super) fn apply(current: &mut Provider, draft: &Draft) -> Result<(), ApiErro
         name: std::mem::take(&mut current.name),
         codex_version: current.codex_version.take(),
         model_overrides: std::mem::take(&mut current.model_overrides),
+        model_input_overrides: std::mem::take(&mut current.model_input_overrides),
+        model_output_overrides: std::mem::take(&mut current.model_output_overrides),
         model_efforts: std::mem::take(&mut current.model_efforts),
         ..new
     };

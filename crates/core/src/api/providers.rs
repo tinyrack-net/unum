@@ -8,7 +8,7 @@ use crate::{
     llm::{ListError, catalog::Catalog},
     store::{Connections, Provider, presets, valid_model},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use unum_proto::client::{
     AutomaticWindow, DefaultModel, LlmProviderView, LlmProviders, PatchLlmProvider, SaveConnection,
 };
@@ -20,8 +20,28 @@ fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
         .map(|p| {
             let endpoint = p.endpoint();
             let default = c.default_model.as_ref().filter(|d| d.provider == p.id).map(|d| &d.model);
-            let models: BTreeSet<_> =
-                default.into_iter().chain(p.model_overrides.keys()).chain(p.model_efforts.keys()).collect();
+            let models: BTreeSet<_> = default
+                .into_iter()
+                .chain(p.model_overrides.keys())
+                .chain(p.model_input_overrides.keys())
+                .chain(p.model_output_overrides.keys())
+                .chain(p.model_efforts.keys())
+                .collect();
+            let mut automatic_windows = BTreeMap::new();
+            let mut automatic_inputs = BTreeMap::new();
+            let mut automatic_outputs = BTreeMap::new();
+            for id in models {
+                let key = p.window_key(id);
+                let (window, window_source) = catalog.resolve(&key, id, None);
+                automatic_windows.insert(id.clone(), AutomaticWindow { window, window_source });
+                let info = catalog.get(&key);
+                if let Some(input) = info.input {
+                    automatic_inputs.insert(id.clone(), input);
+                }
+                if let Some(output) = info.output {
+                    automatic_outputs.insert(id.clone(), output);
+                }
+            }
             LlmProviderView {
                 id: p.id,
                 name: p.name.clone(),
@@ -30,14 +50,12 @@ fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
                 kind: p.config.kind(),
                 preset: p.config.preset_id().map(str::to_owned),
                 model_overrides: p.model_overrides.clone(),
+                model_input_overrides: p.model_input_overrides.clone(),
+                model_output_overrides: p.model_output_overrides.clone(),
                 model_efforts: p.model_efforts.clone(),
-                automatic_windows: models
-                    .into_iter()
-                    .map(|id| {
-                        let (window, window_source) = catalog.resolve(&p.window_key(id), id, None);
-                        (id.clone(), AutomaticWindow { window, window_source })
-                    })
-                    .collect(),
+                automatic_windows,
+                automatic_inputs,
+                automatic_outputs,
                 key_source: if p.bearer || p.config.account().is_some() { "vault" } else { "none" }.into(),
                 base_url: endpoint.base_url,
                 protocol: endpoint.protocol,
@@ -106,6 +124,22 @@ fn edit(p: &mut Provider, input: PatchLlmProvider) -> Result<(), ApiError> {
             }
         }
         p.model_overrides = overrides;
+    }
+    for (values, target, min) in [
+        (input.model_input_overrides, &mut p.model_input_overrides, 1024),
+        (input.model_output_overrides, &mut p.model_output_overrides, 1),
+    ] {
+        if let Some(values) = values {
+            for (id, limit) in &values {
+                if !valid_model(id) {
+                    return Err(invalid("Choose a valid model ID."));
+                }
+                if !(min..=100_000_000).contains(limit) {
+                    return Err(invalid("Invalid model token limit"));
+                }
+            }
+            *target = values;
+        }
     }
     if let Some(efforts) = input.model_efforts {
         for (id, level) in &efforts {
@@ -238,8 +272,14 @@ pub(super) async fn options(
 ) -> ApiResult<unum_proto::client::ModelOptions> {
     let c = app.store.llm().await?;
     let p = c.find(id).ok_or_else(missing)?;
+    let key = p.window_key(&query.model);
+    let info = app.models.get(&key);
+    let (window, window_source) = app.models.resolve(&key, &query.model, None);
     Ok(Json(unum_proto::client::ModelOptions {
-        efforts: app.models.efforts(&p.window_key(&query.model), &query.model),
+        automatic_window: Some(AutomaticWindow { window, window_source }),
+        automatic_input: info.input,
+        automatic_output: info.output,
+        efforts: app.models.efforts(&key, &query.model),
         default_effort: p.model_efforts.get(&query.model).cloned(),
     }))
 }

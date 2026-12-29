@@ -285,7 +285,14 @@ class DemoBackend implements LocalBackend {
         row['codex_version'] = version.isEmpty ? null : version;
       }
       row.addAll({
-        for (final field in ['name', 'model_overrides', 'model_efforts']) field: ?input[field],
+        for (final field in [
+          'name',
+          'model_overrides',
+          'model_input_overrides',
+          'model_output_overrides',
+          'model_efforts',
+        ])
+          field: ?input[field],
       });
     }
     return reply(data);
@@ -729,6 +736,8 @@ class DemoBackend implements LocalBackend {
         if (_allKinds && !_noConnections) ...[
           provider('go', 'OpenCode Go', _preset('opencode-go'))
             ..['model_efforts'] = {_models.first: 'high'}
+            ..['automatic_inputs'] = {_models.first: 180000}
+            ..['automatic_outputs'] = {_models.first: 8192}
             ..['automatic_windows'] = {
               _models.first: {'window': 200000, 'window_source': 'known'},
             },

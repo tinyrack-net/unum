@@ -143,6 +143,8 @@ fn provider(p: OldProvider) -> Result<Provider> {
         bearer: p.bearer,
         header_names: p.header_names,
         model_overrides: p.model_overrides,
+        model_input_overrides: Default::default(),
+        model_output_overrides: Default::default(),
         model_efforts: p.model_efforts,
         codex_version: None,
         binding_key: None,
