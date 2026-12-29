@@ -195,8 +195,13 @@ impl Reply {
         summary: &mut impl FnMut(&str),
     ) -> Result<()> {
         if !v["error"].is_null() {
-            crate::llm::check_refusal(&v["error"])?;
-            bail!("LLM stream returned an error");
+            return crate::llm::stream_error::fail(&v["error"]);
+        }
+        if v["type"] == "response.failed" && !v["response"]["error"].is_null() {
+            return crate::llm::stream_error::fail(&v["response"]["error"]);
+        }
+        if v["type"] == "error" && !v["code"].is_null() {
+            return crate::llm::stream_error::fail(v);
         }
         let before = self.text.len();
         let thought = self.thought.len();
@@ -398,6 +403,29 @@ mod tests {
         reply.responses(&items.normalize(&terminal).unwrap().unwrap()).unwrap();
         let msg = reply.finish(&client(Protocol::Responses)).unwrap();
         assert_eq!(msg.tool_calls[0].id, "a");
+    }
+
+    #[test]
+    fn native_stream_errors_keep_retry_hints_and_refusals() {
+        let classify = |protocol, event: Value| {
+            Reply::default().event(protocol, &event, &mut |_| {}, &mut |_| {}, &mut |_| {}).unwrap_err()
+        };
+        let err = classify(
+            Protocol::Responses,
+            json!({"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded", "retry_after":12}}}),
+        );
+        let transient = err.downcast_ref::<crate::llm::retry::Transient>().unwrap();
+        assert_eq!(transient.after, Some(std::time::Duration::from_secs(12)));
+        for (protocol, event) in [
+            (Protocol::Responses, json!({"type":"error","code":"server_error"})),
+            (Protocol::Messages, json!({"type":"error","error":{"type":"overloaded_error"}})),
+        ] {
+            assert!(classify(protocol, event).is::<crate::llm::retry::Transient>());
+        }
+        assert!(
+            classify(Protocol::Responses, json!({"type":"error","code":"content_filter"}))
+                .is::<crate::llm::ModelRefusal>()
+        );
     }
 
     #[test]

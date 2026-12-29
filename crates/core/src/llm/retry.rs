@@ -23,8 +23,10 @@ pub(super) fn retry_after(value: &str) -> Option<Duration> {
     Some(httpdate::parse_http_date(value).ok()?.duration_since(SystemTime::now()).unwrap_or_default())
 }
 
-fn delay(error: &anyhow::Error, attempt: usize) -> Option<Duration> {
-    let backoff = Duration::from_secs(*[1, 2].get(attempt)?);
+fn delay(error: &anyhow::Error, attempt: usize, active_goal: bool) -> Option<Duration> {
+    // One shared budget across transport, HTTP and in-stream failures.
+    let schedule: &[u64] = if active_goal { &[1, 2, 4] } else { &[1, 2] };
+    let backoff = Duration::from_secs(*schedule.get(attempt)?);
     if let Some(e) = error.downcast_ref::<Transient>() {
         let wait = backoff.max(e.after.unwrap_or_default());
         // Don't violate long Retry-After directives or sleep indefinitely.
@@ -54,6 +56,20 @@ fn delay(error: &anyhow::Error, attempt: usize) -> Option<Duration> {
 impl LlmClient {
     pub async fn chat_stream(
         &self,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        max_tokens: Option<usize>,
+        text: impl FnMut(&str),
+        progress: impl FnMut(Option<&str>),
+        summary: impl FnMut(&str),
+    ) -> Result<(Message, Usage)> {
+        self.chat_stream_with_goal(false, messages, tools, max_tokens, text, progress, summary).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_stream_with_goal(
+        &self,
+        active_goal: bool,
         messages: &[Message],
         tools: &[ToolSpec],
         max_tokens: Option<usize>,
@@ -91,7 +107,7 @@ impl LlmClient {
             if emitted && max_tokens.is_none() {
                 return result;
             }
-            let Some(wait) = delay(error, attempt) else { return result };
+            let Some(wait) = delay(error, attempt, active_goal) else { return result };
             tracing::warn!(
                 attempt = attempt + 1,
                 ?wait,
@@ -114,11 +130,13 @@ mod tests {
                 after: retry_after(value),
             })
         };
-        assert_eq!(delay(&error("10"), 0), Some(Duration::from_secs(10)));
-        assert_eq!(delay(&error("120"), 0), None);
-        assert_eq!(delay(&error("0"), 2), None);
-        assert_eq!(delay(&error("Sun, 06 Nov 1994 08:49:37 GMT"), 1), Some(Duration::from_secs(2)));
-        assert_eq!(delay(&anyhow::anyhow!("invalid credential"), 0), None);
+        assert_eq!(delay(&error("0"), 2, true), Some(Duration::from_secs(4)));
+        assert_eq!(delay(&error("0"), 3, true), None);
+        assert_eq!(delay(&error("10"), 0, false), Some(Duration::from_secs(10)));
+        assert_eq!(delay(&error("120"), 0, false), None);
+        assert_eq!(delay(&error("0"), 2, false), None);
+        assert_eq!(delay(&error("Sun, 06 Nov 1994 08:49:37 GMT"), 1, false), Some(Duration::from_secs(2)));
+        assert_eq!(delay(&anyhow::anyhow!("invalid credential"), 0, false), None);
     }
 }
 
@@ -131,6 +149,50 @@ mod integration {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[tokio::test]
+    async fn goal_shares_three_retries_across_http_and_stream_errors() -> Result<()> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = LlmClient::new(format!("http://{}", listener.local_addr()?), None, "test".into());
+        let router = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                assert_eq!(body["messages"][1]["tool_call_id"], "existing");
+                assert_eq!(body["messages"][1]["content"], "saved");
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        return reqwest::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    (
+                        [("content-type", "text/event-stream")],
+                        "data: {\"error\":{\"code\":\"server_error\"}}\n\n",
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let err = client
+            .chat_stream_with_goal(
+                true,
+                &[Message::user("test"), Message::tool("existing", "saved")],
+                &[],
+                None,
+                |_| {},
+                |_| {},
+                |_| {},
+            )
+            .await
+            .err()
+            .unwrap();
+        server.abort();
+        assert!(err.is::<Transient>());
+        assert_eq!(count.load(Ordering::SeqCst), 4);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn retry_only_before_visible_output() -> Result<()> {
