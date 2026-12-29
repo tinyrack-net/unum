@@ -51,11 +51,39 @@ void main() {
     });
   }
 
+  for (final available in [0, 2]) {
+    testWidgets('MCP command never guesses between $available available computers', (t) async {
+      final session = Scenario.find('mcp.create')!.create();
+      addTearDown(session.dispose);
+      final envs = session.backend.envs;
+      if (available == 0) {
+        envs.clear();
+      } else {
+        envs.add({...envs.first, 'name': 'second', 'display_name': 'Second'});
+      }
+      await open(t, McpEditor(session: session));
+      await t.enterText(field(l.mcpPaste), 'npx demo');
+      await t.pumpAndSettle();
+      final where = t.widget<TRSelect<String>>(find.byType(TRSelect<String>).first);
+      if (available == 0) {
+        expect(find.text(l.mcpNoAvailableEnv), findsOneWidget);
+        return;
+      }
+      expect(where.value, isNull);
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave));
+      await t.pumpAndSettle();
+      expect(find.text(l.requestRequiredField(l.mcpWhere)), findsOneWidget);
+      where.onValueChange!('env:second');
+      await t.pumpAndSettle();
+      expect(find.text(l.requestRequiredField(l.mcpWhere)), findsNothing);
+    });
+  }
+
   testWidgets('MCP name validation is inline once and clears when corrected', (t) async {
     final session = Scenario.find('mcp.create')!.create();
     addTearDown(session.dispose);
     await open(t, McpEditor(session: session));
-    await t.enterText(field(l.mcpServerURL), 'https://example.test/mcp');
+    await t.enterText(field(l.mcpPaste), 'https://example.test/mcp');
     await t.pumpAndSettle();
     await t.enterText(field(l.commonName), '');
     await t.pumpAndSettle();

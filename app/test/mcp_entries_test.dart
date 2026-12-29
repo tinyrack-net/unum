@@ -164,6 +164,10 @@ void main() {
     expect(explainMcpError(l, 'Invalid server name').$2, McpField.name);
     expect(explainMcpError(l, 'WSL supports commands only, not URLs').$2, McpField.url);
     expect(explainMcpError(l, 'HTTP 401').$1, l.mcpErrorAuth);
+    expect(explainMcpError(l, 'MCP_UNTRUSTED_MOUNT_POINT'), (l.mcpMount, McpField.command));
+    expect(explainMcpError(l, 'Windows (os error 448)'), (l.mcpMount, McpField.command));
+    expect(explainMcpError(l, 'MCP_CWD_INVALID'), (l.mcpBadFolder, McpField.folder));
+    expect(explainMcpError(l, 'MCP_PATH_NOT_FOUND'), (l.mcpBadCommand, McpField.command));
     expect(explainMcpError(l, 'boom').$1, l.mcpErrorGeneric);
   });
 }

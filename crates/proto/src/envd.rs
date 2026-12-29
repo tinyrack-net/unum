@@ -52,14 +52,30 @@ pub struct LocalMcpConfig {
     pub status: Vec<LocalServer>,
     /// False when settings were supplied on stdin and cannot be saved.
     pub writable: bool,
+    /// False on peers that would probe even disabled edits.
+    #[serde(default)]
+    pub supports_disabled_save: bool,
     /// Where envd keeps the settings, for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
 
-/// Changes apply atomically. Changed or refreshed servers are tested first.
+/// Keep removals inside this envelope too: an older peer ignoring the
+/// field must neither launch a replacement nor remove the original.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisabledMcpSave {
+    pub set: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+/// Changes apply atomically. Normal edits and explicit refreshes test servers first.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LocalMcpUpdate {
+    /// Exclusive alternative to a normal update. Never probes servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_disabled: Option<DisabledMcpSave>,
     /// Added or replaced entries (`mcpServers` format).
     #[serde(default)]
     pub set: serde_json::Map<String, serde_json::Value>,

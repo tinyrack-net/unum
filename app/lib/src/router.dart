@@ -504,6 +504,9 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           ':id',
           (s) => McpPage(session: session, id: s.pathParameters['id']!),
           draft: SettingsDraft.mcp,
+          routes: [
+            _detail(session, 'tools', (s) => McpToolsPage(session: session, id: s.pathParameters['id']!)),
+          ],
         ),
       ],
       SettingsCategory.files => [legacy('browse')],
@@ -719,6 +722,9 @@ GoRouter buildRouter(AppSession session) {
             'settings/mcp/:id',
             (s) => McpPage(session: session, id: s.pathParameters['id']!),
             draft: SettingsDraft.mcp,
+            routes: [
+              _detail(session, 'tools', (s) => McpToolsPage(session: session, id: s.pathParameters['id']!)),
+            ],
           ),
           _detail(
             session,

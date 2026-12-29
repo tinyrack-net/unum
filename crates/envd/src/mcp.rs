@@ -21,6 +21,10 @@ use tokio::{process::Command, sync::Mutex, time::timeout};
 use unum_proto::envd::{LocalTool, OpResult, OpValue};
 use uuid::Uuid;
 
+#[cfg(windows)]
+#[path = "mcp_windows.rs"]
+mod windows;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Server {
@@ -212,8 +216,12 @@ exec "$@""#,
             cmd.env("WSLENV", pass.join(":")).arg("--").arg(program);
             cmd
         } else {
+            #[cfg(windows)]
+            let program = windows::program(program);
             let mut cmd = Command::new(program);
             if let Some(cwd) = &self.cwd {
+                #[cfg(windows)]
+                let cwd = windows::folder(cwd).await?;
                 cmd.current_dir(cwd);
             }
             for (key, value) in &self.env {
@@ -231,11 +239,15 @@ exec "$@""#,
             }
         }
         cmd.args(&self.args).kill_on_drop(true);
-        let (transport, _) = TokioChildProcess::builder(cmd)
+        let spawned = TokioChildProcess::builder(cmd)
             .process_tree_cleanup(true)
             .stderr(Stdio::null())
             .max_line_length(4 << 20)
-            .spawn()?;
+            .spawn();
+        #[cfg(windows)]
+        let spawned = spawned
+            .map_err(|e| if wsl.is_none() { windows::launch_error(program, e.into()) } else { e.into() });
+        let (transport, _) = spawned?;
         Ok(Handler::default().serve(transport).await?)
     }
 }

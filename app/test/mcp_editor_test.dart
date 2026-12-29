@@ -28,7 +28,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('a failing command explains itself and can be saved anyway', (tester) async {
+  testWidgets('a failing command explains itself and can be saved disabled', (tester) async {
     await open(tester, 'mcp.create.failed');
     expect(find.text(l.mcpCouldNotConnect), findsOneWidget);
     expect(find.text(l.mcpErrorNotFound), findsWidgets);
@@ -38,9 +38,24 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(l.mcpSaveAnyway));
     await tester.pumpAndSettle();
-    // Saved but not working: the detail page leads with the problem.
-    expect(find.text(l.mcpSaveAnyway), findsNothing);
-    expect(find.text(l.mcpErrorNotFound), findsWidgets);
+    // Saving without connecting must not start the broken command.
+    expect(find.text(l.mcpCouldNotConnect), findsNothing);
+    expect(tester.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
+  });
+
+  testWidgets('disabled imports bypass testing, mixed batches must be split', (tester) async {
+    await open(tester, 'mcp.create');
+    final input = find.byType(EditableText).first;
+    await tester.enterText(input, '{"a":{"command":"missing-tool","disabled":true},"b":{"command":"other"}}');
+    await tester.pumpAndSettle();
+    expect(find.text(l.mcpMixedEnabled), findsOneWidget);
+    await tester.enterText(input, '{"command":"missing-tool","disabled":true}');
+    await tester.pumpAndSettle();
+    expect(find.text(l.mcpSaveAnyway), findsOneWidget);
+    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave));
+    await tester.pumpAndSettle();
+    expect(find.text(l.mcpCouldNotConnect), findsNothing);
+    expect(tester.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
   });
 
   testWidgets('a pasted mcpServers document becomes a pick list', (tester) async {
@@ -95,6 +110,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(l.mcpSavedInTheVaultItIsNever), findsOneWidget);
     final token = find.byWidgetPredicate((w) => w is TRTextField && w.label == l.mcpToken);
+    expect(find.byType(TRDisclosureRow), findsNothing);
+    for (final label in [l.mcpHeader, l.mcpValue]) {
+      final row = find.byWidgetPredicate((w) => w is TRTextField && w.label == label);
+      expect(tester.widget<TRTextField>(row).inlineValue, isTrue);
+    }
     await tester.enterText(token, 'test-only');
     auth().onValueChange!('none');
     await tester.pumpAndSettle();
@@ -136,22 +156,30 @@ void main() {
     final fields = tester.widgetList<EditableText>(find.byType(EditableText)).map((e) => e.controller.text);
     expect(fields, containsAll(['filesystem', 'npx']));
     expect(find.text(l.mcpStepSignIn), findsNothing);
-    final advanced = find.byType(TRDisclosureRow);
-    await tester.ensureVisible(advanced);
-    await tester.pumpAndSettle();
-    await tester.tap(advanced);
-    await tester.pumpAndSettle();
-    final folder = find.descendant(of: advanced, matching: find.byType(EditableText));
-    expect(folder, findsOneWidget);
+    expect(find.byType(TRDisclosureRow), findsNothing);
+    final folder = find.byWidgetPredicate((w) => w is TRTextField && w.label == l.mcpFolder);
+    expect(tester.widget<TRTextField>(folder).inlineValue, isTrue);
     await tester.enterText(folder, '/work');
-    await tester.ensureVisible(find.text(l.mcpAdvanced));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l.mcpAdvanced));
+    expect(tester.widget<TRTextField>(folder).controller!.text, '/work');
+  });
+
+  testWidgets('a replacement discards the old command, folder and variables', (tester) async {
+    await open(tester, 'mcp.create');
+    final input = find.byType(EditableText).first;
+    await tester.enterText(input, '{"command":"npx","cwd":"/work","env":{"A":"1"}}');
     await tester.pumpAndSettle();
-    expect(folder, findsNothing);
-    await tester.tap(advanced);
+    expect(find.text('/work'), findsOneWidget);
+    expect(tester.widget<EditableText>(input).controller.text, isEmpty);
+    await tester.enterText(input, 'uvx demo');
     await tester.pumpAndSettle();
-    expect(tester.widget<EditableText>(folder).controller.text, '/work');
+    expect(find.text('/work'), findsNothing);
+    expect(tester.widget<TRTextRows>(find.byType(TRTextRows).last).value, isEmpty);
+    await tester.enterText(input, '{"url":"https://example.org/mcp"}');
+    await tester.pumpAndSettle();
+    expect(find.text('https://example.org/mcp'), findsOneWidget);
+    expect(find.byType(TRTextRows), findsNothing);
+    expect(tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first).value, 'remote');
   });
 
   testWidgets('typing an address keeps the place and follows the suggested name', (tester) async {

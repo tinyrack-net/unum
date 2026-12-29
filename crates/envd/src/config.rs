@@ -152,17 +152,34 @@ impl Local {
             status: status(&snap),
             servers: snap.servers,
             writable: self.writable(),
+            supports_disabled_save: true,
             path: self.path.as_ref().map(|p| p.display().to_string()),
         }
     }
 
     /// Apply atomically. Changed servers must start and list tools unless
     /// `allow_errors` is set. Refresh failures are reported, not fatal. Servers
-    /// that are off are tested the same way, then stopped.
-    pub async fn update(&self, change: LocalMcpUpdate) -> Result<LocalMcpConfig> {
+    /// that are off are tested and stopped unless using `save_disabled`.
+    pub async fn update(&self, mut change: LocalMcpUpdate) -> Result<LocalMcpConfig> {
         let path = self.path.clone().context(
             "This environment reads its MCP settings from standard input; edit them where envd is started",
         )?;
+        let save_disabled = change.save_disabled.is_some();
+        if let Some(save) = change.save_disabled.take() {
+            ensure!(
+                change.set.is_empty()
+                    && change.remove.is_empty()
+                    && change.refresh.is_empty()
+                    && !change.allow_errors,
+                "Cannot combine a disabled save with other MCP operations"
+            );
+            ensure!(
+                !save.set.is_empty() && save.set.values().all(|raw| !mcp::enabled(raw)),
+                "Expected disabled MCP servers"
+            );
+            change.set = save.set;
+            change.remove = save.remove;
+        }
         let _guard = self.updating.lock().await;
         let old = self.state.read().unwrap().clone();
         let mut servers = old.servers.clone();
@@ -206,7 +223,7 @@ impl Local {
                 *slot = entry.clone();
             }
         }
-        let checks = self.check_disabled(&servers, &old, &change.refresh).await;
+        let checks = self.check_disabled(&servers, &old, &change.refresh, save_disabled).await;
         let failed = checks.iter().filter_map(|(name, r)| Some((name, r.as_ref().err()?)));
         if !change.allow_errors
             && let Some((name, error)) = manager
@@ -238,11 +255,16 @@ impl Local {
         servers: &Map<String, Value>,
         old: &Snapshot,
         refresh: &[String],
+        save_disabled: bool,
     ) -> Checks {
         let mut checks = Checks::new();
         let mut jobs = Vec::new();
         for (name, raw) in servers.iter().filter(|(_, raw)| !mcp::enabled(raw)) {
             let changed = old.servers.get(name).map(connection) != Some(connection(raw));
+            // Neither probe nor inherit stale tools/errors from a different connection.
+            if changed && save_disabled {
+                continue;
+            }
             if changed || refresh.contains(name) {
                 jobs.push(check(name.clone(), raw.clone(), self.wsl));
             } else if let Some(known) = old.checks.get(name) {
@@ -356,4 +378,64 @@ async fn save(path: &Path, servers: &Map<String, Value>, manager: &Manager) -> R
         let _ = tokio::fs::remove_file(&temp).await;
     }
     result.context("Could not save the MCP settings")
+}
+
+#[cfg(test)]
+mod disabled_save_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_edit_preserves_session_and_disabled_retry_never_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let doc = json!({"mcpServers":{"s":{"command":"original"}},"cachedTools":[]});
+        let local = Local::open(&doc.to_string(), Some(path.clone()), None, true).await.unwrap();
+        let original = local.manager();
+        assert!(original.entries.contains_key("s"));
+        assert!(local.config().supports_disabled_save);
+        let marker = dir.path().join("started");
+        let mut raw = if cfg!(windows) {
+            json!({"command":"cmd.exe","args":["/d","/c","mkdir","started"]})
+        } else {
+            json!({"command":"mkdir","args":["started"]})
+        };
+        raw["cwd"] = json!(dir.path());
+        let edit = serde_json::from_value(json!({"set":{"s":raw}})).unwrap();
+        assert!(local.update(edit).await.is_err());
+        assert!(Arc::ptr_eq(&original, &local.manager()));
+        assert!(!path.exists());
+        std::fs::remove_dir(&marker).unwrap(); // The first check really ran.
+
+        raw["enabled"] = json!(false);
+        let retry = serde_json::from_value(json!({"save_disabled":{"set":{"s":raw}}})).unwrap();
+        let saved = local.update(retry).await.unwrap();
+        assert!(!marker.exists());
+        assert_eq!(saved.status[0].state, LocalServerState::Off);
+        assert!(saved.status[0].tool_names.is_none() && saved.status[0].error.is_none());
+        let reopened = Local::open(&std::fs::read_to_string(path).unwrap(), None, None, true).await.unwrap();
+        assert_eq!(reopened.config().servers["s"], raw);
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn disabled_save_is_exclusive_and_legacy_fields_are_inert() {
+        let legacy: LocalMcpConfig =
+            serde_json::from_value(json!({"servers":{},"status":[],"writable":true})).unwrap();
+        assert!(!legacy.supports_disabled_save);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let local = Local::open("", Some(path.clone()), None, true).await.unwrap();
+        let mut change: LocalMcpUpdate = serde_json::from_value(
+            json!({"save_disabled":{"set":{"s":{"command":"x","enabled":false}},"remove":["old"]}}),
+        )
+        .unwrap();
+        assert!(change.set.is_empty() && change.remove.is_empty() && change.refresh.is_empty());
+        change.refresh.push("s".into());
+        assert!(local.update(change).await.is_err());
+        for raw in [json!({"command":"x"}), json!({"enabled":false})] {
+            let change = serde_json::from_value(json!({"save_disabled":{"set":{"s":raw}}})).unwrap();
+            assert!(local.update(change).await.is_err());
+        }
+        assert!(!path.exists());
+    }
 }
