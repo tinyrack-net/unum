@@ -160,6 +160,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   (double, double, bool)? _layout;
 
   final _openTools = <String>{};
+  // Thought ids can repeat. Track nested expansion on the source row (the
+  // stable slot for paged steps), independently of its group's open state.
+  final _openThoughts = Expando<bool>();
 
   bool _answered(_Item? item) =>
       item is _RequestItem && (widget.responder == null || item.state is! RequestPending);
@@ -246,14 +249,19 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     bool joinAfter = false,
     int? seconds,
   }) {
+    final source = step;
     Widget buildRow(_Item step) => _StepRow(
-      key: ValueKey<String>(_stepId(step)!),
+      key: step is _SummaryItem ? ObjectKey(source) : ValueKey<String>(_stepId(step)!),
       item: step,
-      open: step is _ToolItem && _openTools.contains(step.id),
+      open: step is _SummaryItem ? _openThoughts[source] == true : _openTools.contains(_stepId(step)),
       onOpenChange: (open) {
-        final id = _stepId(step)!;
         _inspectActivity(group.first, open);
         setState(() {
+          if (step is _SummaryItem) {
+            _openThoughts[source] = open;
+            return;
+          }
+          final id = _stepId(step)!;
           if (open) {
             _openTools.add(id);
             if (!nested) _openGroups.add(id);
@@ -1266,7 +1274,7 @@ class _ToolHistoryState extends State<_ToolHistory> {
   @override
   Widget build(BuildContext context) {
     final rows = widget.rows;
-    final pitch = TRControlMetrics.heightOf(TRUiSize.md);
+    final pitch = TRControlMetrics.heightOf(UnumSize.desktopChrome);
     return _HistoryWindow(
       position: Scrollable.of(context).position,
       child: SliverList(
@@ -1386,7 +1394,7 @@ class _RenderHistoryWindow extends RenderBox with RenderObjectWithChildMixin<Ren
   );
 }
 
-/// Calls expand in place on wide screens. Other steps keep their inspectors.
+/// Agents keep their workspace inspector. Other steps expand on wide screens.
 class _StepRow extends StatelessWidget {
   const _StepRow({
     super.key,
@@ -1439,7 +1447,7 @@ class _StepRow extends StatelessWidget {
     final label = thinking ? l.chatThinking : _stepLabel(l, item);
     final status = running ? TRChatToolStatus.running : _stepStatus(item);
     final statusLabel = running ? l.chatRunning : _stepStatusLabel(l, item);
-    if (item is _ToolItem && !TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)) {
+    if (item is! _RunItem && !TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)) {
       return TRChatToolDisclosure(
         compact: true,
         nested: nested,

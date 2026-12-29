@@ -85,14 +85,17 @@ class _Backend implements LocalBackend {
             'turn_start': 1,
             'items': [
               for (var n = start; n < before; n++)
-                {
-                  'type': 'tool',
-                  'id': 't$n',
-                  'name': 'env_exec',
-                  'arguments': {'cmd': 'echo $n'},
-                  'ok': true,
-                  'output': 'done',
-                },
+                if (n == 4 || n == 6)
+                  {'type': 'summary', 'id': 'same', 'text': 'Reasoning at $n'}
+                else
+                  {
+                    'type': 'tool',
+                    'id': 't$n',
+                    'name': 'env_exec',
+                    'arguments': {'cmd': 'echo $n'},
+                    'ok': true,
+                    'output': 'done',
+                  },
             ],
           }),
           200,
@@ -178,7 +181,7 @@ void main() {
         'turn_start': 1,
         'items': [
           {'type': 'user', 'text': 'Request'},
-          {'type': 'tool_group', 'start': 3, 'count': 10000, 'id': 't3', 'tools': 10000},
+          {'type': 'tool_group', 'start': 3, 'count': 10002, 'id': 't3', 'tools': 10000},
           {'type': 'assistant', 'text': 'Done'},
         ],
       }),
@@ -199,6 +202,15 @@ void main() {
     }
     expect(b.slices, contains(3));
     expect(b.slices.length, lessThan(5));
+    // A summary from a deferred page expands in its own slot, not a route.
+    final thoughts = find.byWidgetPredicate((w) => w is TRChatToolDisclosure && w.label == 'Thought process');
+    expect(thoughts, findsNWidgets(2));
+    await t.tap(thoughts.first);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(t.widget<TRChatToolDisclosure>(thoughts.first).open, isTrue);
+    expect(t.widget<TRChatToolDisclosure>(thoughts.last).open, isFalse);
+    expect(find.descendant(of: thoughts.first, matching: find.byType(ChatMarkdown)), findsOneWidget);
     expect(find.byType(TRChatToolDisclosure).evaluate().length, inInclusiveRange(2, 70));
     expect(t.takeException(), isNull);
   });
