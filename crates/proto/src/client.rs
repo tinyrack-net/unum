@@ -466,6 +466,9 @@ pub struct ChatOptions {
     /// Strict item windows, including partial turns.
     #[serde(default)]
     pub bounded_items: bool,
+    /// With bounded_items, count collapsed work as one display row.
+    #[serde(default)]
+    pub lazy_tools: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -475,6 +478,9 @@ pub struct TranscriptQuery {
     /// Strict item windows, including partial turns.
     #[serde(default)]
     pub bounded_items: bool,
+    /// With bounded_items, count collapsed work as one display row.
+    #[serde(default)]
+    pub lazy_tools: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -677,6 +683,15 @@ pub struct TurnModel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TranscriptItem {
+    /// Display only. Fetch [start, start + count) without lazy_tools for detail.
+    #[serde(skip_deserializing)]
+    ToolGroup {
+        id: Uuid,
+        start: usize,
+        count: usize,
+        tools: usize,
+        failed: usize,
+    },
     Subagent {
         run: crate::subagents::Run,
     },
@@ -910,6 +925,9 @@ pub struct ArchiveTranscriptQuery {
     /// Strict item windows, including partial turns.
     #[serde(default)]
     pub bounded_items: bool,
+    /// With bounded_items, count collapsed work as one display row.
+    #[serde(default)]
+    pub lazy_tools: bool,
 }
 
 /// `GET /api/conversations/archived`.

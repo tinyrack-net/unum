@@ -895,13 +895,26 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
     })
 }
 
-pub(crate) use entries::PAGE;
+pub(crate) use entries::{PAGE, lazy_tail};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Window {
     Full,
     Turns,
     Bounded,
+    Lazy,
+}
+
+impl Window {
+    pub(crate) fn page(bounded: bool, lazy: bool) -> Self {
+        if !bounded {
+            Self::Turns
+        } else if lazy {
+            Self::Lazy
+        } else {
+            Self::Bounded
+        }
+    }
 }
 
 /// What a client receives when it opens a conversation.
@@ -1091,7 +1104,11 @@ impl Conversation {
     pub(crate) async fn open_socket(&self, window: Window) -> Result<Opened> {
         let mut snapshot = {
             let _guard = self.save.lock().await;
-            self.snapshot(window)
+            let mut opened = self.snapshot(window);
+            if window == Window::Lazy {
+                entries::fill_snapshot(self, &mut opened).await?;
+            }
+            opened
         };
         if window == Window::Full && snapshot.item_start != 0 {
             let mut items = self.prefix::<TranscriptItem>("items", snapshot.item_start).await?;
@@ -1125,16 +1142,19 @@ impl Conversation {
     fn snapshot(&self, window: Window) -> Opened {
         let st = self.state.lock().unwrap();
         let partial = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty());
-        let start = match window {
-            Window::Bounded => entries::send_start(
-                &st.stored.items,
-                st.stored.items.len().saturating_sub(PAGE - usize::from(partial.is_some())),
-            ),
-            Window::Turns if st.background.is_empty() => entries::start(&st.stored.items, PAGE),
-            _ => 0,
+        let limit = PAGE - usize::from(partial.is_some());
+        let stored = &st.stored.items;
+        let (start, mut items) = if window == Window::Lazy {
+            entries::lazy_tail(stored, st.persisted.item_base, limit)
+        } else {
+            let start = match window {
+                Window::Bounded => entries::send_start(stored, stored.len().saturating_sub(limit)),
+                Window::Turns if st.background.is_empty() => entries::start(stored, PAGE),
+                _ => 0,
+            };
+            (start, stored[start..].to_vec())
         };
-        let (prefix, tail) = st.stored.items.split_at(start);
-        let mut items = tail.to_vec();
+        let prefix = &stored[..start];
         if let Some(p) = partial {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
@@ -1142,7 +1162,7 @@ impl Conversation {
         let mut active_runs = Vec::new();
         let mut pending_delegations = Vec::new();
         let mut latest_route = None;
-        if window == Window::Bounded {
+        if matches!(window, Window::Bounded | Window::Lazy) {
             latest_route = latest_model(&st.stored.items);
             for item in prefix {
                 match item {
@@ -3072,13 +3092,14 @@ mod archive_tests {
             c.finish(Some(TurnOutcome::Completed)).await?;
         }
         assert!(chats.archive(c.id).await?);
-        let latest = chats.transcript_window(c.id, true, None, 2, false).await?.unwrap();
+        let latest = chats.transcript_window(c.id, true, None, 2, Window::Turns).await?.unwrap();
         assert_eq!((latest.item_start, latest.turn_start, latest.items.len()), (1, 1, 2));
-        let first = chats.transcript_window(c.id, true, Some(latest.item_start), 2, false).await?.unwrap();
+        let first =
+            chats.transcript_window(c.id, true, Some(latest.item_start), 2, Window::Turns).await?.unwrap();
         assert_eq!((first.item_start, first.turn_start, first.items.len()), (0, 0, 1));
-        assert!(chats.transcript_window(c.id, true, Some(4), 2, false).await?.is_none());
+        assert!(chats.transcript_window(c.id, true, Some(4), 2, Window::Turns).await?.is_none());
         assert!(chats.restore(c.id).await?);
-        assert!(chats.transcript_window(c.id, true, None, 2, false).await?.is_none());
+        assert!(chats.transcript_window(c.id, true, None, 2, Window::Turns).await?.is_none());
         Ok(())
     }
 

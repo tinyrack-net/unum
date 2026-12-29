@@ -66,6 +66,7 @@ class _Backend implements LocalBackend {
   @override
   ChatConnection chat(CoreConfig config, void Function()? onReceive) => socket = _Socket(config);
   final requests = <int>[];
+  final slices = <int>[];
   final responses = <Completer<http.Response>>[];
   final branchReply = Completer<http.Response>();
   final branches = <Object?>[];
@@ -73,6 +74,30 @@ class _Backend implements LocalBackend {
   @override
   late final client = MockClient((req) async {
     if (req.url.path == '/api/conversations/demo/items') {
+      final query = req.url.queryParameters;
+      if (query['lazy_tools'] != 'true') {
+        final before = int.parse(query['before']!);
+        final start = before - int.parse(query['limit']!);
+        slices.add(start);
+        return http.Response(
+          jsonEncode({
+            'item_start': start,
+            'turn_start': 1,
+            'items': [
+              for (var n = start; n < before; n++)
+                {
+                  'type': 'tool',
+                  'id': 't$n',
+                  'name': 'env_exec',
+                  'arguments': {'cmd': 'echo $n'},
+                  'ok': true,
+                  'output': 'done',
+                },
+            ],
+          }),
+          200,
+        );
+      }
       expect(req.url.queryParameters['limit'], '50');
       expect(req.url.queryParameters['bounded_items'], 'true');
       requests.add(int.parse(req.url.queryParameters['before']!));
@@ -139,6 +164,45 @@ const _request = {
 };
 
 void main() {
+  testWidgets('compact history skips tools until expanded, then reads only visible slices', (t) async {
+    final b = await _mount(t);
+    t.widget<ChatPage>(find.byType(ChatPage)).session.groupTools.value = true;
+    b.socket.frames.add(
+      CoreEvent.fromJson({
+        'type': 'opened',
+        'id': 'demo',
+        'running': false,
+        'request_id': b.socket.request,
+        'revision': 1,
+        'item_start': 2,
+        'turn_start': 1,
+        'items': [
+          {'type': 'user', 'text': 'Request'},
+          {'type': 'tool_group', 'start': 3, 'count': 10000, 'id': 't3', 'tools': 10000},
+          {'type': 'assistant', 'text': 'Done'},
+        ],
+      }),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump();
+    expect(b.slices, isEmpty);
+    expect(b.requests, [2]);
+    b.responses.single.complete(http.Response(jsonEncode(_page(0, 1)), 200));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(b.slices, isEmpty);
+    final header = find.byType(TRChatToolDisclosure).first;
+    await t.tapAt(t.getTopLeft(header) + const Offset(40, 14));
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(b.slices, contains(3));
+    expect(b.slices.length, lessThan(5));
+    expect(find.byType(TRChatToolDisclosure).evaluate().length, inInclusiveRange(2, 70));
+    expect(t.takeException(), isNull);
+  });
+
   test('partial snapshots keep route and active controls outside raw offsets', () {
     final opened = CoreEvent.fromJson({
       'type': 'opened',

@@ -7,11 +7,13 @@ class ReadOnlyTranscript extends StatefulWidget {
     required this.session,
     required this.items,
     this.leading,
+    this.archiveId,
     this.itemStart = 0,
     this.turnStart = 0,
     this.older,
     super.key,
   });
+  final String? archiveId;
   final int itemStart, turnStart;
   final Future<TranscriptPage> Function(int before)? older;
   final AppSession session;
@@ -42,7 +44,7 @@ class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> {
       if (!mounted) return;
       if (page.items.isEmpty ||
           page.itemStart < 0 ||
-          page.itemStart + page.items.length != _itemStart ||
+          page.end != _itemStart ||
           page.turnStart < 0 ||
           page.turnStart + page.items.whereType<UserItem>().length != _turnStart) {
         throw const FormatException('Invalid archive page');
@@ -73,6 +75,7 @@ class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> {
   Widget build(BuildContext context) => _ConversationTranscript(
     session: widget.session,
     leading: widget.leading,
+    archiveId: widget.archiveId,
     items: _items,
     itemStart: _itemStart,
     turnStart: _turnStart,
@@ -110,6 +113,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.activity,
     this.responder,
     this.conversation,
+    this.archiveId,
     this.approval,
     this.onStopError,
     this.actions,
@@ -135,7 +139,7 @@ class _ConversationTranscript extends StatefulWidget {
   final _PageRange? pages;
   final TurnActivity? activity;
   final RequestResponder? responder;
-  final String? conversation;
+  final String? conversation, archiveId;
   final ValueNotifier<bool>? approval;
   final ValueChanged<String>? onStopError;
   final ValueChanged<ChatAttachment>? onAttach;
@@ -180,11 +184,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
   }
 
-  // Groups the reader opened, by the first step at that time. The id survives
+  // Groups the reader opened, by a tool or run id (thought ids may repeat). This survives
   // new snapshots, older pages and steps that arrive later.
   final _openGroups = <String>{};
   bool _groupOpen(List<_Item> steps) =>
-      steps.any((step) => _openGroups.contains(_stepId(step)) || step is _SummaryItem && step.open);
+      steps.any((step) => step is _SummaryItem ? step.open : _openGroups.contains(_stepId(step)));
 
   /// Everything done between two messages, whatever its kind, behind one line.
   Widget _group(
@@ -205,10 +209,20 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       _inspectActivity(steps.first, open);
       setState(() {
         for (final step in steps) {
-          _openGroups.remove(_stepId(step));
-          if (step is _SummaryItem) step.open = false;
+          if (step is _SummaryItem) {
+            step.open = false;
+          } else {
+            _openGroups.remove(_stepId(step));
+          }
         }
-        if (open) _openGroups.add(_stepId(steps.first)!);
+        if (open) {
+          final anchor = steps.where((s) => s is! _SummaryItem).firstOrNull;
+          if (anchor == null) {
+            (steps.first as _SummaryItem).open = true;
+          } else {
+            _openGroups.add(_stepId(anchor)!);
+          }
+        }
       });
     },
     row: (step) => _step(
@@ -231,50 +245,59 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     bool joinBefore = false,
     bool joinAfter = false,
     int? seconds,
-  }) => _StepRow(
-    key: ValueKey<String>(_stepId(step)!),
-    item: step,
-    open: step is _ToolItem && _openTools.contains(step.id),
-    onOpenChange: (open) {
-      final id = _stepId(step)!;
-      _inspectActivity(group.first, open);
-      setState(() {
-        if (open) {
-          _openTools.add(id);
-          if (!nested) _openGroups.add(id);
+  }) {
+    Widget buildRow(_Item step) => _StepRow(
+      key: ValueKey<String>(_stepId(step)!),
+      item: step,
+      open: step is _ToolItem && _openTools.contains(step.id),
+      onOpenChange: (open) {
+        final id = _stepId(step)!;
+        _inspectActivity(group.first, open);
+        setState(() {
+          if (open) {
+            _openTools.add(id);
+            if (!nested) _openGroups.add(id);
+          } else {
+            _openTools.remove(id);
+            if (!nested) _openGroups.remove(id);
+          }
+        });
+      },
+      nested: nested,
+      progress: progress,
+      thinking: thinking,
+      seconds: seconds,
+      joinBefore: joinBefore,
+      joinAfter: joinAfter,
+      onPressed: () {
+        if (step is _RunItem) {
+          _AgentTasks(
+            session: widget.session,
+            conversation: widget.conversation,
+            approval: widget.approval,
+            runs: [for (final item in group.whereType<_RunItem>()) item.run],
+            live: widget.responder != null,
+            onStopError: widget.onStopError,
+          ).inspect(context, step.run);
         } else {
-          _openTools.remove(id);
-          if (!nested) _openGroups.remove(id);
+          unawaited(_openStep(step));
         }
-      });
-    },
-    nested: nested,
-    progress: progress,
-    thinking: thinking,
-    seconds: seconds,
-    joinBefore: joinBefore,
-    joinAfter: joinAfter,
-    onPressed: () {
-      if (step is _RunItem) {
-        _AgentTasks(
-          session: widget.session,
-          conversation: widget.conversation,
-          approval: widget.approval,
-          runs: [for (final item in group.whereType<_RunItem>()) item.run],
-          live: widget.responder != null,
-          onStopError: widget.onStopError,
-        ).inspect(context, step.run);
-      } else {
-        unawaited(_openStep(_stepId(step)!));
-      }
-    },
-  );
+      },
+    );
+    return step is _LazyTool ? _lazyRow(step, buildRow) : buildRow(step);
+  }
 
   _StepPanel? _panel;
 
-  Future<void> _openStep(String id) async {
+  Future<void> _openStep(_Item selected) async {
+    final id = _stepId(selected)!;
     FocusScope.of(context).unfocus();
-    final panel = _panel = _StepPanel(_stepsAround, id);
+    // Deferred rows are immutable and may leave the viewport cache while
+    // the mobile inspector is open. Retain the selected step in that case.
+    final panel = _panel = _StepPanel((key) {
+      final steps = _stepsAround(key).where((s) => s is! _ToolSpan).toList();
+      return steps.any((s) => _stepId(s) == key) ? steps : [selected];
+    }, id);
     await showTRPanel<void>(
       context: context,
       size: TRDialogSize.large,
@@ -522,7 +545,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       } else if (_hidden(i, raw, batchIds)) {
         continue;
       }
-      items.add(item);
+      if (!grouped && item is _ToolSpan) {
+        items.addAll(_expandTools([item]));
+      } else {
+        items.add(item);
+      }
     }
     if (!widget.running &&
         items.isNotEmpty &&
@@ -608,7 +635,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           files.add((items[++i] as _AttachmentItem).file);
         }
         build = () => AttachmentGrid(api, files, onAttach: widget.onAttach);
-      } else if (grouped && _isStep(item) && i + 1 != boundary && _isStep(items.elementAtOrNull(i + 1))) {
+      } else if (grouped &&
+          (item is _ToolSpan ||
+              _isStep(item) && i + 1 != boundary && _isStep(items.elementAtOrNull(i + 1)))) {
         final steps = <_Item>[item];
         while (i + 1 != boundary && _isStep(items.elementAtOrNull(i + 1))) {
           final step = items[++i];
@@ -1174,7 +1203,8 @@ class _StepGroup extends StatelessWidget {
     final busy = working || runs.any((r) => r.run.active);
     final running = busy || progress != null;
     final finished = '${runs.where((r) => !r.run.active).length}/${runs.length}';
-    final count = tools.isEmpty ? null : l.chatActionCount('${tools.length}');
+    final calls = tools.fold<int>(0, (n, tool) => n + (tool is _ToolSpan ? tool.tools : 1));
+    final count = calls == 0 ? null : l.chatActionCount('$calls');
     final current = active ?? steps.last;
     final label = thinking
         ? l.chatThinking
@@ -1194,7 +1224,7 @@ class _StepGroup extends StatelessWidget {
       icon: LucideIcons.layers,
       label: label,
       secondaryLabel: [
-        if (working && current is! _RunItem && tools.length > 1) count!,
+        if (working && current is! _RunItem && calls > 1) count!,
         if (!busy && progress != null) progress!,
         if (duration.isNotEmpty) duration,
       ].join(' · '),
@@ -1203,12 +1233,157 @@ class _StepGroup extends StatelessWidget {
       statusLabel: running ? l.chatRunning : l.chatDone,
       open: open,
       onOpenChange: onOpenChange,
-      details: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final step in steps) row(step)],
+      details: Builder(
+        builder: (_) {
+          final rows = _expandTools(steps);
+          if (rows.length <= 24) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [for (final step in rows) KeyedSubtree(key: ObjectKey(step), child: row(step))],
+            );
+          }
+          return _ToolHistory(rows: rows, row: row);
+        },
       ),
     );
   }
+}
+
+/// The disclosure owns its animation, rail and pinned header. Its details
+/// share the transcript's position; there is no second scrollable or gesture.
+class _ToolHistory extends StatefulWidget {
+  const _ToolHistory({required this.rows, required this.row});
+  final List<_Item> rows;
+  final Widget Function(_Item) row;
+
+  @override
+  State<_ToolHistory> createState() => _ToolHistoryState();
+}
+
+class _ToolHistoryState extends State<_ToolHistory> {
+  final _measured = Expando<TranscriptExtent>();
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.rows;
+    final pitch = TRControlMetrics.heightOf(TRUiSize.md);
+    return _HistoryWindow(
+      position: Scrollable.of(context).position,
+      child: SliverList(
+        delegate: TranscriptDelegate(
+          builder: (index) => widget.row(rows[index]),
+          rowKeys: {for (var i = 0; i < rows.length; i++) i: ObjectKey(rows[i])},
+          extents: [for (final row in rows) _measured[row] ??= TranscriptExtent(pitch)],
+          split: 0,
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryWindow extends SingleChildRenderObjectWidget {
+  const _HistoryWindow({required this.position, required super.child});
+  final ScrollPosition position;
+
+  @override
+  _RenderHistoryWindow createRenderObject(BuildContext context) => _RenderHistoryWindow(position);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderHistoryWindow renderObject) {
+    renderObject.position = position;
+  }
+}
+
+/// Report the whole sliver extent to the surrounding box, but lay out just
+/// the visible range plus overscan. The origin can move on a page prepend,
+/// reverse resize or disclosure animation, so sample it after outer layout.
+class _RenderHistoryWindow extends RenderBox with RenderObjectWithChildMixin<RenderSliver> {
+  _RenderHistoryWindow(this._position);
+  ScrollPosition _position;
+  double? _origin;
+  double _offset = 0;
+
+  set position(ScrollPosition value) {
+    if (_position == value) return;
+    if (attached) _position.removeListener(markNeedsLayout);
+    _position = value;
+    if (attached) _position.addListener(markNeedsLayout);
+    _origin = null;
+    markNeedsLayout();
+  }
+
+  @override
+  void attach(owner) {
+    super.attach(owner);
+    _position.addListener(markNeedsLayout);
+  }
+
+  @override
+  void detach() {
+    _position.removeListener(markNeedsLayout);
+    super.detach();
+  }
+
+  @override
+  void performLayout() {
+    final height = _position.viewportDimension;
+    final overscan = height / 2;
+    _offset = (_position.pixels - (_origin ?? _position.pixels) - overscan).clamp(0.0, double.infinity);
+    final sliver = child!;
+    while (true) {
+      sliver.layout(
+        SliverConstraints(
+          axisDirection: AxisDirection.down,
+          growthDirection: GrowthDirection.forward,
+          userScrollDirection: _position.userScrollDirection,
+          scrollOffset: _offset,
+          precedingScrollExtent: 0,
+          overlap: 0,
+          remainingPaintExtent: height + overscan * 2,
+          crossAxisExtent: constraints.maxWidth,
+          crossAxisDirection: AxisDirection.right,
+          viewportMainAxisExtent: height,
+          remainingCacheExtent: height + overscan * 2,
+          cacheOrigin: 0,
+        ),
+        parentUsesSize: true,
+      );
+      final correction = sliver.geometry!.scrollOffsetCorrection;
+      if (correction == null) break;
+      _offset += correction;
+    }
+    size = constraints.constrain(Size(constraints.maxWidth, sliver.geometry!.scrollExtent));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!attached) return;
+      final top = localToGlobal(Offset.zero, ancestor: RenderAbstractViewport.of(this)).dy;
+      final origin = top + _position.pixels;
+      if (_origin == null || (_origin! - origin).abs() > 0.5) {
+        _origin = origin;
+        markNeedsLayout();
+      }
+    });
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child!.geometry!.visible) context.paintChild(child!, offset + Offset(0, _offset));
+  }
+
+  @override
+  void applyPaintTransform(RenderObject child, Matrix4 transform) {
+    transform.translateByDouble(0, _offset, 0, 1);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) => result.addWithPaintOffset(
+    offset: Offset(0, _offset),
+    position: position,
+    hitTest: (result, local) => child!.hitTest(
+      SliverHitTestResult.wrap(result),
+      mainAxisPosition: local.dy,
+      crossAxisPosition: local.dx,
+    ),
+  );
 }
 
 /// Calls expand in place on wide screens. Other steps keep their inspectors.
