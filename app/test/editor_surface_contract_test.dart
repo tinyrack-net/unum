@@ -23,6 +23,8 @@ void main() {
                 session: session,
                 provider: provider('p'),
                 windows: const {'taken': 4096},
+                inputs: const {},
+                outputs: const {},
                 efforts: const {},
               ),
             ),
@@ -66,7 +68,7 @@ void main() {
     expect(checkLayout(), gap);
     await t.tap(apply);
     await t.pumpAndSettle();
-    expect(results, [(model: 'alpha', window: 128000, effort: null)]);
+    expect(results, [(model: 'alpha', window: 128000, input: null, output: null, effort: null)]);
   });
 
   testWidgets('the model sheet keeps search anchored and manual entry last through every filter', (t) async {

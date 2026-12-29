@@ -98,9 +98,10 @@ class ChatMarkdown extends StatelessWidget {
       strong: strong,
       del: body.copyWith(decoration: TextDecoration.lineThrough),
       // Flutter paints selection behind the span background.
-      code: role(TRTextVariant.code, TRChatTypography.code).copyWith(
-        backgroundColor: colors.text.withValues(alpha: 0.08),
-      ),
+      code: role(
+        TRTextVariant.code,
+        TRChatTypography.code,
+      ).copyWith(backgroundColor: colors.text.withValues(alpha: 0.08)),
       listBullet: body,
       listIndent: transcript ? TRChatTypography.listIndent : ChatLayout.listIndent(compact: compact),
       blockSpacing: transcript ? TRChatTypography.blockSpacing : TRLayoutGap.inline,
