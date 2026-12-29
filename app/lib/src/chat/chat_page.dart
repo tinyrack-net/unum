@@ -14,7 +14,19 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show
+        ScrollDirection,
+        RenderBox,
+        RenderSliver,
+        RenderObjectWithChildMixin,
+        SliverConstraints,
+        GrowthDirection,
+        BoxHitTestResult,
+        SliverHitTestResult,
+        PaintingContext,
+        RenderObject,
+        RenderAbstractViewport;
 import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
@@ -64,6 +76,7 @@ import 'queue_panel.dart';
 part 'step_panel.dart';
 part 'subagent_inspector.dart';
 part 'transcript_items.dart';
+part 'lazy_tools.dart';
 part 'recent_transcripts.dart';
 part 'conversation_transcript.dart';
 
@@ -126,7 +139,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _seeking = true;
       return;
     }
-    final item = _items.elementAtOrNull(index - _itemStart);
+    final item = _items.elementAtOrNull(_items.localIndex(index - _itemStart));
     if (item is! _UserItem && !(item is _AssistantItem && item.visible)) return;
     // Rebase the centered slivers at the match, not an estimated pixel offset.
     // The row need not have been laid out (or even built) before navigation.
@@ -1040,7 +1053,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       // An overlapping page would duplicate turns and change branch targets.
       if (page.items.isEmpty ||
           page.itemStart < 0 ||
-          page.itemStart + page.items.length != before ||
+          page.end != before ||
           page.turnStart < 0 ||
           page.turnStart + page.items.whereType<UserItem>().length != _turnStart) {
         throw const FormatException('Invalid transcript page');
@@ -1120,7 +1133,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!_olderFailed && mark.matches(_items, _itemStart, _turnStart)) {
       // A local chat uses a non-centered viewport (null center). Changing
       // that to a centered sliver at row zero replaces its ScrollPosition.
-      _origin = mark.index == 0 ? null : mark.index - _itemStart;
+      _origin = mark.index == 0 ? null : _items.localIndex(mark.index - _itemStart);
       _snapshotStart = null;
       _following.value = false;
       // An already mounted preview has the reader's current position. Do

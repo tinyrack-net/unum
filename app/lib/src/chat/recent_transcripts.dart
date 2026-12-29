@@ -124,7 +124,7 @@ class _ReadingPosition {
   });
 
   bool matches(List<_Item> rows, int start, int turnStart) {
-    final i = index - start;
+    final i = rows.localIndex(index - start);
     if (i < 0 || i >= rows.length) return false;
     return identify(rows[i]) == signature && turn == turnStart + rows.take(i).whereType<_UserItem>().length;
   }

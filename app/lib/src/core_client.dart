@@ -1669,10 +1669,47 @@ class CoreApi {
     return ConversationPage.fromJson(body as Map<String, dynamic>);
   }
 
+  // Read a bounded raw slice independently of the history cursor. Never ask
+  // for compact groups on this endpoint when resolving their contents.
+  Future<List<TranscriptItem>> toolSlice(
+    String id, {
+    required bool archived,
+    required int start,
+    required int end,
+  }) async {
+    final path = archived ? 'archive' : 'items';
+    final base = config.http('/api/conversations/${Uri.encodeComponent(id)}/$path');
+    final result = <TranscriptItem>[];
+    while (end > start) {
+      final uri = base.replace(
+        queryParameters: {'before': '$end', 'limit': '${end - start}', 'bounded_items': 'true'},
+      );
+      final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
+      final page = TranscriptPage.fromJson(body as Map<String, dynamic>);
+      if (page.items.isEmpty || page.itemStart < 0 || page.itemStart + page.items.length != end) {
+        throw const FormatException('Invalid step page');
+      }
+      final rows = page.items.skip((start - page.itemStart).clamp(0, page.items.length));
+      if (rows.any((row) => row is! ToolItem && row is! SummaryItem)) {
+        throw const FormatException('Unexpected step');
+      }
+      result.insertAll(0, rows);
+      end = page.itemStart;
+    }
+    return result;
+  }
+
   Future<TranscriptPage> transcriptPage(String id, {required int before}) async {
     final uri = config
         .http('/api/conversations/${Uri.encodeComponent(id)}/items')
-        .replace(queryParameters: {'before': '$before', 'limit': '50', 'bounded_items': 'true'});
+        .replace(
+          queryParameters: {
+            'before': '$before',
+            'limit': '50',
+            'bounded_items': 'true',
+            'lazy_tools': 'true',
+          },
+        );
     final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
     return TranscriptPage.fromJson(body as Map<String, dynamic>);
   }
@@ -1738,7 +1775,12 @@ class CoreApi {
     final uri = config
         .http('/api/conversations/${Uri.encodeComponent(id)}/archive')
         .replace(
-          queryParameters: {'limit': '50', 'bounded_items': 'true', if (before != null) 'before': '$before'},
+          queryParameters: {
+            'limit': '50',
+            'bounded_items': 'true',
+            'lazy_tools': 'true',
+            if (before != null) 'before': '$before',
+          },
         );
     final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
     return TranscriptPage.fromJson(body as Map<String, dynamic>);
@@ -3025,6 +3067,7 @@ class TranscriptPage {
 
   final List<TranscriptItem> items;
   final int itemStart, turnStart;
+  int get end => items.fold(itemStart, (n, item) => n + (item is ToolGroupItem ? item.count : 1));
 }
 
 /// One stored transcript entry.
@@ -3044,6 +3087,12 @@ sealed class TranscriptItem {
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
     'subagent' => SubagentItem(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
+    'tool_group' => ToolGroupItem(
+      j['id'] as String,
+      j['start'] as int,
+      j['count'] as int,
+      j['tools'] as int? ?? j['count'] as int,
+    ),
     'tool' => ToolItem(
       j['id'] as String,
       j['name'] as String,
@@ -3253,6 +3302,13 @@ class AssistantItem extends TranscriptItem {
 class SubagentItem extends TranscriptItem {
   const SubagentItem(this.run);
   final SubagentRun run;
+}
+
+/// A contiguous range in the original transcript, not a new stored entry.
+class ToolGroupItem extends TranscriptItem {
+  const ToolGroupItem(this.id, this.start, this.count, this.tools);
+  final String id;
+  final int start, count, tools;
 }
 
 class ToolItem extends TranscriptItem {
@@ -4063,6 +4119,7 @@ class ChatConnection {
           ...uri.queryParameters,
           'compact_runs': 'true',
           'paged_items': 'true',
+          'lazy_tools': 'true',
           'bounded_items': 'true',
         },
       ),

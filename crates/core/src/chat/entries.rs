@@ -423,6 +423,132 @@ pub(super) fn send_start(items: &[TranscriptItem], index: usize) -> usize {
         _ => start,
     }
 }
+fn foldable(item: &TranscriptItem) -> Option<(Uuid, bool)> {
+    let TranscriptItem::Tool { id, name, ok: Some(ok), output, .. } = item else { return None };
+    let result = output.as_deref().unwrap_or_default();
+    if delegation_tool(name)
+        || matches!(name.as_str(), "ask_user" | "request_credential" | "file_send" | "capsule_save")
+        || result == "Cancelled by the user."
+        || result.starts_with("The user denied")
+        || result.starts_with("error: the user's policy")
+    {
+        return None;
+    }
+    Some((*id, !ok))
+}
+
+/// Newest first. A completed call may absorb older summaries, never a
+/// trailing (possibly streaming) summary. Preserve singleton details.
+#[derive(Default)]
+struct DisplayPage {
+    rows: Vec<TranscriptItem>,
+    raw: usize,
+    end: usize,
+    run: Option<usize>,
+}
+impl DisplayPage {
+    fn push(&mut self, pos: usize, item: &TranscriptItem, limit: usize) -> bool {
+        use TranscriptItem::*;
+        let tool = foldable(item);
+        let summary = matches!(item, Summary { .. });
+        let n = self.rows.len();
+        if let Some(i) = self.run
+            && (summary || tool.is_some())
+        {
+            match (&mut self.rows[i], tool) {
+                (ToolGroup { id, start, count, tools, failed }, _) => {
+                    *start = pos;
+                    *count += 1;
+                    if let Some((first, error)) = tool {
+                        *id = first;
+                        *tools += 1;
+                        *failed += usize::from(error);
+                    }
+                }
+                (Tool { ok, .. }, Some((id, error))) => {
+                    let failed = usize::from(error) + usize::from(*ok == Some(false));
+                    self.rows.truncate(i);
+                    self.rows.push(ToolGroup { id, start: pos, count: n - i + 1, tools: 2, failed });
+                }
+                _ if n < limit + PAGE => self.rows.push(item.clone()),
+                _ => return false,
+            }
+        } else {
+            if n >= limit
+                && !(n < limit + SEND_LOOKBACK
+                    && matches!(self.rows.last(), Some(AssistantAttachment { .. }))
+                    && (matches!(item, AssistantAttachment { .. })
+                        || matches!(item, Tool { name, .. } if name == "file_send")))
+            {
+                return false;
+            }
+            self.run = tool.map(|_| n);
+            self.rows.push(item.clone());
+        }
+        self.raw += 1;
+        self.end = pos + self.raw;
+        true
+    }
+    async fn prepend(
+        &mut self,
+        conn: &mut AnyConnection,
+        owner: Uuid,
+        id: Uuid,
+        mut end: usize,
+        limit: usize,
+    ) -> Result<()> {
+        // Scan the cold prefix backwards in bounded batches. Keep only
+        // display rows, even when a run spans thousands of entries.
+
+        'scan: while end > 0 {
+            let first = end.saturating_sub(PAGE);
+            let rows = range(conn, owner, id, "items", first, end).await?;
+            for (pos, item) in (first..end).zip(rows.iter()).rev() {
+                if !self.push(pos, item, limit) {
+                    break 'scan;
+                }
+            }
+            end = first;
+        }
+        Ok(())
+    }
+    fn finish(mut self, limit: usize) -> (usize, Vec<TranscriptItem>) {
+        self.rows.reverse();
+        let cut = send_start(&self.rows, self.rows.len().saturating_sub(limit));
+        self.rows.drain(..cut);
+        (self.end - self.raw + cut, self.rows)
+    }
+}
+
+/// The resident suffix begins at a user row. Folding a long turn can
+/// leave room for earlier turns even when the raw suffix exceeded PAGE.
+pub(super) async fn fill_snapshot(c: &Conversation, snapshot: &mut Opened) -> Result<()> {
+    let limit = PAGE.saturating_sub(snapshot.items.len());
+    if limit == 0 || snapshot.item_start == 0 {
+        return Ok(());
+    }
+    let mut page = DisplayPage::default();
+    let mut conn = c.db.pool.acquire().await?;
+    page.prepend(&mut conn, c.db.owner, c.id, snapshot.item_start, limit).await?;
+    let (start, mut items) = page.finish(limit);
+    snapshot.item_start = start;
+    snapshot.turn_start -= users(&items);
+    items.append(&mut snapshot.items);
+    snapshot.items = items;
+    Ok(())
+}
+
+pub(crate) fn lazy_tail(items: &[TranscriptItem], base: usize, limit: usize) -> (usize, Vec<TranscriptItem>) {
+    let mut page = DisplayPage::default();
+    for (pos, item) in items.iter().enumerate().rev() {
+        if !page.push(base + pos, item, limit) {
+            break;
+        }
+    }
+    let (start, items) = page.finish(limit);
+    (start.saturating_sub(base), items)
+}
+
 async fn boundary(conn: &mut AnyConnection, owner: Uuid, id: Uuid, target: usize) -> Result<(usize, usize)> {
     let row=sqlx::query("SELECT position,turn_number FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$3 AND turn_number IS NOT NULL AND position<=$2 ORDER BY position DESC LIMIT 1")
         .bind(id.to_string()).bind(target as i64).bind(owner.to_string()).fetch_optional(conn).await?;
@@ -442,7 +568,7 @@ impl Conversations {
         before: usize,
         limit: usize,
     ) -> Result<Option<unum_proto::client::TranscriptPage>> {
-        self.transcript_window(id, false, Some(before), limit, false).await
+        self.transcript_window(id, false, Some(before), limit, Window::Turns).await
     }
 
     pub(crate) async fn transcript_window(
@@ -451,15 +577,17 @@ impl Conversations {
         archived: bool,
         before: Option<usize>,
         limit: usize,
-        bounded: bool,
+        window: Window,
     ) -> Result<Option<unum_proto::client::TranscriptPage>> {
         use unum_proto::client::TranscriptPage;
+        let bounded = window != Window::Turns;
         let limit = if bounded { limit.min(PAGE) } else { limit };
         let _slot = self.runtimes.lock(id).await;
         // The live page may include unsaved calls or updates. Hold admission
         // through any prefix read so a regeneration cannot splice two versions.
         let live = if bounded && !archived { self.current(id) } else { None };
         let mut suffix = Vec::new();
+        let mut display = DisplayPage::default();
         let _save = if let Some(c) = &live {
             let guard = c.save.lock().await;
             if let Some(end) = before {
@@ -470,12 +598,27 @@ impl Conversations {
                         return None;
                     }
                     // The live range begins at a prompt, so no send crosses it.
+                    if window == Window::Lazy {
+                        let mut pos = local_end;
+                        while pos > 0 && display.push(base + pos - 1, &st.stored.items[pos - 1], limit) {
+                            pos -= 1;
+                        }
+                        return Some((
+                            pos > 0,
+                            base + pos,
+                            st.persisted.turn_base + users(&st.stored.items[..pos]),
+                        ));
+                    }
                     let local_start = send_start(&st.stored.items, local_end.saturating_sub(limit));
                     suffix.extend_from_slice(&st.stored.items[local_start..local_end]);
                     let turn_start = st.persisted.turn_base + users(&st.stored.items[..local_start]);
                     Some((end.saturating_sub(limit) >= base, base + local_start, turn_start))
                 });
                 let Some((complete, item_start, turn_start)) = page else { return Ok(None) };
+                if complete && window == Window::Lazy {
+                    let (start, items) = display.finish(limit);
+                    return Ok(Some(TranscriptPage { item_start: start, turn_start, items }));
+                }
                 if complete {
                     return Ok(Some(TranscriptPage { item_start, turn_start, items: suffix }));
                 }
@@ -499,14 +642,17 @@ impl Conversations {
         };
         let len = usize::try_from(len)?;
         let before = before.unwrap_or(len);
-        let persisted_end = before - suffix.len();
+        let persisted_end = before - suffix.len() - display.raw;
         if persisted_end > len {
             return Ok(None);
         }
         let target = before.saturating_sub(limit);
         let (item_start, turn_start) = if bounded {
             let mut target = target;
-            if target > 0 && target < persisted_end {
+            if window == Window::Lazy {
+                display.prepend(&mut tx, self.db.owner, id, persisted_end, limit).await?;
+                (target, suffix) = display.finish(limit);
+            } else if target > 0 && target < persisted_end {
                 let at =
                     range::<TranscriptItem>(&mut tx, self.db.owner, id, "items", target, target + 1).await?;
                 if matches!(at[0], TranscriptItem::AssistantAttachment { .. }) {
@@ -524,8 +670,13 @@ impl Conversations {
         } else {
             boundary(&mut tx, self.db.owner, id, target).await?
         };
-        let mut items = range(&mut tx, self.db.owner, id, "items", item_start, persisted_end).await?;
-        items.append(&mut suffix);
+        let items = if window == Window::Lazy {
+            suffix
+        } else {
+            let mut items = range(&mut tx, self.db.owner, id, "items", item_start, persisted_end).await?;
+            items.append(&mut suffix);
+            items
+        };
         let page = TranscriptPage { item_start, turn_start, items };
         tx.commit().await?;
         Ok(Some(page))
@@ -592,6 +743,120 @@ mod tests {
         }
     }
 
+    fn call(name: &str, ok: Option<bool>, output: &str) -> TranscriptItem {
+        TranscriptItem::Tool {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            arguments: serde_json::json!({"private":true}),
+            ok,
+            output: Some(output.into()),
+            started_at: None,
+        }
+    }
+
+    #[test]
+    fn lazy_keeps_live_and_special_rows_addressable() {
+        let done = call("test", Some(true), "detail");
+        for separate in [
+            call("test", None, ""),
+            call("test", Some(false), "Cancelled by the user."),
+            call("test", Some(false), "The user denied access"),
+            call("test", Some(false), "error: the user's policy blocked it"),
+            call("file_send", Some(true), ""),
+            call("capsule_save", Some(true), ""),
+            call("ask_user", Some(true), ""),
+            call("request_credential", Some(true), ""),
+            call("subagent_spawn", Some(true), ""),
+            TranscriptItem::Thought { seconds: 1 },
+            request(Uuid::new_v4()),
+        ] {
+            let rows = [done.clone(), separate, done.clone()];
+            assert_eq!(lazy_tail(&rows, 33, PAGE).1.len(), 3);
+        }
+        let rows =
+            [done.clone(), done, TranscriptItem::Summary { id: Uuid::new_v4(), text: "streaming".into() }];
+        assert!(matches!(
+            &lazy_tail(&rows, 33, 2).1[..],
+            [TranscriptItem::ToolGroup { start: 33, count: 2, .. }, TranscriptItem::Summary { .. }]
+        ));
+    }
+
+    #[tokio::test]
+    async fn lazy_summary_and_detail_use_raw_positions_live_and_archived() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = chats.create("lazy", None).await?;
+        let id = c.id;
+        let mut rows =
+            vec![TranscriptItem::User { text: "question".into(), attachments: vec![], route: None }];
+        for n in 0..512 {
+            rows.push(TranscriptItem::Summary { id: Uuid::new_v4(), text: "reasoning".into() });
+            rows.push(call("test", Some(n != 7), "detail"));
+        }
+        rows.push(TranscriptItem::Assistant { text: "reply".into() });
+        c.with(|st| {
+            st.stored.history.push(Message::user("question"));
+            st.stored.items = rows.clone();
+        });
+        c.finish(None).await?;
+        let opened = c.open_socket(Window::Lazy).await?;
+        assert_eq!((opened.item_start, opened.turn_start, opened.items.len()), (0, 0, 3));
+        let group = serde_json::to_value(&opened.items[1])?;
+        assert_eq!(
+            group,
+            serde_json::json!({"type":"tool_group","id":serde_json::to_value(&rows[2])?["id"],"start":1,"count":1024,"tools":512,"failed":1})
+        );
+        assert_eq!(c.open_socket(Window::Bounded).await?.items.len(), PAGE);
+        for archived in [false, true] {
+            if archived {
+                assert!(chats.archive(id).await?);
+            }
+            let page = chats
+                .transcript_window(id, archived, (!archived).then_some(rows.len()), 2, Window::Lazy)
+                .await?
+                .unwrap();
+            assert_eq!((page.item_start, page.turn_start, page.items.len()), (1, 1, 2));
+            assert_eq!(serde_json::to_value(&page.items[0])?, group);
+            let mut end = 1025;
+            while end > 1 {
+                let limit = 20.min(end - 1);
+                let detail =
+                    chats.transcript_window(id, archived, Some(end), limit, Window::Bounded).await?.unwrap();
+                assert_eq!((detail.item_start, detail.turn_start), (end - limit, 1));
+                assert_eq!(
+                    serde_json::to_value(&detail.items)?,
+                    serde_json::to_value(&rows[end - limit..end])?
+                );
+                end = detail.item_start;
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lazy_open_fills_from_prior_persisted_turns() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = chats.create("lazy", None).await?;
+        c.with(|st| {
+            for _ in 0..20 {
+                st.stored.history.push(Message::user("question"));
+                st.stored.items.push(TranscriptItem::User {
+                    text: "question".into(),
+                    attachments: vec![],
+                    route: None,
+                });
+                st.stored.items.extend((0..60).map(|_| call("test", Some(true), "detail")));
+                st.stored.items.push(TranscriptItem::Assistant { text: "reply".into() });
+            }
+        });
+        c.finish(None).await?;
+        let opened = c.open_socket(Window::Lazy).await?;
+        assert_eq!((opened.item_start, opened.turn_start, opened.items.len()), (3 * 62 + 1, 4, PAGE));
+        let page = chats.transcript_window(c.id, false, Some(20 * 62), PAGE, Window::Lazy).await?.unwrap();
+        assert_eq!((page.item_start, page.turn_start), (opened.item_start, opened.turn_start));
+        assert_eq!(serde_json::to_value(page.items)?, serde_json::to_value(opened.items)?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bounded_single_turn_round_trips_live_and_archived_pages() -> Result<()> {
         let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
@@ -628,7 +893,8 @@ mod tests {
                 let mut end = if archived { count } else { opened.item_start };
                 while end > 0 {
                     let cursor = (end != count).then_some(end);
-                    let page = chats.transcript_window(id, archived, cursor, 200, true).await?.unwrap();
+                    let page =
+                        chats.transcript_window(id, archived, cursor, 200, Window::Bounded).await?.unwrap();
                     assert_eq!(page.items.len(), end.min(PAGE));
                     assert_eq!(page.item_start + page.items.len(), end);
                     assert_eq!(page.turn_start, usize::from(page.item_start != 0));
@@ -704,8 +970,10 @@ mod tests {
                     }
                     while end > 0 {
                         let cursor = (end != items.len()).then_some(end);
-                        let mut page =
-                            chats.transcript_window(id, archived, cursor, PAGE, true).await?.unwrap();
+                        let mut page = chats
+                            .transcript_window(id, archived, cursor, PAGE, Window::Bounded)
+                            .await?
+                            .unwrap();
                         let split = matches!(page.items[0], TranscriptItem::AssistantAttachment { .. });
                         assert!(!whole || !split, "{size} files, tail {tail}, archived {archived}");
                         assert_eq!(page.item_start + page.items.len(), end);
@@ -752,7 +1020,10 @@ mod tests {
         assert_eq!(c.open_socket(Window::Turns).await?.items.len(), PAGE + 4);
         c.finish_activity(tool, None, true, "done".into());
         c.update_run(worker, false, |r| r.steps = 7);
-        let page = chats.transcript_window(c.id, false, Some(opened.item_start), PAGE, true).await?.unwrap();
+        let page = chats
+            .transcript_window(c.id, false, Some(opened.item_start), PAGE, Window::Bounded)
+            .await?
+            .unwrap();
         assert_eq!(page.items.len(), 4);
         assert!(matches!(&page.items[0], TranscriptItem::Subagent {run} if run.steps==7));
         assert!(matches!(&page.items[2], TranscriptItem::Tool { ok: Some(true), .. }));
@@ -784,7 +1055,7 @@ mod tests {
         assert_eq!(c.with(|s| s.stored.history.len()), 60);
         assert_eq!(c.active_history().1, "checkpoint");
         // Straddle the cold/live join, cutting between question and answer.
-        let joined = chats.transcript_window(id, false, Some(194), 4, true).await?.unwrap();
+        let joined = chats.transcript_window(id, false, Some(194), 4, Window::Bounded).await?.unwrap();
         assert_eq!((joined.item_start, joined.turn_start), (190, 95));
         assert_eq!(serde_json::to_value(joined.items)?, serde_json::to_value(&original[190..194])?);
         let mut tail = c.open_socket(Window::Turns).await?;

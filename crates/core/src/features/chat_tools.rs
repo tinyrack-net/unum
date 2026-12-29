@@ -187,7 +187,10 @@ fn render(position: i64, item: TranscriptItem) -> Option<Value> {
         TranscriptItem::Image { mime, .. } => ("image", format!("[{mime} image omitted]")),
         TranscriptItem::Error { message } => ("error", message),
         // Reasoning is display only. Never feed it back to a model.
-        TranscriptItem::Summary { .. } | TranscriptItem::Thought { .. } | TranscriptItem::Request { .. } => {
+        TranscriptItem::ToolGroup { .. }
+        | TranscriptItem::Summary { .. }
+        | TranscriptItem::Thought { .. }
+        | TranscriptItem::Request { .. } => {
             return None;
         }
     };

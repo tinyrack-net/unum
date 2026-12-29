@@ -1122,11 +1122,18 @@ async fn ws_handler(
 
 // Replacements end in a user message and require an idle conversation:
 // there are no pending controls to carry across this boundary.
-fn bound_replacement(event: &mut CoreToClient) {
+fn bound_replacement(event: &mut CoreToClient, lazy: bool) {
     if let CoreToClient::Opened { items, item_start, turn_start, latest_route, .. } = event
         && let Some(TranscriptItem::User { route, .. }) = items.last()
     {
         latest_route.clone_from(route);
+        if lazy {
+            let (cut, projected) = chat::lazy_tail(items, *item_start, chat::PAGE);
+            *item_start += cut;
+            *turn_start += items[..cut].iter().filter(|i| matches!(i, TranscriptItem::User { .. })).count();
+            *items = projected;
+            return;
+        }
         let cut = items.len().saturating_sub(chat::PAGE);
         *item_start += cut;
         *turn_start += items.drain(..cut).filter(|i| matches!(i, TranscriptItem::User { .. })).count();
@@ -1199,7 +1206,7 @@ async fn chat_session(
     options: ChatOptions,
 ) {
     let window = if options.bounded_items {
-        chat::Window::Bounded
+        chat::Window::page(true, options.lazy_tools)
     } else if options.paged_items {
         chat::Window::Turns
     } else {
@@ -1223,7 +1230,7 @@ async fn chat_session(
             // Regeneration broadcasts one legacy, whole-turn snapshot to all
             // subscribers. Apply the negotiated cap here too, before serialization.
             if options.bounded_items {
-                bound_replacement(&mut msg);
+                bound_replacement(&mut msg, options.lazy_tools);
             }
             if options.compact_runs {
                 projection.project(&mut msg);
@@ -2730,7 +2737,13 @@ async fn transcript_page(
     }
     let mut page = app
         .conversations
-        .transcript_window(id, false, Some(query.before), limit, query.bounded_items)
+        .transcript_window(
+            id,
+            false,
+            Some(query.before),
+            limit,
+            chat::Window::page(query.bounded_items, query.lazy_tools),
+        )
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such page"))?;
     app.attachments.mark_removed(id, &mut page.items).await?;
@@ -2784,7 +2797,13 @@ async fn archived_items(
     }
     let mut page = app
         .conversations
-        .transcript_window(id, true, query.before, limit, query.bounded_items)
+        .transcript_window(
+            id,
+            true,
+            query.before,
+            limit,
+            chat::Window::page(query.bounded_items, query.lazy_tools),
+        )
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such archived conversation"))?;
     app.attachments.mark_removed(id, &mut page.items).await?;

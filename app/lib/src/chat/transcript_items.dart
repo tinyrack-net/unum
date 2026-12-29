@@ -11,7 +11,29 @@ sealed class _Item {
 }
 
 extension _RawEntries on Iterable<_Item> {
-  int get storedCount => where((row) => row.stored).length;
+  int get storedCount => fold(
+    0,
+    (n, row) =>
+        n +
+        (row is _ToolSpan
+            ? row.count
+            : row.stored
+            ? 1
+            : 0),
+  );
+
+  int localIndex(int offset) {
+    var index = 0;
+    for (final row in this) {
+      if (row.stored) {
+        if (offset == 0) return index;
+        offset -= row is _ToolSpan ? row.count : 1;
+        if (offset < 0) break;
+      }
+      index++;
+    }
+    return length;
+  }
 }
 
 // A delegated task is not a user turn: no retry, answer footer or empty-answer notice.
@@ -169,6 +191,7 @@ _Item _fromTranscript(TranscriptItem i) => switch (i) {
   SummaryItem(:final id, :final text) => _SummaryItem(id, text),
   AssistantItem(:final text) => _AssistantItem(text),
   SubagentItem(:final run) => _RunItem(run),
+  ToolGroupItem() => _ToolSpan(i),
   ToolItem(:final id, :final name, :final arguments, :final ok, :final output, :final startedAt) => _ToolItem(
     id,
     name,

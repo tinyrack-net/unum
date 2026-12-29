@@ -393,6 +393,7 @@ class _ArchiveViewerState extends State<ArchiveViewer> with CommandLane, Setting
               if (snapshot != null && (snapshot.items.isNotEmpty || error != null)) {
                 return ReadOnlyTranscript(
                   key: ObjectKey(snapshot),
+                  archiveId: widget.id,
                   session: widget.session,
                   items: snapshot.items,
                   itemStart: snapshot.itemStart,
