@@ -118,6 +118,17 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     return active();
   }
 
+  Future<AgentPreview> agentPreview(String id) async {
+    final current = config;
+    bool active() => developerActive && identical(config, current);
+    if (current == null || !await renewDiagnostics() || !active()) {
+      throw StateError('Developer options are disabled');
+    }
+    final preview = await api.agentPreview(id);
+    if (!active()) throw StateError('Developer options are disabled');
+    return preview;
+  }
+
   Future<void> setDeveloper(bool enabled) async {
     _disablingDeveloper = !enabled;
     try {

@@ -1,11 +1,13 @@
 //! Parent-side bridge. A guest cannot choose its own grants, activity IDs or budget.
 use super::*;
+use crate::runtime::callable;
 use anyhow::ensure;
 use unum_runtime::limits;
 
 pub(crate) struct CodeHost<'a> {
     runner: &'a Runner<'a>,
     stack: Vec<String>,
+    code_catalog: std::sync::OnceLock<crate::catalog::Catalog>,
     /// Charged by the exchange loop, shared with nested capsules.
     pub(crate) budget: crate::runtime::Budget,
     pub(crate) tool_media: Vec<crate::llm::MediaPart>,
@@ -33,7 +35,14 @@ impl Drop for CodeHost<'_> {
 
 impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
-        Self { runner, tool_media: vec![], pins: None, stack: vec![], budget: Default::default() }
+        Self {
+            runner,
+            code_catalog: Default::default(),
+            tool_media: vec![],
+            pins: None,
+            stack: vec![],
+            budget: Default::default(),
+        }
     }
     pub(crate) fn capsule_stack(&self) -> &[String] {
         &self.stack
@@ -44,37 +53,33 @@ impl<'a> CodeHost<'a> {
         self.stack.push(name.to_owned());
         Ok(())
     }
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.runner.capabilities.has(name)
+    }
+    pub(crate) fn bindings(&self, inline: bool) -> unum_proto::runtime::Bindings {
+        let r = self.runner;
+        r.manifest.bindings(inline && r.worker.is_none() && !r.turn.conv.unattended())
+    }
     pub(crate) async fn search(&mut self, query: &Value) -> Result<String> {
         let r = self.runner;
-        ensure!(r.specs.iter().any(|s| s.function.name == "tool_search"), "tool_search unavailable");
-        authorize(r.turn, r.mcp, "tool_search", query, r.worker).await?;
-        self.runner.catalog.search(query)
+        ensure!(
+            self.has("tool_search") && r.specs.iter().any(|s| s.function.name == "tool_search"),
+            "tool_search unavailable"
+        );
+        authorize(r.turn, &r.mcp, "tool_search", query, r.worker).await?;
+        self.code_catalog
+            .get_or_init(|| r.catalog.filtered(|name| self.has(name) && callable(name)))
+            .search(query)
     }
     pub(crate) fn validate(&self, calls: &[String]) -> Result<()> {
         for name in calls.iter().map(String::as_str) {
             ensure!(
-                self.runner.catalog.contains(name)
-                    || self.runner.specs.iter().any(|s| s.function.name == name),
+                self.has(name)
+                    && (self.runner.catalog.contains(name)
+                        || self.runner.specs.iter().any(|s| s.function.name == name)),
                 "TOOL_NOT_FOUND: unavailable or policy does not allow {name}"
             );
-            ensure!(
-                !crate::subagents::is_tool(name)
-                    && !matches!(
-                        name,
-                        "tool_execute"
-                            | "tool_search"
-                            | "goal_create"
-                            | "goal_update"
-                            | "goal_get"
-                            | "goal_control"
-                            | "ask_user"
-                            | "request_credential"
-                            | "browser_request_help"
-                            | "browser_dialog"
-                    )
-                    && (!crate::runtime::is_tool(name) || name.starts_with("capsule__")),
-                "not callable from code: {name}"
-            );
+            ensure!(callable(name), "not callable from code: {name}");
         }
         Ok(())
     }
@@ -84,7 +89,7 @@ impl<'a> CodeHost<'a> {
         if let Some(approval) = r.turn.refresh {
             approval.tool(name)?;
         }
-        let (_, mut args) = r.catalog.resolve(r.specs, name, &raw)?;
+        let (_, mut args) = r.catalog.resolve(&r.specs, name, &raw)?;
         if let Some(project) = r.turn.project {
             crate::projects::apply_defaults(project, name, &mut args);
         }
@@ -96,7 +101,7 @@ impl<'a> CodeHost<'a> {
             w.tool(name, &args);
         }
         let result = async {
-            authorize(r.turn, r.mcp, name, &args, r.worker).await?;
+            authorize(r.turn, &r.mcp, name, &args, r.worker).await?;
             // Only authorized, declared calls from inline code. A child can forge
             // any frame, but cannot set the parent's capsule stack or turn mode.
             if name == "browser_snapshot" && args["document"] == true {
@@ -135,7 +140,7 @@ impl<'a> CodeHost<'a> {
         }
         let visible;
         let turn = if let Some(w) = r.worker {
-            w.recheck(r.turn, name, r.mcp).await?;
+            w.recheck(r.turn, name, &r.mcp).await?;
             visible = Turn { conv: w.parent, policy: r.turn.policy.clone(), ..*r.turn };
             &visible
         } else {
@@ -166,7 +171,43 @@ impl<'a> CodeHost<'a> {
             self.stack.truncate(depth);
             result
         } else {
-            super::dispatch(turn, r.features, r.mcp, name, args).await
+            super::dispatch(turn, &r.features, &r.mcp, &r.capabilities, name, args).await
+        }
+    }
+}
+
+#[test]
+fn code_discovery_excludes_non_callable_tools() {
+    for name in [
+        "tool_search",
+        "tool_execute",
+        "ask_user",
+        "browser_dialog",
+        "browser_request_help",
+        "goal_update",
+        "runtime_run",
+        "fetch",
+        "capsule_save",
+    ] {
+        assert!(!callable(name), "{name}");
+    }
+    for name in ["browser_snapshot", "time_now", "capsule__sample__lookup", "notes_search"] {
+        assert!(callable(name), "{name}");
+    }
+}
+
+impl AgentManifest {
+    pub(super) fn bindings(&self, inline: bool) -> unum_proto::runtime::Bindings {
+        let r = self;
+        let searchable = r.catalog.names().any(|name| r.capabilities.has(name) && callable(name));
+        unum_proto::runtime::Bindings {
+            search: r.capabilities.has("tool_search") && searchable,
+            call: searchable
+                || r.specs.iter().any(|s| r.capabilities.has(&s.function.name) && callable(&s.function.name)),
+            document: inline && r.capabilities.has("browser_snapshot"),
+            read: r.capabilities.has("file_read"),
+            write: r.capabilities.has("file_send"),
+            fetch: r.capabilities.has("fetch"),
         }
     }
 }

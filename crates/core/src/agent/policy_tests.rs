@@ -138,15 +138,7 @@ async fn two_agents_can_maintain_different_capsules_without_crossing_ids() -> Re
         let deps = turn_deps(app, &conv, LlmClient::unconfigured(), Some(agent)).await?;
         let turn = deps.turn(&conv);
         let p = registry(&turn).await?;
-        let runner = Runner {
-            turn: &turn,
-            features: &p.features,
-            mcp: &p.mcp,
-            catalog: &p.catalog,
-            specs: &p.specs,
-            system: "",
-            worker: None,
-        };
+        let runner = Runner { turn: &turn, manifest: &p, system: "", worker: None };
         let mut host = CodeHost::new(&runner);
         crate::runtime::call(&mut host, &turn, name, &args).await
     };
@@ -172,5 +164,30 @@ async fn two_agents_can_maintain_different_capsules_without_crossing_ids() -> Re
     let rules = &profiles.resolve(Some(second)).permissions;
     assert!(!rules.contains_key("capsule:edit:one") && !rules.contains_key("capsule:delete:one"));
     assert_eq!(rules.get("capsule:read:two"), Some(&Deny));
+    Ok(())
+}
+
+#[tokio::test]
+async fn manifest_round_trip_does_not_retain_hidden_tools_or_grant_dependencies() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let conv = app.conversations.create("manifest", None).await?;
+    let mut deps = turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
+    let original = deps.policy.clone();
+    let (initial, all) = prepare(&deps.turn(&conv), false).await?;
+    assert!(all.capabilities.has("runtime_run"));
+    deps.policy.rules.insert("*".into(), Deny);
+    let (plain, empty) = prepare(&deps.turn(&conv), false).await?;
+    assert!(empty.specs.is_empty() && empty.catalog.names().next().is_none());
+    assert!(!plain.contains("runtime_run") && !plain.contains("Enabled skills:"));
+    deps.policy.rules.insert("file_read".into(), Ask);
+    let (_, read) = prepare(&deps.turn(&conv), false).await?;
+    assert_eq!(read.capabilities.names().collect::<Vec<_>>(), ["file_read"]);
+    assert!(read.catalog.resolve(&read.specs, "file_send", "{}").is_err());
+    assert!(!read.skills.contains("runtime"));
+    deps.policy = original;
+    let (restored, again) = prepare(&deps.turn(&conv), false).await?;
+    assert_eq!(initial, restored);
+    assert_eq!(all.capabilities, again.capabilities);
     Ok(())
 }

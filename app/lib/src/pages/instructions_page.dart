@@ -554,6 +554,21 @@ class _InstructionsPageState extends State<InstructionsPage>
           if (!creating && a != null)
             TRSettingsGroup(
               children: [
+                if (widget.session.developerActive)
+                  TRNavigationRow(
+                    label: Text(l.agentPreviewTitle),
+                    description: Text(l.agentPreviewSubtitle),
+                    onPressed: busy || dirty
+                        ? null
+                        : () {
+                            final path = Routes.agentPreview(a.id);
+                            if (GoRouterState.of(context).uri.path.startsWith('${Routes.search}/')) {
+                              context.push('${Routes.search}$path');
+                            } else {
+                              context.go(path);
+                            }
+                          },
+                  ),
                 TRNavigationRow(
                   label: Text(l.commonDuplicate),
                   disclosure: false,

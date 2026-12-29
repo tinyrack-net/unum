@@ -81,7 +81,32 @@ fn classify(name: &str, mcp: &McpTurn) -> (String, String) {
 }
 
 impl Catalog {
+    pub(crate) fn compose_runtime(&mut self, caps: &crate::composition::Capabilities) {
+        for key in ["runtime_run", "dry_run", "fetch"] {
+            if let Some(entry) = self.entries.get_mut(key) {
+                crate::runtime::compose_specs(std::slice::from_mut(&mut entry.spec), caps);
+            }
+        }
+    }
+
+    pub(crate) fn filtered(&self, allow: impl Fn(&str) -> bool) -> Self {
+        Self {
+            entries: self
+                .entries
+                .iter()
+                .filter(|(key, _)| allow(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn for_agent(mut specs: Vec<ToolSpec>, mcp: &McpTurn, p: &Policy) -> (Self, Vec<ToolSpec>) {
+        Self::authorize_specs(&mut specs, mcp, p);
+        Self::route(specs, mcp, p)
+    }
+
+    pub(crate) fn authorize_specs(specs: &mut Vec<ToolSpec>, mcp: &McpTurn, p: &Policy) {
         specs.retain(|s| {
             let name = s.function.name.as_str();
             if let Some(visible) = policy::catalog::capsule_visible(p, name) {
@@ -91,6 +116,9 @@ impl Catalog {
             policy::decide(p, name, key.as_deref(), crate::agent::is_read(mcp, name), &Value::Null)
                 != Decision::Deny
         });
+    }
+
+    pub(crate) fn route(specs: Vec<ToolSpec>, mcp: &McpTurn, p: &Policy) -> (Self, Vec<ToolSpec>) {
         // A wildcard does not itself disable discovery. Only advertise the
         // wrappers if at least one permitted target needs catalog routing.
         let (catalog, mut exposed) = Self::build(specs, mcp);
@@ -137,6 +165,9 @@ impl Catalog {
         self.entries.contains_key(name)
     }
 
+    pub(crate) fn specs(&self) -> impl Iterator<Item = &ToolSpec> {
+        self.entries.values().map(|e| &e.spec)
+    }
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }

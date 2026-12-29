@@ -290,6 +290,7 @@ fn execution(
     action.validate()?;
     let form = matches!(action, Action::Form(_));
     let mut req = Execution {
+        bindings: None,
         pod_db: Some(image),
         pod_db_write: !action.read_only(),
         live: false,

@@ -756,6 +756,16 @@ pub(crate) async fn turn_deps(
     agent_id: Option<Uuid>,
 ) -> anyhow::Result<chat::TurnDeps> {
     let profiles = app.store.agent_profiles().await?;
+    deps_for_profiles(app, conv, llm, agent_id, &profiles).await
+}
+
+async fn deps_for_profiles(
+    app: &AppState,
+    conv: &Conversation,
+    llm: LlmClient,
+    agent_id: Option<Uuid>,
+    profiles: &unum_proto::agents::AgentProfiles,
+) -> anyhow::Result<chat::TurnDeps> {
     let profile = profiles.resolve(agent_id);
     anyhow::ensure!(agent_id.is_none_or(|id| id == profile.id), "Agent removed. Select another agent.");
     let instructions = profiles.instructions(profile);

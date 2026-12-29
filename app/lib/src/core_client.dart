@@ -802,6 +802,55 @@ class GlobalInstructions {
   Map<String, dynamic> toJson() => {'enabled': true, 'content': content, 'agent_edit': agentEdit};
 }
 
+class AgentPreview {
+  AgentPreview.fromJson(Map<String, dynamic> j)
+    : prompt = j['prompt'] as String,
+      blocks = [for (final b in j['blocks'] as List) AgentPreviewBlock.fromJson(b as Map)],
+      tools = [for (final t in j['tools'] as List) AgentPreviewTool.fromJson(t as Map)],
+      skills = [for (final s in j['skills'] as List) AgentPreviewSkill.fromJson(s as Map)],
+      bindings = List<String>.from(j['bindings'] as List),
+      excluded = [for (final e in j['excluded'] as List) AgentPreviewExcluded.fromJson(e as Map)],
+      tokens = j['tokens'] as int?;
+  final String prompt;
+  final List<AgentPreviewBlock> blocks;
+  final List<AgentPreviewTool> tools;
+  final List<AgentPreviewSkill> skills;
+  final List<String> bindings;
+  final List<AgentPreviewExcluded> excluded;
+  final int? tokens;
+}
+
+class AgentPreviewBlock {
+  AgentPreviewBlock.fromJson(Map j) : id = j['id'] as String, text = j['text'] as String;
+  final String id, text;
+}
+
+class AgentPreviewTool {
+  AgentPreviewTool.fromJson(Map j)
+    : name = j['name'] as String,
+      description = j['description'] as String,
+      parameters = j['parameters'] as Map<String, dynamic>,
+      direct = j['direct'] as bool,
+      code = j['code'] as bool;
+  final String name, description;
+  final Map<String, dynamic> parameters;
+  final bool direct, code;
+}
+
+class AgentPreviewSkill {
+  AgentPreviewSkill.fromJson(Map j)
+    : name = j['name'] as String,
+      description = j['description'] as String,
+      body = j['body'] as String,
+      source = j['source'] as String;
+  final String name, description, body, source;
+}
+
+class AgentPreviewExcluded {
+  AgentPreviewExcluded.fromJson(Map j) : name = j['name'] as String, reason = j['reason'] as String;
+  final String name, reason;
+}
+
 class AgentProfiles {
   const AgentProfiles({
     required this.revision,
@@ -1620,6 +1669,11 @@ class CoreApi {
 
   Future<AgentProfiles> agents() async =>
       AgentProfiles.fromJson(await _json(_metadata(config.http('/api/agents'))) as Map);
+
+  Future<AgentPreview> agentPreview(String id) async => AgentPreview.fromJson(
+    await _json(_metadata(config.http('/api/agents/${Uri.encodeComponent(id)}/preview')))
+        as Map<String, dynamic>,
+  );
 
   Future<AgentProfiles> saveAgents(AgentProfiles value) async => AgentProfiles.fromJson(
     await _json(_http.put(config.http('/api/agents'), headers: _headers, body: jsonEncode(value.toJson())))

@@ -156,6 +156,90 @@ const TOOLS: [&str; 15] = [
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name) || name.starts_with("capsule__")
 }
+// Shared by discovery and declaration validation. A visible model tool may
+// require interaction or a separate runtime entry point.
+pub(crate) fn callable(name: &str) -> bool {
+    !crate::subagents::is_tool(name)
+        && !matches!(
+            name,
+            "tool_execute"
+                | "tool_search"
+                | "goal_create"
+                | "goal_update"
+                | "goal_get"
+                | "goal_control"
+                | "ask_user"
+                | "request_credential"
+                | "browser_request_help"
+                | "browser_dialog"
+        )
+        && (!crate::runtime::is_tool(name) || name.starts_with("capsule__"))
+}
+
+const CALL_HINT: &str = " Inline: declare calls and use await tools.call(name,args).";
+
+pub(crate) fn compose_specs(specs: &mut [ToolSpec], caps: &crate::composition::Capabilities) {
+    let call = caps.names().any(callable);
+
+    for spec in specs {
+        let f = &mut spec.function;
+        let Some(props) = f.parameters.get_mut("properties").and_then(Value::as_object_mut) else { continue };
+        match f.name.as_str() {
+            "fetch" if !caps.has("file_send") => {
+                props.remove("save_to");
+            }
+            "runtime_run" | "dry_run" => {
+                for (key, capability) in [
+                    ("read", "file_read"),
+                    ("inputs", "file_read"),
+                    ("write", "file_send"),
+                    ("fetch", "fetch"),
+                    ("responses", "fetch"),
+                ] {
+                    if !caps.has(capability) {
+                        props.remove(key);
+                    }
+                }
+                if !call {
+                    props.remove("calls");
+                    props.remove("tool_results");
+                    f.description = f.description.replace(CALL_HINT, "");
+                } else if !caps.has("tool_search")
+                    && let Some(fixtures) = props.get_mut("tool_results")
+                {
+                    fixtures["description"] =
+                        json!("Mock return queues keyed by exact tool name. One value per call.");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn code_specs_hide_unavailable_grants_and_fixtures() {
+    let mut tools = specs();
+    compose_specs(&mut tools, &["file_read", "dry_run", "runtime_run"].into_iter().collect());
+    let props = |name: &str| &tools.iter().find(|s| s.function.name == name).unwrap().function.parameters["properties"];
+    for name in ["runtime_run", "dry_run"] {
+        assert!(props(name)["read"].is_object());
+        assert!(props(name)["calls"].is_object());
+        assert!(props(name).get("fetch").is_none());
+        assert!(props(name).get("write").is_none());
+    }
+    assert!(props("fetch").get("save_to").is_none());
+    assert!(props("dry_run").get("responses").is_none());
+    assert!(!props("dry_run").to_string().contains("tool_search"));
+    compose_specs(
+        &mut tools,
+        &["tool_search", "browser_dialog", "dry_run", "runtime_run"].into_iter().collect(),
+    );
+    for spec in tools.iter().filter(|s| matches!(s.function.name.as_str(), "runtime_run" | "dry_run")) {
+        assert!(!spec.function.description.contains("tools.call"));
+        assert!(spec.function.parameters["properties"].get("calls").is_none());
+    }
+}
+
 pub fn specs() -> Vec<ToolSpec> {
     let string = json!({"type":"string"});
     let names = json!({"type":"array","items":string});
@@ -195,11 +279,7 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"url":string,"credential":string,"save_to":string,"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"body":string,"headers":{"type":"object","additionalProperties":string},"binary":{"type":"boolean"}}),
             vec!["url"],
         ),
-        (
-            "Run JavaScript code mode or a saved capsule. Inline: declare calls and use await tools.call(name,args).",
-            run,
-            vec![],
-        ),
+        ("Run JavaScript code mode or a saved capsule.", run, vec![]),
         (
             "List capsule names, or library:true for card metadata",
             json!({"library":{"type":"boolean"}}),
@@ -287,7 +367,9 @@ pub fn specs() -> Vec<ToolSpec> {
         if name=="capsule_preview" {
             parameters["not"]=json!({"anyOf":[{"required":["steps","requests"]},{"required":["code","requests"]}]});
         }
-        ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters}}
+        let mut description = description.to_owned();
+        if name == "runtime_run" { description.push_str(CALL_HINT); }
+        ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description,parameters}}
     }).collect()
 }
 #[derive(Serialize, Deserialize, Default)]
@@ -1114,7 +1196,9 @@ async fn run(
     limits::check("write grants", s.write.len(), 16)?;
     limits::check("fetch grants", s.fetch.len(), 8)?;
     limits::check("tool grants", s.calls.len(), 32)?;
+    let bindings = host.bindings(capsule_name.is_none());
     if let Some(mut req) = mock {
+        req.bindings = Some(bindings);
         req.pod_db_write = pod_db.is_some();
         req.pod_db = pod_db;
         req.modules = modules;
@@ -1147,6 +1231,7 @@ async fn run(
         if used {
             // Check every grant even if another one already requires approval.
             ask |= allowed(turn, tool).await? == Decision::Ask;
+            ensure!(host.has(tool), "unavailable runtime capability: {tool}");
         }
     }
     for file in s.read.iter().chain(&s.write) {
@@ -1184,6 +1269,7 @@ async fn run(
     }
     let stored_keys = capsule.storage.len();
     let mut req = Execution {
+        bindings: Some(bindings),
         pod_db_write: pod_db.is_some(),
         pod_db,
         modules,

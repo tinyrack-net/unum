@@ -1,5 +1,8 @@
 //! Skills contain knowledge, not executable programs.
+pub(crate) mod builtins;
+
 use crate::{
+    composition::Capabilities,
     llm::{FunctionSpec, ToolSpec},
     policy::{self, Decision, Policy},
     skills::{Skills, normalize_path, to_skill_md},
@@ -19,6 +22,7 @@ pub fn is_skill_tool(name: &str) -> bool {
 #[derive(Clone, Copy)]
 pub struct Permissions<'a> {
     policy: &'a Policy,
+    caps: Option<&'a Capabilities>,
     fallback: SkillAccess,
 }
 
@@ -28,7 +32,12 @@ const PROJECT: &str = "skill:project:*";
 
 impl<'a> Permissions<'a> {
     pub fn new(policy: &'a Policy, fallback: SkillAccess) -> Self {
-        Self { policy, fallback }
+        Self { policy, fallback, caps: None }
+    }
+
+    pub(crate) fn with_capabilities(mut self, caps: &'a Capabilities) -> Self {
+        self.caps = Some(caps);
+        self
     }
 
     fn access(self, group: &str, id: Option<uuid::Uuid>) -> Option<SkillAccess> {
@@ -61,7 +70,15 @@ impl<'a> Permissions<'a> {
     pub async fn catalog(self, skills: &Skills) -> Result<SkillCatalog> {
         let entries =
             skills.summaries().await?.into_iter().filter_map(|s| self.allowed(&s).map(|a| (s, a))).collect();
-        Ok(SkillCatalog { entries, create: self.access(USER, None) == Some(SkillAccess::ReadWrite) })
+        let mut catalog = SkillCatalog {
+            entries,
+            create: self.access(USER, None) == Some(SkillAccess::ReadWrite),
+            hints: builtins::HINTS.to_vec(),
+        };
+        if let Some(caps) = self.caps {
+            catalog.compose(caps);
+        }
+        Ok(catalog)
     }
 }
 
@@ -122,6 +139,7 @@ pub(crate) fn specs(read: bool, create: bool, update: bool) -> Vec<ToolSpec> {
 pub struct SkillCatalog {
     entries: Vec<(SkillSummary, SkillAccess)>,
     create: bool,
+    hints: Vec<(&'static str, &'static str)>,
 }
 
 impl SkillCatalog {
@@ -133,19 +151,20 @@ impl SkillCatalog {
         self.summaries().any(|s| s.name == name)
     }
 
+    /// Narrow an already authorized catalog for this turn. Never grants access.
+    pub(crate) fn compose(&mut self, caps: &Capabilities) {
+        self.hints.retain(|(tool, _)| caps.has("skill_read") && caps.has(tool));
+        self.entries.retain_mut(|(summary, _)| builtins::compose(summary, caps));
+    }
+
     pub fn add_hints(&self, runtime: &mut [ToolSpec]) {
         for spec in runtime {
-            let hint = match spec.function.name.as_str() {
-                "runtime_run" if self.contains("runtime") => " Read runtime skill first.",
-                "capsule_create" if self.contains("capsule-development") => {
-                    " Read capsule-development first."
-                }
-                "capsule_save" if self.contains("capsule-development") => {
-                    " Read the capsule-development skill before writing code."
-                }
-                _ => continue,
-            };
-            spec.function.description.push_str(hint);
+            let name = spec.function.name.as_str();
+            if let Some((_, skill)) =
+                self.hints.iter().find(|(tool, skill)| *tool == name && self.contains(skill))
+            {
+                spec.function.description.push_str(&format!(" Reference: {skill} skill."));
+            }
         }
     }
 
@@ -233,23 +252,31 @@ impl Permissions<'_> {
         }
         let mut a: Args = serde_json::from_value(args.clone())?;
         let path = a.file.take().as_deref().map(normalize_path).transpose()?;
-        let existing = skills.by_name(&a.name).await?;
-        if let Some(s) = &existing {
+        let mut existing = skills.by_name(&a.name).await?;
+        if let Some(s) = &mut existing {
             let access = self.allowed(&s.summary).context("skill unavailable")?;
+            let projection = self.caps.filter(|_| s.summary.source == SkillSource::System);
+            if let Some(caps) = projection {
+                ensure!(builtins::compose(&mut s.summary, caps), "skill unavailable");
+            }
             let tree =
                 || format!("revision: {}\nSKILL.md\n{}", s.summary.revision, s.summary.files.join("\n"));
             if tool == "skill_tree" {
                 return Ok(tree());
             }
             if tool == "skill_read" {
-                return match path.as_deref() {
-                    None | Some("SKILL.md") => Ok(format!("{}\nFiles and {}", to_skill_md(s), tree())),
-                    Some(p) => Ok(format!(
-                        "revision: {}\n{}",
-                        s.summary.revision,
-                        s.files.iter().find(|f| f.path == p).context("no such file")?.content
-                    )),
+                let render = |source: &str| match projection {
+                    Some(caps) => builtins::render(source, caps),
+                    None => source.to_owned(),
                 };
+                return Ok(match path.as_deref() {
+                    None | Some("SKILL.md") => format!("{}\nFiles and {}", render(&to_skill_md(s)), tree()),
+                    Some(p) => {
+                        ensure!(s.summary.files.iter().any(|name| name == p), "no such file");
+                        let file = s.files.iter().find(|f| f.path == p).context("no such file")?;
+                        format!("revision: {}\n{}", s.summary.revision, render(&file.content))
+                    }
+                });
             }
             ensure!(access == SkillAccess::ReadWrite, "read-only skill");
             ensure!(a.revision.as_ref() == Some(&s.summary.revision), "revision mismatch; read again");

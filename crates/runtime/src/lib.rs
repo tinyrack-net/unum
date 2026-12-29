@@ -194,6 +194,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn manifest_limits_guest_apis_in_live_and_mock_runs() -> Result<()> {
+        for live in [false, true] {
+            let input = json!({"live":live, "bindings":{
+                "search":false,"call":true,"document":false,"fetch":false,"read":true,"write":false
+            },"code":r#"
+                return [Object.keys(tools), Object.keys(files), typeof browser, typeof fetch];
+            "#});
+            let out = run(serde_json::from_value(input)?, |_| panic!("unexpected host call"));
+            assert_eq!(out.error, None);
+            assert_eq!(out.result, json!([["call"], ["readText", "read"], "undefined", "undefined"]));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn detached_document() -> Result<()> {
         let rows = json!([
             [-1, "html", null, null],

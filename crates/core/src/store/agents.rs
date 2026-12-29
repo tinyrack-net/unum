@@ -237,10 +237,19 @@ impl Store {
             Some(raw) => raw,
             None => self.initialize_agents().await?,
         };
-        let mut profiles = serde_json::from_str(&raw)?;
+        Ok((Self::decode_agents(&raw)?, raw))
+    }
+
+    // Diagnostics must not initialize or migrate settings on a GET.
+    pub(crate) async fn saved_agents(&self) -> Result<Option<AgentProfiles>> {
+        self.agent_snapshot().await?.as_deref().map(Self::decode_agents).transpose()
+    }
+
+    fn decode_agents(raw: &str) -> Result<AgentProfiles> {
+        let mut profiles = serde_json::from_str(raw)?;
         validate(&profiles)?;
         normalize(&mut profiles);
-        Ok((profiles, raw))
+        Ok(profiles)
     }
 
     pub async fn agent_profiles(&self) -> Result<AgentProfiles> {

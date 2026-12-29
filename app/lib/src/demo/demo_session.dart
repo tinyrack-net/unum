@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import 'agent_preview.dart';
 import 'architecture.dart';
 import 'capsule_refresh.dart';
 import 'fixtures.dart';
@@ -746,6 +747,7 @@ class DemoBackend implements LocalBackend {
     },
     '/api/settings/features': <String, dynamic>{'notes': 'read_write'},
     '/api/prompts': demoPrompts(),
+    '/api/agents/c06840cd-3515-4100-947d-633b039c7ba0/preview': demoAgentPreview(),
     '/api/schedules/unread': 0,
     '/api/agents': AgentProfiles(
       revision: 1,
@@ -1416,6 +1418,7 @@ class DemoBackend implements LocalBackend {
     if (method == 'DELETE' && path == '/api/prompts') {
       return reply(resources[path] = resetDemoPrompts(resources[path] as _Json));
     }
+    if (method == 'PUT' && path == '/api/diagnostics') return reply({});
     if (method == 'PUT' && path == '/api/prompts') {
       final (code, data) = saveDemoPrompts(resources[path] as _Json, body());
       if (code == 200) resources[path] = data;

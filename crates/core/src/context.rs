@@ -65,6 +65,10 @@ fn count(bpe: &tiktoken_rs::CoreBPE, mut s: &str) -> usize {
     total
 }
 
+pub(crate) fn prefix_cost(tokenizer: &tiktoken_rs::CoreBPE, system: &str, tools: &str) -> usize {
+    count(tokenizer, system) + count(tokenizer, tools) + 32
+}
+
 pub(crate) fn tokenizer_for(model: &str) -> &'static tiktoken_rs::CoreBPE {
     tiktoken_rs::bpe_for_model(model.rsplit('/').next().unwrap_or_default())
         .unwrap_or_else(|_| tiktoken_rs::o200k_base_singleton())
@@ -144,10 +148,7 @@ impl<'a> Manager<'a> {
             .chain_update(&tools);
         let key = identity.chain_update(objective).chain_update(system).finalize().into();
         let compute = || {
-            count(tokenizer, system)
-                + count(tokenizer, &tools)
-                + 32
-                + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
+            prefix_cost(tokenizer, system, &tools) + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
         };
         let fixed = conv.map_or_else(compute, |c| c.fixed_cost(key, compute));
         let budget = history_budget(llm.window, fixed);

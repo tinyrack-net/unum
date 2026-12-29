@@ -63,9 +63,24 @@ pub struct FetchResult {
     pub body: String,
 }
 
+/// Guest API surface only. Never a grant: the parent authorizes each frame.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Bindings {
+    pub search: bool,
+    pub call: bool,
+    pub document: bool,
+    pub read: bool,
+    pub write: bool,
+    pub fetch: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
+    /// Agent runs use the active manifest; standalone workers and views have their own APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<Bindings>,
     /// Parent-provided Pod or capsule image. Never part of the JS snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod_db: Option<String>,

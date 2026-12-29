@@ -81,3 +81,50 @@ pub struct AgentModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
+
+/// Diagnostics for the first interactive turn of a new global chat.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AgentPreview {
+    pub prompt: String,
+    /// Concatenate text verbatim, including inter-block whitespace.
+    pub blocks: Vec<PreviewBlock>,
+    pub tools: Vec<PreviewTool>,
+    pub skills: Vec<PreviewSkill>,
+    pub bindings: Vec<String>,
+    pub excluded: Vec<PreviewExclusion>,
+    /// Estimated fixed prefix, including direct tool definitions.
+    pub tokens: Option<usize>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PreviewBlock {
+    pub id: String,
+    pub text: String,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PreviewTool {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+    pub direct: bool,
+    pub code: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PreviewSkill {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub source: crate::skills::SkillSource,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PreviewExclusion {
+    pub name: String,
+    pub reason: ExclusionReason,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExclusionReason {
+    Policy,
+    Context,
+    Dependency,
+    Disabled,
+}

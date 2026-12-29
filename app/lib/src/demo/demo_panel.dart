@@ -84,6 +84,11 @@ class Scenario {
         (l) => '${l.settingsCapsules} · ${l.capsuleRefresh} · ${id.split('.').last}',
       ),
     Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
+    Scenario(
+      'agents.preview',
+      Routes.agentPreview('c06840cd-3515-4100-947d-633b039c7ba0'),
+      (l) => l.agentPreviewTitle,
+    ),
     Scenario('agents.own', '/settings/agents/writer', (l) => l.instructionsUseOwn),
     Scenario(
       'agents.permissions',
