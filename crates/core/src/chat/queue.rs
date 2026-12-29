@@ -10,6 +10,9 @@ use unum_proto::client::{PendingMessage, QueueAction, QueueMode};
 pub(super) struct Queue {
     // Ephemeral routing hint only; never persist or expose session ids.
     sessions: HashMap<Uuid, Uuid>,
+    // A one-shot handoff, not a persistent auto-resume. Recovery keeps the
+    // ordered messages but requires explicit resume, like any other queue.
+    pub(super) interrupt: Option<Uuid>,
     revision: u64,
     pub(super) paused: bool,
     pub(super) pending: Vec<PendingMessage>,
@@ -27,6 +30,7 @@ impl Queue {
         };
         Ok(Self {
             sessions: HashMap::new(),
+            interrupt: None,
             revision: row.try_get::<i64, _>("revision")?.try_into()?,
             paused: row.try_get::<i64, _>("paused")? != 0,
             pending: serde_json::from_str(&row.try_get::<String, _>("pending")?)?,
@@ -117,7 +121,9 @@ impl Conversation {
             return Ok(None);
         }
         let mut queue = self.editable_queue()?;
-        if count > 1 {
+        if !steer && queue.interrupt.take().is_some() {
+            count = 1;
+        } else if count > 1 {
             let settings = self.db.chat_settings().await?;
             let mode = if steer { settings.steering_mode } else { settings.follow_up_mode };
             if matches!(mode, QueueMode::OneAtATime) {
@@ -159,7 +165,7 @@ impl Conversation {
         text: String,
         ids: Vec<Uuid>,
         mut attachment_refs: Vec<Uuid>,
-        steer: bool,
+        mode: SendMode,
         session: Uuid,
     ) -> Result<()> {
         let _guard = self.save.lock().await;
@@ -168,7 +174,10 @@ impl Conversation {
         // Preserve pre-reference receipts and treat the reference subset as unordered.
         ensure!(attachment_refs.len() <= ids.len(), "Invalid attachment references");
         attachment_refs.sort_unstable();
-        let payload = if attachment_refs.is_empty() {
+        let steer = mode == SendMode::Steer;
+        let payload = if mode == SendMode::Interrupt {
+            serde_json::to_vec(&(&text, &ids, mode, &attachment_refs))?
+        } else if attachment_refs.is_empty() {
             serde_json::to_vec(&(&text, &ids, steer))?
         } else {
             serde_json::to_vec(&(&text, &ids, steer, &attachment_refs))?
@@ -209,8 +218,20 @@ impl Conversation {
             .execute(&mut *tx)
             .await?;
         queue.sessions.insert(id, session);
-        queue.pending.push(PendingMessage { id, text, attachments, attachment_refs, steer });
-        self.commit_queue(tx, queue).await
+        let message = PendingMessage { id, text, attachments, attachment_refs, steer };
+        if mode == SendMode::Interrupt {
+            queue.pending.insert(0, message);
+            queue.interrupt = Some(id);
+        } else {
+            queue.pending.push(message);
+        }
+        self.commit_queue(tx, queue).await?;
+        // Only a newly committed receipt can stop work. Still under `save`,
+        // finish cannot race past us or cancel the replacement on a retry.
+        if mode == SendMode::Interrupt && self.with(|st| st.activity.is_some()) {
+            self.stop.send_replace(true);
+        }
+        Ok(())
     }
     // Open and socket teardown release their own reservation only. Normal
     // delivery must recheck the persisted pause flag after every release.
@@ -236,6 +257,12 @@ impl Conversation {
         }
         ensure!(queue.revision == revision, "Queue changed. Try again.");
         let pos = || queue.pending.iter().position(|m| Some(m.id) == id).context("Message no longer queued");
+        if let Some(priority) = queue.interrupt {
+            ensure!(
+                id != Some(priority) && !(matches!(action, QueueAction::Move) && index == Some(0)),
+                "Interrupt pending"
+            );
+        }
         if matches!(action, QueueAction::BeginEdit) {
             let item = queue.pending[pos()?].id;
             return self.with(|st| {
@@ -252,7 +279,10 @@ impl Conversation {
         let mut tx = self.db.pool.begin().await?;
         match action {
             QueueAction::BeginEdit | QueueAction::CancelEdit => unreachable!(),
-            QueueAction::Pause => queue.paused = true,
+            QueueAction::Pause => {
+                queue.paused = true;
+                queue.interrupt = None;
+            }
             QueueAction::Resume => queue.paused = false,
             QueueAction::Move => {
                 let to = index.filter(|i| *i < queue.pending.len()).context("Invalid queue position")?;
@@ -302,15 +332,20 @@ impl Conversation {
     }
     pub(super) async fn pause_locked(&self) -> Result<()> {
         let Some(mut queue) = self.with(|st| {
-            (!st.deleted && !st.queue.paused && !st.queue.pending.is_empty()).then(|| st.queue.clone())
+            (!st.deleted
+                && (!st.queue.paused || st.queue.interrupt.is_some())
+                && !st.queue.pending.is_empty())
+            .then(|| st.queue.clone())
         }) else {
             return Ok(());
         };
+        queue.interrupt = None;
         queue.paused = true;
         let save = async { self.commit_queue(self.db.pool.begin().await?, queue).await }.await;
         if save.is_err() {
             // Keep the live queue fail-closed. Startup also pauses pending rows.
             self.with(|st| {
+                st.queue.interrupt = None;
                 st.queue.paused = true;
                 self.emit_locked(st, st.queue.event());
                 self.emit_locked(
@@ -360,7 +395,7 @@ impl Conversation {
         self.with(|st| {
             !st.deleted
                 && st.activity.is_none()
-                && !st.queue.paused
+                && (!st.queue.paused || st.queue.interrupt.is_some())
                 && st
                     .queue
                     .pending
@@ -375,6 +410,7 @@ impl Conversation {
                 && st.activity.is_none()
                 && !st.stored.scheduled
                 && !st.stored.reports.is_empty()
+                && st.queue.interrupt.is_none()
                 && (st.queue.paused || st.queue.pending.is_empty())
                 && !*self.stop.borrow()
         })
@@ -466,8 +502,85 @@ mod tests {
 
     async fn enqueue(c: &Conversation, text: &str, steer: bool) -> Result<Uuid> {
         let id = Uuid::new_v4();
-        c.queue_add(id, text.into(), vec![], vec![], steer, id).await?;
+        c.queue_add(
+            id,
+            text.into(),
+            vec![],
+            vec![],
+            if steer { SendMode::Steer } else { SendMode::FollowUp },
+            id,
+        )
+        .await?;
         Ok(id)
+    }
+
+    #[tokio::test]
+    async fn interrupt_commits_before_stop_and_replay_cannot_stop_replacement() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        db.patch_chat_settings(ChatSettingsPatch {
+            follow_up_mode: Some(QueueMode::All),
+            ..Default::default()
+        })
+        .await?;
+        let c = Conversations::load(db).await?.create("test", None).await?;
+        start(&c).await?;
+        let later = enqueue(&c, "later", false).await?;
+        let id = Uuid::new_v4();
+        let send = |files| c.queue_add(id, "now".into(), files, vec![], SendMode::Interrupt, id);
+        assert!(send(vec![Uuid::new_v4()]).await.is_err());
+        assert!(!*c.stop.borrow());
+        let (a, b) = tokio::join!(send(vec![]), send(vec![]));
+        a?;
+        b?;
+        assert!(*c.stop.borrow());
+        let wake = || c.next_turn(async { Ok(((), route())) });
+        assert!(wake().await?.is_none());
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let (a, b) = tokio::join!(biased; wake(), wake());
+        assert_eq!(a?, Some(((), Some(id))));
+        assert!(b?.is_none());
+        send(vec![]).await?;
+        assert!(c.queue_add(id, "now".into(), vec![], vec![], SendMode::FollowUp, id).await.is_err());
+        assert!(!*c.stop.borrow());
+        assert_eq!(
+            c.open()
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    TranscriptItem::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["first", "now"]
+        );
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert_eq!(wake().await?, Some(((), Some(later))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupt_after_finish_bypasses_pause_once_but_explicit_stop_wins() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let c = Conversations::load(db).await?.create("test", None).await?;
+        start(&c).await?;
+        let later = enqueue(&c, "later", true).await?;
+        c.finish(Some(TurnOutcome::Stopped)).await?;
+        let send = |id| c.queue_add(id, "now".into(), vec![], vec![], SendMode::Interrupt, id);
+        let id = Uuid::new_v4();
+        send(id).await?;
+        let wake = || c.next_turn(async { Ok(((), route())) });
+        assert_eq!(wake().await?, Some(((), Some(id))));
+        assert!(!c.apply_steering().await?);
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(wake().await?.is_none());
+        let second = Uuid::new_v4();
+        send(second).await?;
+        c.stop_queue().await?;
+        assert!(wake().await?.is_none());
+        let queue = c.editable_queue()?;
+        assert!(queue.paused);
+        assert_eq!(queue.pending.iter().map(|m| m.id).collect::<Vec<_>>(), [second, later]);
+        Ok(())
     }
 
     #[tokio::test]
@@ -572,8 +685,8 @@ mod tests {
         direct(&c, vec![old], vec![]).await?;
         c.finish(Some(TurnOutcome::Completed)).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "upload".into(), vec![fresh], vec![], false, a).await?;
-        c.queue_add(b, "reuse".into(), vec![old], vec![old], false, b).await?;
+        c.queue_add(a, "upload".into(), vec![fresh], vec![], SendMode::FollowUp, a).await?;
+        c.queue_add(b, "reuse".into(), vec![old], vec![old], SendMode::FollowUp, b).await?;
         files.remove(old).await?;
         let mut events = c.open().events;
         assert!(c.next_turn(async { Ok(((), route())) }).await.is_err());
@@ -668,7 +781,7 @@ mod tests {
         let fresh = files.upload("new.txt", vec![2]).await?.id;
         direct(&c, vec![old], vec![]).await?;
         let id = Uuid::new_v4();
-        let add = |refs| c.queue_add(id, String::new(), vec![old, fresh], refs, true, Uuid::nil());
+        let add = |refs| c.queue_add(id, String::new(), vec![old, fresh], refs, SendMode::Steer, Uuid::nil());
         assert!(add(vec![fresh]).await.is_err());
         add(vec![old]).await?;
         assert_eq!(Queue::load(&db, c.id).await?.pending[0].attachment_refs, [old]);
@@ -679,15 +792,24 @@ mod tests {
         assert_eq!(c.active_history().2.len(), 2);
         c.finish(Some(TurnOutcome::Completed)).await?;
         let next = Uuid::new_v4();
-        c.queue_add(next, String::new(), vec![fresh, old], vec![old, fresh], false, Uuid::nil()).await?;
-        c.queue_add(next, String::new(), vec![fresh, old], vec![fresh, old], false, Uuid::nil()).await?;
+        c.queue_add(next, String::new(), vec![fresh, old], vec![old, fresh], SendMode::FollowUp, Uuid::nil())
+            .await?;
+        c.queue_add(next, String::new(), vec![fresh, old], vec![fresh, old], SendMode::FollowUp, Uuid::nil())
+            .await?;
         assert!(c.next_turn(async { Ok(((), route())) }).await?.is_some());
         c.finish(Some(TurnOutcome::Completed)).await?;
         assert_eq!(files.timeline().await?.transfers.len(), 2);
         let reserved = files.upload("pending.txt", vec![3]).await?.id;
         let last = Uuid::new_v4();
-        c.queue_add(last, String::new(), vec![reserved, old, fresh], vec![old, fresh], false, Uuid::nil())
-            .await?;
+        c.queue_add(
+            last,
+            String::new(),
+            vec![reserved, old, fresh],
+            vec![old, fresh],
+            SendMode::FollowUp,
+            Uuid::nil(),
+        )
+        .await?;
         files.remove(old).await?;
         assert!(c.next_turn(async { Ok(((), route())) }).await.is_err());
         assert_eq!(c.active_history().2.len(), 3);
@@ -733,15 +855,19 @@ mod tests {
         start(&c).await?;
         let file = files.upload("test.txt", b"test".to_vec()).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(a, "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         assert!(
-            c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], vec![], true, Uuid::nil())
+            c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], vec![], SendMode::Steer, Uuid::nil())
                 .await
                 .is_err()
         );
-        c.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
-        c.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
-        assert!(c.queue_add(b, "changed".into(), vec![file.id], vec![], true, Uuid::nil()).await.is_err());
+        c.queue_add(b, "now".into(), vec![file.id], vec![], SendMode::Steer, Uuid::nil()).await?;
+        c.queue_add(b, "now".into(), vec![file.id], vec![], SendMode::Steer, Uuid::nil()).await?;
+        assert!(
+            c.queue_add(b, "changed".into(), vec![file.id], vec![], SendMode::Steer, Uuid::nil())
+                .await
+                .is_err()
+        );
         let tail = enqueue(&c, "tail", true).await?;
         sqlx::query("UPDATE attachments SET created_at=0").execute(&db.pool).await?;
         assert_eq!(files.expire().await?, 0);
@@ -770,7 +896,7 @@ mod tests {
         assert!(matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:true,..} if id==tail));
         assert_eq!(files.list(c.id).await?.len(), 1);
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
-        restored.queue_add(b, "now".into(), vec![file.id], vec![], true, Uuid::nil()).await?;
+        restored.queue_add(b, "now".into(), vec![file.id], vec![], SendMode::Steer, Uuid::nil()).await?;
         assert!(
             matches!(restored.open().queue,CoreToClient::QueueChanged{revision:5,paused:true,pending} if pending.len()==1 && pending[0].id==a)
         );
@@ -787,7 +913,7 @@ mod tests {
         let c = chats.create("edit", None).await?;
         start(&c).await?;
         let (id, owner, peer) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(id, "original".into(), vec![], vec![], true, Uuid::nil()).await?;
+        c.queue_add(id, "original".into(), vec![], vec![], SendMode::Steer, Uuid::nil()).await?;
         c.queue_change(owner, 1, BeginEdit, Some(id), None, None).await?;
         assert!(!c.apply_steering().await?);
         assert!(!c.release_queue_edit(peer));
@@ -813,8 +939,8 @@ mod tests {
         let c = chats.create("test", None).await?;
         start(&c).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "later".into(), vec![], vec![], false, Uuid::nil()).await?;
-        c.queue_add(b, "second".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(a, "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
+        c.queue_add(b, "second".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         let (edit, stale) = tokio::join!(biased; c.queue_change(Uuid::nil(), 2,Edit,Some(b),Some("edited".into()),None),c.queue_change(Uuid::nil(), 2,Remove,Some(a),None,None));
         edit?;
         assert!(stale.is_err());
@@ -838,7 +964,7 @@ mod tests {
         let q = Queue::load(&db, c.id).await?;
         assert!(q.paused && q.pending.len() == 1 && q.pending[0].id == a);
         c.queue_change(Uuid::nil(), q.revision, Remove, Some(a), None, None).await?;
-        c.queue_add(a, "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(a, "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         assert!(c.editable_queue()?.pending.is_empty());
         Ok(())
     }

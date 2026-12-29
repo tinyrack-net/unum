@@ -623,7 +623,38 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   late final _chatSettingsRevision = widget.session.queries.chatSettingsRevision;
   SendMode _sendMode = SendMode.steer;
-  bool get _steerByDefault => _running && !_queue.paused && _sendMode == SendMode.steer;
+  bool get _canChooseSendMode => _running && !_queue.paused;
+  SendMode get _effectiveSendMode => _canChooseSendMode ? _sendMode : SendMode.followUp;
+
+  SendMode get _keyboardSendMode {
+    final keys = HardwareKeyboard.instance;
+    if (!_canChooseSendMode || !(keys.isControlPressed || keys.isMetaPressed)) return _effectiveSendMode;
+    return _sendMode == SendMode.followUp ? SendMode.steer : SendMode.followUp;
+  }
+
+  Widget _sendOptions(BuildContext context, void Function(ValueChanged<String>) submit) {
+    final l = context.l10n;
+    return TRNavigationGroup(
+      children: [
+        for (final mode in SendMode.values)
+          TRNavigationRow(
+            key: ValueKey(mode),
+            disclosure: false,
+            label: Text(switch (mode) {
+              SendMode.steer => l.sendModeSteer,
+              SendMode.followUp => l.sendModeQueue,
+              SendMode.interrupt => l.sendModeInterrupt,
+            }),
+            description: Text(switch (mode) {
+              SendMode.steer => l.sendModeSteerHelp,
+              SendMode.followUp => l.sendModeQueueHelp,
+              SendMode.interrupt => l.sendModeInterruptHelp,
+            }),
+            onPressed: () => submit((text) => _send(text, mode: mode)),
+          ),
+      ],
+    );
+  }
 
   Future<void> _loadChatSettings() async {
     final revision = _chatSettingsRevision.value;
@@ -1520,7 +1551,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _send(text, replaceGoal: goal);
   }
 
-  void _send(String text, {bool steer = false, bool fromPanel = false, Goal? replaceGoal}) {
+  void _send(String text, {SendMode mode = SendMode.followUp, bool fromPanel = false, Goal? replaceGoal}) {
     if (_confirmingGoal) return;
     if (_sending != null || _adding != null || !_synced || _restoring != null) return;
     // Goal controls must reach a running turn rather than become queued text.
@@ -1532,7 +1563,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         const Uuid().v4(),
         text,
         attachments: _current.submit(text),
-        steer: steer,
+        steer: _canChooseSendMode && mode == SendMode.steer,
+        interrupt: _canChooseSendMode && mode == SendMode.interrupt,
       );
       setState(() => _adding = (draft: _current, message: message, turn: _nextTurn));
       _write((conn) => conn.queueAdd(message));
@@ -1748,7 +1780,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (secureEntry) return l.chatUseTheSecureFormAbove;
       if (!queueing) return l.chatMessageUnum;
       if (queue.paused) return l.chatQueuePausedHint;
-      if (_steerByDefault) return l.chatSteerHint;
+      if (_effectiveSendMode == SendMode.steer) return l.chatSteerHint;
+      if (_effectiveSendMode == SendMode.interrupt) return l.sendModeInterrupt;
       if (pendingRequests.isNotEmpty) return l.chatQueueDuringRequest;
       return l.chatQueueHint;
     }
@@ -2099,11 +2132,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                     ? null
                                                     : () => _send('/compact'),
                                               ),
-                                              sendLabel: queueing
-                                                  ? _steerByDefault
-                                                        ? context.l10n.chatSteer
-                                                        : context.l10n.chatEnqueue
-                                                  : context.l10n.requestSend,
+                                              sendOptionsBuilder: _canChooseSendMode ? _sendOptions : null,
+                                              sendOptionsTitle: Text(l.sendModeTitle),
+                                              sendLabel: !queueing
+                                                  ? l.requestSend
+                                                  : switch (_effectiveSendMode) {
+                                                      SendMode.steer => l.chatSteer,
+                                                      SendMode.followUp => l.chatEnqueue,
+                                                      SendMode.interrupt => l.sendModeInterrupt,
+                                                    },
                                               stopLabel: context.l10n.chatStop,
                                               loadingLabel: context.l10n.demoLoading,
                                               controller: _input,
@@ -2118,15 +2155,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                               onSend: (text) {
                                                 // The composer clears its field before calling onSend.
                                                 if (queueing) {
-                                                  final keys = HardwareKeyboard.instance;
-                                                  _send(
-                                                    text,
-                                                    steer:
-                                                        _running &&
-                                                        !_queue.paused &&
-                                                        (_steerByDefault !=
-                                                            (keys.isControlPressed || keys.isMetaPressed)),
-                                                  );
+                                                  _send(text, mode: _keyboardSendMode);
                                                   return;
                                                 }
                                                 final choice = _commands.highlightedItem;

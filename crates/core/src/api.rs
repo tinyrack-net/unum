@@ -24,7 +24,7 @@ use unum_proto::{
         ArchiveList, AuthResponse, ChangePasswordRequest, ChatOptions, ChatSettings, ChatSettingsPatch,
         ClientToCore, ConnectionErrorCode, ConversationPage, ConversationPageQuery, ConversationSummary,
         CoreToClient, LlmDefaults, LoginRequest, ModelSelection, Project, PutArchiveRetention, PutProject,
-        ServerStatus, SessionView, SetupCheck, SetupRequest, TranscriptItem, TurnModel,
+        SendMode, ServerStatus, SessionView, SetupCheck, SetupRequest, TranscriptItem, TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -1439,10 +1439,17 @@ async fn chat_session(
                 current = Some(conv);
                 open_failed = false;
             }
-            Ok(ClientToCore::QueueAdd { id, text, attachments, attachment_refs, steer }) => {
+            Ok(ClientToCore::QueueAdd { id, text, attachments, attachment_refs, steer, interrupt }) => {
+                let mode = if interrupt {
+                    SendMode::Interrupt
+                } else if steer {
+                    SendMode::Steer
+                } else {
+                    SendMode::FollowUp
+                };
                 let message = match &current {
                     Some(c) => c
-                        .queue_add(id, text, attachments, attachment_refs, steer, session)
+                        .queue_add(id, text, attachments, attachment_refs, mode, session)
                         .await
                         .err()
                         .map(|e| e.to_string()),

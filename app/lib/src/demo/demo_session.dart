@@ -1574,6 +1574,16 @@ class _DemoChat extends ChatConnection {
 
   @override
   void queueAdd(QueuedMessage message) {
+    if (message.interrupt && id != null && !_queue.paused) {
+      _stream.add(QueueAck(message.id));
+      _resolve(const RequestCancelled());
+      final items = store.history[id!] ??= [];
+      final item = UserItem(message.text, attachments: message.attachments);
+      items.add(item);
+      _stream.add(QueueApplied(message.id, item, false));
+      unawaited(_answer(message.text, items, ++_turn));
+      return;
+    }
     _publish([..._queue.pending, message], _queue.paused);
     _stream.add(QueueAck(message.id));
   }

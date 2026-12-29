@@ -229,7 +229,7 @@ mod tests {
         start(&c).await?;
         let (id, _, _rx) = register(&c, &Coordinator::default())?;
         c.commit_reply(&Message::assistant("foreground")).await?;
-        c.queue_add(Uuid::new_v4(), "steer".into(), vec![], vec![], true, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "steer".into(), vec![], vec![], SendMode::Steer, Uuid::nil()).await?;
         complete(&c, id);
         assert!(!c.apply_reports().await?);
         assert!(c.apply_steering().await?);
@@ -312,7 +312,7 @@ mod tests {
         let c = chats.create("a", None).await?;
         start(&c).await?;
         let (id, _, cancel) = register(&c, &Coordinator::default())?;
-        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         c.queue_change(Uuid::nil(), 1, unum_proto::client::QueueAction::Pause, None, None, None).await?;
         c.finish(Some(TurnOutcome::Completed)).await?;
         complete(&c, id);
@@ -492,7 +492,8 @@ mod tests {
             let session = Uuid::new_v4();
             let queued = i % 2 == 0;
             if queued {
-                c.queue_add(Uuid::new_v4(), "first".into(), vec![], vec![], false, session).await?;
+                c.queue_add(Uuid::new_v4(), "first".into(), vec![], vec![], SendMode::FollowUp, session)
+                    .await?;
             }
             let worker = c.clone();
             let (finished, saved) = tokio::join!(
@@ -576,7 +577,8 @@ mod tests {
         let c = chats.create("parent", None).await?;
         start(&c).await?;
         let id = register(&c, &Coordinator::default())?.0;
-        c.queue_add(Uuid::new_v4(), "pending".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "pending".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil())
+            .await?;
         sqlx::query(
             "CREATE TRIGGER reject BEFORE UPDATE ON conversation_queues BEGIN SELECT RAISE(FAIL,'test'); END",
         )

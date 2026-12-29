@@ -60,8 +60,17 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
       value: value,
       items: switch (field) {
         ChatSetting.defaultSendMode => [
-          TRSelectItem(value: SendMode.steer.wire, label: l.chatSteerChoice, description: l.chatSteerOption),
-          TRSelectItem(value: SendMode.followUp.wire, label: l.chatQueueHint, description: l.chatQueueOption),
+          TRSelectItem(value: SendMode.steer.wire, label: l.sendModeSteer, description: l.sendModeSteerHelp),
+          TRSelectItem(
+            value: SendMode.followUp.wire,
+            label: l.sendModeQueue,
+            description: l.sendModeQueueHelp,
+          ),
+          TRSelectItem(
+            value: SendMode.interrupt.wire,
+            label: l.sendModeInterrupt,
+            description: l.sendModeInterruptHelp,
+          ),
         ],
         ChatSetting.steeringMode || ChatSetting.followUpMode => [
           TRSelectItem(

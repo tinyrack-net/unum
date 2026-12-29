@@ -1227,9 +1227,16 @@ previews retain a type icon. No thumbnail is required for export.
 ## Messages during a reply
 
 Sending while Unum is working steers the current reply by default. Choose
-**Send after reply** in **Settings → Chat** to queue follow-ups instead.
-Ctrl/Cmd+Enter uses the opposite mode for just that message. A paused queue
-stays paused. By default each follow-up starts its own turn, in order.
+steering, queueing or **Interrupt and send** in **Settings ? Chat** for a tap
+or Enter. Long-press or right-click Send to choose for one message only.
+Dismissing the menu keeps the draft. Ctrl/Cmd+Enter queues instead of steering
+or interrupting, and steers instead of queueing. A paused queue stays paused.
+
+Interrupt requests cancellation and starts the new message ahead of waiting
+follow-ups, without a separate Stop command. It cannot undo completed changes
+or guarantee cancellation of external work already in progress.
+
+By default each follow-up starts its own turn, in order.
 Steering takes effect at a model boundary, after the whole tool
 batch (including any outstanding user response), not by cancelling a request
 or undoing an action. If the run has already ended the message stays in the queue.

@@ -51,6 +51,9 @@ pub enum ClientToCore {
         attachment_refs: Vec<Uuid>,
         #[serde(default)]
         steer: bool,
+        /// Cancel the foreground and start this message alone before queued work.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
     },
     QueueChange {
         revision: u64,
@@ -117,6 +120,7 @@ pub enum QueueMode {
 pub enum SendMode {
     Steer,
     FollowUp,
+    Interrupt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1542,6 +1546,11 @@ fn queue_wire_contract() {
         json!({"type":"queue_ack","id":id})
     );
     let item = TranscriptItem::User { text: "hello".into(), route: None, attachments: vec![] };
+    let interrupt =
+        json!({"type":"queue_add","id":id,"text":"now","attachments":[],"steer":false,"interrupt":true});
+    assert_eq!(to_value(from_value::<ClientToCore>(interrupt.clone()).unwrap()).unwrap(), interrupt);
+    let patch: ChatSettingsPatch = from_value(json!({"defaultSendMode":"interrupt"})).unwrap();
+    assert_eq!(patch.default_send_mode, Some(SendMode::Interrupt));
     let applied = to_value(CoreToClient::QueueApplied { id, item, steer: true }).unwrap();
     assert_eq!(applied["type"], "queue_applied");
     assert_eq!(applied["item"]["type"], "user");

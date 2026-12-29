@@ -772,7 +772,8 @@ enum QueueMode {
 
 enum SendMode {
   steer('steer'),
-  followUp('follow-up');
+  followUp('follow-up'),
+  interrupt('interrupt');
 
   const SendMode(this.wire);
   final String wire;
@@ -3865,7 +3866,13 @@ Map<String, dynamic> _attachmentFields(List<ChatAttachment> files) {
 }
 
 class QueuedMessage {
-  const QueuedMessage(this.id, this.text, {this.attachments = const [], this.steer = false});
+  const QueuedMessage(
+    this.id,
+    this.text, {
+    this.attachments = const [],
+    this.steer = false,
+    this.interrupt = false,
+  }) : assert(!steer || !interrupt);
   factory QueuedMessage.fromJson(Map<String, dynamic> j) {
     final refs = (j['attachment_refs'] as List? ?? const []).toSet();
     final files = [for (final file in j['attachments'] as List? ?? const []) ChatAttachment.fromJson(file)];
@@ -3873,18 +3880,20 @@ class QueuedMessage {
       j['id'],
       j['text'],
       steer: j['steer'],
+      interrupt: j['interrupt'] ?? false,
       attachments: [for (final file in files) refs.contains(file.id) ? ChatAttachment.reference(file) : file],
     );
   }
   final String id, text;
   final List<ChatAttachment> attachments;
-  final bool steer;
+  final bool steer, interrupt;
 
   Map<String, dynamic> toJson() => {
     'type': 'queue_add',
     'id': id,
     'text': text,
     'steer': steer,
+    if (interrupt) 'interrupt': true,
     ..._attachmentFields(attachments),
   };
 }

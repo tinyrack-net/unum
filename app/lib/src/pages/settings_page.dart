@@ -345,6 +345,10 @@ class SettingsCategoryList extends StatelessWidget {
       ],
       SettingsCategory.chat => [
         l.chatSteer,
+        l.sendModeSteer,
+        l.sendModeQueue,
+        l.sendModeInterrupt,
+        'interrupt',
         l.chatQueueTitle,
         l.chatDefaultSend,
         l.chatQueueHint,

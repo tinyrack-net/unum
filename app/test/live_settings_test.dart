@@ -160,6 +160,16 @@ void main() {
     addTearDown(t.view.reset);
     final s = await _mount(t, (s) => ChatSettingsPage(session: s));
     final l = t.element(find.byType(ChatSettingsPage)).l10n;
+    await t.tap(find.text(l.chatDefaultSend));
+    await t.pumpAndSettle();
+    for (final help in [l.sendModeSteerHelp, l.sendModeQueueHelp, l.sendModeInterruptHelp]) {
+      expect(find.text(help), findsOneWidget);
+    }
+    await t.tap(find.text(l.sendModeInterrupt));
+    await t.pumpAndSettle();
+    expect(find.text(l.sendModeInterruptHelp), findsNothing);
+    expect(find.text(l.sendModeInterrupt), findsOneWidget);
+    expect(s.api.modes['defaultSendMode'], 'interrupt');
     await t.tap(find.text(l.chatSteerHandling));
     await t.pumpAndSettle();
     expect(find.byType(TRDrawer), findsOneWidget);

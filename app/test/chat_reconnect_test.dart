@@ -1024,6 +1024,72 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('send menu only overrides one message at $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.reset);
+      final socket = (await _mount(tester, adaptive: true)).sockets.single;
+      socket.snapshot(const [UserItem('initial')], running: true);
+      await settle(tester);
+      final draft = _composer(tester).controller!;
+      draft.text = 'change direction';
+      await tester.pump();
+      final send = action('Apply to current reply');
+      await tester.longPress(send);
+      await settle(tester);
+      expect(socket.adds, isEmpty);
+      expect(find.text('Interrupt and send'), findsOneWidget);
+      await tester.tapAt(const Offset(8, 8));
+      await settle(tester);
+      expect(draft.text, 'change direction');
+      expect(socket.adds, isEmpty);
+      if (width > 600) {
+        await tester.tap(send, buttons: 2, kind: PointerDeviceKind.mouse);
+      } else {
+        await tester.longPress(send);
+      }
+      await settle(tester);
+      await tester.tap(find.text('Interrupt and send'));
+      await settle(tester);
+      expect(socket.writes, isNot(contains('stop')));
+      expect(socket.adds.single.interrupt, isTrue);
+      expect(socket.adds.single.steer, isFalse);
+      expect(draft.text, isEmpty);
+      socket.frames.add(QueueAck(socket.adds.single.id));
+      await settle(tester);
+      draft.text = 'next';
+      await tester.pump();
+      await tester.tap(send);
+      expect(socket.adds.last.interrupt, isFalse);
+      expect(socket.adds.last.steer, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('interrupt default sends a single command and respects paused queues', (tester) async {
+    final backend = await _mount(tester);
+    final socket = backend.sockets.single;
+    socket.snapshot(const [UserItem('initial')], running: true);
+    await settle(tester);
+    (backend.resources['/api/settings/chat'] as Map)['defaultSendMode'] = 'interrupt';
+    tester.widget<ChatPage>(find.byType(ChatPage)).session.queries.changed('chat_settings');
+    await settle(tester);
+    for (final paused in [false, true]) {
+      if (paused) socket.frames.add(const QueueChanged(3, true, []));
+      await settle(tester);
+      _composer(tester).controller!.text = 'urgent';
+      await tester.pump();
+      await tester.tap(action(paused ? 'Add to queue' : 'Interrupt and send'));
+      expect(socket.adds.last.interrupt, !paused);
+      expect(socket.adds.last.steer, isFalse);
+      socket.frames.add(QueueAck(socket.adds.last.id));
+    }
+    await settle(tester);
+    expect(socket.adds, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('send button follows a live mode change, but never steers a paused queue', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;
