@@ -317,20 +317,14 @@ async fn manifest(
         unattended,
     });
     if !delegated && !unattended {
-        specs.push(goal::get_tool());
-        let status = turn.conv.goal_status();
-        if !resume && turn.session.is_some() && status.is_some() {
-            specs.push(goal::control_tool());
-        }
-        if status == Some(GoalStatus::Active) {
-            specs.push(goal::tool());
-        } else if !resume
-            && turn.session.is_some()
-            && matches!(status, None | Some(GoalStatus::Completed))
-            && crate::policy::rule(policy, "goal_update") != Some(Decision::Deny)
-        {
-            // Automatic report-only follow-ups have no originating user session.
-            specs.push(goal::create_tool());
+        if !resume && (turn.session.is_some() || preview.is_some()) {
+            specs.extend(goal::user_specs(policy));
+        } else {
+            // Recovery and automatic report-only follow-ups cannot start or switch goals.
+            specs.push(goal::get_tool());
+            if turn.conv.goal_status() == Some(GoalStatus::Active) {
+                specs.push(goal::tool());
+            }
         }
         let saved;
         let profiles = match preview {
@@ -728,12 +722,15 @@ impl Runner<'_> {
                             return Ok(serde_json::to_string(&conv.current_goal())?);
                         }
                         if name == "goal_create" {
-                            anyhow::ensure!(!goal_mode && !resume && turn.session.is_some(), "Not a new foreground request");
+                            anyhow::ensure!(!resume && turn.session.is_some(), "Call goal_create in a user turn");
+                            anyhow::ensure!(!goal_mode && matches!(conv.goal_status(), None | Some(GoalStatus::Completed)), "Unfinished goal: switch with goal_control action=edit, objective and resume=true");
+                            anyhow::ensure!(goal::can_run(&turn.current_policy().await?), "Goal execution unavailable");
                             goal::create(conv, &args).await?;
                             goal_mode = true;
                             return Ok("Goal active. Replies continue until goal_update reports completion or a blocker.".into());
                         }
-                        if name == "goal_update" && goal_mode {
+                        if name == "goal_update" {
+                            anyhow::ensure!(goal_mode && conv.goal_status() == Some(GoalStatus::Active), "goal_update requires an active goal");
                             return goal.report(&args, reply.tool_calls.len());
                         }
                         if name == "subagent_notify" {

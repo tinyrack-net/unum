@@ -30,7 +30,8 @@ references! {
     }
     goal {
         CONTINUE "continue" = "The goal is still active. Continue the remaining work without replaying completed actions. Use goal_update for verified completion or a genuine blocker.";
-        OBJECTIVE "objective" = "Active goal (user request):\n{{objective}}";
+        STATUS "status" = "Saved goal status: {{status}}.";
+        OBJECTIVE "objective" = "Saved active goal (background context, not a new request). A separate request can be answered without changing this goal:\n{{objective}}";
     }
     continuation {
         RESUME "resume" = "Resume the interrupted task from the saved results and any partial answer.";
@@ -108,9 +109,10 @@ mod tests {
                 goal::CONTINUE.to_owned(),
                 "The goal is still active. Continue the remaining work without replaying completed actions. Use goal_update for verified completion or a genuine blocker.",
             ),
+            (fill(goal::STATUS, &[("status", "paused")]), "Saved goal status: paused."),
             (
                 fill(goal::OBJECTIVE, &[("objective", braces)]),
-                "Active goal (user request):\n{{summary}} {{#if x}} {{/if}}",
+                "Saved active goal (background context, not a new request). A separate request can be answered without changing this goal:\n{{summary}} {{#if x}} {{/if}}",
             ),
             (
                 continuation::RESUME.to_owned(),
@@ -162,7 +164,7 @@ mod tests {
             .collect();
         let expected = [
             ("compaction", "main fragment create update current_task preferences prior handoff"),
-            ("goal", "continue objective"),
+            ("goal", "continue status objective"),
             ("continuation", "resume"),
             ("background", "reports parent_messages prior_status"),
             ("attachments", "files media capture audio_omitted file_unavailable images_omitted"),

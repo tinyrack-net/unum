@@ -5,7 +5,7 @@ use crate::{
     prompts::reference::{attachments, compaction, fill, goal},
 };
 use anyhow::{Result, bail, ensure};
-use unum_proto::client::{ChatCommand, Checkpoint, ContextUsage, CoreToClient, Phase};
+use unum_proto::client::{ChatCommand, Checkpoint, ContextUsage, CoreToClient, GoalStatus, Phase};
 
 fn compact_at(budget: usize) -> usize {
     budget * 9 / 10
@@ -138,15 +138,28 @@ impl<'a> Manager<'a> {
         let tokenizer = tokenizer_for(&llm.model);
         // Keep the original objective outside the compactable history, but never
         // promote user-provided text into system instructions.
-        let objective = conv.and_then(Conversation::active_goal).map(|g| g.objective).unwrap_or_default();
-        let goal = (!objective.is_empty())
-            .then(|| Message::user(fill(goal::OBJECTIVE, &[("objective", &objective)])));
+        let snapshot = match conv.and_then(Conversation::current_goal) {
+            Some(g) if g.status == GoalStatus::Active => {
+                fill(goal::OBJECTIVE, &[("objective", &g.objective)])
+            }
+            Some(g) if tools.iter().any(|t| t.function.name == "goal_get") => {
+                let status = match g.status {
+                    GoalStatus::Paused => "paused",
+                    GoalStatus::Blocked => "blocked",
+                    GoalStatus::Completed => "completed",
+                    GoalStatus::Active => unreachable!(),
+                };
+                fill(goal::STATUS, &[("status", status)])
+            }
+            _ => String::new(),
+        };
         let tools = serde_json::to_string(tools)?;
         let identity = Sha256::new()
             .chain_update(llm.window_key(&llm.model))
             .chain_update(llm.window.to_le_bytes())
             .chain_update(&tools);
-        let key = identity.chain_update(objective).chain_update(system).finalize().into();
+        let key = identity.chain_update(&snapshot).chain_update(system).finalize().into();
+        let goal = (!snapshot.is_empty()).then(|| Message::user(snapshot));
         let compute = || {
             prefix_cost(tokenizer, system, &tools) + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
         };
@@ -432,14 +445,22 @@ impl<'a> Manager<'a> {
         if !self.system.is_empty() {
             messages.push(Message::system(self.system.to_owned()));
         }
-        messages.extend(self.goal.clone());
         if !summary.is_empty() {
             messages.push(handoff(&summary));
         }
         // Advance only after a valid replacement exists. A skipped checkpoint
         // must include both the prior handoff and every live tool exchange.
         let skip = checkpoint.as_ref().map_or(0, |c| c.covered_until - offset);
+        // Keep the summary and prior turns cacheable across goal changes. Pin the
+        // snapshot to the latest user boundary for the whole tool loop: moving it
+        // on every result would invalidate earlier calls or split a tool exchange.
+        let start = messages.len();
         messages.extend(history.into_iter().skip(skip));
+        if let Some(goal) = &self.goal {
+            let tail = &messages[start..];
+            let at = tail.iter().rposition(|m| m.role == "user").unwrap_or(tail.len());
+            messages.insert(start + at, goal.clone());
+        }
         let usage = self.usage(checkpoint.as_ref().map_or(before, |c| c.after), summary_tokens);
         Ok((messages, usage, checkpoint))
     }

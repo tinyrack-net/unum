@@ -1263,8 +1263,15 @@ This starts a fresh goal if there is no goal or the previous one is complete.
 The agent cannot replace unfinished work on its own or change permissions. Only the main
 agent can use goal tools. `goal_get` reads this conversation's goal (including
 inactive states) or returns null. For an existing goal, `goal_control` can
-pause, resume, edit or clear on explicit user request. Like `goal_update`, it runs
+pause, resume, switch or revise the goal based on your request in context.
+Clearing it requires an explicit deletion request. Like `goal_update`, it runs
 automatically unless a permission rule requires approval or denies it.
+Each conversation has one saved goal. Separate tasks can leave it intact.
+For the same permissions, foreground user turns keep the same goal tools across
+state changes. The server checks actions against the current state. A user-role
+snapshot of the active objective or inactive status sits near the latest request,
+outside the stored history. This keeps earlier turns and the summary cacheable
+without replaying superseded objectives as current instructions.
 Editing replaces the objective of an unfinished goal in one step without
 stopping the turn. A paused or blocked goal stays that way unless you also ask
 to resume it. If the edit fails, the previous goal is kept.

@@ -748,7 +748,8 @@ async fn api_is_private_uncached_and_distinguishes_errors() -> Result<()> {
         references[1],
         json!({"id":"goal","prompts":[
             {"id":"continue","content":"The goal is still active. Continue the remaining work without replaying completed actions. Use goal_update for verified completion or a genuine blocker."},
-            {"id":"objective","content":"Active goal (user request):\n{{objective}}"}
+            {"id":"status","content":"Saved goal status: {{status}}."},
+            {"id":"objective","content":"Saved active goal (background context, not a new request). A separate request can be answered without changing this goal:\n{{objective}}"}
         ]})
     );
     let save = |body: Value| http.put(&url).bearer_auth(&token).json(&body).send();
