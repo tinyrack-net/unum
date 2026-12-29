@@ -168,6 +168,10 @@ const _request = {
 
 void main() {
   testWidgets('compact history skips tools until expanded, then reads only visible slices', (t) async {
+    // Deferred summaries expand inline on desktop rather than opening a mobile panel.
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1280, 720);
+    addTearDown(t.view.reset);
     final b = await _mount(t);
     t.widget<ChatPage>(find.byType(ChatPage)).session.groupTools.value = true;
     b.socket.frames.add(

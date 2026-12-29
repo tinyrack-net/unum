@@ -201,6 +201,7 @@ void main() {
       'asset_documents': 'Dialog Danger Panel',
       'browser_page': 'Viewer Danger Danger Danger Select',
       'capsules_page': 'Zone',
+      'capsule_access': 'Select Select',
       'capsule_create': 'Dialog',
       'command_center': 'Dialog Menu',
       'developer_page': 'Danger',
@@ -210,7 +211,7 @@ void main() {
       'mcp_editor': 'Select Select',
       'mcp_page': 'Editor Zone',
       'notes_page': 'Danger Select AccessChoice',
-      'pod_management': 'Menu Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',
+      'pod_management': 'Menu Dialog Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',
       'pods_page': 'Danger Viewer Danger',
       'policy_page': 'Select Danger',
       'provider_options': 'Select Select',
@@ -233,6 +234,7 @@ void main() {
     };
     // Keep excluded pages explicit even when they currently have no calls.
     const excluded = {
+      'router': 'Dialog',
       'pages/home_shell': 'Editor Editor Danger Danger Menu Menu',
       'pages/project_dialog': 'Select Menu',
       'pages/setup_page': '',

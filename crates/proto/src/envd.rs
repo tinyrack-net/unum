@@ -75,7 +75,7 @@ pub struct DisabledMcpSave {
 pub struct LocalMcpUpdate {
     /// Exclusive alternative to a normal update. Never probes servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub save_disabled: Option<DisabledMcpSave>,
+    pub save_disabled: Option<Box<DisabledMcpSave>>,
     /// Added or replaced entries (`mcpServers` format).
     #[serde(default)]
     pub set: serde_json::Map<String, serde_json::Value>,

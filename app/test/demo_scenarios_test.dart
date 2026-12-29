@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 
 import 'surface_audit.dart';
@@ -45,7 +46,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         expect(tester.takeException(), isNull, reason: scenario.id);
         audit.inspect(scenario.id);
-        expect(find.byType(DemoPanel), findsOneWidget);
+        final shell = scenario.stage == AppStage.unreachable ? RecoveryLayer : DemoPanel;
+        expect(find.byType(shell), findsOneWidget, reason: scenario.id);
         expect(live.config, isNull);
       }
       audit.verify();
