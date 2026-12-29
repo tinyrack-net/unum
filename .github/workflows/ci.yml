@@ -23,8 +23,8 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              github.event.before == 'ff608edc6ed7c4e88b09a78bc9b9e2b3ca2803b5' &&
-              github.event.head_commit.message == 'Fix format and editor contract for v0.1.38 without unavailable macOS runner' &&
+              github.event.before == '8b94df795136f0324e3e6923fd0d6e90740bdb6f' &&
+              github.event.head_commit.message == 'Prepare v0.1.39 without the unavailable macOS runner' &&
               '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
