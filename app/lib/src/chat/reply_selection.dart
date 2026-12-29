@@ -118,29 +118,73 @@ class _RestoreBox extends RenderProxyBox {
   }
 }
 
-/// A stable selection target for the message's SelectionArea. Adding a new
+/// Scrollable concatenates selected children without delimiters. Track selected
+/// rows by logical order, independent of drag direction and reverse slivers.
+class TranscriptSelection {
+  final _selected = <_MessageDelegate>{};
+  Widget row(int index, Widget child) => ReplySelectionScope(group: this, index: index, child: child);
+}
+
+/// A stable selection target for the transcript. Adding a new
 /// paragraph must not replay an earlier drag at its old viewport position.
 class ReplySelectionScope extends StatefulWidget {
-  const ReplySelectionScope({required this.child, super.key});
+  const ReplySelectionScope({required this.child, this.group, this.index = 0, super.key});
+  final TranscriptSelection? group;
+  final int index;
   final Widget child;
   @override
   State<ReplySelectionScope> createState() => _ReplySelectionScopeState();
 }
 
-class _ReplySelectionScopeState extends State<ReplySelectionScope> {
-  final _delegate = _MessageDelegate();
+class _ReplySelectionScopeState extends State<ReplySelectionScope> with AutomaticKeepAliveClientMixin {
+  late final _delegate = _MessageDelegate()..addListener(_changed);
+
   @override
-  Widget build(BuildContext context) => SelectionContainer.maybeOf(context) == null
-      ? widget.child
-      : SelectionContainer(delegate: _delegate, child: widget.child);
+  bool get wantKeepAlive => widget.group != null && _delegate.value.hasSelection;
+
+  void _changed() {
+    final selected = widget.group?._selected;
+    if (selected == null) return;
+    if (wantKeepAlive ? selected.add(_delegate) : selected.remove(_delegate)) updateKeepAlive();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    _delegate.group = widget.group;
+    _delegate.index = widget.index;
+    return SelectionContainer.maybeOf(context) == null
+        ? widget.child
+        : SelectionContainer(delegate: _delegate, child: widget.child);
+  }
+
   @override
   void dispose() {
+    widget.group?._selected.remove(_delegate);
     _delegate.dispose();
     super.dispose();
   }
 }
 
 class _MessageDelegate extends StaticSelectionContainerDelegate {
+  TranscriptSelection? group;
+  late int index;
+
+  // An edge on the first character can also leave a collapsed selection in
+  // the preceding row. It contributes neither text nor a separator.
+  bool get _hasText => super.getSelectedContent()?.plainText.isNotEmpty == true;
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final data = super.getSelectedContent();
+    if (data == null ||
+        data.plainText.isEmpty ||
+        group?._selected.any((row) => row.index < index && row._hasText) != true) {
+      return data;
+    }
+    return SelectedContent(plainText: '\n\n${data.plainText}');
+  }
+
   @override
   void didChangeSelectables() {
     if (value.hasSelection && currentSelectionStartIndex >= 0 && currentSelectionEndIndex >= 0) {

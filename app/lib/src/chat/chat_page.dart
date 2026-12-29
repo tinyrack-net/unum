@@ -64,6 +64,7 @@ import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, Ke
 
 import 'chat_layout.dart';
 import 'chat_markdown.dart';
+import 'reply_selection.dart';
 import 'streaming_reply.dart';
 import 'frame_buffer.dart';
 import 'transcript_scroll.dart';

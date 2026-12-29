@@ -156,6 +156,7 @@ class _ConversationTranscript extends StatefulWidget {
 class _ConversationTranscriptState extends State<_ConversationTranscript> {
   // Item identity survives page prepends. A replacement snapshot or a new
   // layout gets fresh estimates; discarded items are not retained.
+  final _selection = TranscriptSelection();
   var _heights = Expando<TranscriptExtent>();
   (double, double, bool)? _layout;
 
@@ -389,7 +390,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           if (item is _AttachmentItem) yield item.file;
         }
       },
-      child: _transcript(context, widget.session.groupTools.value),
+      child: _selectable(_transcript(context, widget.session.groupTools.value)),
     ),
   );
 
@@ -730,8 +731,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
     }
     if (items.isEmpty && preparing) children.add(prepare);
-    // A drag that starts on an activity button must not extend a selection
-    // into unrelated messages. Keep each message and result selectable.
     if (widget.snapshotStart != null && boundary == items.length) split = children.length;
     // Requests outside the loaded window have no transcript index. Keep
     // them reachable without inventing a turn or changing the last reply.
@@ -752,9 +751,13 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           child: child,
         );
       }
-      if (insetRows.contains(index)) return _centered(_selectable(child));
-      final plain = child is _StepGroup || child is _StepRow || child is _PreparingStep || child is SizedBox;
-      return _centered(TRChatInset(child: plain ? child : _selectable(child)));
+      // Only message bodies participate in the scrollable's selection.
+      // Keep disclosure labels, actions and request controls out of copies.
+      final item = sources[index];
+      child = item is _UserItem || item is _AssistantItem || item is _TaskItem || item is _ErrorItem
+          ? _selection.row(index, child)
+          : SelectionContainer.disabled(child: child);
+      return _centered(insetRows.contains(index) ? child : TRChatInset(child: child));
     }
 
     widget.scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -1037,7 +1040,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
 // A scroll correction can evict a row in the same frame it was measured.
 // Flutter web skips disposal of an HtmlElementView while create is pending.
-// Mount the browser selection menu only for rows that survive layout.
+// Defer the browser selection menu until after initial layout.
 class _WebSelection extends StatefulWidget {
   const _WebSelection({required this.child, required this.wrap});
   final Widget child;
