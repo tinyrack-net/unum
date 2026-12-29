@@ -326,6 +326,45 @@ void main() {
     });
   }
 
+  final table = '| A | B |\n|---|---|\n${'| sample | value |\n' * 32}\n';
+  for (final reduce in [false, true]) {
+    testWidgets('keeps table elements through completion and next turn (reduce: $reduce)', (tester) async {
+      final source = '${table * 26}Final';
+      await tester.pumpWidget(reply(source, reduce: reduce));
+      final blocks = find.byType(ChatMarkdown);
+      final first = tester.element(blocks.first);
+      final full = '$source text';
+      for (final latest in [true, false]) {
+        await tester.pumpWidget(reply(full, latest: latest, done: true, reduce: reduce));
+        await tester.pumpAndSettle();
+        expect(tester.element(blocks.first), same(first));
+        expect(tester.widgetList<ChatMarkdown>(blocks).map((w) => w.data).join(), full);
+        expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, full);
+      }
+      await tester.pumpWidget(reply('Replacement', done: true));
+      expect(visible(tester), 'Replacement');
+    });
+  }
+
+  testWidgets('final table preview becomes Markdown even with an oversized unsplit tail', (tester) async {
+    final source = '${table}Next\n\n| A | B |\n|---|---|\n${'| ${'cell ' * 120} | value |\n' * 30}';
+    await tester.pumpWidget(reply(source));
+    expect(visible(tester), table);
+    await tester.pumpWidget(reply(source, done: true));
+    await tester.pumpAndSettle();
+    expect(tester.widgetList<ChatMarkdown>(find.byType(ChatMarkdown)).map((w) => w.data).join(), source);
+  });
+
+  testWidgets('a late reference definition or fence uses the complete table document', (tester) async {
+    final source = '${table * 26}See [ref].\n\n';
+    for (final suffix in ['[ref]: https://example.org', '```dart\ncode\n```', '<div>example</div>']) {
+      await tester.pumpWidget(reply(source));
+      await tester.pumpWidget(reply('$source$suffix', done: true));
+      await tester.pumpAndSettle();
+      expect(visible(tester), '$source$suffix');
+    }
+  });
+
   testWidgets('oversized tail keeps the cached prefix and resets on rewrite', (tester) async {
     final prefix = '${'intro ' * 100}\n\n';
     final source = '${prefix}Example\n\n~~~\n${'line\n' * 3300}';
