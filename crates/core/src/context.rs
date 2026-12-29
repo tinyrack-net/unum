@@ -7,6 +7,11 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use unum_proto::client::{ChatCommand, Checkpoint, ContextUsage, CoreToClient, GoalStatus, Phase};
 
+fn summary_limit(available: usize, window: usize, model_limit: Option<usize>) -> usize {
+    const MAX_SUMMARY_OUTPUT: usize = 32_768;
+    available.min(window / 4).min(MAX_SUMMARY_OUTPUT).min(model_limit.unwrap_or(usize::MAX))
+}
+
 fn compact_at(budget: usize) -> usize {
     budget * 9 / 10
 }
@@ -45,6 +50,7 @@ pub struct Manager<'a> {
     system: &'a str,
     goal: Option<Message>,
     key: [u8; 32],
+    history_key: [u8; 32],
     fixed: usize,
     budget: usize,
     tokenizer: &'static tiktoken_rs::CoreBPE,
@@ -77,15 +83,7 @@ pub(crate) fn tokenizer_for(model: &str) -> &'static tiktoken_rs::CoreBPE {
 pub(crate) fn message_cost(tokenizer: &tiktoken_rs::CoreBPE, m: &Message) -> usize {
     // The attachment references (UUIDs, original dimensions, etc.) aren't
     // sent as JSON to the model. Charge tiles instead, never base64.
-    let mut text;
-    let body = if m.media.is_empty() {
-        m
-    } else {
-        text = m.clone();
-        text.media.clear();
-        &text
-    };
-    count(tokenizer, &serde_json::to_string(body).unwrap())
+    count(tokenizer, &serde_json::to_string(&m.for_token_count()).unwrap())
         + 4
         + m.media.iter().map(|i| i.tokens()).sum::<usize>()
 }
@@ -158,16 +156,25 @@ impl<'a> Manager<'a> {
             .chain_update(llm.window_key(&llm.model))
             .chain_update(llm.window.to_le_bytes())
             .chain_update(&tools);
-        let key = identity.chain_update(&snapshot).chain_update(system).finalize().into();
+        // Observed history already excludes the fixed goal. Version the cost basis
+        // so persisted observations counting encrypted bytes cannot be reused.
+        let history_key: [u8; 32] =
+            identity.chain_update(b"history-v2").chain_update(system).finalize().into();
+        let key = Sha256::new().chain_update(history_key).chain_update(&snapshot).finalize().into();
         let goal = (!snapshot.is_empty()).then(|| Message::user(snapshot));
         let compute = || {
             prefix_cost(tokenizer, system, &tools) + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
         };
         let fixed = conv.map_or_else(compute, |c| c.fixed_cost(key, compute));
-        let budget = history_budget(llm.window, fixed);
+        let mut budget = history_budget(llm.window, fixed);
+        // An input-only ceiling excludes generation, so do not reserve output twice.
+        if let Some(input) = llm.input_limit {
+            budget = budget.min(input.saturating_sub(fixed + input / 20));
+        }
         Ok(Self {
             llm,
             key,
+            history_key,
             system,
             goal,
             fixed,
@@ -285,7 +292,7 @@ impl<'a> Manager<'a> {
     // messages, never charge the observed prefix twice or mark the total exact.
     fn calibrated(&self, conv: &Conversation, offset: usize, raw: usize, summary: usize) -> usize {
         if let Some(o) = conv.observation()
-            && o.key == self.key
+            && o.key == self.history_key
             && o.offset == offset
             && raw >= o.estimated
         {
@@ -304,12 +311,12 @@ impl<'a> Manager<'a> {
         }
         let mut raw = usage.history;
         if let Some(o) = conv.observation()
-            && o.key == self.key
+            && o.key == self.history_key
             && raw >= o.actual
         {
             raw = raw - o.actual + o.estimated;
         }
-        conv.observe(self.key, raw, actual);
+        conv.observe(self.history_key, raw, actual);
     }
     pub async fn estimate(&self, conv: &Conversation) -> Result<ContextUsage> {
         let (offset, summary, _, costs) = self.projection(conv, false).await?;
@@ -512,6 +519,9 @@ impl<'a> Manager<'a> {
         let window = self.llm.window.min(100_000_000);
         let framing = self.tokens(prompt).max(self.tokens(fragment)) + 128;
         let mut limit = window.saturating_sub(framing + (window / 8).min(16384));
+        if let Some(input) = self.llm.input_limit {
+            limit = limit.min(input.saturating_sub(framing + input / 20));
+        }
         let mut calls = 0;
         let mut replans = 0;
         for level in 1..=12 {
@@ -531,7 +541,7 @@ impl<'a> Manager<'a> {
                     .chat_stream(
                         &[system.clone(), Message::user(&chunks[i])],
                         &[],
-                        Some(available.min(window / 4)),
+                        Some(summary_limit(available, window, self.llm.known_output_limit())),
                         |_| {},
                         |_| {},
                         |_| {},

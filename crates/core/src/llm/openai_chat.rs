@@ -454,12 +454,12 @@ impl LlmClient {
             .iter()
             .filter(|item| !self.transport.opencode() || generates_text(item))
             .filter_map(|item| {
-                Some(super::Discovered {
-                    id: item["id"].as_str()?.to_owned(),
-                    window: super::detected(item),
-                    output: None,
-                    efforts: super::effort::reported(item),
-                })
+                Some(super::Discovered::from_item(
+                    item["id"].as_str()?,
+                    item,
+                    super::reported_output(&item["max_output_tokens"]),
+                    super::effort::reported(item),
+                ))
             })
             .collect();
         if ids.is_empty() && !entries.is_empty() && !entries.iter().any(|item| item["id"].is_string()) {
@@ -479,6 +479,36 @@ fn generates_text(item: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn chat_catalog_reads_only_explicit_output_limits() {
+        use axum::{Json, Router, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/models",
+            get(|| async {
+                Json(serde_json::json!({"data":[
+                    {"id":"a","max_input_tokens":1000000,"max_output_tokens":8192},
+                    {"id":"b","context_length":1000000,"max_input_tokens":900000},
+                    {"id":"c","max_output_tokens":0},
+                    {"id":"d","max_output_tokens":-1},
+                    {"id":"e","max_output_tokens":"8192"},
+                    {"id":"f","max_output_tokens":100000001}
+                ]}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let models = LlmClient::new(url, None, "test".into()).chat_models().await.unwrap();
+        server.abort();
+        assert_eq!(models.len(), 6);
+        assert_eq!(models[0].window, Some(1_000_000));
+        assert_eq!(models[0].input, Some(1_000_000));
+        assert_eq!(models[0].output, Some(8192));
+        assert_eq!(models[1].window, Some(1_000_000));
+        assert_eq!(models[1].input, Some(900_000));
+        assert!(models[1..].iter().all(|m| m.output.is_none()));
+    }
 
     #[test]
     fn opencode_lists_only_models_its_chat_endpoint_serves() {

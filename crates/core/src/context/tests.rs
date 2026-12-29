@@ -7,6 +7,68 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[tokio::test]
+async fn million_window_manual_summary_caps_chat_completions_request() -> Result<()> {
+    let (llm, requests) = scripted_model(|_| Ok("handoff".into())).await?;
+    let llm = llm.with_window(Some(1_000_000));
+    let manager = Manager::new(&llm, "system", &[])?;
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    conv.commit_reply(&Message::user(" data".repeat(2000))).await?;
+    let cmd = ChatCommand::Compact { instructions: String::new() };
+    let (_, _, cp) = manager.prepare(&conv, Some(&cmd), false).await?;
+    conv.checkpoint(cp.unwrap()).await?;
+    assert_eq!(requests.lock().unwrap()[0]["max_tokens"], 32_768);
+    Ok(())
+}
+
+#[tokio::test]
+async fn separate_input_limit_bounds_history_and_summary_chunks() -> Result<()> {
+    let (llm, requests) = scripted_model(|_| Ok("handoff".into())).await?;
+    let mut llm = llm.with_window(Some(1_000_000));
+    llm.input_limit = Some(4096);
+    let manager = Manager::new(&llm, "system", &[])?;
+    assert_eq!(manager.budget + manager.fixed, 4096 - 4096 / 20);
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    conv.commit_reply(&Message::assistant(" data".repeat(10000))).await?;
+    conv.commit_reply(&Message::user("last")).await?;
+    let (_, _, cp) = manager.prepare(&conv, None, false).await?;
+    assert!(cp.is_some());
+    let requests = requests.lock().unwrap();
+    assert!(requests.len() > 2);
+    for request in requests.iter() {
+        assert!(manager.tokens(&request["messages"].to_string()) < 4096);
+    }
+    Ok(())
+}
+
+#[test]
+fn summary_output_is_independent_of_large_input_windows() {
+    assert_eq!(summary_limit(800_000, 1_000_000, None), 32_768);
+    assert_eq!(summary_limit(800_000, 1_000_000, Some(128_000)), 32_768);
+    assert_eq!(summary_limit(800_000, 1_000_000, Some(8192)), 8192);
+    assert_eq!(summary_limit(100, 8192, None), 100);
+    assert_eq!(summary_limit(8000, 8192, None), 2048);
+}
+
+#[test]
+fn encrypted_reasoning_does_not_inflate_cost_or_change_replay() {
+    let message = |blob: &str, text: &str| {
+        serde_json::from_value::<Message>(json!({
+            "role":"assistant", "content":"answer", "continuation":{
+                "binding":"test", "provider":uuid::Uuid::nil(), "model":"test",
+                "parts":[{"type":"reasoning", "encrypted_content":blob, "summary":text}]
+            }
+        }))
+        .unwrap()
+    };
+    let large = message(&"abc123".repeat(10000), "short");
+    let original = serde_json::to_value(&large).unwrap();
+    let cost = |m: &Message| message_cost(tokenizer_for("test"), m);
+    assert_eq!(cost(&large), cost(&message("", "short")));
+    assert!(cost(&large) < cost(&message("", &" text".repeat(500))));
+    assert_eq!(serde_json::to_value(large).unwrap(), original);
+}
+
 #[test]
 fn tool_boundaries_and_private_reasoning() {
     let mut m = Message::assistant("a");
@@ -494,6 +556,14 @@ async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
         messages.iter().filter(|m| m.content.as_deref().unwrap_or_default().contains(objective)).count(),
         1
     );
+    let observed = usage.history + 100;
+    manager.observe(&conv, usage.fixed + observed, &messages, &usage);
+    conv.pause_goal("Stopped by user").await?;
+    let paused = Manager::for_chat(Some(&conv), &llm, "system", &[])?;
+    let estimate = paused.estimate(&conv).await?;
+    assert_eq!(estimate.fixed, base.fixed);
+    assert_eq!(estimate.history, observed);
+    assert_eq!(paused.prepare(&conv, None, false).await?.1.history, observed);
     Ok(())
 }
 

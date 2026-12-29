@@ -48,6 +48,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   static final _versionPattern = RegExp(r'^(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}$');
   bool get invalidVersion =>
       versionDefault != null && version.text.isNotEmpty && !_versionPattern.hasMatch(version.text);
+  late final inputs = {...saved.modelInputOverrides};
+  late final outputs = {...saved.modelOutputOverrides};
   late final windows = {...saved.modelOverrides};
   late final efforts = {...saved.modelEfforts};
   ConnectionIssue? issue;
@@ -107,6 +109,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
       builder: (_) => ModelTuningEditor(
         session: widget.session,
         provider: saved,
+        inputs: inputs,
+        outputs: outputs,
         windows: windows,
         efforts: efforts,
         model: id,
@@ -114,7 +118,9 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     );
     if (result == null || !mounted) return;
     setState(() {
-      final (:model, :window, :effort) = result;
+      final (:model, :input, :output, :window, :effort) = result;
+      input == null ? inputs.remove(model) : inputs[model] = input;
+      output == null ? outputs.remove(model) : outputs[model] = output;
       window == null ? windows.remove(model) : windows[model] = window;
       effort == null ? efforts.remove(model) : efforts[model] = effort;
     });
@@ -176,6 +182,8 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           final result = await api.updateProvider(
             providerId,
             name: title.isEmpty || title == saved.name ? null : title,
+            modelInputOverrides: mapEquals(inputs, saved.modelInputOverrides) ? null : inputs,
+            modelOutputOverrides: mapEquals(outputs, saved.modelOutputOverrides) ? null : outputs,
             modelOverrides: mapEquals(windows, saved.modelOverrides) ? null : windows,
             modelEfforts: mapEquals(efforts, saved.modelEfforts) ? null : efforts,
             draftId: draft?.id,
@@ -240,7 +248,10 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
           form.removeCredentials ||
           // Returning from Custom keeps the name and model settings.
           (!leaving &&
-              (!mapEquals(windows, saved.modelOverrides) || !mapEquals(efforts, saved.modelEfforts))),
+              (!mapEquals(inputs, saved.modelInputOverrides) ||
+                  !mapEquals(outputs, saved.modelOutputOverrides) ||
+                  !mapEquals(windows, saved.modelOverrides) ||
+                  !mapEquals(efforts, saved.modelEfforts))),
       fields: {
         if (!leaving) name: saved.name,
         if (versionDefault != null) version: saved.codexVersion ?? '',
@@ -276,7 +287,14 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 ),
               ],
             ),
-          ModelTuningSection(windows: windows, efforts: efforts, busy: busy, onEdit: editModel),
+          ModelTuningSection(
+            inputs: inputs,
+            outputs: outputs,
+            windows: windows,
+            efforts: efforts,
+            busy: busy,
+            onEdit: editModel,
+          ),
           if (preset)
             TRSettingsGroup(
               children: [

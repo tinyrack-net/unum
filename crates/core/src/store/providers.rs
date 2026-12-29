@@ -209,6 +209,10 @@ pub struct Provider {
     pub bearer: bool,
     pub header_names: Vec<String>,
     pub model_overrides: BTreeMap<String, LlmModelOverride>,
+    #[serde(default)]
+    pub model_input_overrides: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub model_output_overrides: BTreeMap<String, usize>,
     pub model_efforts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_version: Option<String>,

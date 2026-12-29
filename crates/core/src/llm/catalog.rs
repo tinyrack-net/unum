@@ -1,4 +1,4 @@
-//! Provider-specific input window, output ceiling and thinking levels.
+//! Provider-specific context window, input and output ceilings and thinking levels.
 //!
 //! A turn's window comes from, in order: the conversation's own override,
 //! the provider’s configured override for this exact model ID,
@@ -23,6 +23,7 @@ pub const FALLBACK_WINDOW: usize = 32_768;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelInfo {
     pub window: Option<usize>,
+    pub input: Option<usize>,
     pub output: Option<usize>,
     /// Thinking levels the provider reported. Empty means none.
     pub efforts: Option<Vec<String>>,
@@ -44,7 +45,7 @@ impl Catalog {
     /// Entries are partitioned by the persisted owner, not the loading handle.
     pub async fn load(db: Db) -> Result<Self> {
         let rows = sqlx::query(
-            "SELECT m.owner_id, m.key, m.window_size, m.output_limit, m.efforts \
+            "SELECT m.owner_id, m.key, m.window_size, m.input_limit, m.output_limit, m.efforts \
              FROM accounts a JOIN model_catalog m ON m.owner_id = a.id",
         )
         .fetch_all(&db.pool)
@@ -53,16 +54,17 @@ impl Catalog {
             .iter()
             .map(|r| {
                 let window = r.get::<Option<i64>, _>("window_size").and_then(|n| usize::try_from(n).ok());
-                let output = r
-                    .get::<Option<i64>, _>("output_limit")
-                    .and_then(|n| usize::try_from(n).ok())
-                    .filter(|n| *n > 0);
+                let limit = |column: &str| {
+                    r.get::<Option<i64>, _>(column).and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0)
+                };
+                let input = limit("input_limit");
+                let output = limit("output_limit");
                 let efforts = r
                     .get::<Option<String>, _>("efforts")
                     .map(|v| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect());
                 Ok((
                     (r.get::<String, _>("owner_id").parse()?, r.get::<String, _>("key")),
-                    ModelInfo { window, output, efforts },
+                    ModelInfo { window, input, output, efforts },
                 ))
             })
             .collect::<Result<Cache>>()?;
@@ -75,13 +77,14 @@ impl Catalog {
 
     async fn write(&self, key: &str, info: ModelInfo) -> Result<()> {
         sqlx::query(
-            "INSERT INTO model_catalog (key, window_size, vision, updated_at, output_limit, efforts, owner_id) VALUES ($1, $2, NULL, $3, $4, $5, $6) \
+            "INSERT INTO model_catalog (key, window_size, vision, updated_at, input_limit, output_limit, efforts, owner_id) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7) \
              ON CONFLICT (owner_id,key) DO UPDATE SET window_size = excluded.window_size, vision = NULL, \
-             updated_at = excluded.updated_at, output_limit = excluded.output_limit, efforts = excluded.efforts",
+             updated_at = excluded.updated_at, input_limit = excluded.input_limit, output_limit = excluded.output_limit, efforts = excluded.efforts",
         )
         .bind(key)
         .bind(info.window.map(|n| n as i64))
         .bind(crate::chat::now() as i64)
+        .bind(info.input.map(|n| n as i64))
         .bind(info.output.map(|n| n as i64))
         .bind(info.efforts.map(|v| v.join(",")))
         .bind(self.db.owner.to_string())
@@ -90,17 +93,18 @@ impl Catalog {
         Ok(())
     }
 
-    /// Record independently reported input windows and output ceilings.
+    /// Record independently reported context windows and input/output ceilings.
     pub async fn record_limits(
         &self,
-        entries: impl IntoIterator<Item = (String, Option<usize>, Option<usize>)>,
+        entries: impl IntoIterator<Item = (String, Option<usize>, Option<usize>, Option<usize>)>,
     ) -> Result<()> {
-        for (key, window, output) in entries {
+        for (key, window, input, output) in entries {
             let changed = {
                 let mut cache = self.cache.lock().unwrap();
                 let info = cache.entry((self.db.owner, key.clone())).or_default();
                 let prior = info.clone();
                 info.window = window.or(info.window);
+                info.input = input;
                 info.output = output;
                 let changed = prior != *info;
                 changed.then(|| info.clone())
@@ -225,8 +229,11 @@ mod tests {
         let c = Catalog::load(db.clone()).await?;
         assert_eq!(c.resolve("k", "mock-model", None), (FALLBACK_WINDOW, WindowSource::Fallback));
         assert_eq!(c.resolve("k", "claude-x", None), (200_000, WindowSource::Known));
-        c.record_limits([("k".to_owned(), Some(500_000), Some(64_000)), ("other".into(), None, Some(32000))])
-            .await?;
+        c.record_limits([
+            ("k".to_owned(), Some(500_000), Some(450_000), Some(64_000)),
+            ("other".into(), None, None, Some(32000)),
+        ])
+        .await?;
         assert_eq!(c.resolve("k", "claude-x", None), (500_000, WindowSource::Provider));
         assert_eq!(c.resolve("k", "claude-x", Some(64_000)), (64_000, WindowSource::Configured));
         // Older versions persisted a rejected image as a permanent capability decision.
@@ -238,16 +245,21 @@ mod tests {
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
             .bind(other.to_string()).execute(&db.pool).await?;
         assert_eq!(c.scoped(other).get("k"), ModelInfo::default());
-        c.scoped(other).record_limits([("k".into(), Some(100_000), None)]).await?;
+        c.scoped(other).record_limits([("k".into(), Some(100_000), None, None)]).await?;
         assert_eq!(c.scoped(other).get("k").window, Some(100_000));
         assert_eq!(c.get("k").window, Some(500_000));
         drop(c);
         // A restart keeps each account's limits but ignores the legacy vision flag.
         let c = Catalog::load(Db::connect(&url).await?).await?;
-        assert_eq!(c.get("k"), ModelInfo { window: Some(500_000), output: Some(64_000), efforts: None });
+        assert_eq!(
+            c.get("k"),
+            ModelInfo { window: Some(500_000), input: Some(450_000), output: Some(64_000), efforts: None }
+        );
         assert_eq!(c.scoped(other).get("k").window, Some(100_000));
         assert_eq!(c.get("other").output, Some(32000));
-        c.record_limits([("k".into(), None, Some(32_000))]).await?;
+        c.record_limits([("k".into(), None, None, Some(32_000))]).await?;
+        assert_eq!(c.get("k").input, None);
+        assert_eq!(c.get("k").window, Some(500_000));
         let cleared: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM model_catalog WHERE owner_id = $1 AND key = 'k' AND vision IS NULL",
         )

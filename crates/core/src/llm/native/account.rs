@@ -1,6 +1,6 @@
 //! Account-specific wire details. Authentication stays in the Vault transport.
 use super::*;
-use crate::llm::{Discovered, detected, effort};
+use crate::llm::{Discovered, effort};
 use reqwest::RequestBuilder;
 
 impl LlmClient {
@@ -56,7 +56,7 @@ fn catalog(data: &Value) -> Result<Vec<Discovered>, ListError> {
                 .map(str::to_owned)
                 .collect()
         });
-        models.push(Discovered { id: id.to_owned(), window: detected(item), output: None, efforts });
+        models.push(Discovered::from_item(id, item, None, efforts));
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|a, b| a.id == b.id);

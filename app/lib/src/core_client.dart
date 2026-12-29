@@ -162,12 +162,25 @@ class AutomaticWindow {
 /// What one model accepts. [efforts] is null when support is unknown and
 /// empty when the model has no thinking levels.
 class ModelOptions {
-  const ModelOptions({this.efforts, this.defaultEffort});
+  const ModelOptions({
+    this.efforts,
+    this.defaultEffort,
+    this.automaticWindow,
+    this.automaticInput,
+    this.automaticOutput,
+  });
   ModelOptions.fromJson(Map<String, dynamic> j)
-    : efforts = (j['efforts'] as List?)?.cast<String>(),
+    : automaticInput = j['automatic_input'] as int?,
+      automaticOutput = j['automatic_output'] as int?,
+      automaticWindow = j['automatic_window'] == null
+          ? null
+          : AutomaticWindow.fromJson(j['automatic_window'] as Map<String, dynamic>),
+      efforts = (j['efforts'] as List?)?.cast<String>(),
       defaultEffort = j['default_effort'] as String?;
   final List<String>? efforts;
   final String? defaultEffort;
+  final int? automaticInput, automaticOutput;
+  final AutomaticWindow? automaticWindow;
 }
 
 /// Transport fields are the effective values, resolved by the server.
@@ -187,6 +200,12 @@ class LlmProviderView {
       baseUrl = j['base_url'] as String,
       keySource = j['key_source'] as String,
       headerNames = (j['header_names'] as List).cast<String>(),
+      modelInputOverrides =
+          (j['model_input_overrides'] as Map<String, dynamic>?)?.cast<String, int>() ?? const {},
+      modelOutputOverrides =
+          (j['model_output_overrides'] as Map<String, dynamic>?)?.cast<String, int>() ?? const {},
+      automaticInputs = (j['automatic_inputs'] as Map<String, dynamic>?)?.cast<String, int>() ?? const {},
+      automaticOutputs = (j['automatic_outputs'] as Map<String, dynamic>?)?.cast<String, int>() ?? const {},
       modelOverrides = (j['model_overrides'] as Map<String, dynamic>).map(
         (id, value) => MapEntry(id, value['context_window'] as int),
       ),
@@ -204,6 +223,10 @@ class LlmProviderView {
   final String protocol, auth, authHeader;
   final Map<String, String> headerTemplates;
   final Map<String, dynamic> extraBody;
+  final Map<String, int> modelInputOverrides;
+  final Map<String, int> modelOutputOverrides;
+  final Map<String, int> automaticInputs;
+  final Map<String, int> automaticOutputs;
   final Map<String, int> modelOverrides;
   final Map<String, String> modelEfforts;
   final Map<String, AutomaticWindow> automaticWindows;
@@ -2182,6 +2205,8 @@ class CoreApi {
     String id, {
     String? name,
     String? codexVersion,
+    Map<String, int>? modelInputOverrides,
+    Map<String, int>? modelOutputOverrides,
     Map<String, int>? modelOverrides,
     Map<String, String>? modelEfforts,
     String? draftId,
@@ -2192,6 +2217,8 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({
           'name': ?name,
+          'model_input_overrides': ?modelInputOverrides,
+          'model_output_overrides': ?modelOutputOverrides,
           'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
           'model_efforts': ?modelEfforts,
           'codex_version': ?codexVersion,

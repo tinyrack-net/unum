@@ -1110,9 +1110,12 @@ pub struct ModelOptions {
     pub efforts: Option<Vec<String>>,
     /// The level configured for this model in the provider's settings.
     pub default_effort: Option<String>,
+    pub automatic_window: Option<AutomaticWindow>,
+    pub automatic_input: Option<usize>,
+    pub automatic_output: Option<usize>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AutomaticWindow {
     pub window: usize,
     pub window_source: WindowSource,
@@ -1251,6 +1254,10 @@ pub struct PatchLlmProvider {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_overrides: Option<BTreeMap<String, LlmModelOverride>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_input_overrides: Option<BTreeMap<String, usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_output_overrides: Option<BTreeMap<String, usize>>,
     /// Default thinking levels by model ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_efforts: Option<BTreeMap<String, String>>,
@@ -1285,8 +1292,16 @@ pub struct LlmProviderView {
     pub header_templates: BTreeMap<String, String>,
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     pub model_overrides: BTreeMap<String, LlmModelOverride>,
+    #[serde(default)]
+    pub model_input_overrides: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub model_output_overrides: BTreeMap<String, usize>,
     pub model_efforts: BTreeMap<String, String>,
     pub automatic_windows: BTreeMap<String, AutomaticWindow>,
+    #[serde(default)]
+    pub automatic_inputs: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub automatic_outputs: BTreeMap<String, usize>,
     pub key_source: String,
     pub header_names: Vec<String>,
 }

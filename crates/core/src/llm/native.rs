@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 fn output_limit(item: &Value) -> Option<usize> {
-    item["max_tokens"].as_u64().filter(|n| (1..=100_000_000).contains(n)).map(|n| n as usize)
+    super::reported_output(&item["max_tokens"])
 }
 
 // Only used when the endpoint cannot report a positive synchronous limit.
@@ -72,6 +72,12 @@ impl LlmClient {
         on_progress: impl FnMut(Option<&str>),
         on_summary: impl FnMut(&str),
     ) -> Result<(Message, Usage)> {
+        // Leave the default generation length to the provider in automatic mode.
+        // An explicit ceiling must never raise a smaller per-request budget.
+        let max_tokens = match (max_tokens, self.output_override) {
+            (Some(n), Some(cap)) => Some(n.min(cap)),
+            (n, cap) => n.or(cap),
+        };
         if self.protocol == Protocol::Chat {
             return self
                 .chat_completions(messages, tools, max_tokens, on_text, on_progress, on_summary)
@@ -138,12 +144,7 @@ impl LlmClient {
                     continue;
                 }
                 if let Some(name) = item[if gemini { "name" } else { "id" }].as_str() {
-                    ids.push(super::Discovered {
-                        id: name.trim_start_matches("models/").to_owned(),
-                        window: super::detected(item),
-                        output: if gemini { None } else { output_limit(item) },
-                        efforts: super::effort::reported(item),
-                    });
+                    ids.push(discovered(name, item, gemini));
                 }
             }
             let next = if gemini {
@@ -163,10 +164,30 @@ impl LlmClient {
     }
 }
 
+fn discovered(name: &str, item: &Value, gemini: bool) -> super::Discovered {
+    let output = if gemini { super::reported_output(&item["outputTokenLimit"]) } else { output_limit(item) };
+    super::Discovered::from_item(
+        name.trim_start_matches("models/"),
+        item,
+        output,
+        super::effort::reported(item),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gemini_reports_separate_token_limits() {
+        let item = json!({"inputTokenLimit":1048576,"outputTokenLimit":65536});
+        let model = discovered("models/test", &item, true);
+        assert_eq!(model.window, Some(1_048_576));
+        assert_eq!(model.input, Some(1_048_576));
+        assert_eq!(model.output, Some(65_536));
+    }
+
     #[tokio::test]
     async fn messages_uses_output_not_context_and_preserves_smaller_budgets() {
         assert_eq!(output_limit(&json!({"max_input_tokens":1000000,"max_tokens":64000})), Some(64000));
