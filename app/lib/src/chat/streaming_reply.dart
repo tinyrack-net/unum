@@ -69,12 +69,29 @@ const _liveBudget = 8192;
 class _StreamingReplyState extends State<StreamingReply> {
   late int _added = widget.fresh ? widget.text.length : 0;
   late bool _finishing = widget.latest && widget.complete && widget.fresh;
+  // Retain only documents already laid out live. Never re-segment restored
+  // history or keep a stale prefix after a replacement. Document-wide syntax
+  // and fences still go through the canonical single parser.
+  bool _retainTables = false;
+  static final _table = RegExp(r'^ {0,3}\|[ \t]*:?-+[ \t]*:?[ \t]*\|', multiLine: true);
+  static final _unsafe = RegExp(r'^ {0,3}(?:<|`{3}|~{3})|\]:', multiLine: true);
+
   bool _draining = false;
   Timer? _settle;
 
   @override
   void didUpdateWidget(StreamingReply oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.latest && oldWidget.streaming && !widget.streaming) {
+      final text = widget.text;
+      _retainTables =
+          oldWidget.text.length > 512 &&
+          text.startsWith(oldWidget.text) &&
+          _table.hasMatch(text) &&
+          !_unsafe.hasMatch(text);
+    } else if (widget.streaming || widget.text != oldWidget.text) {
+      _retainTables = false;
+    }
     // A completed row may still be draining when the next turn starts.
     if (!widget.latest) {
       _settle?.cancel();
@@ -83,7 +100,7 @@ class _StreamingReplyState extends State<StreamingReply> {
       return;
     }
     _finishing = widget.complete && (oldWidget.streaming || _finishing);
-    if (widget.text.length > _liveBudget) {
+    if (_retainTables || widget.text.length > _liveBudget) {
       // Skip the settling pass: replace any raw preview immediately on finish.
       _settle?.cancel();
       _draining = false;
@@ -117,12 +134,13 @@ class _StreamingReplyState extends State<StreamingReply> {
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final live = widget.latest && (widget.streaming || (_draining && !reduceMotion));
-    final document = live || (widget.latest && _finishing && widget.text.length <= 512);
-    final body = TRChatInset(
+    final document = _retainTables || live || (widget.latest && _finishing && widget.text.length <= 512);
+    final inset = TRChatInset(
       child: document
-          ? _LiveDocument(widget.text, reduceMotion ? 0 : _added)
+          ? _LiveDocument(widget.text, reduceMotion ? 0 : _added, finalTables: _retainTables)
           : ChatMarkdown(widget.text, transcript: true),
     );
+    final body = document ? ReplySelectionScope(child: inset) : inset;
     final actions = widget.complete
         ? widget.actions ??
               TRChatInset.actions(
@@ -131,7 +149,7 @@ class _StreamingReplyState extends State<StreamingReply> {
         : null;
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
-      body: document ? ReplySelectionScope(child: body) : body,
+      body: body,
       footer: widget.complete || widget.streaming && widget.reserveActions
           ? ReplyActions(fresh: _finishing, child: actions)
           : null,
@@ -142,9 +160,10 @@ class _StreamingReplyState extends State<StreamingReply> {
 /// Reuse the painted prefix while the model appends more paragraphs. Split
 /// only before an unindented paragraph, outside fences. Reference definitions
 /// and HTML require document-wide context; leave those to the full parser.
-/// On completion the ordinary renderer always receives the original source.
+/// On completion retained tables must render even an oversized raw tail.
 class _LiveDocument extends StatefulWidget {
-  const _LiveDocument(this.source, this.added);
+  const _LiveDocument(this.source, this.added, {required this.finalTables});
+  final bool finalTables;
   final int added;
   final String source;
   @override
@@ -255,7 +274,7 @@ class _LiveDocumentState extends State<_LiveDocument> {
     final text = widget.source;
     final added = widget.added;
     if (_fullDocument) {
-      if (text.length > _liveBudget) return _preview(text);
+      if (!widget.finalTables && text.length > _liveBudget) return _preview(text);
       return ReplyFade(added: _invalidated ? 0 : added, child: ChatMarkdown(text, transcript: true));
     }
     if (_plain && text.length >= 16000) {
@@ -275,7 +294,10 @@ class _LiveDocumentState extends State<_LiveDocument> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: TRChatTypography.blockSpacing,
-      children: [..._blocks, tail.length > budget ? _preview(tail) : _block(tail, added)],
+      children: [
+        ..._blocks,
+        !widget.finalTables && tail.length > budget ? _preview(tail) : _block(tail, added),
+      ],
     );
   }
 }
