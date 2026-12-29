@@ -369,7 +369,7 @@ mod tests {
         assert!(c.stop_or_clear_goal(true, Some(&stale)).await.is_err());
         assert!(c.resume_goal(&stale).await.is_err());
         let blocked = c.current_goal().unwrap();
-        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         assert!(c.resume_goal(&blocked).await.is_err());
         assert_eq!(c.current_goal(), Some(blocked));
         Ok(())
@@ -412,7 +412,7 @@ mod tests {
 
         c.pause_goal("paused").await?;
         let paused = c.current_goal().unwrap();
-        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         assert!(c.edit_goal(&paused, "queued", true).await.is_err());
         assert_eq!(c.current_goal().as_ref(), Some(&paused));
         assert!(!c.edit_goal(&paused, "fifth", false).await?);
@@ -444,7 +444,7 @@ mod tests {
         );
         assert_eq!(c.active_history().2[0].content.as_deref(), Some("verify this"));
         assert!(command(&c, start()).await.is_err());
-        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        c.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil()).await?;
         c.control_goal(false).await?;
         assert!(*c.stop.borrow());
         c.resolve_goal(GoalStatus::Completed, "late".into()).await?;

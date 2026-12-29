@@ -158,9 +158,78 @@ async def queue_modes(client, token):
     assert (await client.get(url)).raise_for_status().json() == defaults
     for invalid in [{}, {'defaultSendMode': 'all'}, {'steeringMode': 'each'}, {'followUp': 'all'}]:
         assert (await client.patch(url, json=invalid)).status_code in (400, 422)
-    await tool_boundary(client, token, defaults)
     await tool_boundary(client, token, alternate)
+    await tool_boundary(client, token, defaults)
+    patch = dict(defaultSendMode='interrupt')
+    expected = {**defaults, **patch}
+    assert (await client.patch(url, json=patch)).raise_for_status().json() == expected
+    assert (await client.get(url)).raise_for_status().json() == expected
+    await interrupt(token)
     assert (await client.patch(url, json=defaults)).raise_for_status().json() == defaults
+    await interrupt(token)
+
+
+async def interrupt(token):
+    # The client resolves the default. The same explicit wire flag must also
+    # override steer, and ordinary adds must stay ordinary under either default.
+    async with Socket(token) as chat:
+        cid, prefix = await chat.start('@slow 0.05 busy*300 stale')
+        follow = [entry('@say first'), entry('@say second')]
+        for i, item in enumerate(follow, 1):
+            state = await chat.add(item)
+            assert state['pending'] == follow[:i] and not state['paused'], state
+        # A failed reservation must not cancel the live reply or pause the queue.
+        invalid = entry('@say invalid', attachments=[{'id': str(uuid4())}])
+        await chat.add({**invalid, 'interrupt': True}, error=True)
+        await chat.until('assistant_delta')
+        urgent = {**entry('@say urgent'), 'interrupt': True}
+        await chat.send('queue_add', **urgent)
+
+        # The direct ack can race the stop and promotion broadcasts.
+        ack = None
+        revision = state['revision']
+        pending = state['pending']
+        order = [{k: v for k, v in urgent.items() if k != 'interrupt'}, *follow]
+        for item in [None, *order]:
+            events = []
+            applied = False
+            while True:
+                event = await chat.recv()
+                kind = event['type']
+                if kind == 'queue_ack':
+                    assert ack is None and event['id'] == urgent['id'] and not event.get('message'), event
+                    ack = event
+                elif kind == 'queue_changed':
+                    assert event['revision'] > revision and not event['paused'], event
+                    revision = event['revision']
+                    pending = event['pending']
+                    if item is None:
+                        assert pending == order, event
+                elif kind == 'queue_applied':
+                    assert item and not applied and event['id'] == item['id'] and not event['steer'], event
+                    user(event['item'], item)
+                    applied = True
+                elif kind == 'turn_done':
+                    assert bool(event.get('stopped')) == (item is None), event
+                    break
+                else:
+                    assert kind in ('activity', 'assistant_start', 'assistant_delta', 'thought'), event
+                    assert item is None or applied, event
+                    events.append(event)
+            if item is None:
+                assert 'stale' not in prefix + answer(events), events
+            else:
+                assert applied and answer(events) == item['text'].removeprefix('@say '), events
+        assert ack and pending == [], (ack, pending)
+
+    async with Socket(token) as replay:
+        opened = await replay.open(cid)
+        assert not opened['running'] and await replay.snapshot([]) == revision
+        users = [i for i in opened['items'] if i['type'] == 'user']
+        assert len(users) == 4, users
+        for actual, expected in zip(users[1:], order, strict=True):
+            user(actual, expected)
+        print('ok:   interrupt stops streaming, runs first and preserves both FIFO follow-ups exactly once')
 
 
 async def tool_boundary(client, token, modes):

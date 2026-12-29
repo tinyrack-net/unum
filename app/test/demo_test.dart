@@ -224,6 +224,25 @@ void main() {
     expect(await event, isA<CoreError>());
     expect(gate.next, NextResult.normal);
   });
+  test('interrupt replaces a running demo reply without queuing the new message', () async {
+    final s = Scenario.find('chat.running')!.create();
+    addTearDown(s.dispose);
+    final socket = ChatConnection(s.config!);
+    addTearDown(socket.close);
+    socket.open('demo', requestId: 1);
+    final events = expectLater(
+      socket.events,
+      emitsInOrder([
+        isA<QueueAck>(),
+        isA<TurnDone>().having((e) => e.stopped, 'stopped', true),
+        isA<QueueApplied>().having((e) => e.item.text, 'text', 'next'),
+        isA<AssistantStart>(),
+      ]),
+    );
+    socket.queueAdd(const QueuedMessage('m', 'next', interrupt: true));
+    await events;
+  });
+
   test('seeded lists and preview bytes use the production decoders', () async {
     final s = Scenario.find('settings.notes')!.create();
     addTearDown(s.dispose);

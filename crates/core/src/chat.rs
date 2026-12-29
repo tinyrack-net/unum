@@ -41,7 +41,7 @@ use unum_proto::{
     client::{
         Activity, ArchiveList, ArchivedConversation, ContextUsage, ConversationActivity, ConversationPage,
         ConversationState, ConversationSummary, CoreToClient, Goal, GoalStatus, Phase, RequestKind,
-        RequestResponse, RequestState, TranscriptItem, TurnModel, TurnOutcome,
+        RequestResponse, RequestState, SendMode, TranscriptItem, TurnModel, TurnOutcome,
     },
     subagents::Run,
     vault::PutSecret,
@@ -2111,6 +2111,7 @@ impl Conversation {
         // start more work. Still finalize and publish the turn below.
         let pause =
             if matches!(outcome, Some(TurnOutcome::Failed | TurnOutcome::Stopped | TurnOutcome::Interrupted))
+                && !self.with(|st| st.queue.interrupt.is_some())
             {
                 self.pause_locked().await
             } else {

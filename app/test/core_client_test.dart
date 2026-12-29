@@ -61,6 +61,15 @@ void main() {
     }
   });
 
+  test('only interrupt sends add the interrupt flag to queue_add', () {
+    final queued = const QueuedMessage('m', 'next').toJson();
+    expect(queued, {'type': 'queue_add', 'id': 'm', 'text': 'next', 'steer': false, 'attachments': []});
+    expect(QueuedMessage.fromJson(queued).interrupt, isFalse);
+    final interrupt = const QueuedMessage('m', 'next', interrupt: true).toJson();
+    expect(interrupt, {...queued, 'interrupt': true});
+    expect(QueuedMessage.fromJson(interrupt).interrupt, isTrue);
+  });
+
   test('queued drafts carry file IDs, snapshots and promotions carry full attachments', () {
     final file = {'id': 'file', 'name': 'notes.md', 'size': 10, 'mime': 'text/markdown'};
     final entry = {

@@ -205,7 +205,8 @@ mod tests {
         assert!(prepare_turn(&two, "two".into(), None, route.clone(), false, vec![]).await.is_err());
         a.scoped(owner).resume();
         prepare_turn(&two, "two".into(), None, route, false, vec![]).await?;
-        two.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], false, Uuid::nil()).await?;
+        two.queue_add(Uuid::new_v4(), "later".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil())
+            .await?;
         a.suspend();
         assert!(*one.stop_signal().borrow() && !*two.stop_signal().borrow());
         let db = a.db.clone();

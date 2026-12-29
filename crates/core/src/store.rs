@@ -605,12 +605,17 @@ async fn chat_modes_survive_concurrent_device_changes_and_restart() -> Result<()
     )?;
     assert_eq!(a.steering_mode, OneAtATime);
     assert_eq!(b.follow_up_mode, All);
+    db.patch_chat_settings(ChatSettingsPatch {
+        default_send_mode: Some(SendMode::Interrupt),
+        ..Default::default()
+    })
+    .await?;
     db.pool.close().await;
     let reopened = Db::connect(&url).await?;
     assert_eq!(
         reopened.chat_settings().await?,
         ChatSettings {
-            default_send_mode: SendMode::FollowUp,
+            default_send_mode: SendMode::Interrupt,
             steering_mode: OneAtATime,
             follow_up_mode: All
         }
