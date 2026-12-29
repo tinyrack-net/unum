@@ -10,6 +10,9 @@ class _Responder implements RequestResponder {
   final replies = <String>[];
 
   @override
+  void submitCredential(String request, Map<String, String> fields) => replies.add('saved:$request');
+
+  @override
   void linkDone(String request) => replies.add('done:$request');
 
   @override
@@ -135,6 +138,33 @@ void main() {
     await tester.tap(find.text('Decline'));
     expect(responder.replies, ['dismiss:b']);
   });
+
+  for (final origin in [
+    'tls://mail.example.com:993',
+    'tls://mail.example.com',
+    'tls://mail.example.com:993/path',
+  ]) {
+    testWidgets('credential destination: $origin', (tester) async {
+      final responder = _Responder();
+      await _show(
+        tester,
+        responder,
+        CredentialRequest(
+          name: 'Inbox',
+          origin: origin,
+          secretKind: 'login',
+          fields: const [CredentialField(name: 'username', label: 'User', secret: false, optional: false)],
+        ),
+      );
+      final valid = origin.endsWith(':993');
+      expect(find.text(origin), valid ? findsOneWidget : findsNothing);
+      expect(find.textContaining('Only proceed'), valid ? findsOneWidget : findsNothing);
+      await tester.enterText(find.byType(EditableText), 'Example');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(responder.replies, valid ? ['saved:a'] : <String>[]);
+    });
+  }
 
   testWidgets('credential errors clear independently without hiding the Vault notice', (tester) async {
     await _show(

@@ -604,11 +604,18 @@ pub(crate) async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<St
     }
     if name == "browser_tabs" {
         let map = browsers.vault.profiles().await?;
+        let bound = if turn.capsule.is_some() {
+            Some(args["profile"].as_str().context("bound profile required")?.parse::<Uuid>()?)
+        } else {
+            None
+        };
         let profiles: Vec<_> = workspace::by_name(&map)
             .into_iter()
+            .filter(|(id, _)| bound.is_none_or(|target| target == **id))
             .map(|(id, p)| json!({"id":id,"name":p.name,"description":p.description}))
             .collect();
         let mut tabs = browsers.tabs(conv.id).await;
+        tabs.retain(|tab| bound.is_none_or(|target| target == tab.profile));
         for tab in &mut tabs {
             tab.blocked_origin = None;
         }

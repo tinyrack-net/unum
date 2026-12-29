@@ -36,6 +36,9 @@ pub enum Frame {
     Search(serde_json::Value),
     Tool { name: String, arguments: serde_json::Value },
     Fetch(Fetch),
+    Net(serde_json::Value),
+    Permissions(serde_json::Value),
+    CapsuleFetch { alias: String, request: Fetch },
     Read { name: String, offset: u64, length: u64 },
 }
 

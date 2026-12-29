@@ -1459,6 +1459,47 @@ class BrowserTab {
   String get label => '$profileName · $tab';
 }
 
+enum CapsuleDecision { allow, ask, deny }
+
+class CapsuleCredential {
+  CapsuleCredential.fromJson(Map<String, dynamic> json)
+    : title = json['title'] as String,
+      kind = json['kind'] as String,
+      origin = json['origin'] as String,
+      id = json['id'] as String?;
+  final String title, kind, origin;
+  String? id;
+  bool matches(SecretInfo secret) => secret.kind == kind && secret.origin == origin;
+  Map<String, dynamic> toJson() => {'title': title, 'kind': kind, 'origin': origin, 'id': id};
+}
+
+/// Editable snapshot of the exact scopes returned for one source revision.
+class CapsuleAccess {
+  CapsuleAccess.fromJson(Map<String, dynamic> json)
+    : revision = json['revision'] as int,
+      tools = _rules(json['tools']),
+      network = _rules(json['network']),
+      credentials = (json['credentials'] as Map<String, dynamic>).map(
+        (k, v) => MapEntry(k, CapsuleCredential.fromJson(v)),
+      ),
+      environments = Map<String, String?>.from(json['environments']),
+      profiles = Map<String, String?>.from(json['profiles']);
+  final int revision;
+  final Map<String, CapsuleDecision> tools, network;
+  final Map<String, CapsuleCredential> credentials;
+  final Map<String, String?> environments, profiles;
+  static Map<String, CapsuleDecision> _rules(Map<String, dynamic> rules) =>
+      rules.map((k, v) => MapEntry(k, CapsuleDecision.values.byName(v)));
+  Map<String, dynamic> toJson() => {
+    'revision': revision,
+    'tools': tools.map((k, v) => MapEntry(k, v.name)),
+    'network': network.map((k, v) => MapEntry(k, v.name)),
+    'credentials': credentials.map((k, v) => MapEntry(k, v.toJson())),
+    'environments': environments,
+    'profiles': profiles,
+  };
+}
+
 class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
@@ -2348,6 +2389,13 @@ class CoreApi {
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
 
   Uri _podPath(String id, String suffix) => config.http('/api/capsules/${Uri.encodeComponent(id)}/$suffix');
+  Future<CapsuleAccess> capsuleAccess(String id) async =>
+      CapsuleAccess.fromJson(await _json(_metadata(_podPath(id, 'access'))) as Map<String, dynamic>);
+  Future<CapsuleAccess> saveCapsuleAccess(String id, CapsuleAccess access) async => CapsuleAccess.fromJson(
+    await _json(_http.put(_podPath(id, 'access'), headers: _headers, body: jsonEncode(access.toJson())))
+        as Map<String, dynamic>,
+  );
+
   Future<List<PodVersion>> podHistory(String id) async {
     final list = await _json(_metadata(_podPath(id, 'history')));
     if (list is! List) throw const FormatException('Invalid capsule history');

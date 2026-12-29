@@ -153,6 +153,23 @@ impl Catalog {
         (Self { entries }, exposed)
     }
 
+    /// Capsules have no model-visible direct specs. Include matching built-ins
+    /// in their discovery surface, alongside the normally routed tools.
+    pub(crate) fn for_capsule(
+        &self,
+        direct: &[ToolSpec],
+        mcp: &McpTurn,
+        allow: impl Fn(&str) -> bool,
+    ) -> Self {
+        let mut catalog = self.filtered(&allow);
+        for spec in direct.iter().filter(|s| allow(&s.function.name)) {
+            let name = &spec.function.name;
+            let (namespace, summary) = classify(name, mcp);
+            catalog.entries.insert(name.clone(), Entry { spec: spec.clone(), namespace, summary });
+        }
+        catalog
+    }
+
     fn groups(&self) -> BTreeMap<&str, (&str, usize)> {
         let mut groups = BTreeMap::new();
         for e in self.entries.values() {

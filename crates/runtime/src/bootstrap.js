@@ -34,6 +34,76 @@
     if (!values) throw Error('Invalid base64');
     return new Uint8Array(values);
   }
+  // Only the fixed capsule wrappers pass these locals into guest modules.
+  let capsuleVault, capsuleNet, capsulePermissions;
+  if (typeof podSql === 'function') {
+    function decision(group, key) {
+      if (typeof hostCall === 'undefined' || typeof key !== 'string') return 'deny';
+      const grants = call({permissions:{}}).value[group];
+      if (!Object.hasOwn(grants, key)) return 'deny';
+      const value = grants[key];
+      return value === 'allow' || value === 'ask' ? value : 'deny';
+    }
+    capsulePermissions = Object.freeze({
+      hasCredential: alias => typeof hostCall !== 'undefined' && call({permissions:{}}).value.credentials.includes(alias),
+      tool: name => decision('tools', name),
+      network: origin => decision('network', origin),
+      hasTool: name => decision('tools', name) === 'allow',
+      hasNetwork: origin => decision('network', origin) === 'allow',
+    });
+    // Keep wire descriptors out of JSON, logs and implicit string conversions.
+    const parts = new WeakMap();
+    function reject() { throw TypeError('Opaque network data can only be sent with socket.write'); }
+    function opaque(data) {
+      const value = Object.freeze({toJSON: reject, [Symbol.toPrimitive]: reject});
+      parts.set(value, data);
+      return value;
+    }
+    function part(data) {
+      if (typeof data === 'string') return data;
+      if (parts.has(data)) return parts.get(data);
+      if (data instanceof Uint8Array) return {binary: encodeBytes(Array.from(data))};
+      if (Array.isArray(data)) return data.map(part);
+      throw TypeError('Expected text, Uint8Array or network data');
+    }
+    function compose(first, ...values) {
+      if (!Array.isArray(first) || !Object.hasOwn(first, 'raw')) return part(first);
+      const data = [first[0]];
+      for (let i = 0; i < values.length; i++) data.push(typeof values[i] === 'number' ? String(values[i]) : part(values[i]), first[i+1]);
+      return data;
+    }
+    capsuleVault = Object.freeze({
+      get(alias) {
+        if (typeof alias !== 'string' || !alias) throw TypeError('Expected a credential alias');
+        const field = name => opaque({credential: alias, field: name});
+        return Object.freeze({field, username: field('username'), password: field('password'), token: field('token')});
+      },
+    });
+    function request(net) {
+      if (typeof hostCall === 'undefined') throw Error('Network sockets require a live capsule');
+      return call({net}).value;
+    }
+    capsuleNet = Object.freeze({
+      bytes: (...args) => opaque(compose(...args)),
+      base64: (...args) => opaque({base64: compose(...args)}),
+      hex: (...args) => opaque({hex: compose(...args)}),
+      async connect({hostname, port, tls = true}) {
+        const id = request({op: 'connect', hostname, port, tls});
+        function read(op, n) {
+          const data = request({op, id, n});
+          return data === null ? null : decode(data);
+        }
+        return Object.freeze({
+          async read(n) { return read('read', n); },
+          async readExactly(n) { return read('readExactly', n); },
+          async readLine(n) { return request({op: 'readLine', id, n}); },
+          async write(...args) { return request({op: 'write', id, data: compose(...args)}); },
+          async startTls() { return request({op: 'startTls', id}); },
+          async close() { return request({op: 'close', id}); },
+        });
+      },
+    });
+  }
   let log = '';
   const tests = [], trace = [];
   const format = v => typeof v === 'string' ? v : JSON.stringify(v) ?? String(v);
@@ -75,7 +145,14 @@
     const key=method+' '+url;
     trace.push(key);
     let response;
-    if (typeof hostCall !== 'undefined') response=call({fetch:{...options,url,method}});
+    if (typeof hostCall !== 'undefined') {
+      const request = {...options, url, method};
+      if (capsuleVault && request.credential != null) {
+        const {credential: alias, ...rest} = request;
+        if (typeof alias !== 'string' || !alias) throw TypeError('Expected a credential alias');
+        response = call({capsule_fetch: {alias, request: rest}});
+      } else response = call({fetch: request});
+    }
     else if (Object.hasOwn(responses,key)) response=responses[key];
     else if (method==='GET' && Object.hasOwn(responses,url)) response=responses[url];
     else throw Error('Missing '+method+' fixture');

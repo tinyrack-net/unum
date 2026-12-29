@@ -135,6 +135,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/capsules/{name}/manage", post(manage_pod))
         .route("/capsules/{name}/history", get(pod_history))
         .route("/capsules/{name}/source", get(pod_revision))
+        .route("/capsules/{name}/access", get(capsule_access).put(set_capsule_access))
         .route("/capsules/{name}/permissions", put(pod_permission))
         .route("/capsules/{name}/browser", get(pod_browser).post(pod_browser_http))
         .route("/capsules/{name}/http", post(pod_http))
@@ -1962,6 +1963,23 @@ async fn pod_revision(
 ) -> Result<Response, ApiError> {
     let source = app.runtime.pod_revision(&id, query.revision).await.map_err(pod_error)?;
     Ok(([("cache-control", "no-store")], Json(source)).into_response())
+}
+
+async fn capsule_access(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+) -> ApiResult<unum_proto::pods::CapsuleAccess> {
+    crate::runtime::access::load(&app, &id).await.map(Json).map_err(pod_error)
+}
+
+async fn set_capsule_access(
+    Extension(app): Extension<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(change): Json<unum_proto::pods::CapsuleAccess>,
+) -> ApiResult<unum_proto::pods::CapsuleAccess> {
+    crate::runtime::access::save(&app, &id, change).await.map(Json).map_err(pod_error)
 }
 
 async fn pod_permission(

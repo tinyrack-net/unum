@@ -2232,6 +2232,7 @@ impl TurnDeps {
             devices: &self.devices,
             project: self.project.as_ref(),
             refresh: None,
+            capsule: None,
         }
     }
 }

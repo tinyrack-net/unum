@@ -1,7 +1,9 @@
 //! Sealed storage. Only the browser receives the separate sign-in capability.
 mod browser;
 mod fetch;
+mod net;
 mod oauth;
+mod origin;
 mod provider;
 mod seal;
 mod store;
@@ -9,6 +11,8 @@ use crate::{seal::Sealer, store::Store};
 use anyhow::Result;
 use axum::http::StatusCode;
 pub use browser::{BrowserVault, Profile, Profiles};
+pub use net::Sockets;
+pub use origin::{credential_origin, tls_origin};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tracing::warn;
 use unum_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, SecretKind};
@@ -62,7 +66,8 @@ fn validate(req: &PutSecret) -> Result<String, ApiError> {
     if req.fields.is_empty() || req.fields.values().all(|v| v.is_empty()) {
         return Err(bad("at least one field is required"));
     }
-    origin_of(&req.origin).ok_or_else(|| bad("origin must be an http(s) URL"))
+    credential_origin(req.kind, &req.origin)
+        .ok_or_else(|| bad("expected an http(s) URL or, for login/api_token only, tls://hostname:port"))
 }
 
 /// `scheme://host[:port]`, lowercased, or None for anything but http(s).

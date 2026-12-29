@@ -812,10 +812,8 @@ so stale links and approvals cannot address another Capsule.
 A `capsule.json` manifest may live alongside `server.js`. The same relative
 backend modules can be imported by both. Tool handlers receive `ctx.storage`
 and `ctx.DB`; the UI backend sees the same data through `env.storage` and
-`env.DB`. Keep the web and tool permissions separate: browser code has only
-local routes, never the tool bridge. Declared tools are available under normal tool policy,
-including applicable fetch, Vault credential and Personal data rules. All tool
-calls, including schedules, check access and existing manifest grants. Calls
+`env.DB`. All entries share capsule grants. Browser code receives only
+what the backend exposes, not a general tool bridge. Tool calls
 and web requests commit against the same version, rejecting stale updates.
 
 Upgrading preserves automation names and manifests. If an old interactive
@@ -830,7 +828,7 @@ Sharing a file is not public hosting or a shared database.
 
 Read the built-in `capsule-development` skill for a short platform checklist.
 Use `skill_read` with its `references/storage.md` for first-run SQL, or read
-only the relevant frontend, backend, debugging, personal data or example file.
+only the relevant frontend, backend, debugging, permissions or example file.
 The host ignores redundant classic `app.js` and `app.css` entry references;
 no need to include them in your body fragment. Frontend modules use classic
 scripts, not `type="module"` or import/export.
@@ -841,7 +839,7 @@ with `server.js` at its root. The [ledger](examples/pods/ledger) imports relativ
 `.js` modules outside `public/`. Assets under `public/` may be `.html`, `.css`,
 `.js`, `.json` or `.txt`. `env.ASSETS.fetch(request)` reads only these assets
 via GET; `/` maps to `/index.html`. The native client renders a subset of HTML
-forms, not CSS or browser JavaScript. The optional web viewer follows the Run rule. Saving files alone grants no browser access,
+forms, not CSS or browser JavaScript. Saving files alone grants no browser access,
 network access, public URL or general host tool access.
 
 For larger projects use `capsule_read` with `{"capsule":"book","list":true}` for byte
@@ -884,7 +882,7 @@ JSON envelope, not HTTP hosting. The virtual handler uses a text-only Fetch
 subset, not a full browser runtime: no arbitrary request headers,
 streaming, or external URL dispatch. Only successful POST responses (2xx) commit.
 Non-success responses discard local changes. Before the first potentially mutating
-personal tool call (including another capsule or a remote service), Unum atomically
+tool call (including another capsule or a remote service), Unum atomically
 consumes the submitted generation. A concurrent submission of that generation
 cannot dispatch the same write. This reservation survives failures and cancellation;
 external effects cannot be rolled back. Use the returned generation rather than
@@ -958,9 +956,9 @@ test. When Chromium is unavailable, use `capsule_preview` for backend checks.
 
 Use the [ledger](examples/pods/ledger) as a working example. Add all three files:
 `public/app.html` (body fragment), `public/app.css` and `public/app.js` (classic
-script). Open the card in **Capsules** or its chat shortcut. When Run resolves to Allow (Auto), scripts run without another prompt,
-even after edits. Allow never creates a saved source grant. With Run Ask,
-Unum asks before running an unapproved revision. Import, duplicate and restore do not open the capsule or imply consent. Blocking Run overrides earlier consent. The same sources run in an Android WebView (AndroidX WebKit
+script). Open the card in **Capsules** or its chat shortcut. Saving, importing, duplicating or restoring
+source does not open the capsule or approve new permissions.
+The same sources run in an Android WebView (AndroidX WebKit
 message listener required), Windows WebView2 (recent Evergreen runtime),
 macOS WKWebView or a Linux build with WebKitGTK 4.1 >= 2.38. Linux without
 the optional development package and unsupported platforms keep the native
@@ -998,8 +996,25 @@ in source, user input or stored data. The fallback form renderer never executes 
 
 ### Capsule permissions
 
-Use **Capsule permissions** in global settings or an agent profile. Owner views
-and automatic refresh use global policy. Agent calls inherit global decisions
+The owner reviews requests and binds aliases in the capsule UI. Editing
+`capsule.json` requests access; it never grants it. All entries (tools,
+view backend and refresh) share the capsule's grants. Requests combine
+`permissions` with every tool's `calls` and the origins of its `fetch` URLs.
+For example, alongside the manifest's top-level `tools`:
+
+```json
+{"permissions":{
+  "tools":["notes_search"], "network":["tls://mail.example.com:465"],
+  "credentials":{"mail":{"title":"Mail login","kind":"login","origin":"tls://mail.example.com:465"}},
+  "environments":["workstation"], "profiles":["work"]
+}}
+```
+
+`ctx.permissions.tool(name)` and `.network(origin)` return `allow`, `ask` or `deny` (including undeclared). Only the operation can prompt; a lookup never does. Only `allow` makes `ctx.permissions.hasTool(name)` or
+`ctx.permissions.hasNetwork(origin)` true. Check bindings with `ctx.permissions.hasCredential(alias)`
+(or `env.permissions` in `server.js`). Each grant is independent.
+
+**Agent policy** is separate. Agent calls inherit global decisions
 unless the agent overrides them; delegation limits still apply. Within each
 layer, a rule for one capsule ID takes precedence over **All capsules** for
 that action, then ordinary tool rules and defaults apply. For example, block
@@ -1015,29 +1030,25 @@ Run for all capsules and allow it only for `weather` in the same layer.
   ID-specific rules. `capsule_delete` requires `capsule` and the exact `revision`
   and `generation` from `capsule_list` with `library: true`. Both `capsule_save`
   and `capsule_delete` require an interactive, non-delegated owner turn.
-* **Run** covers previews, captures, views and saved tools. Auto permits
-  JavaScript and public internet access in live views. Ask requires approval
-  of the exact view revision. Neither bypasses `fetch` policy or scope checks.
-* **Vault credentials** (`capsule:credential`) applies instead of Personal data
-  when an agent invokes a saved tool with a Vault-authenticated fetch. The
-  declared URL, method, credential and ordinary fetch permissions still apply.
-  View calls and automatic refresh cannot use Vault credentials.
+* **Run** gates agent execution only, including previews, captures and saved
+  tools. Allowing Run grants no resources; blocking it does not disable owner
+  views or automatic refresh.
 
-Under **Smart** defaults, inspection, validation and creation are automatic.
-JavaScript views require revision approval; opening a native form is a user action.
-After creation or approval, follow-up saves and writes can continue in the
-same turn while the revision and policy match. File and capsule deletion still
-ask. Saved tools without private state or declared access can run without asking.
+Installed tools and live `server.js` POST handlers can use `ctx.net` or `env.net`.
+A `tls://host:port` grant covers TLS (default). Plain sockets require `tcp://host:port`;
+STARTTLS needs both on the same port. `ctx.vault.get('mail')`
+(or `env.vault.get('mail')`) returns opaque fields for verified TLS matching the
+bound credential's origin. The server can relay those bytes. See the [socket API](crates/core/skills/capsule-development/references/backend.md#tcp-sockets).
 
 ### View access
 
-A view alone needs no manifest.
+A local-only view needs no manifest.
 
 * **Public requests**: `server.js` can use `await (await fetch(url)).json()` for public
-  HTTPS GETs when `fetch` also resolves to Allow. Only JSON responses up to 32 KiB on port 443;
+  HTTPS GETs to approved origins. Only JSON responses up to 32 KiB on port 443;
   no custom headers, cookies, proxy, redirects or retries. The host pins a
   validated public IPv4 address. URLs can transmit previously saved data.
-  With `fetch` allowed, browser views also support public HTTPS
+  Browser views also support public HTTPS
   GET in `app.js` and static classic scripts and stylesheet links in `app.html`:
   `<script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js"></script>`.
   Use exact versions and direct URLs. Standalone UTF-8 JS/CSS, text and JSON
@@ -1046,25 +1057,16 @@ A view alone needs no manifest.
   frame. No module graph, SRI, external images, fonts or CSS imports. When
   offline, dependency tags are skipped; handle missing globals. Remote code
   can change and call the same local endpoints as the Capsule UI.
-* **Personal data access** lets the backend use `env.UNUM.search({query:'notes'})`
-  and `env.UNUM.call('notes_search',{query:'travel'})`. Search returns up to
-  100 matching names in `matches`. Only authenticated owner requests run Capsules.
-  Never allow public execution with this permission. No permanent lock or
-  access history: disabling it does not undo changes or erase copies.
+* **Tools**: use `env.UNUM.search({query:'notes'})` for discovery and
+  `env.UNUM.call('notes_search',{query:'travel'})` for an approved tool.
+  Use POST for mutations. Revoking access cannot undo external effects.
 
 A frontend gets only the responses implemented by its backend, not credentials, a tool
 bridge or `env`. Never forward arbitrary tool names from the client. Return
 only necessary fields. A trusted backend can still disclose data or send it
 through connected services. Browser scripts may also initiate POSTs on load.
 
-Personal operations require Auto policy and enabled features. Supported reads:
-notes, project list, conversation/archive summaries and message text, shared
-text files, enabled skills, schedule metadata/history and offline capsule
-functions. POST also allows creating/updating/deleting notes, renaming projects,
-committing capsule storage, and calling authorized remote MCP tools (including
-writes). No shell, local environment MCP, credential API, agent turn, management
-or arbitrary nested calls. No interactive approval fallback. A failure aborts
-the run, but earlier external effects are not rolled back; never retry blindly.
+Never retry uncertain writes.
 Preview has no live access. Views have the same time, call and size limits as chat
 (see code mode above). A read that names no `generation` always gets the current
 data; a POST must name the exact current one.
@@ -1073,23 +1075,20 @@ data; a POST must name the exact current one.
 
 The host owns isolation, access prompts, and launch or security failures. The capsule owns loading, cached data, errors, offline behavior, refresh controls and recovery. There is no host refresh button or data-age banner. Existing `refresh` declarations still run on open, but are optional.
 
-- `unum.call('lookup', {id:42})` invokes an explicitly exposed tool (`"view":true` on its own manifest definition). Only the mounted project and revision can be used. The reserved `/api/__unum/` namespace never proxies arbitrary host tools. Calls use the same authenticated POST, generation guard, worker limits, SQL/KV and applicable view permissions. Only the JSON result returns, never worker diagnostics. A missing exposure, invalid arguments or failed execution rejects with `.code`. Do not retry uncertain writes. File grants, nested capsules, browser tools and Vault credentials are not available through this API. Declared public HTTPS GET requests remain origin/path scoped, limited to 1 MiB and subject to Run and `fetch` permissions.
+- `unum.call('lookup', {id:42})` invokes an explicitly exposed tool (`"view":true` on its own manifest definition). Only the mounted project and revision can be used. The reserved `/api/__unum/` namespace never proxies arbitrary host tools. Calls use the same authenticated POST, generation guard, worker limits, SQL/KV and applicable view permissions. Only the JSON result returns, never worker diagnostics. A missing exposure, invalid arguments or failed execution rejects with `.code`. Do not retry uncertain writes. File grants, nested capsules, browser tools and Vault credentials are not available through this API. Declared public HTTPS GET requests remain origin/path scoped, are limited to 1 MiB, and require an approved network origin.
 - `unum.on('refresh', callback)` subscribes and returns an unsubscribe function. Existing `unum:refresh` events remain supported. `unum.refresh()` can request a run; the response may still be running. A lost POST response triggers status reads only. Render errors and retries in the capsule, not in the host.
 - When the declared browser refresh reports `login_required`, a trusted button can request `unum.browser.signIn()`. No account, profile or URL comes from the page. The host confirms the current profile and origins, revalidates the run and opens a private viewer. A remounted page receives an idle event with `signIn.ok`: the viewer closed, not necessarily a successful login. The capsule decides what happens next. No forced retry.
 
 ### Automatic refresh
 
 A view can run one declared tool on open. Add this entry to `capsule.json`:
-  `"refresh":{"tool":"collect","args":{},"minIntervalSeconds":60,"browser":{"profile":"PROFILE_ID","origins":["https://www.example.com"]}}`.
+  `"refresh":{"tool":"collect","args":{},"minIntervalSeconds":60,"browser":{"profile":"work","origins":["https://www.example.com"]}}`.
   `browser` is required if the tool or a capsule it calls uses `browser_*`; origins
-  are exact HTTPS origins (at most 8). `profile` is the profile ID from `browser_tabs`,
-  required and never a name, as in browser tool arguments.
+  are exact HTTPS origins (at most 8). `profile` names an owner-bound alias
+  in `permissions.profiles`.
 
-There is no separate Refresh switch. Unum checks the current global Run rule,
-`fetch` for declared requests and Personal data for applicable calls. These
-must resolve to Allow. Each tool call is also checked at dispatch. A refresh
-runs unattended without a model or a saved conversation. Run Ask stops refresh
-even after the owner approves the view revision. Block still applies. Browser tools
+Refresh runs unattended with the capsule's grants, without an agent or
+conversation. Browser tools
 work only while the page, the control's destination and any navigation stay within the declared origins and profile.
 Vault logins, codes, uploads, downloads and handing over control are unavailable.
 Any website dialog during refresh, even one that disappears immediately, ends it

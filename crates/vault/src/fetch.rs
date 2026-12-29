@@ -4,7 +4,7 @@ use axum::http::{HeaderMap, StatusCode};
 use std::{net::Ipv4Addr, time::Duration};
 use unum_proto::runtime::{Fetch, FetchResult};
 
-fn public(ip: Ipv4Addr) -> bool {
+pub(super) fn public(ip: Ipv4Addr) -> bool {
     !matches!(
         ip.octets(),
         [0 | 10 | 127 | 224..=255, ..]

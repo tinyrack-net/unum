@@ -2,6 +2,27 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Owner choices for exactly the requests in this capsule source revision.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapsuleAccess {
+    pub revision: i64,
+    pub tools: BTreeMap<String, String>,
+    pub network: BTreeMap<String, String>,
+    pub credentials: BTreeMap<String, CapsuleCredentialAccess>,
+    pub environments: BTreeMap<String, Option<String>>,
+    pub profiles: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapsuleCredentialAccess {
+    pub title: String,
+    pub kind: String,
+    pub origin: String,
+    pub id: Option<uuid::Uuid>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CapsuleLibraryQuery {

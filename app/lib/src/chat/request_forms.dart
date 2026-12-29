@@ -9,6 +9,27 @@ Uri? _webDestination(String url) {
   return uri;
 }
 
+// A TLS credential target is not a web link. Keep the scheme and port visible.
+String? _credentialDestination(CredentialRequest request) {
+  final origin = request.origin;
+  final web = _webDestination(origin);
+  if (web != null) return _host(web.origin);
+  if (request.signIn || !{'login', 'api_token'}.contains(request.secretKind)) return null;
+  final match = RegExp(r'^tls://([a-z0-9.-]+):([1-9][0-9]{0,4})$').firstMatch(origin);
+  if (match == null || int.parse(match[2]!) > 65535) return null;
+  final host = match[1]!;
+  if (RegExp(r'^(?:[0-9]+|0x[0-9a-f]*)$').hasMatch(host.split('.').last)) return null;
+  if (host.length > 253 ||
+      host
+          .split('.')
+          .any(
+            (label) => label.isEmpty || label.length > 63 || label.startsWith('-') || label.endsWith('-'),
+          )) {
+    return null;
+  }
+  return origin;
+}
+
 class _VerificationCard extends StatefulWidget {
   const _VerificationCard({
     required this.id,
@@ -179,7 +200,7 @@ class _CredentialCardState extends State<_CredentialCard> {
   }
 
   void _submit() {
-    if (_sent || widget.state is! RequestPending || _webDestination(widget.request.origin) == null) return;
+    if (_sent || widget.state is! RequestPending || _credentialDestination(widget.request) == null) return;
     _missing.clear();
     for (final f in widget.request.fields) {
       final text = _fields[f.name]!.text;
@@ -208,16 +229,18 @@ class _CredentialCardState extends State<_CredentialCard> {
   Widget build(BuildContext context) {
     final r = widget.request;
     final pending = widget.state is RequestPending;
-    final destination = _webDestination(r.origin);
+    final destination = _credentialDestination(r);
     final title = r.secretKind == 'login'
         ? context.l10n.requestSignInTitle(r.name.toString())
         : context.l10n.requestAccessTitle(r.name.toString());
     return AutofillGroup(
       child: TRChatRequestCard(
         icon: LucideIcons.keyRound,
-        eyebrow: destination == null ? context.l10n.requestLinkInvalid : _host(destination.origin),
+        eyebrow: destination ?? context.l10n.requestLinkInvalid,
         title: pending && r.signIn && r.name == _host(r.origin) ? context.l10n.authSignIn : title,
-        description: context.l10n.requestVaultReassurance,
+        description: destination?.startsWith('tls://') == true
+            ? context.l10n.requestVaultTlsNotice
+            : context.l10n.requestVaultReassurance,
         resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
         resolvedIcon: widget.state is RequestStored ? LucideIcons.lockKeyhole : null,
         body: TRSettingsForm(

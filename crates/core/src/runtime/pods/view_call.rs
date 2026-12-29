@@ -56,16 +56,8 @@ impl Resources {
         let Ok(script) = def.script(&req.modules, &args, false) else {
             return Ok(error(400, "invalid_arguments"));
         };
-        if !script.read.is_empty()
-            || !script.write.is_empty()
-            || script.fetch.iter().any(|g| g.credential.is_some() || g.methods.iter().any(|m| m != "GET"))
-            || script.calls.iter().any(|n| !super::personal_call(n))
-        {
+        if !script.read.is_empty() || !script.write.is_empty() {
             return Ok(error(403, "unsupported_scope"));
-        }
-        if (!state.internet && !script.fetch.is_empty()) || (!state.personal_data && !script.calls.is_empty())
-        {
-            return Ok(error(403, "denied"));
         }
         req.args = args;
         req.code = execution_code(&script, true);
@@ -155,7 +147,7 @@ mod tests {
         for (name, code) in [
             ("hidden", "not_exposed"),
             ("capsule__other__go", "invalid_arguments"),
-            ("host", "unsupported_scope"),
+            ("host", "tool_failed"),
             ("bad", "tool_failed"),
         ] {
             let res = call(input(name, args.clone(), 0)).await?;

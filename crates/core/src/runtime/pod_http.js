@@ -90,14 +90,14 @@ const ASSETS = {async fetch(request) {
 const {method, path, body, content_type} = args.http;
 const request = new Request(path, {method, body, headers: content_type ? {'content-type': content_type} : {}});
 globalThis.fetch = async (url, options = {}) => {
-    if (Object.keys(options).some(key => key !== 'method') || (options.method ?? 'GET') !== 'GET') {
+    if (method !== 'POST' && (Object.keys(options).some(key => key !== 'method') || (options.method ?? 'GET') !== 'GET')) {
         throw new TypeError('Only HTTPS GET is supported');
     }
-    const result = await fetch(String(url));
+    const result = await fetch(String(url), options);
     return new Response(await result.text(), {status: result.status, headers: {'content-type':'application/json'}});
 };
 const mod = await import('./server.js');
-const response = await mod.default.fetch(request, {DB, storage: kv, UNUM, ASSETS});
+const response = await mod.default.fetch(request, {DB, storage: kv, UNUM, ASSETS, net: capsuleNet, vault: capsuleVault, permissions: capsulePermissions});
 if (!(response instanceof Response)) throw new TypeError('Capsule fetch must return a Response');
 if (args.form) {
     if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/html') {

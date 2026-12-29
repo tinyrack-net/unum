@@ -36,7 +36,54 @@ class _Source extends _Version implements PodSource {
   String exportJson() => throw UnsupportedError('Export was cancelled');
 }
 
+const _tokenId = '68be8e38-4cda-4332-ac28-6e21623b8e0e';
+const _access = <String, dynamic>{
+  'revision': 2,
+  'tools': {'notes_read': 'ask'},
+  'network': {'https://reports.example.test:8443': 'deny'},
+  'credentials': {
+    'reports': {
+      'title': 'Report service',
+      'kind': 'api_token',
+      'origin': 'https://reports.example.test:8443',
+      'id': _tokenId,
+    },
+  },
+  'environments': {'workspace': null},
+  'profiles': {'account': 'work'},
+};
+
 class _Api implements CoreApi {
+  CapsuleAccess? saved;
+  int accessRevision = 2;
+  @override
+  Future<CapsuleAccess> capsuleAccess(String id) async =>
+      CapsuleAccess.fromJson({..._access, 'revision': accessRevision});
+  @override
+  Future<CapsuleAccess> saveCapsuleAccess(String id, CapsuleAccess access) async => saved = access;
+  @override
+  Future<List<SecretInfo>> secrets() async => [
+    for (final (id, kind, origin) in [
+      (_tokenId, 'api_token', 'https://reports.example.test:8443'),
+      ('wrong-port', 'api_token', 'https://reports.example.test'),
+      ('wrong-kind', 'login', 'https://reports.example.test:8443'),
+    ])
+      SecretInfo.fromJson({
+        'id': id,
+        'name': 'Reports API',
+        'kind': kind,
+        'origin': origin,
+        'fields': [],
+        'updated_at': 1,
+      }),
+  ];
+  @override
+  Future<List<EnvInfo>> envs() async => [
+    EnvInfo.fromJson({'name': 'studio', 'state': 'connected'}),
+  ];
+  @override
+  Future<List<BrowserProfile>> browserProfiles() async => [const BrowserProfile('work', 'Work')];
+
   var item = PodSummary.fromJson({
     'has_view': true,
     'id': 'counter',
@@ -169,6 +216,53 @@ Future<void> _pick(WidgetTester t) async {
 }
 
 void main() {
+  test('capsule access round trips all scopes and explicit nulls', () async {
+    final methods = <String>[];
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((req) async {
+        methods.add(req.method);
+        expect(req.url.path, '/api/capsules/counter/access');
+        if (req.method == 'PUT') expect(jsonDecode(req.body), _access);
+        return http.Response(jsonEncode(_access), 200);
+      }),
+    );
+    final snapshot = await api.capsuleAccess('counter');
+    expect((await api.saveCapsuleAccess('counter', snapshot)).toJson(), _access);
+    expect(methods, ['GET', 'PUT']);
+  });
+  testWidgets('permissions list only matching Vault IDs, unbind and save exact scopes', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsulePermissions);
+    TRSelect<String> picker(String key) => t.widget(find.byKey(ValueKey(key)));
+    final vault = picker('Vault:reports');
+    expect(vault.items.map((i) => i.value), ['', _tokenId]);
+    vault.onValueChange!('');
+    picker('Environments:workspace').onValueChange!('studio');
+    picker('Browser profiles:account').onValueChange!('');
+    t
+        .widget<TRSelect<CapsuleDecision>>(
+          find.byKey(const ValueKey('Network:https://reports.example.test:8443')),
+        )
+        .onValueChange!(CapsuleDecision.allow);
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonSave);
+    final saved = api.saved!;
+    expect(saved.revision, 2);
+    expect(saved.credentials['reports']!.id, isNull);
+    expect(saved.environments['workspace'], 'studio');
+    expect(saved.profiles['account'], isNull);
+    expect(saved.network, {'https://reports.example.test:8443': CapsuleDecision.allow});
+    expect(saved.tools, {'notes_read': CapsuleDecision.ask});
+  });
+  testWidgets('never edit stale scopes', (t) async {
+    final api = await _show(t);
+    api.accessRevision = 3;
+    await _menu(t, _l.capsulePermissions);
+    expect(find.text(_l.capsuleChanged), findsWidgets);
+    expect(api.saved, isNull);
+  });
+
   testWidgets('each capsule card has a separate options trigger', (t) async {
     final api = await _show(t);
     expect(api.reads, 1);
@@ -178,7 +272,7 @@ void main() {
     expect(_options('Daily report'), findsOneWidget);
     await t.tap(_options('Counter'));
     await t.pumpAndSettle();
-    expect(find.text(_l.capsulePermissions), findsNothing);
+    expect(find.text(_l.capsulePermissions), findsOneWidget);
     expect(find.text(_l.capsuleSourceCode), findsOneWidget);
     expect(api.reads, 1);
   });
@@ -186,7 +280,7 @@ void main() {
     final api = await _show(t);
     await t.tap(_options('Daily report'));
     await t.pumpAndSettle();
-    expect(find.text(_l.capsulePermissions), findsNothing);
+    expect(find.text(_l.capsulePermissions), findsOneWidget);
     expect(find.text(_l.capsuleSourceCode), findsNothing);
     expect(find.text(_l.capsuleOpen), findsOneWidget);
     await _tap(t, _l.capsuleEditInfo);
