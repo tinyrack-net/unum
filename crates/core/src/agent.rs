@@ -57,6 +57,8 @@ pub struct Turn<'a> {
     pub devices: &'a crate::devices::Devices,
     /// The project of a project conversation; None for a global one.
     pub project: Option<&'a unum_proto::client::Project>,
+    /// Only set by the parent for a call from installed capsule code.
+    pub(crate) capsule: Option<&'a code_host::Principal>,
     /// Owner consent for a capsule refreshing itself. It bounds every call.
     pub refresh: Option<&'a crate::runtime::refresh::Approval>,
 }
@@ -81,7 +83,7 @@ fn user_tools() -> Vec<ToolSpec> {
             "Ask the user for credentials in a secure form. The values are stored in Vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token; AWS SigV4: access_key_id, secret_access_key and optional session_token, all secret).",
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
-                "origin": {"type": "string", "description": "https://host the credential is for"},
+                "origin": {"type": "string", "description": "Web origin (https://host) or explicit TLS socket origin (tls://hostname:port). These scopes are separate, even on port 443."},
                 "kind": {"type": "string", "enum": ["login", "api_token"]},
                 "fields": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string"}, "label": {"type": "string"},
@@ -118,7 +120,16 @@ impl Turn<'_> {
         } else {
             crate::policy::apply_agent(&mut p, &profile.permissions);
         }
-        crate::policy::retain_snapshot(&mut p, &self.policy);
+        if let Some(principal) = self.capsule {
+            principal.check(self.server).await?;
+            // Keep global rules, delegation identity and mandatory ceilings, but
+            // neither inherit the calling agent's grants nor its tool filters.
+            p.agent_overrides.clear();
+            p.parent_guards.clear();
+            p.ceilings.clone_from(&self.policy.ceilings);
+        } else {
+            crate::policy::retain_snapshot(&mut p, &self.policy);
+        }
         if let Some(approval) = self.refresh {
             approval.check(self).await?;
         }
@@ -937,7 +948,11 @@ async fn authorize(
             "Missing env: outside a project specify the target environment"
         );
     }
-    if crate::runtime::is_tool(name) {
+    let capsule_ask = match turn.capsule {
+        Some(principal) if name != "tool_search" => principal.requires_approval(name)?,
+        _ => false,
+    };
+    if crate::runtime::is_tool(name) && turn.capsule.is_none() {
         return Ok(());
     }
     let key = service_key(mcp, name);
@@ -954,8 +969,23 @@ async fn authorize(
             w.recheck(turn, name, mcp).await?;
         }
     }
-    let decision = crate::policy::decide(&current, name, key.as_deref(), read_only, args);
-    if name.starts_with("schedule_") && decision != Decision::Deny {
+    let decision = if let Some((id, _)) = name.strip_prefix("capsule__").and_then(|n| n.split_once("__")) {
+        // The parent capsule grants this edge, not the agent. Keep explicit
+        // global Run restrictions and mandatory ceilings on both entry points.
+        let mut run = Decision::Auto;
+        for key in [name, "runtime_run"] {
+            match crate::policy::capsule_tool_decision(&current, key, args, "run", Some(id), Decision::Auto) {
+                Decision::Deny => bail!("the user's policy does not allow {name}"),
+                Decision::Ask => run = Decision::Ask,
+                Decision::Auto => {}
+            }
+        }
+        run
+    } else {
+        crate::policy::decide(&current, name, key.as_deref(), read_only, args)
+    };
+    let decision = if capsule_ask && decision == Decision::Auto { Decision::Ask } else { decision };
+    if !capsule_ask && name.starts_with("schedule_") && decision != Decision::Deny {
         // Scheduler validates the arguments and owns both read prompts and
         // mandatory mutation confirmations, including calls from code.
         return Ok(());
@@ -965,7 +995,9 @@ async fn authorize(
     }
     // Only reads may be remembered across different arguments. No blanket
     // approval for payments, messaging, browser clicks or shell commands.
-    let remember = worker.is_none() && !crate::policy::agent_scoped(&current, name, key.as_deref());
+    let remember = turn.capsule.is_none()
+        && worker.is_none()
+        && !crate::policy::agent_scoped(&current, name, key.as_deref());
     let repeatable = remember
         && (read_only
             || matches!(
@@ -978,7 +1010,8 @@ async fn authorize(
         Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
         // The browser asks with the actual page and control instead.
         Decision::Ask
-            if worker.is_none()
+            if !capsule_ask
+                && worker.is_none()
                 && crate::browser::confirms(name)
                 && (name != "browser_dialog"
                     || matches!(args["action"].as_str(), Some("accept" | "dismiss"))) => {}
@@ -992,6 +1025,10 @@ async fn authorize(
                 "This may change data or send information outside Unum. Review the details before allowing it.".to_string()
             } else {
                 describe(name, args)
+            };
+            let summary = match turn.capsule {
+                Some(principal) => format!("Capsule {}: {summary}", principal.id()),
+                None => summary,
             };
             let (conv, summary) = match worker {
                 Some(w) => (w.parent, w.waiting(&summary)),
@@ -1302,7 +1339,24 @@ async fn ask_user(turn: &Turn<'_>, args: &Value) -> Result<String> {
     questions::result(&request, answer)
 }
 
-async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
+#[test]
+fn credential_form_checks_scope_before_asking() {
+    let request = |kind: &str, origin: &str| {
+        credential_request(&json!({"kind": kind, "name": "Mail", "origin": origin}))
+    };
+    for kind in ["login", "api_token"] {
+        let (_, form) = request(kind, "tls://Mail.Example:993").unwrap();
+        assert!(
+            matches!(form, RequestKind::Credential { origin, sign_in: false, .. } if origin == "tls://mail.example:993")
+        );
+        assert!(request(kind, "tls://mail.example").is_err());
+    }
+    for kind in ["oauth", "browser_state"] {
+        assert!(request(kind, "tls://mail.example:993").is_err());
+    }
+}
+
+fn credential_request(args: &Value) -> Result<(String, RequestKind)> {
     #[derive(Deserialize)]
     struct F {
         name: String,
@@ -1321,9 +1375,11 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
         fields: Vec<F>,
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
-    if a.kind == SecretKind::OAuth {
-        bail!("OAuth accounts are connected through their own flow, not this form");
+    if !matches!(a.kind, SecretKind::Login | SecretKind::ApiToken) {
+        bail!("only login and api_token credentials can be requested");
     }
+    let origin = vault::credential_origin(a.kind, &a.origin)
+        .context("expected an http(s) URL or explicit tls://hostname:port")?;
     let field = |name: &str, label: &str, secret: bool, optional: bool| CredentialField {
         name: name.into(),
         label: label.into(),
@@ -1348,17 +1404,17 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
             })
             .collect()
     };
-    let request = RequestKind::Credential {
-        name: a.name.clone(),
-        origin: a.origin,
-        fields,
-        sign_in: false,
-        secret_kind: a.kind,
-    };
+    let request =
+        RequestKind::Credential { name: a.name.clone(), origin, fields, sign_in: false, secret_kind: a.kind };
+    Ok((a.name, request))
+}
+
+async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
+    let (name, request) = credential_request(args)?;
     match turn.conv.ask(request).await {
         Some(Answer::Stored(id)) => Ok(format!(
             "The user stored the credential for {} in Vault as secret {id}. You cannot read it; pass this id to tools that use it.",
-            a.name
+            name
         )),
         Some(_) => Ok("The user declined to provide the credential.".into()),
         None => bail!("cancelled"),

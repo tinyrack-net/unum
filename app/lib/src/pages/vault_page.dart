@@ -146,7 +146,7 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
   }
 }
 
-String _host(String origin) => Uri.tryParse(origin)?.host ?? origin;
+String _host(String origin) => origin.startsWith('tls://') ? origin : Uri.tryParse(origin)?.host ?? origin;
 
 TRNavigationRow _secretRow(
   BuildContext context,

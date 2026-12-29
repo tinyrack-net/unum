@@ -106,7 +106,7 @@ async fn calling(app: &UserScope, id: &str, site: &Site, body: &str, calls: &[&s
     let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":[site.origin]}});
     // Every browser call names the approved profile unless a case says otherwise.
     let body = format!(
-        "const A={},B={},raw=tools;tools={{call:(n,a)=>raw.call(n,{{profile:'{profile}',...a}})}};{body}",
+        "const A={},B={},raw=tools;tools={{call:(n,a)=>raw.call(n,{{profile:'work',...a}})}};{body}",
         json!(site.origin),
         json!(site.other)
     );
@@ -421,7 +421,7 @@ async fn chromium_dialog_prevents_even_nested_refresh_writes() -> Result<()> {
         let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":[site.origin]}});
         let script = format!(
             "await tools.call('capsule__inner__collect',{{}});await storage.set('n',1);\
-             await tools.call('browser_open',{{profile:'{profile}',url:'{}/{name}'}});",
+             await tools.call('browser_open',{{profile:'work',url:'{}/{name}'}});",
             site.origin
         );
         granted(app, name, &script, json!(["capsule__inner__collect", "browser_open"]), refresh).await?;

@@ -40,6 +40,7 @@ part 'capsule_create.dart';
 part 'capsule_refresh_view.dart';
 part 'pods_page.dart';
 part 'pod_management.dart';
+part 'capsule_access.dart';
 
 Widget? _toolDescription(Object? tool, Object? name) {
   if (tool case {'description': final String description}) {
@@ -55,9 +56,10 @@ class _ToolCapsuleDetails extends StatefulWidget {
     this.leading,
     required this.name,
     required this.title,
+    required this.permissionsAction,
     this.historyAction,
   });
-  final VoidCallback? historyAction;
+  final VoidCallback? permissionsAction, historyAction;
   final String name, title;
   final AppSession session;
   final Widget? leading;
@@ -269,16 +271,21 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
                 ],
               ),
             ),
-          if (widget.historyAction != null)
-            TRSettingsGroup(
-              children: [
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                label: Text(l.capsulePermissions),
+                leading: const Icon(LucideIcons.shield),
+                onPressed: widget.permissionsAction,
+              ),
+              if (widget.historyAction != null)
                 TRNavigationRow(
                   label: Text(l.capsuleHistory),
                   leading: const Icon(LucideIcons.history),
                   onPressed: widget.historyAction,
                 ),
-              ],
-            ),
+            ],
+          ),
           if (sources.isNotEmpty)
             TRSettingsGroup(
               children: [

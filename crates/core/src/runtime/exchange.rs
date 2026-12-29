@@ -48,9 +48,11 @@ pub(super) trait Host: Send {
 
 async fn answer(host: &mut impl Host, frame: Frame, data_calls: &mut usize) -> Result<Value> {
     match &frame {
-        Frame::Search(query) => host.budget().charge(query.to_string().len())?,
+        Frame::Search(query) | Frame::Permissions(query) | Frame::Net(query) => {
+            host.budget().charge(query.to_string().len())?
+        }
         Frame::Tool { arguments, .. } => host.budget().charge(arguments.to_string().len())?,
-        Frame::Read { .. } | Frame::Fetch(_) => {
+        Frame::Read { .. } | Frame::CapsuleFetch { .. } | Frame::Fetch(_) => {
             *data_calls += 1;
             limits::check("file/fetch calls", *data_calls, DATA_CALLS)?;
         }

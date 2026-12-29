@@ -423,8 +423,6 @@ List<PermissionGroup> _capsules(AppLocalizations l, List<PodSummary> installed, 
     'edit': l.commonEdit,
     'delete': l.commonDelete,
     'run': l.reviewDoRun,
-    'personal': l.capsulePersonalData,
-    'credential': l.capsuleCredential,
   };
   List<PermissionItem> items([String? id]) => [
     for (final MapEntry(key: action, value: label) in actions.entries)
@@ -432,11 +430,7 @@ List<PermissionGroup> _capsules(AppLocalizations l, List<PodSummary> installed, 
         PermissionItem(
           id == null ? 'capsule:$action' : 'capsule:$action:$id',
           label,
-          description: switch (action) {
-            'run' => l.capsuleRunHint,
-            'credential' => l.capsuleCredentialHint,
-            _ => null,
-          },
+          description: action == 'run' ? l.capsuleRunHint : null,
           global:
               (id == null ? null : global['capsule:$action:$id']) ?? global['capsule:$action'] ?? global['*'],
         ),

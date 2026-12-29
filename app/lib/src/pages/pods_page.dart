@@ -521,6 +521,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         name: item.id,
         title: item.title,
         leading: widget.leading,
+        permissionsAction: busy ? null : () => editAccess(item),
         historyAction: item.hasHistory
             ? () async {
                 await history(item);

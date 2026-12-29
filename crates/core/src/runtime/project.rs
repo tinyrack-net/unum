@@ -128,7 +128,9 @@ impl Definition {
             "const fn=(await import({entry}))[{export}]; if(typeof fn !== 'function') throw Error('Missing exported function: '+{entry}+' '+{export});"
         );
         if !validate {
-            code.push_str("return fn(args,{storage,files,fetch,console,tools,DB});");
+            code.push_str(
+                "return fn(args,{storage,files,fetch,console,tools,DB,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
+            );
         }
         let tests = match d.tests {
             None => String::new(),
@@ -211,9 +213,12 @@ impl Resources {
     }
     pub(super) async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {
         ensure!(!s.has_view, "use capsule_save for interactive capsules");
+        let mut tx = self.db.pool.begin().await?;
         let changed=sqlx::query("UPDATE capsule_projects SET files=$2,revision=revision+1 WHERE owner_id=$1 AND id=$3 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$4").bind(self.db.owner.to_string())
-        .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&self.db.pool).await?;
+        .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&mut *tx).await?;
         ensure!(changed.rows_affected() == 1, "capsule changed; read again");
+        super::access::prune(&mut tx, &self.db.owner.to_string(), name).await?;
+        tx.commit().await?;
         self.changed();
         Ok(())
     }

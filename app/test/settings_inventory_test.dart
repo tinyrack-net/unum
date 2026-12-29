@@ -380,8 +380,6 @@ void main() {
         l.capsuleHistory,
         l.capsuleRestore,
         l.capsuleOpen,
-        l.capsuleCredential,
-        l.capsulePersonalData,
       ]) {
         expect(
           SettingsCategoryList(session: session, query: query).matches(SettingsCategory.capsules, l),

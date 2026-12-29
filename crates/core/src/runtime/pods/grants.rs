@@ -4,12 +4,13 @@ use super::super::{
     exchange::{self, Budget, Host, Reply},
     execution_code,
 };
-use super::{Changed, Resources, Snapshot, can_fetch, https};
+use super::{Changed, Resources, Snapshot, https};
 use super::{personal, services};
 use crate::policy::{self, Decision, Policy};
 use anyhow::{Context, Result, bail, ensure};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
+use unum_proto::pods::CapsuleAccess;
 use unum_proto::runtime::{Execution, Frame, Output};
 
 fn permitted(policy: &Policy, name: &str) -> bool {
@@ -83,6 +84,7 @@ async fn search(
     write: bool,
     q: Value,
     caller: &str,
+    access: &CapsuleAccess,
 ) -> Result<Value> {
     ensure!(q.is_object(), "invalid search");
     let query = q
@@ -103,12 +105,30 @@ async fn search(
     );
     let matches = names
         .into_iter()
+        .filter(|n| allowed(access, n))
         .filter(|n| n.to_lowercase().contains(&query) && filter.as_ref().is_none_or(|f| f.contains(n)))
         .take(100)
         .map(|name| json!({"name":name}))
         .collect::<Vec<_>>();
     Ok(json!({"matches":matches}))
 }
+fn allowed(access: &CapsuleAccess, name: &str) -> bool {
+    access.tools.get(name).is_some_and(|decision| decision == "allow")
+}
+
+#[test]
+fn exact_noninteractive_tool_access() {
+    let mut access = CapsuleAccess::default();
+    access.tools.insert("*".into(), "allow".into());
+    access.tools.insert("notes_read".into(), "allow".into());
+    access.tools.insert("notes_write".into(), "ask".into());
+    access.tools.insert("notes_search".into(), "deny".into());
+    assert!(allowed(&access, "notes_read"));
+    for name in ["notes_write", "notes_search", "notes_read_more", "Notes_read"] {
+        assert!(!allowed(&access, name));
+    }
+}
+
 /// A view backend has no conversation: only owner grants, Auto tools and POST writes.
 struct View<'a> {
     app: &'a crate::UserScope,
@@ -116,6 +136,7 @@ struct View<'a> {
     s: &'a mut Snapshot,
     tool: Option<&'a Script>,
     budget: Budget,
+    sockets: ::vault::Sockets,
 }
 impl Host for View<'_> {
     fn budget(&mut self) -> &mut Budget {
@@ -142,26 +163,47 @@ impl View<'_> {
         ensure!(active == 1 && app.is_active(), Changed);
         let policy = app.store.policy().await?;
         ensure!(policy.revision == s.policy_revision && super::view_allowed(&policy, id), Changed);
-        if let Some(script) = self.tool {
-            match &frame {
-                Frame::Fetch(f) => {
-                    let url = reqwest::Url::parse(&f.url)?;
-                    ensure!(
-                        script.fetch.iter().any(|g| g.credential.is_none()
-                            && g.methods.contains(&f.method)
-                            && super::super::in_scope(g, &url)),
-                        "outside tool scope"
-                    );
-                }
-                Frame::Tool { name, .. } => ensure!(
-                    script.calls.contains(name) && !name.starts_with("capsule__"),
-                    "undeclared view operation"
-                ),
-                _ => bail!("unavailable view operation"),
-            }
-        }
+        let access = super::super::access::load(app, id).await?;
+        ensure!(access.revision == s.access_revision, Changed);
         Ok(match frame {
-            Frame::Fetch(f) if s.internet && can_fetch(&policy) => {
+            Frame::Permissions(_) => Reply::Tool(super::super::net::status(&access).to_string()),
+            Frame::Net(mut args) => {
+                ensure!(s.http_post && !s.read_only, "network requires POST");
+                ensure!(
+                    self.tool.is_none() || ::vault::Sockets::credentials(&args)?.is_empty(),
+                    "Vault use not permitted"
+                );
+                ensure!(
+                    !super::super::net::authorize(&self.sockets, &access, &mut args)?,
+                    "network approval required"
+                );
+                r.claim_generation(id, s).await?;
+                Reply::Tool(self.sockets.call(&app.vault, args).await?.to_string())
+            }
+            Frame::CapsuleFetch { alias, mut request }
+                if self.tool.is_none() && s.http_post && !s.read_only =>
+            {
+                ensure!(
+                    !super::super::net::authorize_fetch(&access, &mut request, Some(alias.as_str()))?,
+                    "network approval required"
+                );
+                r.claim_generation(id, s).await?;
+                Reply::Data(json!(app.vault.fetch(&request).await?))
+            }
+            Frame::Fetch(mut f) => {
+                ensure!(f.credential.is_none(), "credential alias required");
+                ensure!(
+                    !super::super::net::authorize_fetch(&access, &mut f, None)?,
+                    "network approval required"
+                );
+                if self.tool.is_none()
+                    && s.http_post
+                    && !s.read_only
+                    && (f.method != "GET" || !f.headers.is_empty() || f.body.is_some() || f.binary)
+                {
+                    r.claim_generation(id, s).await?;
+                    return Ok(Reply::Data(json!(app.vault.fetch(&f).await?)));
+                }
                 ensure!(
                     f.method == "GET"
                         && f.headers.is_empty()
@@ -177,10 +219,10 @@ impl View<'_> {
                 let (status, body) = https::get(&f.url).await?;
                 Reply::Data(json!({"status":status,"body":body}))
             }
-            Frame::Search(q) if s.personal_data => {
-                Reply::Tool(search(app, &policy, write, q, id).await?.to_string())
-            }
-            Frame::Tool { name, arguments } if s.personal_data => {
+            Frame::Search(q) => Reply::Tool(search(app, &policy, write, q, id, &access).await?.to_string()),
+            Frame::Tool { name, arguments } => {
+                ensure!(allowed(&access, &name), "tool not permitted");
+                ensure!(self.tool.is_none() || !name.starts_with("capsule__"), "nested capsule unavailable");
                 ensure!(arguments.is_object(), "invalid arguments");
                 // Remote tools and other capsules can mutate state even if their
                 // names suggest reads. Only known personal reads are exempt.
@@ -208,13 +250,17 @@ pub(super) async fn execute(
     s: &mut Snapshot,
     mut req: Execution,
 ) -> Result<Output> {
-    req.live = s.internet || s.personal_data;
-    exchange::live(&mut View { app, id, s, tool: None, budget: Budget::default() }, req).await
+    req.live = true;
+    exchange::live(
+        &mut View { app, id, s, tool: None, budget: Budget::default(), sockets: Default::default() },
+        req,
+    )
+    .await
 }
 
 #[cfg(test)]
 pub(super) async fn assert_shared_limits(app: &crate::UserScope, id: &str, s: &mut Snapshot) {
-    let mut host = View { app, id, s, tool: None, budget: Budget::default() };
+    let mut host = View { app, id, s, tool: None, budget: Budget::default(), sockets: Default::default() };
     let read = || Frame::Tool { name: "notes_search".into(), arguments: json!({"query":"none"}) };
     exchange::tests::assert_limits(&mut host, read).await;
     // Views never get browser tools, whatever else is granted.
@@ -233,5 +279,9 @@ pub(super) async fn execute_tool(
     mut req: Execution,
 ) -> Result<Output> {
     req.live = true;
-    exchange::live(&mut View { app, id, s, tool: Some(tool), budget: Budget::default() }, req).await
+    exchange::live(
+        &mut View { app, id, s, tool: Some(tool), budget: Budget::default(), sockets: Default::default() },
+        req,
+    )
+    .await
 }

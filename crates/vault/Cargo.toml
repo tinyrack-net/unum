@@ -29,3 +29,9 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 zeroize = { version = "1.9.2", features = ["derive"] }
+hex = "0.4"
+tokio-rustls = "0.26"
+webpki-roots = "1"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }

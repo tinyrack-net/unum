@@ -117,6 +117,7 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             )?;
         }
         if req.live {
+            let capsule = db.is_some();
             ctx.globals().set(
                 "hostCall",
                 Function::new(ctx.clone(), move |s: String| -> Option<String> {
@@ -125,6 +126,11 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
                         return Some(serde_json::json!({"error":e.to_string()}).to_string());
                     }
                     let frame: Frame = serde_json::from_str(&s).ok()?;
+                    if matches!(frame, Frame::Net(_) | Frame::Permissions(_) | Frame::CapsuleFetch { .. })
+                        && !capsule
+                    {
+                        return Some(r#"{"error":"This operation requires a capsule"}"#.into());
+                    }
                     let line = host(frame)?;
                     paused.set(paused.get() + begin.elapsed());
                     Some(line)

@@ -35,8 +35,20 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) async fn bump_policy(&self, conn: &mut AnyConnection) -> Result<u64> {
+        let mut policy = self.lock_policy(conn).await?;
+        policy.revision = policy.revision.checked_add(1).context("Policy revision exhausted")?;
+        self.update_locked_setting(conn, POLICY, &policy).await?;
+        Ok(policy.revision)
+    }
+
     /// Delete inside the capsule transaction. Notify policy and instructions only after commit.
     pub(crate) async fn clear_capsule_rules(&self, conn: &mut AnyConnection, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM settings WHERE owner_id=$1 AND key=$2")
+            .bind(self.owner.to_string())
+            .bind(crate::runtime::access::key(id))
+            .execute(&mut *conn)
+            .await?;
         let prefix = format!("capsule__{id}__");
         let keep = |key: &str| {
             !key.starts_with(&prefix)

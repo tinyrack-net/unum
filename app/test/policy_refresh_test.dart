@@ -150,13 +150,12 @@ void main() {
     await t.pumpWidget(_app(PolicySettings(session: session)));
     await t.pumpAndSettle();
     await pressPermission(t, 'Capsule permissions');
-    for (final action in ['read', 'create', 'edit', 'delete', 'run', 'personal', 'credential']) {
+    for (final action in ['read', 'create', 'edit', 'delete', 'run']) {
       expect(permissionControl(t, 'capsule:$action').value, 'inherit');
     }
     expect(find.textContaining('Ask approves only this version'), findsOneWidget);
     expect(find.textContaining('send stored data to external sites'), findsOneWidget);
-    expect(find.textContaining('Vault'), findsWidgets);
-    for (final removed in ['internet', 'browser']) {
+    for (final removed in ['internet', 'browser', 'personal', 'credential']) {
       expect(find.byKey(ValueKey('capsule:$removed')), findsNothing);
     }
     expect(permissionControl(t, 'capsule:run').items.first.label, 'Inherit · Smart');
@@ -165,14 +164,14 @@ void main() {
     await pressPermission(t, 'Dashboard');
     expect(find.byKey(const ValueKey('capsule:create:view')), findsNothing);
     expect(permissionControl(t, 'capsule:run:view').items.first.label, 'Inherit · Ask');
-    await setPermission(t, 'capsule:credential:view', 'deny');
+    await setPermission(t, 'capsule:edit:view', 'deny');
     await pressPermission(t, 'Calendar');
     await setPermission(t, 'capsule:run:tools', 'auto');
     await savePermissions(t);
     expect(session.api.writes.single.rules, {
       ...legacy,
       'capsule:run': 'ask',
-      'capsule:credential:view': 'deny',
+      'capsule:edit:view': 'deny',
       'capsule:run:tools': 'auto',
     });
     await leavePermissions(t);
@@ -182,7 +181,7 @@ void main() {
     expect(session.api.writes.last.rules, {
       'skill:*': 'deny',
       'capsule:run': 'ask',
-      'capsule:credential:view': 'deny',
+      'capsule:edit:view': 'deny',
       'capsule:run:tools': 'auto',
     });
   });

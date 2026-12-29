@@ -26,6 +26,11 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
           onPressed: () => editInfo(item),
           child: Text(l.capsuleEditInfo),
         ),
+        TRMenuItem(
+          leadingIcon: const Icon(LucideIcons.shield),
+          onPressed: () => editAccess(item),
+          child: Text(l.capsulePermissions),
+        ),
         if (!item.hasView)
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.blocks),
@@ -87,6 +92,31 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     }
     if (mounted) await refreshLibrary();
   }
+
+  Future<void> editAccess(PodSummary selected) => review(selected, (item) async {
+    final api = widget.session.api;
+    final access = await api.capsuleAccess(item.id);
+    if (!mounted) return;
+    if (access.revision != item.revision) {
+      error = context.l10n.capsuleChanged;
+      await refreshLibrary();
+      return;
+    }
+    final queries = widget.session.queries;
+    final secrets = access.credentials.isEmpty ? <SecretInfo>[] : await queries.fresh(Queries.secrets);
+    final envs = access.environments.isEmpty ? <EnvInfo>[] : await queries.fresh(Queries.envs);
+    final profiles = access.profiles.isEmpty ? <BrowserProfile>[] : await api.browserProfiles();
+    if (!mounted) return;
+    final save = await showTRDialog<bool>(
+      context: context,
+      builder: (context) => _CapsuleAccessEditor(item, access, secrets, envs, profiles),
+    );
+    if (save == true && mounted) {
+      await mutate((api) async {
+        await api.saveCapsuleAccess(item.id, access);
+      });
+    }
+  });
 
   Future<void> editInfo(PodSummary selected) => review(selected, (item) async {
     final l = context.l10n;

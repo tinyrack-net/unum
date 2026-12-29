@@ -16,8 +16,10 @@ use unum_proto::{
     runtime::{Execution, Fetch, Frame, Grant, WorkerMessage},
 };
 
+pub(crate) mod access;
 mod database;
 mod exchange;
+mod net;
 pub(crate) mod pods;
 mod project;
 pub(crate) mod refresh;
@@ -318,7 +320,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. Run includes JavaScript and public Internet access under fetch policy: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
+            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -477,61 +479,6 @@ fn saved_runs_keep_explicit_rules_even_for_isolated_computation() {
     assert!(!run_approval(&p, "runtime_run", "demo", Some("go"), &Value::Null, Ask).unwrap());
 }
 
-#[test]
-fn public_fetch_and_vault_access_are_independent_from_personal_data() {
-    use Decision::*;
-    let mut p = policy::Policy::default();
-    let mut script = Script {
-        fetch: vec![Grant {
-            url: "https://api.example.org/".into(),
-            methods: vec!["GET".into()],
-            credential: None,
-        }],
-        ..Default::default()
-    };
-    let ids = ["demo".to_owned()];
-    p.rules.insert("capsule:credential".into(), Deny);
-    assert!(!capability_approval(&p, &ids, &script).unwrap());
-    script.fetch[0].credential = Some(uuid::Uuid::nil());
-    assert!(capability_approval(&p, &ids, &script).is_err());
-    p.rules.insert("capsule:personal:demo".into(), Deny);
-    p.rules.insert("capsule:credential:demo".into(), Ask);
-    assert!(capability_approval(&p, &ids, &script).unwrap());
-    p.agent_overrides.insert("capsule:credential:demo".into(), Auto);
-    assert!(!capability_approval(&p, &ids, &script).unwrap());
-    script.calls.push("notes_read".into());
-    assert!(capability_approval(&p, &ids, &script).is_err());
-}
-
-#[test]
-fn nested_capabilities_cannot_borrow_child_grants() {
-    let stack = ["parent".into(), "child".into()];
-    for (action, script) in [
-        (
-            "credential",
-            Script {
-                fetch: vec![Grant {
-                    url: "https://example.org/".into(),
-                    methods: vec!["GET".into()],
-                    credential: Some(uuid::Uuid::nil()),
-                }],
-                ..Default::default()
-            },
-        ),
-        ("personal", Script { read: vec!["file".into()], ..Default::default() }),
-        ("personal", Script { calls: vec!["notes_read".into()], ..Default::default() }),
-        ("personal", Script { calls: vec!["mcp__demo__list".into()], ..Default::default() }),
-    ] {
-        let mut p = policy::Policy { mode: Mode::Auto, ..Default::default() };
-        let key = format!("capsule:{action}:parent");
-        p.rules.insert(key.clone(), Decision::Ask);
-        assert!(capability_approval(&p, &stack, &script).unwrap());
-        p.rules.insert(key, Decision::Deny);
-        assert!(capability_approval(&p, &stack, &script).is_err());
-        assert!(!capability_approval(&p, &stack[1..], &script).unwrap());
-    }
-}
-
 fn requires_approval(name: &str, decision: Decision) -> Result<bool> {
     ensure!(decision != Decision::Deny, "policy denies {name}");
     Ok(decision == Decision::Ask)
@@ -590,13 +537,17 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
-                "Read: {} · Write: {} · HTTPS scopes: {} · Tools: {}. GET/HEAD may run within scope. Other methods may require separate approval.",
+                "Read: {} · Write: {} · HTTPS scopes: {} · Tools: {}. GET/HEAD may run within scope. Other methods may require separate approval. Installed tools can also send data over public sockets within their approved destinations.",
                 s["read"],
                 s["write"],
                 s["fetch"],
                 s.get("calls").unwrap_or(&json!([]))
             )
         }
+        "net" => format!(
+            "Allow capsule {} to connect to {} for this session? Data may leave Unum.",
+            arguments["capsule"], arguments["origin"]
+        ),
         "fetch" => format!(
             "Send {} to {}{}",
             arguments["method"].as_str().unwrap_or("GET"),
@@ -920,6 +871,7 @@ struct Chat<'a, 'h> {
     policy: &'a policy::Policy,
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
     sensitive: bool,
+    net: Option<net::ToolSockets<'a>>,
 }
 impl Host for Chat<'_, '_> {
     fn budget(&mut self) -> &mut Budget {
@@ -940,38 +892,21 @@ impl Chat<'_, '_> {
             );
         }
         Ok(match frame {
-            Frame::Search(query) => {
-                // Unlike tools.call, catalog search has no declaration in the manifest.
-                let mut ask = false;
-                for id in self.host.capsule_stack() {
-                    ask |= requires_approval(
-                        "personal",
-                        policy::capsule_decision(self.policy, "personal", Some(id), Decision::Auto),
-                    )?;
-                }
-                if ask {
-                    approve(
-                        turn,
-                        "tool_search",
-                        json!({"capsules":self.host.capsule_stack(), "query":query}),
-                    )
-                    .await?;
-                    ensure!(
-                        &turn.current_policy().await? == self.policy,
-                        "Permissions changed; request the tool again"
-                    );
-                }
-                Reply::Tool(self.host.search(&query).await?)
-            }
+            Frame::Search(query) => Reply::Tool(self.host.search(&query).await?),
             Frame::Tool { name, arguments } => {
-                ensure!(s.calls.contains(&name), "undeclared tool: {name}; declare exact names in calls");
+                ensure!(
+                    !self.host.capsule_stack().is_empty() || s.calls.contains(&name),
+                    "undeclared tool: {name}; declare exact names in calls"
+                );
                 self.sensitive = true;
                 Reply::Tool(self.host.invoke(&name, arguments).await?)
             }
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name), "unapproved file");
                 ensure!(length <= 2 * 1024 * 1024, "file read bytes: actual={length} limit=2097152");
-                allowed(turn, "file_read").await?;
+                if self.host.capsule_stack().is_empty() {
+                    allowed(turn, "file_read").await?;
+                }
                 let path = input_path(turn, &name).await?;
                 let size = turn.runtime.store.head(&path).await?.size;
                 let bytes = if offset >= size || length == 0 {
@@ -986,6 +921,45 @@ impl Chat<'_, '_> {
                 };
                 Reply::Data(json!({"body":bytes}))
             }
+            Frame::Net(args) => {
+                let net = self.net.as_mut().context("sockets require an installed capsule tool")?;
+                self.sensitive = true;
+                Reply::Tool(net.call(turn, self.host, self.policy, args).await?.to_string())
+            }
+            Frame::Permissions(_) => {
+                let id = self.host.capsule_stack().last().context("not a capsule")?;
+                Reply::Tool(net::status(&access::load(turn.server, id).await?).to_string())
+            }
+            frame @ (Frame::Fetch(_) | Frame::CapsuleFetch { .. })
+                if !self.host.capsule_stack().is_empty() =>
+            {
+                let (mut request, alias) = match frame {
+                    Frame::Fetch(f) => (f, None),
+                    Frame::CapsuleFetch { request, alias } => (request, Some(alias)),
+                    _ => unreachable!(),
+                };
+                let id = self.host.capsule_stack().last().context("not a capsule")?;
+                let a = access::load(turn.server, id).await?;
+                if net::authorize_fetch(&a, &mut request, alias.as_deref())? {
+                    ensure!(
+                        !turn.conv.unattended() && turn.refresh.is_none(),
+                        "interactive approval required"
+                    );
+                    approve(
+                        turn,
+                        "fetch",
+                        json!({"capsule":id,"url":request.url,"method":request.method,"credential":alias}),
+                    )
+                    .await?;
+                }
+                ensure!(
+                    &turn.current_policy().await? == self.policy,
+                    "Permissions changed; request the tool again"
+                );
+                self.sensitive = true;
+                Reply::Data(json!(turn.vault.fetch(&request).await?))
+            }
+            Frame::CapsuleFetch { .. } => bail!("capsule credentials require an installed capsule"),
             Frame::Fetch(mut f) => {
                 let decision = allowed(turn, "fetch").await?;
                 let url = reqwest::Url::parse(&f.url)?;
@@ -1066,24 +1040,6 @@ fn run_approval(
     Ok(ask)
 }
 
-// A nested capsule cannot lend its permissions to a caller. Inline code has no
-// capsule stack and is still subject to the ordinary host-tool checks below.
-fn capability_approval(p: &policy::Policy, stack: &[String], s: &Script) -> Result<bool> {
-    let personal =
-        !s.read.is_empty() || !s.write.is_empty() || s.calls.iter().any(|n| pods::personal_call(n));
-    let mut ask = false;
-    let authenticated = s.fetch.iter().any(|g| g.credential.is_some());
-    for id in stack {
-        for (used, action) in [(authenticated, "credential"), (personal, "personal")] {
-            if used {
-                ask |=
-                    requires_approval(action, policy::capsule_decision(p, action, Some(id), Decision::Auto))?;
-            }
-        }
-    }
-    Ok(ask)
-}
-
 async fn run(
     host: &mut CodeHost<'_>,
     turn: &Turn<'_>,
@@ -1093,7 +1049,10 @@ async fn run(
     digest: Option<&str>,
 ) -> Result<String> {
     let dry = name == "dry_run";
-    let mut ask = if let Some(id) = data["capsule"].as_str() {
+    let nested = !host.capsule_stack().is_empty();
+    let mut ask = if nested {
+        false
+    } else if let Some(id) = data["capsule"].as_str() {
         run_approval(
             policy,
             name,
@@ -1113,6 +1072,7 @@ async fn run(
     let obj = data.as_object_mut().context("run request")?;
     let purpose = obj.remove("summary");
     let mut saved_files = None;
+
     // Extract fixtures before resolving saved code. Never copy live grants or state into a simulation.
     let mock = if dry {
         let mut fixtures = json!({"code":""});
@@ -1163,6 +1123,8 @@ async fn run(
         // A saved computation with neither private state nor external capabilities
         // needs no blanket runtime approval. Inline code still follows runtime_run.
         if !dry
+            && !nested
+            && !snapshot.files.get("capsule.json").is_some_and(|m| m.contains("permissions"))
             && snapshot.storage.is_empty()
             && snapshot.db_image.is_empty()
             && script.read.is_empty()
@@ -1218,20 +1180,25 @@ async fn run(
             && (!has_tests || !out.tests.is_empty());
         return Ok(json!({"dry_run":true,"ok":ok,"output":out}).to_string());
     }
-    host.validate(&s.calls)?;
-    if let Some(name) = capsule_name.as_ref().and_then(Value::as_str) {
-        host.enter(name)?;
-    }
-    ask |= capability_approval(policy, host.capsule_stack(), s)?;
-    for (used, tool) in [
-        (!s.read.is_empty(), "file_read"),
-        (!s.write.is_empty(), "file_send"),
-        (!s.fetch.is_empty(), "fetch"),
-    ] {
-        if used {
-            // Check every grant even if another one already requires approval.
-            ask |= allowed(turn, tool).await? == Decision::Ask;
-            ensure!(host.has(tool), "unavailable runtime capability: {tool}");
+    if let Some(id) = capsule_name.as_ref().and_then(Value::as_str) {
+        host.enter(id).await?;
+        let access = access::load(turn.server, id).await?;
+        for (used, tool) in [(!s.read.is_empty(), "file_read"), (!s.write.is_empty(), "file_send")] {
+            if used {
+                ask |= net::asks(access.tools.get(tool))?;
+            }
+        }
+    } else {
+        host.validate(&s.calls)?;
+        for (used, tool) in [
+            (!s.read.is_empty(), "file_read"),
+            (!s.write.is_empty(), "file_send"),
+            (!s.fetch.is_empty(), "fetch"),
+        ] {
+            if used {
+                ask |= allowed(turn, tool).await? == Decision::Ask;
+                ensure!(host.has(tool), "unavailable runtime capability: {tool}");
+            }
         }
     }
     for file in s.read.iter().chain(&s.write) {
@@ -1293,7 +1260,11 @@ async fn run(
     }
     let sensitive =
         !s.read.is_empty() || !req.storage.is_empty() || req.pod_db.as_ref().is_some_and(|db| !db.is_empty());
-    let out = exchange::live(&mut Chat { host, turn, script: s, sensitive, policy }, req).await?;
+    let net = match (selected.as_deref(), original.as_deref()) {
+        (Some(_), Some(stamp)) => Some(net::ToolSockets::new(stamp)),
+        _ => None,
+    };
+    let out = exchange::live(&mut Chat { host, turn, script: s, sensitive, policy, net }, req).await?;
     if capsule_name.is_some() {
         ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
     }
@@ -1305,7 +1276,7 @@ async fn run(
         out.files.keys().chain(out.binary_files.keys()).all(|k| s.write.contains(k)),
         "unapproved output file"
     );
-    if !out.files.is_empty() || !out.binary_files.is_empty() {
+    if capsule_name.is_none() && (!out.files.is_empty() || !out.binary_files.is_empty()) {
         allowed(turn, "file_send").await?;
     }
     let binary =

@@ -83,8 +83,10 @@ pub(super) struct Declaration {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserScope {
-    /// The ID, as in browser tool arguments. A name is never an identifier.
-    profile: Uuid,
+    /// A manifest alias, never a host profile name or ID.
+    profile: String,
+    #[serde(skip)]
+    bound: Option<Uuid>,
     origins: Vec<String>,
     #[serde(default)]
     blockers: Vec<BlockerRule>,
@@ -153,6 +155,12 @@ pub(super) fn declaration(files: &BTreeMap<String, String>) -> Result<Option<Dec
     ensure!(d.min_interval_seconds <= 86400, "minIntervalSeconds must be 0..86400");
     if let Some(browser) = &d.browser {
         browser.validate_blockers()?;
+        ensure!(
+            root["permissions"]["profiles"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(browser.profile.as_str()))),
+            "refresh.browser.profile must be a declared profile alias"
+        );
         ensure!((1..=8).contains(&browser.origins.len()), "expected 1-8 browser origins");
         ensure!(
             browser.origins.iter().all(|o| exact_origin(o)),
@@ -175,6 +183,12 @@ pub(super) fn declaration(files: &BTreeMap<String, String>) -> Result<Option<Dec
 }
 
 impl Declaration {
+    fn bind(&mut self, access: &unum_proto::pods::CapsuleAccess) {
+        if let Some(b) = &mut self.browser {
+            b.bound = access.profiles.get(&b.profile).and_then(Option::as_deref).and_then(|v| v.parse().ok());
+        }
+    }
+
     fn blockers(&self) -> &[BlockerRule] {
         self.browser.as_ref().map_or(&[], |b| b.blockers.as_slice())
     }
@@ -187,7 +201,6 @@ impl Declaration {
     fn reach(&self, scripts: &[Script]) -> Result<()> {
         for s in scripts {
             ensure!(s.read.is_empty() && s.write.is_empty(), "a refresh has no chat files to read or write");
-            ensure!(s.fetch.iter().all(|g| g.credential.is_none()), "a refresh cannot use Vault credentials");
             for name in &s.calls {
                 ensure!(self.allows(name), "not available to a refresh: {name}");
                 ensure!(
@@ -215,7 +228,7 @@ impl Declaration {
                 .into_iter()
                 .collect(),
             fetch,
-            profile: self.browser.as_ref().map(|b| b.profile),
+            profile: self.browser.as_ref().and_then(|b| b.bound),
             profile_name: None,
             origins: self.browser.as_ref().map(|b| b.origins.clone()).unwrap_or_default(),
             blockers: self.blockers().to_vec(),
@@ -243,13 +256,10 @@ fn callable(name: &str) -> bool {
     !matches!(name, "ask_user" | "request_credential")
 }
 
-// No separate refresh switch. The owner view must permit execution and
-// each required capability; nested tool policy is still evaluated at dispatch.
-fn refresh_allowed(p: &policy::Policy, id: &str, req: &RefreshRequest) -> bool {
-    let allowed = |action| policy::capsule_decision(p, action, Some(id), Decision::Ask) == Decision::Auto;
-    allowed("run")
-        && (req.fetch.is_empty() || policy::decide(p, "fetch", None, false, &Value::Null) == Decision::Auto)
-        && (!req.calls.iter().any(|n| pods::personal_call(n)) || allowed("personal"))
+// Unattended execution needs standing Run consent. The shared runtime checks
+// the executing capsule's live access for each operation, including nested calls.
+fn refresh_allowed(p: &policy::Policy, id: &str) -> bool {
+    policy::capsule_decision(p, "run", Some(id), Decision::Ask) == Decision::Auto
 }
 
 /// Scope of one unattended run, resolved against the current source.
@@ -434,13 +444,13 @@ impl Approval {
             .declared
             .browser
             .as_ref()
-            .is_some_and(|b| Some(b.profile) == profile && b.origins.contains(&origin));
+            .is_some_and(|b| profile.is_some() && b.bound == profile && b.origins.contains(&origin));
         ensure!(approved, Blocked(OUTSIDE));
         Ok(())
     }
 
     pub(crate) fn uses_profile(&self, profile: Uuid) -> bool {
-        self.declared.browser.as_ref().is_some_and(|b| b.profile == profile)
+        self.declared.browser.as_ref().is_some_and(|b| b.bound == Some(profile))
     }
 
     /// `LOGIN_REQUIRED`, optionally followed by a space and an https URL.
@@ -472,8 +482,9 @@ impl Resources {
     async fn refresh_profile(&self, d: &Declaration) -> Result<Option<String>> {
         let Some(browser) = &d.browser else { return Ok(None) };
         let profiles = self.profiles.as_ref().context("no browser profiles")?.profiles().await?;
-        let profile =
-            profiles.get(&browser.profile).context("unknown browser profile ID in refresh.browser")?;
+        let profile = profiles
+            .get(&browser.bound.context("browser profile not linked")?)
+            .context("unknown browser profile ID in refresh.browser")?;
         Ok(Some(profile.name.clone()))
     }
 
@@ -501,9 +512,7 @@ impl Resources {
     }
 
     pub(super) async fn validate_refresh(&self, s: &Snapshot) -> Result<()> {
-        if let Some((declared, _)) = self.refresh_review(s).await? {
-            self.refresh_profile(&declared).await?;
-        }
+        self.refresh_review(s).await?;
         Ok(())
     }
 
@@ -511,9 +520,11 @@ impl Resources {
     pub(super) async fn refresh_digest(&self, id: &str, revision: i64) -> Result<String> {
         let s = self.snapshot(id).await?;
         ensure!(s.revision == revision, Changed);
-        let (declared, review) = self.refresh_review(&s).await?.context("no refresh declared")?;
+        let (mut declared, review) = self.refresh_review(&s).await?.context("no refresh declared")?;
+        let access = super::access::load_db(&self.db, id).await?;
+        declared.bind(&access);
         self.refresh_profile(&declared).await?;
-        Ok(declared.digest(&review))
+        Ok(script_digest(&json!([declared.digest(&review), access.revision])))
     }
 
     pub(super) async fn resolve_refresh(&self, summary: PodSummary) -> Result<PodSummary> {
@@ -528,11 +539,12 @@ impl Resources {
         // Removed since the listing, or a declaration that can never run.
         let resolved = match self.snapshot(&summary.id).await {
             Ok(s) if s.revision == summary.revision => match self.refresh_review(&s).await {
-                Ok(Some((d, review))) => {
+                Ok(Some((mut d, review))) => {
+                    d.bind(&super::access::load_db(&self.db, &summary.id).await?);
                     let mut request = d.request(&review.scripts);
                     // Without its profile it is still shown, but never granted.
                     let profile = self.refresh_profile(&d).await;
-                    let granted = s.has_view && profile.is_ok() && refresh_allowed(p, &summary.id, &request);
+                    let granted = s.has_view && profile.is_ok() && refresh_allowed(p, &summary.id);
                     request.profile_name = profile.ok().flatten();
                     Some((granted, request))
                 }
@@ -561,11 +573,12 @@ impl Resources {
         let s = self.snapshot(id).await.map_err(|_| Changed)?;
         ensure!(s.revision == revision, Changed);
         ensure!(s.has_view, NotGranted);
-        let Ok(Some((declared, review))) = self.refresh_review(&s).await else { bail!(NotGranted) };
-        let digest = declared.digest(&review);
+        let Ok(Some((mut declared, review))) = self.refresh_review(&s).await else { bail!(NotGranted) };
+        let access = super::access::load_db(&self.db, id).await?;
+        declared.bind(&access);
+        let digest = script_digest(&json!([declared.digest(&review), access.revision]));
         ensure!(
-            refresh_allowed(&self.db.policy().await?, id, &declared.request(&review.scripts))
-                && self.refresh_profile(&declared).await.is_ok(),
+            refresh_allowed(&self.db.policy().await?, id) && self.refresh_profile(&declared).await.is_ok(),
             NotGranted
         );
         Ok(Approval {

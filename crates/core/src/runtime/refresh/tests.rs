@@ -11,6 +11,9 @@ fn files(body: &str, calls: Value, refresh: Value) -> pods::Files {
         "description":"Collect","entry":"collect.js","calls":calls,
         "inputSchema":{"type":"object","properties":{"n":{"type":"number"}},"additionalProperties":false}
     }}});
+    if refresh.get("browser").is_some() {
+        manifest["permissions"] = json!({"profiles":["work"]});
+    }
     if !refresh.is_null() {
         manifest["refresh"] = refresh;
     }
@@ -50,8 +53,26 @@ async fn summary(r: &Resources, id: &str) -> PodSummary {
 
 /// Saves and grants. The capsule is at revision 2.
 async fn granted(app: &UserScope, id: &str, body: &str, calls: Value, refresh: Value) -> Result<()> {
+    let mut refresh = refresh;
+    let profile = refresh.pointer("/browser/profile").and_then(Value::as_str).map(str::to_owned);
+    if profile.is_some() {
+        refresh["browser"]["profile"] = json!("work");
+    }
     app.runtime.put_pod(source(id, files(body, calls, refresh)), false).await?;
+    allow(app, id, profile).await?;
     app.runtime.set_pod_permission(id, permission(1, Some(true)), &Policy::default()).await
+}
+
+async fn allow(app: &UserScope, id: &str, profile: Option<String>) -> Result<()> {
+    let mut a = super::super::access::load(app, id).await?;
+    for decision in a.tools.values_mut().chain(a.network.values_mut()) {
+        *decision = "allow".into();
+    }
+    if let Some(profile) = profile {
+        a.profiles.insert("work".into(), Some(profile));
+    }
+    super::super::access::save(app, id, a).await?;
+    Ok(())
 }
 
 async fn finished(app: &UserScope, id: &str, revision: i64) -> RefreshStatus {
@@ -96,14 +117,13 @@ fn minimal() -> Value {
 #[test]
 fn declarations_are_strict() {
     let check = |calls: Value, refresh: Value| declaration(&files("", calls, refresh));
-    let id = Uuid::from_u128(1);
-    let browser = |origins: Value| json!({"tool":"collect","browser":{"profile":id,"origins":origins}});
+    let browser = |origins: Value| json!({"tool":"collect","browser":{"profile":"work","origins":origins}});
     assert!(check(json!([]), Value::Null).unwrap().is_none());
     let d = check(json!([]), minimal()).unwrap().unwrap();
     assert_eq!((d.min_interval_seconds, d.args), (60, json!({})));
     let ok =
         check(json!(["browser_open"]), browser(json!(["https://www.example.com", "https://a.test:444"])));
-    assert_eq!(ok.unwrap().unwrap().browser.unwrap().profile, id);
+    assert_eq!(ok.unwrap().unwrap().browser.unwrap().profile, "work");
     for (calls, refresh) in [
         (json!([]), json!({"tool":"missing"})),
         (json!([]), json!({"tool":"collect","args":{"n":"x"}})),
@@ -169,8 +189,8 @@ async fn an_invalid_refresh_is_refused_on_save_but_never_hides_tools() -> Result
     let scoped = |id: Uuid| json!({"tool":"collect","browser":{"profile":id,"origins":["https://a.test"]}});
     save["files"] = json!(files("", json!(["capsule__nav__open"]), scoped(Uuid::new_v4())));
     let unknown = r.prepare_save(&save).await.err().unwrap();
-    assert!(format!("{unknown:#}").contains("unknown browser profile ID"), "{unknown:#}");
-    let scoped = scoped(first_profile(&test.app).await);
+    assert!(format!("{unknown:#}").contains("declared profile alias"), "{unknown:#}");
+    let scoped = json!({"tool":"collect","browser":{"profile":"work","origins":["https://a.test"]}});
     save["files"] = json!(files("", json!(["capsule__nav__open"]), scoped));
     r.prepare_save(&save).await?;
     Ok(())
@@ -186,18 +206,21 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
     r.manage("capsule_write", &write("capsule.json", lib.to_string())).await?;
     r.manage("capsule_write", &write("g.js", "export default ()=>1".into())).await?;
     let profile = first_profile(app).await;
-    let refresh = json!({"tool":"collect","minIntervalSeconds":5,"browser":{"profile":profile,"origins":["https://a.test"]}});
+    let refresh = json!({"tool":"collect","minIntervalSeconds":5,"browser":{"profile":"work","origins":["https://a.test"]}});
     let src = source("site", files("", json!(["capsule__lib__get", "browser_open"]), refresh));
-    let card = r.put_pod(src, false).await?;
+    assert!(!r.put_pod(src, false).await?.refresh);
+    allow(app, "site", Some(profile.to_string())).await?;
+    let card = summary(r, "site").await;
     let request = card.refresh_request.unwrap();
-    assert!(card.refresh && card.internet && card.personal_data);
+    assert!(card.refresh && card.internet && !card.personal_data);
     assert_eq!(request.calls, ["browser_open", "capsule__lib__get", "time_now"]);
     assert_eq!(request.fetch[0].url, "https://api.example.com/");
     assert_eq!((request.profile, request.profile_name.as_deref()), (Some(profile), Some("Browser")));
     let original = r.refresh_approval("site", 1).await?;
     r.manage("capsule_write", &write("g.js", "export default ()=>2".into())).await?;
     assert_ne!(original.digest, r.refresh_approval("site", 1).await?.digest);
-    for key in ["capsule:run:site", "fetch"] {
+    {
+        let key = "capsule:run:site";
         let mut policy = app.store.policy().await?;
         policy.rules = BTreeMap::from([(key.into(), Decision::Deny)]);
         app.store.set_policy(policy).await?;
@@ -205,7 +228,7 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
         assert!(start(app, "site", 1, false).await.unwrap_err().is::<NotGranted>());
     }
     let mut policy = app.store.policy().await?;
-    policy.rules.insert("fetch".into(), Decision::Auto);
+    policy.rules = BTreeMap::from([("fetch".into(), Decision::Deny)]);
     app.store.set_policy(policy).await?;
     assert!(summary(r, "site").await.refresh);
     assert!(r.put_pod(r.pod_source("site").await?, false).await?.refresh);
@@ -318,7 +341,7 @@ async fn one_run_at_a_time_and_every_revocation_stops_it() -> Result<()> {
 }
 
 #[tokio::test]
-async fn explicit_rules_and_agent_limits_win() -> Result<()> {
+async fn explicit_rules_and_capsule_access_win() -> Result<()> {
     let test = TestApp::new().await?;
     let app = &test.app;
     let body = format!("await tools.call('time_now',{{}});{COUNT}");
@@ -392,19 +415,17 @@ async fn explicit_rules_and_agent_limits_win() -> Result<()> {
         );
         assert_eq!(browser_use(name).is_none(), owner, "{name}");
     }
-    let mut profiles = app.store.agent_profiles().await?;
-    profiles.agents[0].permissions.insert("*".into(), Decision::Auto);
-    profiles.agents[0].permissions.insert("time_now".into(), Decision::Ask);
-    let mut profiles = app.store.set_agent_profiles(profiles).await?;
-    let rules = [
-        ("runtime_run", Decision::Deny),
-        ("capsule__site__collect", Decision::Deny),
-        ("time_now", Decision::Deny),
-    ];
-    assert_eq!(run(&rules).await.state, RefreshState::NeedsAttention);
-    profiles.agents[0].permissions.remove("time_now");
-    app.store.set_agent_profiles(profiles).await?;
-    assert_eq!(run(&rules).await.state, RefreshState::Succeeded);
+    // No owner interaction is available to approve a capsule's Ask.
+    let mut access = super::super::access::load(app, "site").await?;
+    access.tools.insert("time_now".into(), "ask".into());
+    let mut access = super::super::access::save(app, "site", access).await?;
+    assert_eq!(run(&[]).await.state, RefreshState::NeedsAttention);
+    access.tools.insert("time_now".into(), "deny".into());
+    let mut access = super::super::access::save(app, "site", access).await?;
+    assert_eq!(run(&[]).await.state, RefreshState::Failed);
+    access.tools.insert("time_now".into(), "allow".into());
+    super::super::access::save(app, "site", access).await?;
+    assert_eq!(run(&[]).await.state, RefreshState::Succeeded);
     Ok(())
 }
 
@@ -483,7 +504,7 @@ async fn views_survive_a_refresh_and_their_writes_are_never_overwritten() -> Res
     };
     assert!(fetch(None).await.is_err());
     assert!(fetch(Some(0)).await.unwrap_err().is::<Changed>());
-    assert_eq!(fetch(Some(1)).await?.response.status, 502);
+    assert!(fetch(Some(1)).await.unwrap_err().to_string().contains("network not permitted"));
 
     let slow = format!("const t=Date.now()+2500;while(Date.now()<t){{}}{COUNT}");
     granted(app, "busy", &slow, json!([]), minimal()).await?;
@@ -505,8 +526,8 @@ async fn waits_for_a_sign_in_that_is_still_being_saved() -> Result<()> {
     let app = &test.app;
     let (first, work) = (first_profile(app).await, add_profile(app, "Work").await);
     let refresh = json!({"tool":"collect","browser":{"profile":first,"origins":["https://a.test"]}});
-    let body = format!("await tools.call('browser_open',{{profile:'{first}',url:'https://a.test/'}})");
-    granted(app, "site", &body, json!(["browser_open"]), refresh).await?;
+    let body = "await tools.call('browser_open',{profile:'work',url:'https://a.test/'})";
+    granted(app, "site", body, json!(["browser_open"]), refresh).await?;
     let other = app.browsers.hold_close(work);
     for (saved, expected) in [(true, "The refresh failed."), (false, "could not be saved")] {
         let done = app.browsers.hold_close(first);
@@ -666,19 +687,21 @@ async fn consent_follows_the_profile_id_not_its_name() -> Result<()> {
     // Nor can it be granted while the profile does not resolve.
     assert!(r.set_pod_permission("site", permission(2, Some(true)), &policy).await.is_err());
     assert_eq!(summary(r, "site").await.revision, 2);
-    let report = r.manage("capsule_validate", &json!({"capsule":"site"})).await?;
-    assert!(report["errors"]["capsule.json refresh"].as_str().unwrap().contains("unknown browser profile"));
+
     // A valid replacement inherits Allow but gets a new execution digest.
     let mut changed = r.pod_source("site").await?;
-    changed.files = files(COUNT, json!([]), scoped(again));
-    assert!(r.put_pod(changed, false).await?.refresh);
+    let alias = json!({"tool":"collect","browser":{"profile":"work","origins":["https://a.test"]}});
+    changed.files = files(COUNT, json!([]), alias.clone());
+    assert!(!r.put_pod(changed, false).await?.refresh);
+    allow(app, "site", Some(again.to_string())).await?;
     r.set_pod_permission("site", permission(3, Some(true)), &policy).await?;
     assert_ne!(r.refresh_digest("site", 4).await?, digest);
     // Another account's profile ID is as unknown as a deleted one.
     let theirs = app.browsers.scoped(Uuid::new_v4());
     let foreign = theirs.profile_settings(&app.vault).await?[0].id;
-    let bad = r.put_pod(source("foreign", files(COUNT, json!([]), scoped(foreign))), false).await?;
+    let bad = r.put_pod(source("foreign", files(COUNT, json!([]), alias)), false).await?;
     assert_eq!(bad.refresh_request.unwrap().profile_name, None);
+    assert!(allow(app, "foreign", Some(foreign.to_string())).await.is_err());
     assert!(r.set_pod_permission("foreign", permission(1, Some(true)), &policy).await.is_err());
     Ok(())
 }
@@ -731,7 +754,7 @@ fn modal_rule() -> Value {
 fn blocker_rules_are_exact_and_round_trip() -> Result<()> {
     let loading = json!({"type":"loading","action":"wait","timeoutMs":30000});
     let parse = |rules: Value| {
-        let refresh = json!({"tool":"collect","browser":{"profile":Uuid::nil(),"origins":["https://a.test"],"blockers":rules}});
+        let refresh = json!({"tool":"collect","browser":{"profile":"work","origins":["https://a.test"],"blockers":rules}});
         declaration(&files("", json!(["browser_blockers", "browser_wait"]), refresh))
     };
     let rules = json!([modal_rule(), loading]);
