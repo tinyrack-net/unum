@@ -25,6 +25,7 @@ import 'pages/login_page.dart';
 import 'pages/mcp_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
+import 'pages/agent_preview.dart';
 import 'pages/instructions_page.dart';
 import 'pages/prompts_page.dart';
 import 'pages/system_prompts_page.dart';
@@ -232,6 +233,7 @@ abstract final class Routes {
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static String detail(SettingsCategory category, String id) =>
       '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
+  static String agentPreview(String id) => '${detail(SettingsCategory.agents, id)}/preview';
   static String get prompts => detail(SettingsCategory.developer, 'prompts');
   static String get systemPrompts => '$prompts/system';
   static String systemPrompt(String id) => '$systemPrompts/${Uri.encodeComponent(id)}';
@@ -260,9 +262,11 @@ GoRoute _detail(
   String path,
   Widget Function(GoRouterState) build, {
   SettingsDraft? draft,
+  GoRouterRedirect? redirect,
   List<RouteBase> routes = const [],
 }) => GoRoute(
   path: path,
+  redirect: redirect,
   onExit: draft == null ? null : (_, _) => session.settingsExits.check(draft),
   routes: routes,
   pageBuilder: (context, state) => settingsPage(
@@ -385,6 +389,15 @@ GoRoute _agentEditor(AppSession session, String prefix) => _detail(
     leading: const SettingsUp(),
   ),
   draft: SettingsDraft.instructions,
+  routes: [
+    _detail(
+      session,
+      'preview',
+      (s) => AgentPreviewPage(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
+      redirect: (_, s) =>
+          !session.developerActive || s.pathParameters['id'] == 'new' ? Routes.settings : null,
+    ),
+  ],
 );
 
 GoRoute _categoryRoute(AppSession session, SettingsCategory category) {

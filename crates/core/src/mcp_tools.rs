@@ -59,6 +59,9 @@ pub(crate) fn add_spec() -> ToolSpec {
 }
 
 pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
+    prepare_with(mcp, access, false).await
+}
+pub(crate) async fn prepare_with(mcp: &Mcp, access: McpAccess, cached_only: bool) -> McpTurn {
     let mut routes = HashMap::new();
     let mut specs = Vec::new();
     let mut read_only = HashSet::new();
@@ -78,7 +81,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     for s in servers {
         // A server includes its complete tool list. Share it across routes.
         let s = Arc::new(s);
-        let schemas = mcp.schemas(&s).await;
+        let schemas = if cached_only { mcp.cached_schemas(&s).await } else { mcp.schemas(&s).await };
         for t in &s.tools {
             let name = tool_name(&s.name, &t.name);
             // Ambiguous normalized names must never inherit another tool's grants.

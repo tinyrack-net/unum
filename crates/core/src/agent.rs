@@ -261,7 +261,8 @@ pub(crate) async fn advertised(turn: &Turn<'_>) -> Result<Vec<(String, Option<St
         .collect())
 }
 
-struct Registry {
+pub(crate) struct AgentManifest {
+    capabilities: crate::composition::Capabilities,
     skills: skill_tools::SkillCatalog,
     specs: Vec<ToolSpec>,
     catalog: crate::catalog::Catalog,
@@ -270,65 +271,95 @@ struct Registry {
 }
 
 // Availability and authorization must not depend on the cached model prefix.
-async fn registry(turn: &Turn<'_>) -> Result<Registry> {
-    let delegated = turn.policy.delegated_by.is_some();
+async fn registry(turn: &Turn<'_>) -> Result<AgentManifest> {
+    compose(turn, false).await
+}
+
+async fn compose(turn: &Turn<'_>, resume: bool) -> Result<AgentManifest> {
+    manifest(turn, resume, None).await
+}
+
+pub(crate) mod preview;
+async fn manifest(
+    turn: &Turn<'_>,
+    resume: bool,
+    preview: Option<&unum_proto::agents::AgentProfiles>,
+) -> Result<AgentManifest> {
+    let policy = &turn.policy;
+    let unattended = turn.conv.unattended();
+    let delegated = policy.delegated_by.is_some();
     let mut specs = tools::specs();
     if delegated && turn.conv.background_worker {
         specs.push(crate::subagents::notify_spec());
     }
     specs.extend(user_tools());
     specs.extend(turn.runtime.capsule_specs().await?);
-    let skills = skill_tools::Permissions::new(&turn.policy, turn.skill_access).catalog(turn.skills).await?;
+    let mut skills = skill_tools::Permissions::new(policy, turn.skill_access).catalog(turn.skills).await?;
     specs.extend(skills.specs());
-    let mut runtime = crate::runtime::specs();
-    if crate::policy::rule(&turn.policy, "skill_read") != Some(Decision::Deny) {
-        skills.add_hints(&mut runtime);
-    }
-    specs.extend(runtime);
+    specs.extend(crate::runtime::specs());
     let capture = turn.capture_renderer().is_some();
     if turn.browsers.configured() {
         specs.extend(crate::browser::specs());
     }
-    specs.extend(turn.devices.prepare(&turn.policy));
+    specs.extend(turn.devices.prepare(policy));
     specs.push(time_spec());
-    let mut mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
+    let mut mcp = if preview.is_some() {
+        mcp_tools::prepare_with(turn.mcp, turn.mcp_access, true).await
+    } else {
+        mcp_tools::prepare(turn.mcp, turn.mcp_access).await
+    };
     mcp.add_local(turn.hub).await?;
     specs.extend(mcp.specs.iter().cloned());
     let settings = turn.store.features().await?;
     let features = crate::features::Prepared::prepare(&crate::features::Access {
         settings: &settings,
-        policy: &turn.policy,
-        unattended: turn.conv.unattended(),
+        policy,
+        unattended,
     });
-    if !delegated && !turn.conv.unattended() {
+    if !delegated && !unattended {
         specs.push(goal::get_tool());
         let status = turn.conv.goal_status();
-        if turn.session.is_some() && status.is_some() {
+        if !resume && turn.session.is_some() && status.is_some() {
             specs.push(goal::control_tool());
         }
         if status == Some(GoalStatus::Active) {
             specs.push(goal::tool());
-        } else if turn.session.is_some()
+        } else if !resume
+            && turn.session.is_some()
             && matches!(status, None | Some(GoalStatus::Completed))
-            && crate::policy::rule(&turn.policy, "goal_update") != Some(Decision::Deny)
+            && crate::policy::rule(policy, "goal_update") != Some(Decision::Deny)
         {
             // Automatic report-only follow-ups have no originating user session.
             specs.push(goal::create_tool());
         }
-        let profiles = turn.store.agent_profiles().await?;
-        specs.extend(crate::subagents::tools(&profiles, turn.conv.has_background_work()));
+        let saved;
+        let profiles = match preview {
+            Some(p) => p,
+            None => {
+                saved = turn.store.agent_profiles().await?;
+                &saved
+            }
+        };
+        specs.extend(crate::subagents::tools(profiles, turn.conv.has_background_work()));
     }
     specs.extend(file_specs());
     specs.extend(features.specs());
     crate::scheduler::tools::prepare(turn, &mut specs).await?;
-    specs.retain(|s| available_in_context(&s.function.name, turn.conv.unattended(), delegated, capture));
-    let (catalog, specs) = crate::catalog::Catalog::for_agent(specs, &mcp, &turn.policy);
-    Ok(Registry { skills, catalog, specs, mcp, features })
+    specs.retain(|s| available_in_context(&s.function.name, unattended, delegated, capture));
+    let (catalog, specs, capabilities) = crate::composition::assemble(specs, &mcp, policy, &mut skills)?;
+    Ok(AgentManifest { capabilities, skills, catalog, specs, mcp, features })
 }
 
-// Global and project turns have the same harness. A project only adds its data.
-async fn prepare(turn: &Turn<'_>) -> Result<(String, Registry)> {
-    let live = registry(turn).await?;
+async fn prepare(turn: &Turn<'_>, resume: bool) -> Result<(String, AgentManifest)> {
+    let live = compose(turn, resume).await?;
+    let system = render_manifest(turn, &live, |_, _, _| {}).await?;
+    Ok((system, live))
+}
+async fn render_manifest(
+    turn: &Turn<'_>,
+    live: &AgentManifest,
+    observe: impl FnMut(&str, &str, bool),
+) -> Result<String> {
     let folder = match turn.project {
         Some(p) => {
             let include_skills = skill_tools::Permissions::new(&turn.policy, turn.skill_access).project();
@@ -336,11 +367,13 @@ async fn prepare(turn: &Turn<'_>) -> Result<(String, Registry)> {
         }
         None => None,
     };
-    let exposed = live.specs.iter().map(|s| s.function.name.as_str());
-    let browser_profiles =
-        if turn.browsers.configured() { turn.browsers.profile_list().await? } else { String::new() };
+    let browser_profiles = if live.capabilities.prefix("browser_") {
+        turn.browsers.profile_list().await?
+    } else {
+        String::new()
+    };
     let scene = crate::prompts::Scene {
-        tools: exposed.chain(live.catalog.names()).collect(),
+        tools: live.capabilities.clone(),
         background_work: turn.conv.has_background_work(),
         unattended: turn.conv.unattended(),
         delegated: turn.policy.delegated_by.is_some(),
@@ -349,45 +382,32 @@ async fn prepare(turn: &Turn<'_>) -> Result<(String, Registry)> {
         agent: Some(turn.identity),
         browser_profiles: &browser_profiles,
     };
-    let system = turn.prompts.render(&scene, turn.instructions);
-    Ok((system, live))
+    Ok(turn.prompts.render_with(&scene, turn.instructions, observe))
 }
 
 #[cfg(test)]
 pub(crate) async fn system_prompt(turn: &Turn<'_>) -> Result<String> {
-    Ok(prepare(turn).await?.0)
+    Ok(prepare(turn, false).await?.0)
 }
 
 /// Context usage of the conversation's next request: its system prompt and
 /// tools as this turn would build them, and its history.
 pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> {
-    let (system, prepared) = prepare(turn).await?;
+    let (system, prepared) = prepare(turn, false).await?;
     let manager = crate::context::Manager::for_chat(Some(turn.conv), turn.llm, &system, &prepared.specs)?;
     manager.with_images(&turn.server.attachments, true).estimate(turn.conv).await
 }
 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
     let mut stop = turn.conv.stop_signal();
-    let (system, Registry { catalog, mut specs, mcp, features, .. }) = tokio::select! {
+    let resume = matches!(command, Some(unum_proto::client::ChatCommand::Resume));
+    let (system, manifest) = tokio::select! {
         biased;
         _ = stopped(&mut stop) => return Ok(true),
-        result = async { turn.mcp.rediscover(true).await; prepare(turn).await } => result?,
+        result = async { turn.mcp.rediscover(true).await; prepare(turn,resume).await } => result?,
     };
-    let resume = matches!(command, Some(unum_proto::client::ChatCommand::Resume));
-    if resume {
-        // Continuing a saved task is not a new request for persistent execution.
-        specs.retain(|s| !matches!(s.function.name.as_str(), "goal_create" | "goal_control"));
-    }
     let command = command.filter(|_| !resume);
-    let runner = Runner {
-        turn,
-        features: &features,
-        mcp: &mcp,
-        catalog: &catalog,
-        specs: &specs,
-        system: &system,
-        worker: None,
-    };
+    let runner = Runner { turn, manifest: &manifest, system: &system, worker: None };
     Ok(matches!(Box::pin(runner.execute(command, resume)).await?, Outcome::Cancelled))
 }
 
@@ -399,15 +419,7 @@ pub(crate) async fn scheduled(
     digest: &str,
 ) -> Result<String> {
     let p = registry(turn).await?;
-    let runner = Runner {
-        turn,
-        features: &p.features,
-        mcp: &p.mcp,
-        catalog: &p.catalog,
-        specs: &p.specs,
-        system: "",
-        worker: None,
-    };
+    let runner = Runner { turn, manifest: &p, system: "", worker: None };
     let mut host = CodeHost::new(&runner);
     crate::runtime::scheduled(&mut host, turn, name, tool, args, digest).await
 }
@@ -437,28 +449,23 @@ pub(crate) async fn run_child(
     };
     crate::policy::delegate(&mut turn.policy, &target.profile.permissions);
     turn.policy = turn.current_policy().await?;
-    let (system, p) = prepare(&turn).await?;
-    let runner = Runner {
-        turn: &turn,
-        features: &p.features,
-        mcp: &p.mcp,
-        catalog: &p.catalog,
-        specs: &p.specs,
-        system: &system,
-        worker: Some(worker),
-    };
+    let (system, p) = prepare(&turn, false).await?;
+    let runner = Runner { turn: &turn, manifest: &p, system: &system, worker: Some(worker) };
     // Avoid embedding the full agent loop in every worker future in join_all.
     Box::pin(runner.execute(None, false)).await
 }
 
 pub(crate) struct Runner<'a> {
     pub(crate) turn: &'a Turn<'a>,
-    features: &'a crate::features::Prepared,
-    mcp: &'a mcp_tools::McpTurn,
-    catalog: &'a crate::catalog::Catalog,
-    specs: &'a [ToolSpec],
+    manifest: &'a AgentManifest,
     system: &'a str,
     worker: Option<&'a crate::subagents::Worker<'a>>,
+}
+impl std::ops::Deref for Runner<'_> {
+    type Target = AgentManifest;
+    fn deref(&self) -> &Self::Target {
+        self.manifest
+    }
 }
 impl Runner<'_> {
     async fn execute(
@@ -481,16 +488,10 @@ impl Runner<'_> {
         let mut steered = false;
         let mut llm = turn.llm.for_run();
         let mut goal = goal::Run::default();
-        let mut advertised = std::borrow::Cow::Borrowed(self.specs);
-        let mut prompt = std::borrow::Cow::Borrowed(self.system);
-        let mut prefix_policy = turn.policy.clone();
-        let mut prefix_access = (turn.skill_access, turn.mcp_access);
         let mut goal_mode = worker.is_none() && command.is_none() && conv.active_goal().is_some();
         loop {
-            // Freeze one consistent view for the request and its entire batch of calls.
-            // Custom instructions and system prompt texts stay as the turn began, even
-            // if the user or an instructions_write call changes them. A permission change, however,
-            // invalidates the cached prompt AND the model's advertised functions.
+            // One snapshot for the provider request and its entire call batch. Even
+            // without a policy edit, device, skill, goal and MCP availability can change.
             let live;
             let prepared;
             let refreshed;
@@ -503,50 +504,22 @@ impl Runner<'_> {
                     mcp_access: turn.store.mcp_access().await,
                     ..*turn
                 };
-                let access = (live.skill_access, live.mcp_access);
-                let changed = prefix_policy != live.policy || prefix_access != access;
-                let (next, mut registry) = tokio::select! {
+                prepared = tokio::select! {
                     _ = stopped(&mut stop) => return Ok(Outcome::Cancelled),
                     result = async {
                         live.mcp.rediscover(false).await;
-                        if changed {
-                            let (system, registry) = prepare(&live).await?;
-                            Ok::<_, anyhow::Error>((Some(system), registry))
-                        } else {
-                            Ok((None, registry(&live).await?))
-                        }
+                        prepare(&live,resume).await
                     } => result?,
                 };
-                if resume {
-                    registry
-                        .specs
-                        .retain(|s| !matches!(s.function.name.as_str(), "goal_create" | "goal_control"));
-                }
-                if let Some(text) = next {
-                    prefix_policy = live.policy.clone();
-                    prefix_access = access;
-                    prompt = std::borrow::Cow::Owned(text);
-                    advertised = std::borrow::Cow::Owned(registry.specs.clone());
-                }
-                goal::refresh(&mut advertised, &registry.specs);
-                prepared = registry;
-                refreshed = Runner {
-                    turn: &live,
-                    features: &prepared.features,
-                    mcp: &prepared.mcp,
-                    catalog: &prepared.catalog,
-                    specs: &prepared.specs,
-                    system: &prompt,
-                    worker,
-                };
+                refreshed = Runner { turn: &live, manifest: &prepared.1, system: &prepared.0, worker };
                 &refreshed
             };
-            let Runner { turn, mcp, .. } = *active;
+            let (turn, mcp) = (active.turn, &active.mcp);
             if goal_mode && !active.specs.iter().any(|s| s.function.name == "goal_update") {
                 conv.pause_goal("Goal tool unavailable").await?;
                 return Ok(Outcome::Cancelled);
             }
-            let (system, specs) = (active.system, advertised.as_ref());
+            let (system, specs) = (active.system, active.specs.as_slice());
             if let Some(w) = worker {
                 w.step(step.saturating_add(1));
             }
@@ -706,7 +679,7 @@ impl Runner<'_> {
             while let Some(call) = calls.next() {
                 let id = Uuid::new_v4();
                 let resolved =
-                    active.catalog.resolve(active.specs, &call.function.name, &call.function.arguments);
+                    active.catalog.resolve(&active.specs, &call.function.name, &call.function.arguments);
                 let (actual, mut args, problem) = match resolved {
                     Ok((name, args)) => (name, args, None),
                     Err(e) => (call.function.name.clone(), Value::Null, Some(e)),
@@ -1174,6 +1147,7 @@ async fn dispatch(
     turn: &Turn<'_>,
     features: &crate::features::Prepared,
     mcp: &mcp_tools::McpTurn,
+    capabilities: &crate::composition::Capabilities,
     name: &str,
     args: &Value,
 ) -> Result<String> {
@@ -1232,6 +1206,7 @@ async fn dispatch(
         n if skill_tools::is_skill_tool(n) => {
             let policy = turn.current_policy().await?;
             skill_tools::Permissions::new(&policy, turn.store.skill_access().await)
+                .with_capabilities(capabilities)
                 .call(turn.skills, n, args)
                 .await
         }

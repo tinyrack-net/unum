@@ -47,6 +47,7 @@ async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write:
     ensure!(args.is_object(), "invalid capsule input");
     // No nested host grants. Only a POST may commit capsule storage.
     let req = Execution {
+        bindings: None,
         live: false,
         modules: source.modules(),
         pod_db: Some(source.db_image),

@@ -11,6 +11,7 @@ mod attachments;
 mod browser;
 mod catalog;
 mod chat;
+mod composition;
 mod context;
 mod db;
 mod devices;

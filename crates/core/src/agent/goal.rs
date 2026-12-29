@@ -109,22 +109,6 @@ pub(super) fn tool() -> ToolSpec {
     )
 }
 
-/// Keep the frozen provider prefix intact except for state-dependent goal tools.
-pub(super) fn refresh(advertised: &mut std::borrow::Cow<'_, [ToolSpec]>, live: &[ToolSpec]) {
-    let dynamic =
-        |s: &ToolSpec| matches!(s.function.name.as_str(), "goal_create" | "goal_control" | "goal_update");
-    fn names(s: &ToolSpec) -> &str {
-        &s.function.name
-    }
-    if advertised.iter().filter(|s| dynamic(s)).map(names).eq(live.iter().filter(|s| dynamic(s)).map(names)) {
-        return;
-    }
-    let specs = advertised.to_mut();
-    specs.retain(|s| !dynamic(s));
-    specs.extend(live.iter().filter(|s| dynamic(s)).cloned());
-    specs.sort_by(|a, b| a.function.name.cmp(&b.function.name));
-}
-
 pub(super) async fn create(conv: &Conversation, args: &Value) -> Result<()> {
     ensure!(args.as_object().is_some_and(|a| a.len() == 1), "Expected only objective");
     conv.create_goal(args["objective"].as_str().context("Expected objective text")?).await
@@ -166,25 +150,6 @@ impl Run {
         }
         self.continuing = conv.advance_goal().await?;
         Ok(self.continuing)
-    }
-}
-
-#[test]
-fn goal_refresh_keeps_unrelated_specs_and_tracks_allowed_transitions() {
-    let initial = [create_tool(), get_tool(), spec("other", "frozen", json!({}))];
-    let mut specs = std::borrow::Cow::Borrowed(initial.as_slice());
-    for (live, expected) in [
-        (vec![control_tool(), get_tool(), tool()], vec!["goal_control", "goal_get", "goal_update", "other"]),
-        (
-            vec![control_tool(), create_tool(), get_tool()],
-            vec!["goal_control", "goal_create", "goal_get", "other"],
-        ),
-        (vec![control_tool(), get_tool()], vec!["goal_control", "goal_get", "other"]),
-        (vec![get_tool(), tool()], vec!["goal_get", "goal_update", "other"]),
-        (vec![create_tool(), get_tool()], vec!["goal_create", "goal_get", "other"]),
-    ] {
-        refresh(&mut specs, &live);
-        assert_eq!(specs.iter().map(|s| s.function.name.as_str()).collect::<Vec<_>>(), expected);
     }
 }
 

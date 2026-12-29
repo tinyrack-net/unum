@@ -1,5 +1,5 @@
 (async () => {
-  const { inputs, responses, tool_results, args, storage: state } = JSON.parse(snapshot);
+  const { bindings, inputs, responses, tool_results, args, storage: state } = JSON.parse(snapshot);
   const outputs = Object.create(null), binary = Object.create(null);
   function call(frame) {
     const reply = JSON.parse(hostCall(JSON.stringify(frame)) || 'null');
@@ -14,7 +14,7 @@
     return tool_results[name].shift();
   }
   let projectDocument;
-  const browser = {
+  const browser = bindings && !bindings.document ? undefined : {
     async document(target = {}) {
       const rows = invoke('browser_snapshot', {tool: {name: 'browser_snapshot', arguments: {...target, document: true}}});
       projectDocument ??= loadProjection();
@@ -25,6 +25,10 @@
     async search(query = {}) { return invoke('tool_search', {search: query}); },
     async call(name, args = {}) { return invoke(name, {tool: {name, arguments: args}}); },
   };
+  if (bindings) {
+    if (!bindings.search) delete tools.search;
+    if (!bindings.call) delete tools.call;
+  }
   function decode(data) {
     const values=decodeBytes(data);
     if (!values) throw Error('Invalid base64');
@@ -54,11 +58,19 @@
     },
     async write(name,bytes){trace.push('write bytes '+name);delete outputs[name];binary[name]=encodeBytes(Array.from(bytes));},
   };
+  if (bindings && !bindings.read) {
+    delete files.read;
+    delete files.readText;
+  }
+  if (bindings && !bindings.write) {
+    delete files.write;
+    delete files.writeText;
+  }
   const storage = {
     async get(key) { return Object.hasOwn(state, key) ? state[key] : undefined; },
     async set(key, value) { trace.push('set ' + key); Object.defineProperty(state, key, { value, enumerable: true, configurable: true }); },
   };
-  async function fetch(url, options={}) {
+  const fetch = bindings && !bindings.fetch ? undefined : async function fetch(url, options={}) {
     const method=String(options.method ?? 'GET').toUpperCase();
     const key=method+' '+url;
     trace.push(key);
@@ -69,7 +81,7 @@
     else throw Error('Missing '+method+' fixture');
     const {status,body}=response;
     return { status, ok: status >= 200 && status < 300, text: async () => body, json: async () => JSON.parse(body), bytes: async()=>decode(body) };
-  }
+  };
   const describe = e => String(e) + (e?.stack ? '\n' + e.stack : '');
   let result, error = null;
   try {

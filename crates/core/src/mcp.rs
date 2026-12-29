@@ -844,12 +844,15 @@ impl Mcp {
     }
 
     /// Input schemas of a server's tools, loading them when not cached.
+    pub(crate) async fn cached_schemas(&self, s: &McpServer) -> HashMap<String, Value> {
+        self.schemas.lock().await.get(&(self.db.owner, s.id)).cloned().unwrap_or_default()
+    }
     pub async fn schemas(&self, s: &McpServer) -> HashMap<String, Value> {
         if let Some(m) = self.schemas.lock().await.get(&(self.db.owner, s.id)) {
             return m.clone();
         }
         let _ = tokio::time::timeout(Duration::from_secs(3), self.list_tools(s)).await;
-        self.schemas.lock().await.get(&(self.db.owner, s.id)).cloned().unwrap_or_default()
+        self.cached_schemas(s).await
     }
 
     /// Calls a tool. Questions the server asks on the way are shown in
