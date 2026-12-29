@@ -433,6 +433,21 @@ Every installation starts without an execution environment. Chat, the JavaScript
 runtime, remote MCP services and the browser do not require one. Connect a
 computer for shell access, local files, projects or environment-hosted MCP.
 
+### Shell text encoding
+
+Windows envd checks the standard PowerShell 7 location and its own PATH on first
+use. It caches a working PowerShell 7+ or falls back to Windows PowerShell 5.1.
+Only the version probe is retried, never the requested command. Restart envd to
+refresh detection. Commands run without profiles and use UTF-8 for standard
+streams and native pipelines. On 5.1, Get-Content, Set-Content, Add-Content and Out-File
+default to UTF-8 (5.1 writes a BOM); explicit `-Encoding` takes precedence.
+For legacy files and programs, specify their actual encoding or select UTF-8
+output in the program. envd does not guess code pages.
+
+Native macOS and Linux shells get a UTF-8 character locale when the inherited
+locale is unset, C or POSIX. Request environment overrides still take precedence.
+WSL commands use the distribution's shell and locale.
+
 ### Use this computer
 
 In desktop releases, **Use this computer** is off until you opt in locally
