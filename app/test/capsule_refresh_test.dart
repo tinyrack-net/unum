@@ -168,6 +168,7 @@ class _Shell {
       if (call.method == 'reply') {
         replies.add(jsonDecode(utf8.decode(base64Decode((args as Map)['data'] as String))));
       }
+      if (call.method == 'bounds') widths.add((args as Map)['width'] as int);
       if (call.method == 'close') closes++;
       return true;
     });
@@ -177,6 +178,7 @@ class _Shell {
   final WidgetTester tester;
   final replies = <Object?>[];
   String id = '';
+  final widths = <int>[];
   int starts = 0, closes = 0, _seq = 0;
   TestDefaultBinaryMessenger get messenger => tester.binding.defaultBinaryMessenger;
 
@@ -622,6 +624,22 @@ void main() {
     ]);
     await shell.load();
     expect(server.forced, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, skip: Platform.isMacOS);
+
+  testWidgets('capsule menu hides and restores the same desktop view', (t) async {
+    final shell = _Shell(t);
+    await open(t, _Session(_Server(refresh: false).api));
+    await press(t, 'Open capsule');
+    await shell.load();
+    await t.tap(find.byType(TRMenu));
+    await settle(t);
+    expect(shell.closes, 0);
+    expect(shell.widths.last, 0);
+    await t.tapAt(const Offset(10, 10));
+    await settle(t);
+    expect(shell.widths.last, greaterThan(0));
+    expect((shell.starts, shell.closes), (1, 0));
     await t.pumpWidget(const SizedBox.shrink());
   }, skip: Platform.isMacOS);
 

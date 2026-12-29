@@ -4,7 +4,7 @@ part of 'capsules_page.dart';
 mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSettings> {
   Future<void> refreshLibrary();
 
-  Widget options(PodSummary item, {VoidCallback? onOpen}) {
+  Widget options(PodSummary item, {VoidCallback? onOpen, VoidCallback? onClose}) {
     final l = context.l10n;
     // On compact web, the menu sheet must consume its synthetic history
     // entry before GoRouter writes the destination URL.
@@ -19,6 +19,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
       icon: const Icon(LucideIcons.ellipsis),
       enabled: !busy,
       onOpen: onOpen,
+      onClose: onClose,
       menuChildren: [
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.pencil),

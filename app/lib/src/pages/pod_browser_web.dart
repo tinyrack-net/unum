@@ -35,6 +35,7 @@ class PodBrowser extends StatefulWidget {
   const PodBrowser({
     required this.queries,
     required this.pod,
+    this.covered = false,
     required this.onFailure,
     this.refresh,
     this.onLoaded,
@@ -44,6 +45,7 @@ class PodBrowser extends StatefulWidget {
   final VoidCallback? onLoaded;
   final SessionQueries queries;
   final PodSummary pod;
+  final bool covered;
   final VoidCallback onFailure;
   @override
   State<PodBrowser> createState() => _PodBrowserState();
@@ -51,6 +53,14 @@ class PodBrowser extends StatefulWidget {
 
 class _PodBrowserState extends State<PodBrowser> {
   _Mounted? _view;
+  web.HTMLIFrameElement? _frame;
+
+  @override
+  void didUpdateWidget(PodBrowser oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.covered != widget.covered) _frame?.inert = widget.covered;
+  }
+
   Timer? _timer;
   late final _bridge = PodBridge(queries: widget.queries, pod: widget.pod, refresh: widget.refresh);
   bool _active = true;
@@ -109,6 +119,8 @@ class _PodBrowserState extends State<PodBrowser> {
   Future<void> _start(Object element) async {
     final frame = element as web.HTMLIFrameElement;
     frame.style.border = '0';
+    _frame = frame;
+    frame.inert = widget.covered;
     frame.title = widget.pod.title;
     try {
       if (!widget.pod.canRunBrowser) return _fail();
