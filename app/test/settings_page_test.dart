@@ -22,6 +22,8 @@ import 'support/providers.dart';
 
 class _Session implements AppSession {
   @override
+  bool get developerActive => false;
+  @override
   final activity = ActivityStore();
   @override
   final settingsExits = SettingsExits();

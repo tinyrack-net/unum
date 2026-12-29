@@ -23,8 +23,8 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              github.event.before == '7b0a013dad4e0513bcfc382d45240880a5309d25' &&
-              github.event.head_commit.message == 'Rebuild v0.1.36 without unavailable macOS runner' &&
+              github.event.before == '4602066fd691298ac80d7ab461c3bfd15bb9c490' &&
+              github.event.head_commit.message == 'Fix preview lint and settings tests for v0.1.37 without unavailable macOS runner' &&
               '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5

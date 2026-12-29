@@ -100,17 +100,15 @@ pub(crate) async fn build(
         if caps.has(name) {
             continue;
         }
+        let mut candidates = vec![spec.clone()];
+        crate::catalog::Catalog::authorize_specs(&mut candidates, &live.mcp, &turn.policy);
         let reason = if matches!(
             name.as_str(),
             "goal_update" | "goal_control" | "subagent_notify" | "capsule_capture"
         ) || crate::subagents::is_tool(name)
         {
             Reason::Context
-        } else if {
-            let mut specs = vec![spec.clone()];
-            crate::catalog::Catalog::authorize_specs(&mut specs, &live.mcp, &turn.policy);
-            specs.is_empty()
-        } {
+        } else if candidates.is_empty() {
             Reason::Policy
         } else if skill_tools::is_skill_tool(name) {
             Reason::Dependency
