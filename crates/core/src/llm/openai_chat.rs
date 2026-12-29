@@ -335,7 +335,7 @@ impl LlmClient {
                     if let Some(data) = line.trim().strip_prefix("data:")
                         && let Ok(value) = serde_json::from_str::<serde_json::Value>(data)
                     {
-                        super::check_refusal(value.get("error").unwrap_or(&value))?;
+                        return super::stream_error::fail(value.get("error").unwrap_or(&value));
                     }
                     bail!("LLM stream returned an error");
                 }
@@ -357,8 +357,7 @@ impl LlmClient {
                     result => result.context("invalid LLM stream event")?,
                 };
                 if let Some(error) = chunk.error {
-                    super::check_refusal(&error)?;
-                    bail!("LLM stream returned an error");
+                    return super::stream_error::fail(&error);
                 }
                 if let Some(u) = chunk.usage {
                     tokens.update(Protocol::Chat, &u);

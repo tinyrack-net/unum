@@ -570,7 +570,9 @@ impl Runner<'_> {
                 let has_audio = messages.iter().any(|m| m.media.iter().any(|p| p.source.audio()));
                 let inference = async {
                     crate::media::hydrate(&turn.server.attachments, &mut messages, image_edge).await?;
-                    llm.chat_stream(
+                    let active_goal = goal_mode && conv.goal_status() == Some(GoalStatus::Active);
+                    llm.chat_stream_with_goal(
+                        active_goal,
                         &messages,
                         specs,
                         None,

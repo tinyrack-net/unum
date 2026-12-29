@@ -5,6 +5,7 @@ mod image_errors;
 mod native;
 mod openai_chat;
 mod retry;
+mod stream_error;
 mod usage;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
