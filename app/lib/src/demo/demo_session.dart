@@ -649,6 +649,7 @@ class DemoBackend implements LocalBackend {
   }
 
   _Json _localConfig(String env) => {
+    'supports_disabled_save': true,
     'servers': localMcp[env] ?? {},
     'status': _localStatus(env),
     'writable': true,
@@ -658,11 +659,17 @@ class DemoBackend implements LocalBackend {
   /// Mirrors envd: changed servers are tested before the file is written.
   http.Response _patchMcp(_Json env, _Json input, http.Response Function(Object, [int]) reply) {
     final name = env['name'] as String;
+    final disabled = input['save_disabled'] as _Json?;
+    if (disabled != null) input = disabled;
     final servers = Map<String, _Json>.from(localMcp[name] ?? {});
     final set = Map<String, dynamic>.from(input['set'] as Map? ?? {});
     final errors = <String, String>{};
     for (final MapEntry(key: server, value: raw) in set.entries) {
       final command = (raw as Map)['command'] as String?;
+      if (disabled != null) {
+        if (raw['enabled'] != false) return reply({'error': 'Expected disabled server'}, 400);
+        continue;
+      }
       if (command?.startsWith('missing') ?? false) {
         errors[server] = 'Command or folder not found: $command';
       }

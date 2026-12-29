@@ -110,7 +110,19 @@ mixin _McpData<T extends StatefulWidget> on State<T>, CommandLane<T>, ResourceAc
 }
 
 String mcpLocation(AppLocalizations l, McpEntry e) {
-  if (e.env case final env?) return env.displayName;
+  if (e.env case final env?) {
+    final system = env.wsl != null
+        ? 'WSL'
+        : switch (env.os) {
+            'windows' => 'Windows',
+            'macos' => 'macOS',
+            'linux' => 'Linux',
+            _ => '',
+          };
+    return system.isEmpty || env.displayName.toLowerCase().contains(system.toLowerCase())
+        ? env.displayName
+        : '${env.displayName} · $system';
+  }
   final url = e.server!.url;
   return Uri.tryParse(url)?.host.nonEmpty ?? url;
 }
@@ -217,7 +229,6 @@ class _McpSettingsState extends State<McpSettings>
     final description = [
       mcpLocation(l, e),
       if (e.state == McpState.connected) l.mcpToolCount(e.toolCount),
-      if (e.server?.source == 'agent') l.mcpAddedByUnum,
     ].join(' · ');
     return TRNavigationRow(
       key: ValueKey(e.id),
@@ -267,21 +278,41 @@ class _McpSettingsState extends State<McpSettings>
       heading: const SettingsHeading.category(SettingsCategory.mcp),
       error: error,
       retry: reload,
-      tools: BrowseTools(
-        controller: _search,
-        placeholder: l.mcpSearch,
-        searching: _searching,
-        toggle: () => setState(() => _searching = !_searching),
-        changed: (v) => setState(() => _query = v.trim().toLowerCase()),
-        filter: BrowseTools.choices(
-          label: l.mcpFilter,
-          items: filters,
-          value: _filter,
-          change: (v) => setState(() => _filter = v ?? 'all'),
-          enabled: all != null,
-        ),
-      ),
+      tools: all?.isEmpty == true && !_searching
+          ? null
+          : BrowseTools(
+              controller: _search,
+              placeholder: l.mcpSearch,
+              searching: _searching,
+              toggle: () => setState(() => _searching = !_searching),
+              changed: (v) => setState(() => _query = v.trim().toLowerCase()),
+              filter: BrowseTools.choices(
+                label: l.mcpFilter,
+                items: filters,
+                value: _filter,
+                change: (v) => setState(() => _filter = v ?? 'all'),
+                enabled: all != null,
+              ),
+            ),
       children: [
+        if (_access != null || error == null)
+          TRSettingsGroup(
+            children: [
+              if (_access == null)
+                TRNavigationRow.staticContent(
+                  label: Text(l.mcpLetUnumAddServices),
+                  description: Text(l.mcpYouStillChooseWhetherToSignIn),
+                  trailing: const LoadingRegion(child: loadingSwitch),
+                )
+              else
+                TRNavigationRow.toggle(
+                  label: Text(l.mcpLetUnumAddServices),
+                  description: Text(l.mcpYouStillChooseWhetherToSignIn),
+                  checked: _access == 'manage',
+                  onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
+                ),
+            ],
+          ),
         ...settingsCollection(
           items: all == null ? null : shown,
           error: error,
@@ -312,30 +343,6 @@ class _McpSettingsState extends State<McpSettings>
             TRSettingsGroup(children: [for (final e in rows) _row(e)]),
           ],
         ),
-        if (_access != null || error == null)
-          TRSettingsGroup(
-            children: [
-              TRDisclosureRow(
-                label: Text(l.mcpAdvanced),
-                content: TRDividedRows(
-                  children: [
-                    AppText.support(l.mcpYouStillChooseWhetherToSignIn),
-                    if (_access == null)
-                      TRNavigationRow.staticContent(
-                        label: Text(l.mcpLetUnumAddServices),
-                        trailing: const LoadingRegion(child: loadingSwitch),
-                      )
-                    else
-                      TRNavigationRow.toggle(
-                        label: Text(l.mcpLetUnumAddServices),
-                        checked: _access == 'manage',
-                        onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
       ],
     );
   }
@@ -558,13 +565,16 @@ class _McpDetailState extends State<McpDetail>
         throw ApiException(409, l.draftConflict);
       }
     }
-    final config = await api.updateEnvMcp(
-      env,
-      set: {name: next},
-      remove: [if (name != e.name) e.name],
+    final remove = [if (name != e.name) e.name];
+    final LocalMcpConfig config;
+    if (anyway || (edited && _draft.disabled)) {
+      if (!latest.supportsDisabledSave) throw ApiException(409, l.mcpDisabledUnsupported);
+      next['enabled'] = false;
+      config = await api.saveDisabledMcp(env, set: {name: next}, remove: remove);
+    } else {
       // Only the switch changed: a failing server stays on with its error.
-      allowErrors: anyway || !edited,
-    );
+      config = await api.updateEnvMcp(env, set: {name: next}, remove: remove, allowErrors: !edited);
+    }
     session.queries.invalidate([Queries.envs]);
     if (!mounted) return name;
     setState(() {
@@ -662,7 +672,10 @@ class _McpDetailState extends State<McpDetail>
                 TRDisclosureButton(label: Text(l.mcpShowDetails), content: AppText.selectableCode(raw)),
             ],
           ),
-          actions: [if (e.manageable) action(l.mcpTryAgain, LucideIcons.refreshCw, () => retry(e))],
+          actions: [
+            if (e.manageable && !_connectionDirty)
+              action(l.mcpTryAgain, LucideIcons.refreshCw, () => retry(e)),
+          ],
         );
       case McpState.unavailable:
         return TRAlert(
@@ -743,39 +756,6 @@ class _McpDetailState extends State<McpDetail>
   static String _quote(String s) =>
       s.isEmpty || s.contains(RegExp(r'''[\s"']''')) ? '"${s.replaceAll('"', r'\"')}"' : s;
 
-  Widget _tools(McpEntry e) {
-    final l = context.l10n;
-    final tools = e.server?.tools;
-    if (e.toolNames.isEmpty) {
-      // Same divided group as a loaded list, so the note reads as the list's
-      // only row rather than as a label for the page.
-      return Section.list(
-        title: l.mcpToolsHeading('0'),
-        children: [TRNavigationRow.staticContent(label: Text(l.mcpNoTools))],
-      );
-    }
-    return Section.list(
-      title: l.mcpToolsHeading('${e.toolNames.length}'),
-      children: [
-        if (tools != null)
-          for (final t in tools)
-            TRNavigationRow.staticContent(
-              label: Text(t.name),
-              description: t.description.isEmpty && !t.readOnly
-                  ? null
-                  : Text(
-                      [
-                        if (t.readOnly) l.commonReadOnly,
-                        if (t.description.isNotEmpty) t.description,
-                      ].join(' · '),
-                    ),
-            )
-        else
-          for (final name in e.toolNames) TRNavigationRow.staticContent(label: Text(name)),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -828,21 +808,32 @@ class _McpDetailState extends State<McpDetail>
         ?status,
         TRFlowColumn.group(
           children: [
-            AppText.support(l.mcpUseServiceHint),
             TRSettingsGroup(
               children: [
                 TRNavigationRow.toggle(
                   label: Text(l.mcpUseService),
+                  description: Text(l.mcpUseServiceHint),
                   checked: enabled,
                   onChanged: !writable || working
                       ? null
                       : (v) => setState(() => _enabled = v == _savedEnabled(e) ? null : v),
                 ),
+                if (e.state == McpState.connected && e.toolNames.isNotEmpty)
+                  TRNavigationRow(
+                    label: Text(l.mcpToolsLabel),
+                    description: Text(l.mcpToolCount(e.toolNames.length)),
+                    onPressed: () => context.go('${GoRouterState.of(context).matchedLocation}/tools'),
+                  )
+                else if (e.state == McpState.connected)
+                  TRNavigationRow.staticContent(
+                    label: Text(l.mcpToolsLabel),
+                    description: Text(e.toolCount == 0 ? l.mcpEmptyTools : l.mcpToolCount(e.toolCount)),
+                  ),
               ],
             ),
           ],
         ),
-        _tools(e),
+
         if (e.server case final s? when s.tools.isNotEmpty && (policy != null || error == null))
           TRFlowColumn.group(
             children: [
@@ -866,15 +857,19 @@ class _McpDetailState extends State<McpDetail>
               update: setState,
               leading: TRNavigationRow.staticContent(
                 label: Text(l.mcpWhere),
-                description: AppText.selectableDetail(e.env!.displayName),
+                description: AppText.selectableDetail(mcpLocation(l, e)),
               ),
             ),
           ),
           McpSaveNotice(
             draft: _draft,
-            hint: l.mcpStepTestHint,
+            hint: enabled
+                ? l.mcpStepTestHint
+                : _config?.supportsDisabledSave == true
+                ? l.mcpSaveAnyway
+                : l.mcpDisabledUnsupported,
             busy: working,
-            saveAnyway: () => _save(anyway: true),
+            saveAnyway: _config?.supportsDisabledSave == true ? () => _save(anyway: true) : null,
           ),
           if (writable && _raw != null) TRSettingsGroup(children: [_checkRow(e)]),
         ] else
@@ -958,4 +953,84 @@ class _TokenDialogState extends State<_TokenDialog> with CommandLane, EditorSubm
     fields: {_token: ''},
     primaryAction: submitAction(context.l10n.commonSave),
   );
+}
+
+/// A child route keeps the parent editor mounted, including unsaved changes.
+class McpToolsPage extends StatefulWidget {
+  const McpToolsPage({required this.session, required this.id, super.key});
+  final AppSession session;
+  final String id;
+  @override
+  State<McpToolsPage> createState() => _McpToolsPageState();
+}
+
+class _McpToolsPageState extends State<McpToolsPage>
+    with CommandLane, ResourceActions, LiveResources, _McpData {
+  @override
+  AppSession get session => widget.session;
+  final _search = TextEditingController();
+  bool _searching = false;
+  String _query = '';
+  @override
+  void initState() {
+    super.initState();
+    startWatching();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final e = entries?.where((x) => x.id == widget.id).firstOrNull;
+    final descriptions = <String, String>{
+      if (e?.server case final server?)
+        for (final t in server.tools)
+          t.name: [if (t.readOnly) l.commonReadOnly, if (t.description.isNotEmpty) t.description].join(' · '),
+    };
+    final names = e?.toolNames
+        .where((name) => '$name ${descriptions[name] ?? ''}'.toLowerCase().contains(_query))
+        .toList();
+    return SettingsPage(
+      pattern: const Detail(),
+      leading: const SettingsUp(),
+      heading: SettingsHeading.secondary(
+        e == null ? l.mcpToolsLabel : l.mcpToolsHeading('${e.toolNames.length}'),
+      ),
+      error: error,
+      retry: reload,
+      tools: BrowseTools(
+        controller: _search,
+        placeholder: l.mcpSearchTools,
+        searching: _searching,
+        toggle: () => setState(() => _searching = !_searching),
+        changed: (v) => setState(() => _query = v.trim().toLowerCase()),
+      ),
+      children: [
+        if (entries == null && error == null)
+          const LoadingRows(settings: true)
+        else if (e == null && error == null)
+          SettingsEmptyState(l.mcpNotFound)
+        else if (e != null && e.state != McpState.connected)
+          SettingsEmptyState(l.mcpNoTools)
+        else if (e != null && names != null && names.isEmpty)
+          SettingsEmptyState(_query.isEmpty ? l.mcpEmptyTools : l.mcpNoToolMatches)
+        else if (e != null && names != null)
+          Section.list(
+            title: e.title,
+            children: [
+              for (final name in names)
+                TRNavigationRow.staticContent(
+                  label: Text(name),
+                  description: (descriptions[name] ?? '').isEmpty ? null : Text(descriptions[name]!),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
 }

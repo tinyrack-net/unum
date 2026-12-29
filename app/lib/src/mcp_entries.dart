@@ -303,6 +303,16 @@ enum McpField { name, url, command, folder, variables }
 /// A plain sentence for a raw envd or server error, and the field to check.
 (String, McpField?) explainMcpError(AppLocalizations l, String raw) {
   final text = raw.toLowerCase();
+  // Keep compatibility with envd versions returning only the OS message.
+  if (text.contains('mcp_untrusted_mount_point') ||
+      text.contains('os error 448') ||
+      text.contains('untrusted mount point')) {
+    return (l.mcpMount, text.contains('mcp_cwd_invalid') ? McpField.folder : McpField.command);
+  }
+  if (text.contains('mcp_cwd_invalid')) return (l.mcpBadFolder, McpField.folder);
+  if (text.contains('mcp_path_not_found') || text.contains('mcp_command_not_found')) {
+    return (l.mcpBadCommand, McpField.command);
+  }
   if (text.contains('command or folder not found')) return (l.mcpErrorNotFound, McpField.command);
   if (text.contains('no response within')) return (l.mcpErrorTimeout, null);
   if (text.contains('permission denied')) return (l.mcpErrorPermission, McpField.command);

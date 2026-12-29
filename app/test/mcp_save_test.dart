@@ -34,7 +34,7 @@ class _Api extends Fake implements CoreApi {
     'other': {'command': 'uvx'},
   };
   final patches = <Map<String, dynamic>>[];
-  bool checked = false, oldEnvd = false;
+  bool checked = false, oldEnvd = false, supportsDisabledSave = true;
 
   @override
   Future<List<McpServerInfo>> mcpServers() async => [_server()];
@@ -110,8 +110,12 @@ class _Api extends Fake implements CoreApi {
     }),
   ];
   @override
-  Future<LocalMcpConfig> envMcp(String env) async =>
-      LocalMcpConfig.fromJson({'servers': local, 'status': _status, 'writable': true});
+  Future<LocalMcpConfig> envMcp(String env) async => LocalMcpConfig.fromJson({
+    'servers': local,
+    'status': _status,
+    'writable': true,
+    'supports_disabled_save': supportsDisabledSave,
+  });
   @override
   Future<LocalMcpConfig> updateEnvMcp(
     String env, {
@@ -127,6 +131,20 @@ class _Api extends Fake implements CoreApi {
     }
     patches.add({'set': set, 'remove': remove, 'allow': allowErrors});
     if (failTest && !allowErrors) throw const ApiException(400, 'files: Command or folder not found: nope');
+    return _apply(env, set, remove);
+  }
+
+  @override
+  Future<LocalMcpConfig> saveDisabledMcp(
+    String env, {
+    required Map<String, dynamic> set,
+    List<String> remove = const [],
+  }) async {
+    patches.add({'set': set, 'remove': remove, 'disabledSave': true});
+    return _apply(env, set, remove);
+  }
+
+  Future<LocalMcpConfig> _apply(String env, Map<String, dynamic> set, List<String> remove) {
     local = {
       for (final e in local.entries)
         if (!remove.contains(e.key)) e.key: e.value,
@@ -306,24 +324,25 @@ void main() {
   });
 
   for (final old in [false, true]) {
-    testWidgets('checking a local service that is off ${old ? 'needs a newer envd' : 'lists its tools'}', (
-      t,
-    ) async {
-      final session = await open(t, 'pc~files', (api) {
-        api.oldEnvd = old;
-        api.local['files']['enabled'] = false;
-      });
-      final l = words(t);
-      await pressPermission(t, l.mcpCheck);
-      expect(session.api.calls, ['refresh']);
-      expect(session.api.patches, isEmpty);
-      expect(find.text(old ? l.mcpCheckNeedsUpdate : l.mcpFoundTools(1)), findsOneWidget);
-      expect(find.text('read'), old ? findsNothing : findsOneWidget);
-      expect(isOn(t), isFalse);
-      // Save tests an edited connection itself.
-      await type(t, l.mcpCommand, 'bunx');
-      expect(row(t, l.mcpCheck).onPressed, isNull);
-    });
+    testWidgets(
+      'checking a local service that is off ${old ? 'needs a newer envd' : 'reports its tool count'}',
+      (t) async {
+        final session = await open(t, 'pc~files', (api) {
+          api.oldEnvd = old;
+          api.local['files']['enabled'] = false;
+        });
+        final l = words(t);
+        await pressPermission(t, l.mcpCheck);
+        expect(session.api.calls, ['refresh']);
+        expect(session.api.patches, isEmpty);
+        expect(find.text(old ? l.mcpCheckNeedsUpdate : l.mcpFoundTools(1)), findsOneWidget);
+        expect(find.text(l.mcpToolsLabel), findsNothing);
+        expect(isOn(t), isFalse);
+        // An unsaved connection cannot be checked.
+        await type(t, l.mcpCommand, 'bunx');
+        expect(row(t, l.mcpCheck).onPressed, isNull);
+      },
+    );
   }
 
   testWidgets('a local service saves its switch and connection in one write', (t) async {
@@ -343,7 +362,7 @@ void main() {
           },
         },
         'remove': <String>[],
-        'allow': false,
+        'disabledSave': true,
       },
     ]);
     expect(canSavePermissions(t), isFalse);
@@ -358,9 +377,47 @@ void main() {
     expect(session.api.local['files']['command'], 'npx');
     expect(canSavePermissions(t), isTrue);
     await pressPermission(t, l.mcpSaveAnyway);
-    expect(session.api.patches.last['allow'], isTrue);
+    expect(session.api.patches.first['allow'], isFalse);
+    expect(session.api.patches.last['disabledSave'], isTrue);
+    expect(session.api.local['files']['enabled'], isFalse);
+    expect(isOn(t), isFalse);
     expect(session.api.local['files']['command'], 'nope');
     expect(canSavePermissions(t), isFalse);
+  });
+
+  testWidgets('unsupported environments never offer saving after a failed test', (t) async {
+    final session = await open(
+      t,
+      'pc~files',
+      (api) => api
+        ..supportsDisabledSave = false
+        ..failTest = true,
+    );
+    final l = words(t);
+    await type(t, l.mcpCommand, 'nope');
+    await savePermissions(t);
+    expect(find.text(l.mcpCouldNotConnect), findsOneWidget);
+    expect(find.text(l.mcpSaveAnyway), findsNothing);
+    expect(session.api.patches.single['allow'], isFalse);
+  });
+
+  testWidgets('disabled edits recheck support before writing', (t) async {
+    final session = await open(t, 'pc~files', (api) => api.local['files']['enabled'] = false);
+    final l = words(t);
+    await type(t, l.mcpCommand, 'bunx');
+    session.api.supportsDisabledSave = false;
+    await savePermissions(t);
+    expect(find.text(l.mcpDisabledUnsupported), findsOneWidget);
+    expect(session.api.patches, isEmpty);
+    expect(canSavePermissions(t), isTrue);
+  });
+
+  testWidgets('switch-only changes still work without disabled save support', (t) async {
+    final session = await open(t, 'pc~files', (api) => api.supportsDisabledSave = false);
+    await toggle(t);
+    await savePermissions(t);
+    expect(session.api.patches.single['allow'], isTrue);
+    expect(session.api.local['files']['enabled'], isFalse);
   });
 
   testWidgets('a taken name or a connection changed elsewhere is never overwritten', (t) async {

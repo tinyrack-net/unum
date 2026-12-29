@@ -25,7 +25,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('all-chat scope and remote address precede optional paste help', (tester) async {
+  testWidgets('setup precedes location and keeps a single editable URL', (tester) async {
     await open(tester, 'mcp.create');
     expect(find.byType(TRStepsRoot), findsNothing);
     expect(find.byType(TRRadioGroup), findsNothing);
@@ -34,9 +34,13 @@ void main() {
     expect(tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).first).value, 'remote');
     final paste = find.byType(TRTextField).first;
     final field = tester.widget<TRTextField>(paste);
-    expect(field.label, l.mcpServerURL);
-    expect(field.help, isNull);
-    expect(find.ancestor(of: find.text(l.mcpPasteHelp), matching: find.byType(TRSettingsForm)), findsNothing);
+    expect(field.label, l.mcpPaste);
+    expect(field.help, isNotNull);
+    expect(tester.getTopLeft(paste).dy, lessThan(tester.getTopLeft(find.byType(TRSelect<String>).first).dy));
+    expect(
+      find.ancestor(of: find.text(l.mcpPasteHelp), matching: find.byType(TRSettingsForm)),
+      findsOneWidget,
+    );
     expect(find.text(l.mcpPasteHint), findsNothing);
     const url = 'https://mcp.notion.com/mcp';
     await tester.enterText(paste, url);
@@ -53,7 +57,7 @@ void main() {
     expect(field.controller!.text, url);
     final address = tester
         .widgetList<TRTextField>(find.byType(TRTextField))
-        .singleWhere((f) => f.label == l.mcpServerURL);
+        .singleWhere((f) => f.label == l.mcpPaste);
     expect(address.controller, same(field.controller));
     expect(address.controller!.text, url);
     await tester.enterText(paste, "");

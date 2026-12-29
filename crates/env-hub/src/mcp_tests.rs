@@ -101,8 +101,13 @@ async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> 
     let (result, ()) = tokio::join!(hub.mcp_settings("desktop"), async {
         let HubToEnvd::Request { id, op } = rx.recv().await.unwrap() else { panic!() };
         assert!(matches!(op, Op::McpGet));
-        let config =
-            LocalMcpConfig { servers: Default::default(), status: vec![], writable: true, path: None };
+        let config = LocalMcpConfig {
+            servers: Default::default(),
+            status: vec![],
+            writable: true,
+            supports_disabled_save: false,
+            path: None,
+        };
         conn.complete(id, OpResult::Ok { value: OpValue::McpConfig(config) });
     });
     assert!(result?.writable);

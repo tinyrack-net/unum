@@ -4,6 +4,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart' show DeepCollectionEquality;
+
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -463,13 +465,14 @@ class LocalMcpConfig {
   LocalMcpConfig.fromJson(Map<String, dynamic> j)
     : servers = Map<String, dynamic>.from(j['servers'] as Map),
       status = [for (final s in j['status'] as List) LocalMcpServer.fromJson(s as Map<String, dynamic>)],
+      supportsDisabledSave = j['supports_disabled_save'] == true,
       writable = j['writable'] as bool,
       path = j['path'] as String?;
 
   /// `mcpServers` entries.
   final Map<String, dynamic> servers;
   final List<LocalMcpServer> status;
-  final bool writable;
+  final bool writable, supportsDisabledSave;
   final String? path;
 }
 
@@ -2824,6 +2827,38 @@ class CoreApi {
           .timeout(Duration(seconds: 45 + 15 * ((set.length + refresh.length + 3) ~/ 4))),
     ) as Map<String, dynamic>,
   );
+
+  /// Never downgrade to a normal set: older environments would run the command.
+  Future<LocalMcpConfig> saveDisabledMcp(
+    String env, {
+    required Map<String, dynamic> set,
+    List<String> remove = const [],
+  }) async {
+    if (set.isEmpty || set.values.any((v) => v is! Map || v['enabled'] != false)) {
+      throw ArgumentError('Disabled entries required');
+    }
+    final saved = LocalMcpConfig.fromJson(
+      await _json(
+        _http
+            .patch(
+              config.http('/api/envs/${Uri.encodeComponent(env)}/mcp'),
+              headers: _headers,
+              body: jsonEncode({
+                'save_disabled': {'set': set, 'remove': remove},
+              }),
+            )
+            .timeout(const Duration(seconds: 45)),
+      ) as Map<String, dynamic>,
+    );
+    if (!saved.supportsDisabledSave ||
+        remove.any(saved.servers.containsKey) ||
+        set.entries.any(
+          (entry) => !const DeepCollectionEquality().equals(saved.servers[entry.key], entry.value),
+        )) {
+      throw const ApiException(409, 'Disabled configuration was not confirmed');
+    }
+    return saved;
+  }
 
   Future<String> envHome(String name) async =>
       await _json(_http.get(config.http('/api/envs/$name/home'), headers: _headers)) as String;
