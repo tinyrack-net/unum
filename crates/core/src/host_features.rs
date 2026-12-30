@@ -81,7 +81,7 @@ pub(crate) fn required(name: &str) -> Requirement {
 
 pub(crate) fn capsule_callable(name: &str) -> bool {
     let requirement = required(name);
-    requirement.from_code() && requirement != Connect
+    requirement.is_callable_from_code() && requirement != Connect
 }
 
 pub(crate) fn refresh_callable(name: &str) -> bool {
@@ -124,7 +124,7 @@ impl Requirement {
             Standard | Page(_) | BrowserSession | Connect | Dispatcher | RuntimeEntry => true,
         }
     }
-    pub(crate) fn from_code(self) -> bool {
+    pub(crate) fn is_callable_from_code(self) -> bool {
         matches!(self, Standard | ParentChat | Page(_) | BrowserSession | Connect | Scheduler)
     }
 }
@@ -138,10 +138,10 @@ fn input_never_comes_from_automation() {
         assert!(req.available(false, false, false));
         assert!(!req.available(false, true, true));
         assert!(!req.available(true, false, true));
-        assert!(!req.from_code());
+        assert!(!req.is_callable_from_code());
     }
     for name in ["browser_snapshot", "browser_open", "browser_upload", "browser_download", "file_preview"] {
-        assert!(required(name).from_code());
+        assert!(required(name).is_callable_from_code());
         assert!(required(name).available(false, true, false));
     }
 }
