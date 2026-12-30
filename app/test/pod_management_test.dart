@@ -100,15 +100,18 @@ class _Api implements CoreApi {
     return PodView(revision, ++runs, '<p>Account snapshot $runs</p>');
   }
 
+  Map<String, dynamic> accessResponse = _access;
   int? sourceRevision = 2;
   int saveAttempts = 0;
   @override
   Future<CapsuleAccess> capsuleAccess(String id) async {
-    return CapsuleAccess.fromJson({..._access, 'source_revision': sourceRevision});
+    expect(id, item.id);
+    return CapsuleAccess.fromJson({...accessResponse, 'source_revision': sourceRevision});
   }
 
   @override
   Future<CapsuleAccess> saveCapsuleAccess(String id, CapsuleAccess access) async {
+    expect(id, item.id);
     saveAttempts++;
     if (conflict) throw const ApiException(409, 'Conflict');
     return saved = access;
@@ -231,8 +234,10 @@ Future<_Api> _show(
   bool running = false,
   bool dark = false,
   GlobalKey? boundary,
+  PodSummary? item,
 }) async {
   final session = _Session();
+  if (item != null) session.api.item = item;
   session.api.allowRun = running;
   addTearDown(session.dispose);
   await t.pumpWidget(
@@ -374,6 +379,57 @@ void main() {
     expect((await api.saveCapsuleAccess('counter', snapshot)).toJson(), _access);
     expect(methods, ['GET', 'PUT']);
   });
+  for (final (decision, label) in [
+    (CapsuleDecision.allow, _l.permAllow),
+    (CapsuleDecision.deny, _l.permDeny),
+  ]) {
+    testWidgets('websearch permissions: ${decision.name} browser_snapshot and bind search profile', (
+      t,
+    ) async {
+      await t.binding.setSurfaceSize(const Size(1120, 820));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final key = GlobalKey();
+      const item = PodSummary('websearch', 'Web search', 2, tools: ['lookup']);
+      final api = await _show(t, boundary: key, item: item);
+      // Server projection of lookup.calls and permissions.profiles, not a client-side manifest parser.
+      api.accessResponse = const {
+        'revision': _accessToken,
+        'tools': {'browser_open': 'allow', 'browser_snapshot': 'ask'},
+        'network': <String, dynamic>{},
+        'credentials': <String, dynamic>{},
+        'environments': <String, dynamic>{},
+        'profiles': {'search': null},
+      };
+      await _menu(t, _l.capsulePermissions, title: item.title);
+      expect(find.text('browser_open'), findsOneWidget);
+      expect(find.text('browser_snapshot'), findsOneWidget);
+      expect(find.byType(TRSelect<CapsuleDecision>), findsNWidgets(2));
+      for (final name in [
+        'ask_user',
+        'request_credential',
+        'browser_request_help',
+        'browser_enter_code',
+        'browser_dialog',
+      ]) {
+        expect(find.textContaining(name), findsNothing);
+      }
+      await _tap(t, _l.permAsk);
+      await _tap(t, label);
+      await _tap(t, _l.capsuleAccessUnbound);
+      await _tap(t, 'Work');
+      expect(api.saveAttempts, 0);
+      await _capture(t, key, 'websearch-${decision.name}');
+      await _tap(t, _l.commonSave);
+      expect(api.saveAttempts, 1);
+      expect(api.saved!.toJson(), {
+        ...api.accessResponse,
+        'source_revision': item.revision,
+        'tools': {'browser_open': 'allow', 'browser_snapshot': decision.name},
+        'profiles': {'search': 'work'},
+      });
+    });
+  }
+
   testWidgets('permissions list only matching Vault IDs, unbind and save exact scopes', (t) async {
     final api = await _show(t);
     await _menu(t, _l.capsulePermissions);

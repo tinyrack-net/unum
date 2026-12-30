@@ -389,6 +389,7 @@ async fn explicit_rules_and_capsule_access_win() -> Result<()> {
     {
         assert!(approval.tool(tool).is_err(), "{tool}");
     }
+    use crate::host_features::{BrowserUse, Requirement, refresh_callable, required};
     for (tool, class) in [
         ("browser_click", BrowserUse::Act),
         ("browser_select", BrowserUse::Act),
@@ -396,7 +397,7 @@ async fn explicit_rules_and_capsule_access_win() -> Result<()> {
         ("browser_blockers", BrowserUse::Read),
         ("browser_wait", BrowserUse::Read),
     ] {
-        assert_eq!(browser_use(tool), Some(class));
+        assert_eq!(required(tool), Requirement::Page(class));
         approval.tool(tool)?;
     }
     // Every browser tool this build offers is either classified or known to need the owner.
@@ -413,7 +414,7 @@ async fn explicit_rules_and_capsule_access_win() -> Result<()> {
                 | "browser_request_help"
                 | "browser_dialog"
         );
-        assert_eq!(browser_use(name).is_none(), owner, "{name}");
+        assert_eq!(!refresh_callable(name), owner, "{name}");
     }
     // No owner interaction is available to approve a capsule's Ask.
     let mut access = super::super::access::load(app, "site").await?;

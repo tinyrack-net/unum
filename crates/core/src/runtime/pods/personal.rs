@@ -1,4 +1,4 @@
-//! Personal data only. A Capsule has no turn, interactive approvals or generic dispatcher.
+//! Account-scoped operations. A Capsule has no turn, interactive approvals or generic dispatcher.
 use crate::{
     UserScope, features,
     policy::{self, Decision, Policy},
@@ -10,6 +10,10 @@ use unum_proto::{client::TranscriptItem, features::Access, skills::SkillAccess};
 use uuid::Uuid;
 
 const READ: &[&str] = &[
+    "time_now",
+    "device_list",
+    "env_list",
+    "file_search",
     "notes_search",
     "notes_read",
     "project_list",
@@ -32,7 +36,7 @@ pub(super) fn is_read(name: &str) -> bool {
     READ.contains(&name)
 }
 
-fn permitted(policy: &Policy, write: bool, name: &str, args: &Value) -> bool {
+pub(super) fn permitted(policy: &Policy, write: bool, name: &str, args: &Value) -> bool {
     let auto = |n| policy::decide(policy, n, None, false, args) == Decision::Auto;
     (is_read(name) || (write && WRITE.contains(&name)))
         && auto(name)
@@ -131,11 +135,27 @@ pub(super) async fn call(
     ensure!(args.is_object(), "invalid personal tool arguments");
     let db = &app.store.db;
     let current = app.store.policy().await?;
-    ensure!(permitted(&current, write, name, &args), UNAVAILABLE);
+    ensure!(current.revision == policy.revision && permitted(&current, write, name, &args), UNAVAILABLE);
     let skills = skill_tools::Permissions::new(&current, SkillAccess::Read);
     match name {
         "notes_search" | "notes_read" | "notes_write" | "notes_delete" => {
             features::personal_note(app, name, &args).await
+        }
+        "time_now" => Ok(serde_json::from_str(&crate::agent::current_time(&args, chrono::Utc::now())?)?),
+        "device_list" => Ok(serde_json::from_str(&app.devices.call("device_list", &args, &current).await?)?),
+        "env_list" => {
+            // No turn-scoped MCP inventory here. Never expose unfiltered routes.
+            ensure!(args.get("include_mcp_tools").is_none_or(|v| v.as_bool() == Some(false)), UNAVAILABLE);
+            let mut envs = app.hub.list().await?;
+            for env in &mut envs {
+                env.mcp_tools.clear();
+                env.mcp_servers.clear();
+            }
+            Ok(json!(envs))
+        }
+        "file_search" => {
+            ensure!(args["conversation_id"] != "current", "no current conversation");
+            Ok(serde_json::from_str(&app.attachments.browse(Uuid::nil(), &args, true).await?)?)
         }
         "project_list" => Ok(json!(app.projects.list().await?)),
         "project_rename" => {

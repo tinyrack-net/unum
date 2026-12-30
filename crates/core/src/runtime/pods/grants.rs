@@ -83,7 +83,7 @@ async fn search(
     policy: &Policy,
     write: bool,
     q: Value,
-    caller: &str,
+    backend: Option<&str>,
     access: &CapsuleAccess,
 ) -> Result<Value> {
     ensure!(q.is_object(), "invalid search");
@@ -96,13 +96,17 @@ async fn search(
     let filter: Option<Vec<String>> = q.get("names").cloned().map(serde_json::from_value).transpose()?;
     let mut names = personal::names(app, policy, write).await?;
     names.extend(services::names(app, policy, write).await?);
-    names.extend(
-        app.runtime
-            .isolated_capsule_tools()
-            .await?
-            .into_iter()
-            .filter(|n| permitted(policy, n) && target(n).is_ok_and(|(id, _)| id != caller)),
-    );
+    // A view-exposed tool cannot invoke even an isolated capsule. Don't
+    // advertise routes here that its dispatch path must reject.
+    if let Some(caller) = backend {
+        names.extend(
+            app.runtime
+                .isolated_capsule_tools()
+                .await?
+                .into_iter()
+                .filter(|n| permitted(policy, n) && target(n).is_ok_and(|(id, _)| id != caller)),
+        );
+    }
     let matches = names
         .into_iter()
         .filter(|n| allowed(access, n))
@@ -113,7 +117,8 @@ async fn search(
     Ok(json!({"matches":matches}))
 }
 fn allowed(access: &CapsuleAccess, name: &str) -> bool {
-    access.tools.get(name).is_some_and(|decision| decision == "allow")
+    crate::host_features::capsule_callable(name)
+        && access.tools.get(name).is_some_and(|decision| decision == "allow")
 }
 
 #[test]
@@ -124,6 +129,18 @@ fn exact_noninteractive_tool_access() {
     access.tools.insert("notes_write".into(), "ask".into());
     access.tools.insert("notes_search".into(), "deny".into());
     assert!(allowed(&access, "notes_read"));
+    for name in [
+        "ask_user",
+        "browser_enter_code",
+        "request_credential",
+        "tool_execute",
+        "capsule_capture",
+        "runtime_run",
+        "mcp_add",
+    ] {
+        access.tools.insert(name.into(), "allow".into());
+        assert!(!allowed(&access, name), "{name}");
+    }
     for name in ["notes_write", "notes_search", "notes_read_more", "Notes_read"] {
         assert!(!allowed(&access, name));
     }
@@ -223,11 +240,18 @@ impl View<'_> {
                 let (status, body) = https::get(&f.url).await?;
                 Reply::Data(json!({"status":status,"body":body}))
             }
-            Frame::Search(q) => Reply::Tool(search(app, &policy, write, q, id, &access).await?.to_string()),
+            Frame::Search(q) => Reply::Tool(
+                search(app, &policy, write, q, self.tool.is_none().then_some(*id), &access)
+                    .await?
+                    .to_string(),
+            ),
             Frame::Tool { name, arguments } => {
                 ensure!(allowed(&access, &name), "tool not permitted");
                 ensure!(self.tool.is_none() || !name.starts_with("capsule__"), "nested capsule unavailable");
                 ensure!(arguments.is_object(), "invalid arguments");
+                if !name.starts_with("capsule__") && !name.starts_with("mcp__") {
+                    ensure!(personal::permitted(&policy, write, &name, &arguments), "tool not permitted");
+                }
                 // Remote tools and other capsules can mutate state even if their
                 // names suggest reads. Only known personal reads are exempt.
                 if write && !personal::is_read(&name) {
