@@ -1,3 +1,5 @@
+import 'package:unum_app/src/pages/settings_page.dart' show SettingsCategory;
+
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +11,7 @@ import 'package:unum_app/src/chat/request_card.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/archive_page.dart';
+import 'package:unum_app/src/pages/data_page.dart';
 import 'package:unum_app/src/session.dart';
 
 class _ArchiveApi implements CoreApi {
@@ -16,6 +19,23 @@ class _ArchiveApi implements CoreApi {
   final ids = ['old', 'new'];
   final requests = <(String, String?)>[];
   int pageSize = 50;
+  int fileDays = 90;
+  @override
+  Future<FileTimeline> filePage({
+    FileQuery search = const FileQuery(),
+    String? cursor,
+    int? limit,
+    bool summary = false,
+  }) async {
+    expect(summary, isTrue);
+    return FileTimeline(fileDays, 0, 0, []);
+  }
+
+  @override
+  Future<void> setRetention(int days) async {
+    fileDays = days;
+  }
+
   final changes = <(int, int)>[];
   @override
   Future<ArchiveList> archiveList({String query = '', String? cursor}) async {
@@ -88,23 +108,28 @@ class _Session extends AppSession {
   }
 }
 
-Future<void> _show(WidgetTester t, _Session session, {required bool viewer}) async {
+Future<void> _show(WidgetTester t, _Session session, {required bool viewer, bool files = false}) async {
   await t.pumpWidget(
     MaterialApp(
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
       home: Scaffold(
-        body: ArchiveSettings(key: ValueKey(viewer), session: session, viewer: viewer),
+        body: viewer
+            ? ArchiveSettings(session: session, viewer: true)
+            : DataSettings(
+                session: session,
+                category: files ? SettingsCategory.files : SettingsCategory.archive,
+              ),
       ),
     ),
   );
   await t.pumpAndSettle();
 }
 
-Future<_Session> _open(WidgetTester t, {bool viewer = true}) async {
+Future<_Session> _open(WidgetTester t, {bool viewer = true, bool files = false}) async {
   final session = _Session();
   addTearDown(session.dispose);
-  await _show(t, session, viewer: viewer);
+  await _show(t, session, viewer: viewer, files: files);
   return session;
 }
 
@@ -198,6 +223,28 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Chat new'), findsNothing);
   });
+
+  testWidgets(
+    'file settings expose retention without duplicating the library and confirms file expiry independently',
+    (t) async {
+      final session = await _open(t, viewer: false, files: true);
+      final l = t.element(find.byType(DataSettings)).l10n;
+      expect(find.text(l.manageFiles), findsNothing);
+      expect(find.text(l.filesRetention), findsOneWidget);
+      expect(find.text(l.manageArchive), findsNothing);
+      for (final apply in [false, true]) {
+        await t.tap(find.text('90 days').first);
+        await t.pumpAndSettle();
+        await t.tap(find.text('30 days').last);
+        await t.pumpAndSettle();
+        expect(find.text(l.filesRetentionWarning), findsOneWidget);
+        await t.tap(find.text(apply ? 'Apply' : 'Cancel'));
+        await t.pumpAndSettle();
+        expect(session.api.fileDays, apply ? 30 : 90);
+        expect(session.api.changes, isEmpty);
+      }
+    },
+  );
 
   testWidgets('retention uses archived seconds, confirms the exact maximum and shows expiry', (t) async {
     final session = _Session();

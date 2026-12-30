@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -25,7 +24,7 @@ class _Session implements AppSession {
 }
 
 void main() {
-  testWidgets('About groups public server info and preserves five-tap developer opt-in', (tester) async {
+  testWidgets('About omits the server address and preserves five-tap developer opt-in', (tester) async {
     PackageInfo.setMockInitialValues(
       appName: 'Unum',
       packageName: 'unum',
@@ -51,7 +50,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('About'), findsOneWidget);
     expect(find.text('1.2.3'), findsOneWidget);
-    expect(find.text('https://example.test'), findsOneWidget);
+    expect(find.text('Server address'), findsNothing);
+    expect(find.text('https://example.test'), findsNothing);
     expect(find.textContaining('private-token'), findsNothing);
     final list = find.byType(TRSettingsGroup);
     final inner = tester.getRect(list);
@@ -73,12 +73,12 @@ void main() {
       expect(line.top - tester.getRect(rows.at(i)).bottom, closeTo(inset, .01));
       expect(tester.getRect(rows.at(i + 1)).top - line.bottom, closeTo(inset, .01));
     }
-    final position = tester.getTopLeft(find.text('Server address'));
+    final position = tester.getTopLeft(find.text('1.2.3'));
     for (var i = 0; i < 5; i++) {
       expect(session.developer, isFalse);
       await tester.tap(find.text('Unum version'));
       await tester.pumpAndSettle();
-      expect(tester.getTopLeft(find.text('Server address')), position);
+      expect(tester.getTopLeft(find.text('1.2.3')), position);
       expect(
         find.textContaining('more taps to enable developer options'),
         i == 2 || i == 3 ? findsOneWidget : findsNothing,
@@ -89,18 +89,7 @@ void main() {
     }
     expect(session.developer, isTrue);
     expect(find.text('Developer options enabled.'), findsOneWidget);
-    String? copied;
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') copied = call.arguments['text'] as String;
-      return null;
-    });
-    await tester.tap(find.text('Server address'));
-    await tester.pumpAndSettle();
-    expect(copied, 'https://example.test');
-    expect(find.text('Developer options enabled.'), findsNothing);
-    expect(find.text('Server address copied.'), findsOneWidget);
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();
-    expect(find.text('Server address copied.'), findsNothing);
   });
 }

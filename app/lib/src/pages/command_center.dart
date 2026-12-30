@@ -183,7 +183,8 @@ extension _CommandCenter on _HomeShellState {
                 }),
         ),
       for (final category in SettingsCategory.destinations)
-        if (category != SettingsCategory.developer || session.developer)
+        if (category != SettingsCategory.users &&
+            (category != SettingsCategory.developer || session.developer))
           _Command(
             category.label(l),
             category.icon,

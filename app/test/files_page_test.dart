@@ -291,6 +291,25 @@ void main() {
     }
   });
 
+  for (final width in [390.0, 1152.0]) {
+    testWidgets('file captions stay separated in grid and list at $width', (t) async {
+      await _showFiles(t, [transfer(0)], width: width);
+      final title = t.getRect(find.text('0.txt'));
+      final size = t.getRect(find.text('↓ 1 B'));
+      final footer = t.getRect(find.ancestor(of: find.text('0.txt'), matching: find.byType(Row)).first);
+      final preview = t.getRect(thumbnails);
+      expect(title.top, greaterThan(preview.bottom));
+      expect(footer.top - preview.bottom, closeTo(TRLayoutGap.caption, .01));
+      expect(size.top - title.bottom, closeTo(TRLayoutGap.caption, .01));
+      await viewAction(t, LucideIcons.list);
+      await t.pumpAndSettle();
+      final details = t.getRect(find.textContaining('↓'));
+      final origin = t.getRect(find.text('Demo chat'));
+      expect(origin.top - details.bottom, closeTo(TRLayoutGap.caption, .01));
+      expect(origin.left, details.left);
+    });
+  }
+
   testWidgets('gallery reflows with pane width and lazily builds across dates', (t) async {
     final api = await _showFiles(t, [
       for (var i = 0; i < 150; i++) transfer(i, daysAgo: i < 60 ? 0 : i - 59),
@@ -465,7 +484,7 @@ void main() {
       await t.tap(find.byIcon(LucideIcons.ellipsis).first);
       await t.pumpAndSettle();
       for (final option in ['Keep forever', 'Delete', 'Download', 'Demo chat']) {
-        expect(find.text(option), findsOneWidget);
+        expect(find.widgetWithText(TRMenuItem, option), findsOneWidget);
       }
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();

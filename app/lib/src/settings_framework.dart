@@ -711,3 +711,29 @@ TRSelect<String> accessChoice(
     },
   );
 }
+
+/// Search links address stable section ids, not translated labels. Attach the
+/// key only when the section exists (some sections load asynchronously).
+class SettingsTarget extends InheritedWidget {
+  SettingsTarget({required this.section, required super.child, super.key});
+  final String section;
+  final _key = GlobalKey();
+
+  static Key? anchor(BuildContext context, String section) {
+    final target = context.dependOnInheritedWidgetOfExactType<SettingsTarget>();
+    if (target == null || target.section != section) return null;
+    final key = target._key;
+    if (key.currentContext == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final anchor = key.currentContext;
+        if (anchor != null && ModalRoute.isCurrentOf(anchor) != false) {
+          Scrollable.ensureVisible(anchor, alignment: .25);
+        }
+      });
+    }
+    return key;
+  }
+
+  @override
+  bool updateShouldNotify(SettingsTarget oldWidget) => oldWidget.section != section;
+}

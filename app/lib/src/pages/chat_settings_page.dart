@@ -98,7 +98,9 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
   Widget build(BuildContext context) {
     final l = context.l10n;
     final section = Section.list(
-      title: l.chatQueueTitle,
+      key: SettingsTarget.anchor(context, 'sending'),
+      title: l.settingsChatSending,
+      description: l.scopeAll,
       children: [
         picker(ChatSetting.defaultSendMode, settings?.defaultSendMode.wire, l.chatDefaultSend),
         picker(ChatSetting.steeringMode, settings?.steeringMode.wire, l.chatSteerHandling),
@@ -111,7 +113,29 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
       heading: const SettingsHeading.category(SettingsCategory.chat),
       error: error,
       retry: retryRead,
-      children: [if (settings != null || error == null) section],
+      children: [
+        ListenableBuilder(
+          listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
+          builder: (context, _) => Section.list(
+            key: SettingsTarget.anchor(context, 'display'),
+            title: l.settingsChatDisplay,
+            description: l.scopeDevice,
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(l.chatPageTurns),
+                checked: widget.session.pageTurns.value,
+                onChanged: widget.session.setPageTurns,
+              ),
+              TRNavigationRow.toggle(
+                label: Text(l.chatGroupTools),
+                checked: widget.session.groupTools.value,
+                onChanged: widget.session.setGroupTools,
+              ),
+            ],
+          ),
+        ),
+        if (settings != null || error == null) section,
+      ],
     );
   }
 }

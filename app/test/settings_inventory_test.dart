@@ -17,8 +17,12 @@ import 'package:unum_app/src/pages/browser_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
 import 'package:unum_app/src/router.dart';
 
+import 'capture_fonts.dart';
+
 // Public deep links must survive regrouping, including the gated developer page.
 const _destinations = {
+  SettingsCategory.general: 'general',
+  SettingsCategory.users: 'users',
   SettingsCategory.model: 'model',
   SettingsCategory.instructions: 'instructions',
   SettingsCategory.agents: 'agents',
@@ -267,6 +271,8 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadCaptureFonts);
   testWidgets('two triggers yield one confirmation and only one approval', (t) async {
     await t.pumpWidget(_app(const Text('owner')));
     final owner = t.element(find.text('owner'));
@@ -712,7 +718,7 @@ void main() {
     });
   }
   for (final compact in [true, false]) {
-    testWidgets('five settings groups expose each permitted destination once (compact: $compact)', (
+    testWidgets('six settings groups expose each permitted destination once (compact: $compact)', (
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
@@ -726,11 +732,21 @@ void main() {
       for (final developer in [false, true]) {
         session.developer = developer;
         await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
-        expect(find.byType(TRSettingsSection), findsNWidgets(5));
-        expect(find.byType(TRSettingsGroup), findsNWidgets(5));
+        expect(find.byType(TRSettingsSection), findsNWidgets(6));
+        expect(
+          tester.widgetList<TRSettingsSection>(find.byType(TRSettingsSection)).last.title,
+          l.settingsApp,
+        );
+        expect(
+          find.descendant(of: find.byType(TRNavigationPane), matching: find.text(l.settingsAbout)),
+          findsOneWidget,
+        );
+        expect(find.byType(TRSettingsGroup), findsNWidgets(6));
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [
-          for (final category in _destinations.keys)
+          for (final category in SettingsCategory.destinations.where(
+            (c) => c.parent == null && c != SettingsCategory.users,
+          ))
             if (category != SettingsCategory.developer || developer) category.label(l),
         ]);
         final labels = rows.map((row) => tester.getRect(find.byWidget(row.label))).toList();

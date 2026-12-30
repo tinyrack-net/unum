@@ -34,6 +34,16 @@ void main() {
 
       await show('  ');
       expect(find.text(l.settingsMcpDescription), findsNothing);
+      expect(find.text(l.instructionsGlobal), findsNothing);
+      expect(find.text(l.settingsFiles), findsOneWidget);
+      expect(find.text(l.archiveTitle), findsOneWidget);
+      await show(l.chatGroupTools);
+      expect(find.text(l.chatGroupTools), findsOneWidget);
+      expect(find.text('${l.settingsChat} › ${l.settingsChatDisplay}'), findsOneWidget);
+      await show(l.manageFiles);
+      expect(find.text(l.settingsFiles), findsNothing);
+      await show(l.filesRetention);
+      expect(find.text(l.settingsFiles), findsOneWidget);
       await show(word);
       expect(find.text(l.settingsMcp), findsOneWidget);
       expect(find.text(l.settingsMcpDescription), findsOneWidget);

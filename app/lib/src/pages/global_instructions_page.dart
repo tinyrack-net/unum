@@ -9,7 +9,6 @@ import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
-import 'settings_page.dart' show SettingsCategory;
 
 /// Edits the text shared by every agent that inherits. It lives in the same
 /// revisioned document as the agents, so any concurrent edit is a conflict.
@@ -138,7 +137,7 @@ class _GlobalInstructionsPageState extends State<GlobalInstructionsPage>
         save: busy || over || !dirty ? null : write,
       ),
       leading: widget.leading,
-      heading: const SettingsHeading.category(SettingsCategory.instructions),
+      heading: SettingsHeading.secondary(l.instructionsGlobal, readingColumn: true),
       error: error ?? (data != null && data.globalInstructions == null ? l.instructionsGlobalMissing : null),
       retry: retryRead,
       children: [if (loading) LoadingRegion(child: form) else if (data?.globalInstructions != null) form],

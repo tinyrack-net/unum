@@ -21,7 +21,6 @@ import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart' show pageMaxWidth;
-import 'settings_page.dart' show SettingsCategory;
 
 extension on FileGridDensity {
   String label(AppLocalizations l) => switch (this) {
@@ -497,7 +496,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
   @override
   void initState() {
     super.initState();
-    if (widget.viewer) timeline = widget.session.queries.peek(Queries.fileTimeline);
+    timeline = widget.session.queries.peek(Queries.fileTimeline);
     watchResources(widget.session, {'files'}, () async {
       if (busy) throw const RetryResource();
       await refresh();
@@ -517,9 +516,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     final search = request;
     late FileTimeline next;
     try {
-      next = !widget.viewer
-          ? await api.filePage(summary: true)
-          : search.empty
+      next = search.empty
           ? await widget.session.queries.fetch(Queries.fileTimeline)
           : await api.filePage(search: search);
       // Reconcile only the visible prefix, not the entire collection. A live
@@ -603,13 +600,6 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
 
   Future<bool> confirm(String title, String body, String action) =>
       confirmSettingsDanger(context, title: title, description: body, action: action);
-
-  Future<void> changeDays(int? days) async {
-    if (days == null || days == timeline?.days) return;
-    final l = context.l10n;
-    if (days != 0 && !await confirm(l.filesRetention, l.filesRetentionWarning, l.commonApply)) return;
-    if (mounted) await runThenRead(() => api.setRetention(days), _read);
-  }
 
   Future<void> _deleteFile(String id) async {
     final client = api;
@@ -700,7 +690,15 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
       disclosure: false,
       leading: Icon(_Filter.format(f).icon),
       label: Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      description: Text('$details\n$origin', maxLines: 2, overflow: TextOverflow.ellipsis),
+      description: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: TRLayoutGap.caption,
+        children: [
+          Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(origin, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ],
+      ),
       onPressed: open,
       trailing: menu,
     );
@@ -751,30 +749,6 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
   Widget build(BuildContext context) {
     final l = context.l10n;
     final data = timeline;
-    if (!widget.viewer) {
-      return SettingsPage(
-        pattern: const Preferences(),
-        leading: widget.leading,
-        heading: const SettingsHeading.category(SettingsCategory.files),
-        error: error,
-        retry: retryRead,
-        children: [
-          TRSettingsForm(
-            children: [
-              retentionChoice(
-                context,
-                label: l.filesRetention,
-                days: data?.days,
-                loading: data == null && busy,
-                enabled: data != null && !busy,
-                onChanged: changeDays,
-              ),
-            ],
-          ),
-          if ((data?.days ?? 0) > 0) AppText.support(l.filesExpiryHint),
-        ],
-      );
-    }
     final items = data?.transfers ?? const <FileTransfer>[];
     final date = DateFormat.yMMMd(l.localeName);
     final today = DateUtils.dateOnly(DateTime.now());
@@ -785,7 +759,11 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
         ? l.filesYesterday
         : date.format(day);
     return SettingsPage.workspace(
-      title: selecting ? l.filesSelected(selected.length) : l.settingsFiles,
+      title: selecting
+          ? l.filesSelected(selected.length)
+          : widget.viewer
+          ? l.settingsFiles
+          : l.manageFiles,
       tools: selecting
           ? null
           : BrowseTools(
@@ -1045,7 +1023,10 @@ class _Tile extends StatelessWidget {
                 child: TRPressTarget(
                   onTap: open,
                   child: ExcludeSemantics(
-                    child: TRFlowColumn.related(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: TRLayoutGap.caption,
                       children: [
                         AspectRatio(
                           aspectRatio: 1,
@@ -1066,6 +1047,7 @@ class _Tile extends StatelessWidget {
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
+                                spacing: TRLayoutGap.caption,
                                 children: [
                                   if (name case final text?)
                                     AppText.label(text, truncate: true)

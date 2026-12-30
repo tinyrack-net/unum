@@ -1,3 +1,5 @@
+import 'package:unum_app/src/pages/settings_page.dart' show SettingsCategory;
+
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/archive_page.dart';
+import 'package:unum_app/src/pages/data_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
 import 'package:unum_app/src/pages/files_page.dart';
 import 'package:unum_app/src/session.dart';
@@ -33,7 +36,7 @@ class _Api implements CoreApi {
 
   @override
   Future<ArchiveList> archiveList({String query = '', String? cursor}) async {
-    await read();
+    if (summaries.isEmpty) await read();
     return ArchiveList.fromJson({'days': 0, 'conversations': []});
   }
 
@@ -69,6 +72,8 @@ class _Api implements CoreApi {
 
 void main() {
   final pages = <String, Widget Function(_Session)>{
+    'files settings': (s) => DataSettings(session: s, category: SettingsCategory.files),
+    'archive settings': (s) => DataSettings(session: s, category: SettingsCategory.archive),
     'archive': (s) => ArchiveSettings(session: s),
     'files': (s) => FilesSettings(session: s),
     'archive viewer': (s) => ArchiveSettings(session: s, viewer: true),
@@ -112,12 +117,11 @@ void main() {
       expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
       expect(session.api.reads, 2);
       if (page.key != 'envs') {
-        final viewer = page.key.endsWith('viewer');
+        final viewer = !page.key.endsWith('settings');
         expect(find.byType(EditableText), findsNothing);
         if (viewer) expect(find.byIcon(LucideIcons.search), findsOneWidget);
         expect(find.byType(TRSelect<int>), viewer ? findsNothing : findsOneWidget);
-        if (!viewer) {
-          final select = t.widget<TRSelect<int>>(find.byType(TRSelect<int>));
+        for (final select in t.widgetList<TRSelect<int>>(find.byType(TRSelect<int>))) {
           expect(select.inlineValue, isTrue);
           expect(select.helperText, isNull);
           expect(select.items.map((i) => i.value), [0, 7, 30, 90, 180, 365]);
@@ -132,7 +136,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 200));
       await t.pumpAndSettle();
       expect(session.api.reads, 3);
-      if (page.key == 'files') expect(session.api.summaries, [true, true, true]);
+      if (page.key == 'files settings') expect(session.api.summaries, [true, true, true]);
       expect(find.byType(SettingsErrorState), findsNothing);
     });
   }

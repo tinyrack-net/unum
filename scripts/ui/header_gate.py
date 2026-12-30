@@ -116,7 +116,7 @@ def check(page, origin, folder, scene):
         marker = editor.get_by_role('textbox', name=label, exact=True)
         nav, actions = button('뒤로$'), [button('저장$')]
     else:
-        title = heading({'settings.agents': '에이전트$', 'settings.policy': '권한$',
+        title = heading({'settings.agents': '에이전트 및 지침$', 'settings.policy': '권한$',
                          'settings.mcp': 'MCP 서비스$'}[scene])
         if mobile:
             nav = button('설정으로 돌아가기')

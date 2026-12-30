@@ -7,14 +7,15 @@ import 'settings_page.dart' show SettingsCategory;
 
 import 'dart:io' show Platform;
 
+import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../core_client.dart';
 import '../device/feature.dart';
 import 'local_server_settings.dart';
 import '../device/this_computer.dart';
-import '../notifications/settings_section.dart';
 import '../session.dart';
 import '../settings.dart';
 import '../text_roles.dart';
@@ -56,6 +57,9 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
 
   @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
+    final config = widget.session.config;
+    final address = config == null ? null : CoreConfig.normalize(config.baseUrl);
     final device = widget.session.device;
     final link = device.link;
     return ListenableBuilder(
@@ -66,30 +70,32 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
         heading: const SettingsHeading.category(SettingsCategory.thisDevice),
         error: _error,
         children: [
-          ListenableBuilder(
-            listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
-            builder: (context, _) => TRSettingsForm(
+          if (address != null)
+            TRSettingsGroup(
+              key: SettingsTarget.anchor(context, 'address'),
               children: [
-                ?LanguagePicker.choice(context),
-                TRNavigationRow.toggle(
-                  label: Text(context.l10n.chatPageTurns),
-                  checked: widget.session.pageTurns.value,
-                  onChanged: widget.session.setPageTurns,
-                ),
-                TRNavigationRow.toggle(
-                  label: Text(context.l10n.chatGroupTools),
-                  checked: widget.session.groupTools.value,
-                  onChanged: widget.session.setGroupTools,
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.server),
+                  label: Text(l.authAddress),
+                  description: Text(address),
+                  trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
+                  disclosure: false,
+                  onPressed: () async {
+                    try {
+                      await Clipboard.setData(ClipboardData(text: address));
+                      if (context.mounted) {
+                        TRToast.show(context, message: l.addressCopied, variant: TRStatusVariant.success);
+                      }
+                    } on PlatformException {
+                      if (context.mounted) {
+                        TRToast.show(context, message: l.copyFailed, variant: TRStatusVariant.danger);
+                      }
+                    }
+                  },
                 ),
               ],
             ),
-          ),
-          if (widget.session.activity.alerts.supported)
-            AlertSettingsSection(
-              preferences: widget.session.activity.preferences,
-              requestPermission: widget.session.activity.alerts.requestPermission,
-            ),
-          if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
+          if (config?.local == true) LocalServerSettings(session: widget.session),
           if (!device.isEmpty)
             Section(
               title: defaultDeviceName(context.l10n),
@@ -227,6 +233,7 @@ class _ComputerSwitch extends StatelessWidget {
     return TRFlowColumn.group(
       children: [
         TRSettingsGroup(
+          key: SettingsTarget.anchor(context, 'computer'),
           children: [
             TRNavigationRow.staticContent(
               leading: const Icon(LucideIcons.monitor),
