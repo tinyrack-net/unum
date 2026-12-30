@@ -132,6 +132,15 @@ class ConnectionForm {
     options.body: options.initialBody,
   };
 
+  ConnectionIssue? validate(AppLocalizations l) {
+    try {
+      connection(l);
+      return null;
+    } on ConnectionIssue catch (issue) {
+      return issue;
+    }
+  }
+
   LlmConnection connection(AppLocalizations l) {
     final address = url.text.trim();
     final secret = key.text.trim();
@@ -141,6 +150,12 @@ class ConnectionForm {
       return AccountConnection(presetId!, result);
     }
     if (address.isEmpty) throw ConnectionIssue(l.setupNoUrl, field: ConnectionField.address);
+    if (kind == ConnectionKind.local || kind == ConnectionKind.custom) {
+      final uri = Uri.tryParse(address);
+      if (uri == null || !{'http', 'https'}.contains(uri.scheme) || uri.host.isEmpty) {
+        throw ConnectionIssue(l.authInvalidAddress, field: ConnectionField.address);
+      }
+    }
     if (kind == ConnectionKind.apiKey && secret.isEmpty && !keepCredentials) {
       throw ConnectionIssue(l.providerKeyMissing, field: ConnectionField.key);
     }
@@ -288,6 +303,9 @@ class ConnectionFields extends StatelessWidget {
           inlineValue: true,
           label: l.providerName,
           controller: name,
+          errorText: form.saved != null && name!.text.trim().isEmpty
+              ? l.requestRequiredField(l.providerName)
+              : null,
           enabled: !busy,
           textInputAction: TextInputAction.next,
         );

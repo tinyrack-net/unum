@@ -78,26 +78,27 @@ final class Workspace extends SettingsPattern {
 final class Editing extends SettingsPattern {
   const Editing({
     required this.label,
-    required this.save,
+    required VoidCallback? save,
+    required this.dirty,
+    required this.valid,
     required this.busy,
     this.showSaveProgress = true,
     this.saveIcon = LucideIcons.save,
-    this.remove,
-  });
+  }) : save = dirty && valid && !busy ? save : null;
   final String label;
+  final bool dirty;
+  final bool valid;
   final VoidCallback? save;
   final bool busy;
   final bool showSaveProgress;
   final IconData saveIcon;
-  final TRPaneAction? remove;
 
   /// Shared by the ordinary header, the searchable header and Ctrl/Cmd+S.
-  VoidCallback? get onSave => busy ? null : save;
+  VoidCallback? get onSave => save;
   bool get loading => busy && showSaveProgress;
 
   @override
   List<TRPaneAction> get actions => [
-    ?remove,
     TRPaneAction(
       label: label,
       icon: saveIcon,
@@ -398,6 +399,21 @@ class SettingsErrorState extends StatelessWidget {
   );
 }
 
+/// Entity deletion and other destructive commands belong at the end of a page.
+/// The callback owns the confirmation, including any fresh impact lookup.
+TRNavigationRow settingsDangerRow({
+  required String label,
+  required bool busy,
+  required bool dirty,
+  required VoidCallback? onPressed,
+  String? description,
+}) => TRNavigationRow(
+  label: AppText.destructive(label),
+  description: description == null ? null : Text(description),
+  disclosure: false,
+  onPressed: busy || dirty ? null : onPressed,
+);
+
 /// Use a separate group for destructive actions. Only the confirmed callback
 /// can mutate data. Do not replay a failed mutation from the page retry button.
 class SettingsDangerZone extends StatelessWidget {
@@ -408,20 +424,19 @@ class SettingsDangerZone extends StatelessWidget {
   Widget build(BuildContext context) => TRSettingsGroup(
     children: [
       for (final action in actions)
-        TRNavigationRow(
-          label: AppText.destructive(action.label),
-          disclosure: false,
-          onPressed: busy
-              ? null
-              : () async {
-                  final approved = await confirmSettingsDanger(
-                    context,
-                    title: action.title,
-                    action: action.label,
-                    description: action.description,
-                  );
-                  if (approved && context.mounted) action.confirmed();
-                },
+        settingsDangerRow(
+          label: action.label,
+          busy: busy,
+          dirty: false,
+          onPressed: () async {
+            final approved = await confirmSettingsDanger(
+              context,
+              title: action.title,
+              action: action.label,
+              description: action.description,
+            );
+            if (approved && context.mounted) action.confirmed();
+          },
         ),
     ],
   );

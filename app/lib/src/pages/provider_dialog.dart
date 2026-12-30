@@ -3,24 +3,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../action_roles.dart';
 import '../command_lane.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../settings_framework.dart';
-import '../text_roles.dart';
 import 'provider_form.dart';
 import 'provider_models.dart';
 
 /// Edits a saved connection. Names and model settings are saved directly;
 /// a new key, sign-in or endpoint is checked first.
-class ProviderDialog extends StatefulWidget {
-  const ProviderDialog({
+class ProviderEditor extends StatefulWidget {
+  const ProviderEditor({
     required this.session,
     required this.provider,
     required this.canRemove,
+    this.leading,
     this.custom = false,
     super.key,
   });
@@ -29,14 +28,15 @@ class ProviderDialog extends StatefulWidget {
 
   /// The default connection stays until another default is chosen.
   final bool canRemove;
+  final Widget? leading;
 
   /// Opens with "Switch to Custom" already chosen.
   final bool custom;
   @override
-  State<ProviderDialog> createState() => _ProviderDialogState();
+  State<ProviderEditor> createState() => _ProviderEditorState();
 }
 
-class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
+class _ProviderEditorState extends State<ProviderEditor> with CommandLane, SettingsEditorController {
   static const _mutation = 'mutation';
   static const _signIn = 'sign-in';
   LlmProviderView get saved => widget.provider;
@@ -58,6 +58,32 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   ConnectionDraft? draft;
   bool _closing = false, _removing = false;
   bool get busy => _closing || commandActive(_mutation);
+
+  @override
+  bool get saving => busy;
+  bool get _connectionDirty => form.edited || draft != null;
+  bool get _needsCheck => draft == null && (form.changed || form.signIn != null);
+  ConnectionIssue? get _validation => _needsCheck ? form.validate(context.l10n) : null;
+  bool get valid => name.text.trim().isNotEmpty && !invalidVersion && _validation == null;
+  @override
+  bool get dirty =>
+      _connectionDirty ||
+      form.switched ||
+      name.text.trim() != saved.name ||
+      version.text != (saved.codexVersion ?? '') ||
+      !mapEquals(inputs, saved.modelInputOverrides) ||
+      !mapEquals(outputs, saved.modelOutputOverrides) ||
+      !mapEquals(windows, saved.modelOverrides) ||
+      !mapEquals(efforts, saved.modelEfforts);
+
+  @override
+  void initState() {
+    super.initState();
+    protect(widget.session, SettingsDraft.provider);
+    name.addListener(_rename);
+  }
+
+  void _rename() => setState(() {});
 
   @override
   void dispose() {
@@ -104,16 +130,22 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   );
 
   Future<void> editModel(String? id) async {
-    final result = await showTREditor<ModelTuning>(
-      context: context,
-      builder: (_) => ModelTuningEditor(
-        session: widget.session,
-        provider: saved,
-        inputs: inputs,
-        outputs: outputs,
-        windows: windows,
-        efforts: efforts,
-        model: id,
+    final result = await Navigator.of(context).push<ModelTuning>(
+      MaterialPageRoute(
+        builder: (_) => TRSurface.page(
+          child: SafeArea(
+            child: ModelTuningEditor(
+              confirmProviderExit: confirmExit,
+              session: widget.session,
+              provider: saved,
+              inputs: inputs,
+              outputs: outputs,
+              windows: windows,
+              efforts: efforts,
+              model: id,
+            ),
+          ),
+        ),
       ),
     );
     if (result == null || !mounted) return;
@@ -143,7 +175,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   }
 
   Future<void> save() async {
-    if (_closing || commandBusy || invalidVersion) return;
+    if (!mounted || _closing || commandBusy || !dirty || !valid) return;
     final codexVersion = versionDefault == null || version.text == (saved.codexVersion ?? '')
         ? null
         : version.text;
@@ -151,7 +183,7 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     final queries = widget.session.queries;
     final l = context.l10n;
     LlmConnection? connection;
-    if (draft == null && (form.changed || form.signIn != null)) {
+    if (_needsCheck) {
       try {
         connection = form.connection(l);
       } on ConnectionIssue catch (e) {
@@ -205,31 +237,35 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     );
   }
 
-  Future<void> remove() => runCommand(
-    () async {
-      try {
-        _close(await widget.session.api.deleteProvider(saved.id));
-      } on ApiException catch (e) {
-        await _failed(e, checked: true);
-      }
-    },
-    key: _mutation,
-    confirm: () => confirmSettingsDanger(
-      context,
-      title: context.l10n.mcpRemovePrompt(saved.name),
-      action: context.l10n.commonRemove,
-      description: context.l10n.providerRemoveHint,
-    ),
-    onStart: () {
-      _removing = true;
-      issue = null;
-    },
-  );
+  Future<void> remove() async {
+    if (!mounted || busy || commandBusy || dirty || !widget.canRemove) return;
+    await runCommand(
+      () async {
+        try {
+          _close(await widget.session.api.deleteProvider(saved.id));
+        } on ApiException catch (e) {
+          await _failed(e, checked: true);
+        }
+      },
+      key: _mutation,
+      confirm: () => confirmSettingsDanger(
+        context,
+        title: context.l10n.mcpRemovePrompt(saved.name),
+        action: context.l10n.commonRemove,
+        description: context.l10n.providerRemoveHint,
+      ),
+      onStart: () {
+        _removing = true;
+        issue = null;
+      },
+    );
+  }
 
   void _close(LlmProviders result) {
     if (!mounted) return;
     _closing = true;
     form.clearSecrets();
+    releaseDraft();
     Navigator.pop(context, result);
   }
 
@@ -238,33 +274,31 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
     final l = context.l10n;
     final leaving = form.switched && saved.kind != ConnectionKind.custom;
     final preset = form.kind == ConnectionKind.apiKey || form.kind == ConnectionKind.local;
-    return AppEditor(
-      title: Text(saved.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      busy: busy,
-      onBack: leaving ? () => _setCustom(false) : null,
-      changed:
-          form.options.lookupChanged ||
-          form.headers.isNotEmpty ||
-          form.removeCredentials ||
-          // Returning from Custom keeps the name and model settings.
-          (!leaving &&
-              (!mapEquals(inputs, saved.modelInputOverrides) ||
-                  !mapEquals(outputs, saved.modelOutputOverrides) ||
-                  !mapEquals(windows, saved.modelOverrides) ||
-                  !mapEquals(efforts, saved.modelEfforts))),
-      fields: {
-        if (!leaving) name: saved.name,
-        if (versionDefault != null) version: saved.codexVersion ?? '',
-        ...form.fields,
+    return PopScope<LlmProviders>(
+      canPop: !leaving,
+      onPopInvokedWithResult: (popped, _) async {
+        if (popped || busy || !leaving) return;
+        if (_connectionDirty && !await confirmDiscard(context)) return;
+        if (mounted && !busy) _setCustom(false);
       },
-      content: TRFlowColumn.pageGroups(
+      child: SettingsPage(
+        leading: widget.leading,
+        heading: SettingsHeading.secondary(saved.name, readingColumn: true),
+        pattern: Editing(
+          label: issue?.retry ?? false ? l.routerRetry : l.commonSave,
+          dirty: dirty,
+          valid: valid,
+          busy: busy || commandActive(_signIn),
+          showSaveProgress: !_removing && !commandActive(_signIn),
+          save: save,
+        ),
         children: [
           ConnectionFields(
             key: ObjectKey(form),
             form: form,
             name: name,
             busy: busy,
-            issue: issue,
+            issue: issue ?? (busy ? null : _validation),
             onChanged: _changed,
             onSubmit: save,
             onSignIn: signIn,
@@ -305,32 +339,18 @@ class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
                 ),
               ],
             ),
-          TRFlowColumn.related(
+          TRSettingsGroup(
             children: [
-              TRButton(
-                intent: AppAction.destructive,
-                appearance: AppAction.editorRemoval,
-                loading: commandRunning(_mutation) && _removing,
-                onPressed: busy || !widget.canRemove ? null : remove,
-                child: Text(l.commonRemove),
+              settingsDangerRow(
+                label: l.commonRemove,
+                busy: busy || commandActive(_signIn),
+                dirty: dirty,
+                onPressed: widget.canRemove ? remove : null,
+                description: widget.canRemove ? null : l.providerDefaultLocked,
               ),
-              if (!widget.canRemove) AppText.support(l.providerDefaultLocked),
             ],
           ),
         ],
-      ),
-      primaryAction: TRButton(
-        intent: AppAction.commit,
-        loading: commandRunning(_mutation) && !_removing,
-        onPressed: busy || invalidVersion ? null : save,
-        child: Text(
-          issue?.retry ?? false
-              ? l.routerRetry
-              : TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) ==
-                    TRAdaptiveWidthClass.compact
-              ? l.commonSave
-              : l.settingsSaveChanges,
-        ),
       ),
     );
   }

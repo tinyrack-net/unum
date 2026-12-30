@@ -168,8 +168,15 @@ void main() {
     expect(t.getTopLeft(usage).dy, greaterThan(t.getBottomLeft(find.byType(TRSwitch)).dy));
     expect(t.getTopLeft(find.text(l.commonDelete)).dy, greaterThan(t.getBottomLeft(usage).dy));
     expect(find.textContaining('Daily digest'), findsOneWidget);
+    final delete = find.ancestor(of: find.text(l.commonDelete), matching: find.byType(TRNavigationRow));
+    expect(find.ancestor(of: delete, matching: find.byType(TRSettingsGroup)), findsOneWidget);
+    final staleDelete = t.widget<TRNavigationRow>(delete).onPressed!;
     await t.enterText(name, 'Team reports');
     await t.pumpAndSettle();
+    expect(t.widget<TRNavigationRow>(delete).onPressed, isNull);
+    staleDelete();
+    await t.pumpAndSettle();
+    expect(session.api.checks, ['api_token']);
     await _tap(t, find.byIcon(LucideIcons.save));
     expect(find.text('Team reports'), findsOneWidget);
     expect(find.text('Reports'), findsNothing);

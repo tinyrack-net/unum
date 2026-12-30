@@ -339,13 +339,15 @@ void main() {
     await _tap(t, _l.capsuleAccountCreate);
     await t.enterText(find.byType(EditableText).last, 'fixture');
     await t.pumpAndSettle();
-    await _tap(t, _l.commonSave);
+    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == _l.commonSave));
+    await t.pumpAndSettle();
     expect(api.saveAttempts, 0);
     expect(find.textContaining('created'), findsWidgets);
     await _capture(t, key, 'capsule-permissions-created');
     await _tap(t, _l.capsuleAccountDetails);
     expect(find.text(_l.commonDelete), findsNothing);
-    await _tap(t, _l.windowClose);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
     expect(api.saveAttempts, 0);
     await _tap(t, _l.commonSave);
     expect(api.saved!.credentials['reports']!.id, 'created');

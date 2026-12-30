@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +14,42 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/login_page.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/session.dart';
+
+Future<GoRouter> _open(WidgetTester t, DemoSession session) async {
+  final path = Routes.settingsCategory(SettingsCategory.account);
+  final router = GoRouter(
+    initialLocation: path,
+    routes: [
+      GoRoute(
+        path: path,
+        builder: (_, _) => Scaffold(body: AccountSettings(session: session)),
+        routes: [
+          GoRoute(
+            path: ':id',
+            onExit: (_, _) => session.settingsExits.check(SettingsDraft.account),
+            builder: (_, state) => Scaffold(
+              body: AccountSettingsPage(
+                session: session,
+                id: state.pathParameters['id']!,
+                leading: const SettingsUp(),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+  await t.pumpWidget(
+    MaterialApp.router(
+      key: UniqueKey(),
+      routerConfig: router,
+      localizationsDelegates: appDelegates,
+      theme: TinyrackTheme.light(),
+    ),
+  );
+  return router;
+}
 
 void main() {
   test('account API keeps auth tokens separate and sends only changed admin fields', () async {
@@ -118,25 +157,27 @@ void main() {
       expect(matches(users.last, l.settingsChangePassword), isFalse);
       expect(matches(users.last, l.accountCreate), isFalse);
       expect(matches(users.last, 'OIDC'), isTrue);
-      await t.pumpWidget(
-        MaterialApp(
-          localizationsDelegates: appDelegates,
-          theme: TinyrackTheme.light(),
-          home: Scaffold(body: AccountSettings(session: session)),
-        ),
-      );
+      final router = await _open(t, session);
       expect(find.text('Change password'), findsNothing);
       await t.pumpAndSettle();
       expect(find.text('Password + OIDC'), findsOneWidget);
       expect(find.text('Change password'), mode == 'mixed' ? findsOneWidget : findsNothing);
-      expect(find.text('Create user'), mode == 'mixed' ? findsOneWidget : findsNothing);
+      expect(find.widgetWithText(TRNavigationRow, 'Create user'), findsNothing);
+      expect(find.byIcon(LucideIcons.plus), mode == 'mixed' ? findsOneWidget : findsNothing);
       final row = find.ancestor(of: find.text(target), matching: find.byType(TRNavigationRow));
-      final menu = find.descendant(of: row, matching: find.byType(TRMenu));
-      await t.ensureVisible(menu);
-      await t.tap(menu);
+      expect(find.descendant(of: row, matching: find.byType(TRMenu)), findsNothing);
+      await t.ensureVisible(row);
+      await t.tap(row);
       await t.pumpAndSettle();
       expect(find.text('Issue reset code'), reset ? findsOneWidget : findsNothing);
       expect(find.text('Edit user'), findsOneWidget);
+      if (mode != 'mixed') {
+        router.go(Routes.settingsCategory(SettingsCategory.account));
+        await t.pumpAndSettle();
+        router.go(Routes.detail(SettingsCategory.account, 'new'));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountSettingsPage), findsNothing);
+      }
     });
   }
   testWidgets('admin can edit profile and create a user; user does not see management', (t) async {
@@ -147,45 +188,59 @@ void main() {
         session.backend.resources['/api/me'] =
             (session.backend.resources['/api/admin/users'] as List).last as Object;
       }
-      await t.pumpWidget(
-        MaterialApp(
-          localizationsDelegates: appDelegates,
-          theme: TinyrackTheme.light(),
-          home: Scaffold(
-            body: AccountSettings(key: UniqueKey(), session: session),
-          ),
-        ),
-      );
+      final router = await _open(t, session);
       await t.pumpAndSettle();
       expect(find.text('User management'), admin ? findsOneWidget : findsNothing);
+      expect(find.byIcon(LucideIcons.plus), admin ? findsOneWidget : findsNothing);
+      expect(find.text('Alex Kim'), findsNothing);
       if (!admin) {
         expect(find.text('OIDC'), findsOneWidget);
         expect(find.text('Change password'), findsNothing);
+        for (final id in ['new', (await session.api.users()).first.id]) {
+          router.go(Routes.detail(SettingsCategory.account, id));
+          await t.pumpAndSettle();
+          expect(find.byType(AccountSettingsPage), findsNothing);
+          expect(find.byType(AccountSettings), findsOneWidget);
+        }
         continue;
       }
       await t.tap(find.text('Edit profile'));
       await t.pumpAndSettle();
       final fields = find.byType(EditableText);
+      expect(find.byType(TRSelect<AccountRole>), findsNothing);
+      expect(find.text('Sign out all devices'), findsNothing);
       await t.enterText(fields.last, 'Changed');
-      await t.tap(find.text('Save'));
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(LucideIcons.save));
       await t.pumpAndSettle();
       expect((await session.api.me()).displayName, 'Changed');
       final row = find.ancestor(of: find.text('Jules Lee'), matching: find.byType(TRNavigationRow));
-      final menu = find.descendant(of: row, matching: find.byType(TRMenu));
-      await t.ensureVisible(menu);
-      await t.tap(menu);
+      expect(find.descendant(of: row, matching: find.byType(TRMenu)), findsNothing);
+      await t.ensureVisible(row);
+      await t.tap(row);
       await t.pumpAndSettle();
       expect(find.text('Sign out all devices'), findsOneWidget);
       expect(find.text('Edit user'), findsOneWidget);
       await t.tap(find.text('Issue reset code'));
       await t.pumpAndSettle();
-      expect(find.text('jules@example.test'), findsOneWidget);
+      expect(find.text('jules@example.test'), findsNWidgets(2));
       await t.tap(find.widgetWithText(TRButton, 'Issue reset code'));
       await t.pumpAndSettle();
       expect(find.text('Reset code'), findsOneWidget);
       await t.tap(find.text('Close'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Create user'));
+      for (final name in [' ', 'Changed user']) {
+        await t.enterText(fields.at(1), name);
+        await t.pumpAndSettle();
+        for (final label in ['Sign out all devices', 'Issue reset code']) {
+          expect(t.widget<TRNavigationRow>(find.widgetWithText(TRNavigationRow, label)).onPressed, isNull);
+        }
+      }
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(LucideIcons.save));
+      await t.pumpAndSettle();
+      expect(find.text('Changed user'), findsOneWidget);
+      await t.tap(find.byIcon(LucideIcons.plus));
       await t.pumpAndSettle();
       final l = t.element(fields.first).l10n;
       final role = find.byType(TRSelect<AccountRole>);
@@ -194,20 +249,36 @@ void main() {
       expect(access, findsOneWidget);
       expect(find.descendant(of: access, matching: fields), findsNothing);
       expect(find.text(l.setupLength), findsOneWidget);
-      final create = find.widgetWithText(TRButton, l.accountCreate);
-      await t.tap(create);
+      final create = find.byIcon(LucideIcons.save);
+      await t.enterText(fields.first, 'invalid');
       await t.pumpAndSettle();
+      router.go(Routes.settingsCategory(SettingsCategory.account));
+      await t.pumpAndSettle();
+      expect(find.text(l.discardChanges), findsOneWidget);
+      await t.tap(find.text(l.commonCancel));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<TRIconButton>(find.ancestor(of: create, matching: find.byType(TRIconButton))).onPressed,
+        isNull,
+      );
       expect(t.widget<TRTextField>(find.byType(TRTextField).first).errorText, l.authInvalidEmail);
       expect(find.text(l.authInvalidEmail), findsOneWidget);
+      await t.enterText(fields.at(1), ' ');
       await t.enterText(fields.first, 'new@example.test');
       await t.pumpAndSettle();
       expect(find.text(l.authInvalidEmail), findsNothing);
-      await t.tap(create);
-      await t.pumpAndSettle();
+      expect(
+        t.widget<TRIconButton>(find.ancestor(of: create, matching: find.byType(TRIconButton))).onPressed,
+        isNull,
+      );
       expect(t.widget<TRTextField>(find.byType(TRTextField).at(1)).errorText, l.accountInvalidName);
       await t.enterText(fields.at(1), 'New user');
+      await t.enterText(fields.last, 'short');
+      await t.pumpAndSettle();
+      expect(t.widget<TRTextField>(find.byType(TRTextField).last).errorText, l.setupShort);
       await t.enterText(fields.last, 'demo-only');
-      await t.tap(find.widgetWithText(TRButton, 'Create user'));
+      await t.pumpAndSettle();
+      await t.tap(create);
       await t.pumpAndSettle();
       expect(find.text('New user'), findsOneWidget);
       final created = (await session.api.users()).last;

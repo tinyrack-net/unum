@@ -149,29 +149,27 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
     super.dispose();
   }
 
-  String? _validate() {
+  ({TextEditingController field, String message})? _validate() {
     final l = context.l10n;
-    if (_name.text.trim().isEmpty) return l.vaultEditorIncomplete;
-    if (_fixedOrigin == null && !_validOrigin(_origin.text.trim())) return l.vaultEditorInvalidOrigin;
+    if (_name.text.trim().isEmpty) return (field: _name, message: l.vaultEditorIncomplete);
+    if (_fixedOrigin == null && !_validOrigin(_origin.text.trim())) {
+      return (field: _origin, message: l.vaultEditorInvalidOrigin);
+    }
     if (!_replace) return null;
-    if (!_login && _kind != 'api_token') return l.errorResponse;
+    if (!_login && _kind != 'api_token') return (field: _name, message: l.errorResponse);
     final names = <String>{};
     for (final field in _fields) {
-      if (field.key.isEmpty || field.value.text.isEmpty) return l.vaultEditorIncomplete;
+      if (field.key.isEmpty) return (field: field.name, message: l.vaultEditorIncomplete);
       if (!names.add(field.key) || const {'otp', 'totp', 'totp_seed'}.contains(field.key.toLowerCase())) {
-        return l.vaultEditorFieldError;
+        return (field: field.name, message: l.vaultEditorFieldError);
       }
+      if (field.value.text.isEmpty) return (field: field.value, message: l.vaultEditorIncomplete);
     }
     return null;
   }
 
   void _save() {
-    if (!dirty || saving || ModalRoute.isCurrentOf(context) == false) return;
-    final issue = _validate();
-    if (issue != null) {
-      setState(() => _error = issue);
-      return;
-    }
+    if (!dirty || saving || ModalRoute.isCurrentOf(context) == false || _validate() != null) return;
     _write(() async {
       final name = _name.text.trim();
       final values = _replace ? {for (final f in _fields) f.key: f.value.text} : null;
@@ -191,7 +189,9 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
   }
 
   void _delete() {
-    if (!widget.allowDelete || _finished || saving || ModalRoute.isCurrentOf(context) == false) return;
+    if (!widget.allowDelete || dirty || _finished || saving || ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
     final existing = widget.existing!;
     _write(() async {
       if (!await removeVaultSecret(context, widget.session, existing)) return null;
@@ -240,6 +240,8 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
   Widget build(BuildContext context) {
     final l = context.l10n;
     final existing = widget.existing;
+    final issue = _validate();
+    String? errorFor(TextEditingController field) => dirty && issue?.field == field ? issue?.message : null;
     final page = SettingsPage(
       leading: widget.leading,
       heading: SettingsHeading.secondary(existing?.name ?? l.vaultEditorAdd, readingColumn: true),
@@ -247,7 +249,9 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
         label: l.commonSave,
         busy: saving,
         showSaveProgress: !_deleting,
-        save: dirty ? _save : null,
+        dirty: dirty,
+        valid: issue == null,
+        save: _save,
       ),
       error: _error,
       children: [
@@ -267,6 +271,9 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
               inlineValue: true,
               onChanged: _changed,
               controller: _name,
+              errorText: errorFor(_name),
+              textInputAction: _replace ? TextInputAction.next : TextInputAction.done,
+              onSubmitted: _replace ? null : (_) => _save(),
               autofocus: existing == null && _fixedOrigin == null,
             ),
             if (_fixedOrigin == null) ...[
@@ -274,9 +281,11 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
                 label: l.vaultEditorOrigin,
                 onChanged: _changed,
                 controller: _origin,
+                errorText: errorFor(_origin),
                 placeholder: 'https://example.com',
                 helperText: 'https://example.com:8443 · tls://mail.example.com:993',
                 keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
               ),
               TRSelect<String>.controlled(
                 label: l.vaultKind,
@@ -331,6 +340,8 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
                     label: l.vaultEditorField,
                     onChanged: _changed,
                     controller: f.name,
+                    textInputAction: TextInputAction.next,
+                    errorText: errorFor(f.name),
                     trailingAction: _fields.length == 1
                         ? null
                         : TRFieldAction(
@@ -352,6 +363,7 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
                       : l.vaultUsernameOrEmail,
                   onChanged: _changed,
                   controller: f.value,
+                  errorText: errorFor(f.value),
                   obscureText: !_login || f.key == 'password',
                   textInputAction: f == _fields.last ? TextInputAction.done : TextInputAction.next,
                   onSubmitted: f == _fields.last ? (_) => _save() : null,
@@ -374,7 +386,9 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
             session: widget.session,
             secret: existing,
             allowDelete: widget.allowDelete,
-            onDelete: saving || _finished ? null : _delete,
+            busy: saving,
+            dirty: dirty,
+            onDelete: saving || dirty || _finished ? null : _delete,
           ),
       ],
     );

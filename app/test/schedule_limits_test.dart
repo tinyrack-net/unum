@@ -6,7 +6,13 @@ import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/schedules_page.dart';
 
-Future<void> _open(WidgetTester t, {ScheduleJson limits = const {}}) async {
+import 'package:unum_app/src/settings_framework.dart';
+
+Future<void> _open(
+  WidgetTester t, {
+  ScheduleJson limits = const {},
+  ScheduleEditor editor = ScheduleEditor.edit,
+}) async {
   await t.binding.setSurfaceSize(const Size(900, 2400));
   addTearDown(() => t.binding.setSurfaceSize(null));
   final session = Scenario.find('settings.scheduled-tasks.edit')!.create();
@@ -22,7 +28,11 @@ Future<void> _open(WidgetTester t, {ScheduleJson limits = const {}}) async {
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
       home: Scaffold(
-        body: SchedulesPage(session: session, id: task.id, editor: ScheduleEditor.edit),
+        body: SchedulesPage(
+          session: session,
+          id: editor == ScheduleEditor.create ? null : task.id,
+          editor: editor,
+        ),
       ),
     ),
   );
@@ -42,7 +52,78 @@ Future<void> _frequency(WidgetTester t, String frequency) async {
   await t.pumpAndSettle();
 }
 
+bool _canSave(WidgetTester t) =>
+    (t.widget<SettingsPage>(find.byType(SettingsPage)).pattern as Editing).save != null;
+bool _canPreview(WidgetTester t) =>
+    t.widget<TRNavigationRow>(find.widgetWithText(TRNavigationRow, 'Preview schedule')).onPressed != null;
+Future<void> _type(WidgetTester t, Finder target, String text) async {
+  await t.enterText(target, text);
+  await t.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('create needs name and active action; preview only needs the trigger', (t) async {
+    await _open(t, editor: ScheduleEditor.create);
+    final l = currentMessages;
+    await _type(t, _field(l.commonName), 'Task');
+    expect(_canSave(t), isFalse);
+    expect(_canPreview(t), isTrue);
+    expect(t.widget<TRTextarea>(find.byType(TRTextarea)).errorText, isNotNull);
+    await _type(t, find.byType(TRTextarea), 'Run');
+    expect(_canSave(t), isTrue);
+    final action = find.byWidgetPredicate((w) => w is TRSelect<String> && w.label == l.scheduleAction);
+    t.widget<TRSelect<String>>(action).onValueChange!('reminder');
+    await t.pumpAndSettle();
+    expect(_canSave(t), isFalse);
+    await _type(t, find.byType(TRTextarea), 'Remember');
+    expect(_canSave(t), isTrue);
+    t.widget<TRSelect<String>>(action).onValueChange!('capsule');
+    await t.pumpAndSettle();
+    expect(_canSave(t), isFalse);
+    for (final invalid in ['[1]', '{']) {
+      await _type(t, _field(l.scheduleArguments), invalid);
+      expect(find.text(l.errorCapsuleScope), findsOneWidget);
+    }
+    await _type(t, _field(l.scheduleArguments), '{}');
+    expect(find.text(l.errorCapsuleScope), findsNothing);
+    expect(_canSave(t), isFalse);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('duplicate is immediately creatable but still validates edits', (t) async {
+    await _open(t, editor: ScheduleEditor.duplicate);
+    expect(_canSave(t), isTrue);
+    final l = currentMessages;
+    await _type(t, _field(l.commonName), ' ');
+    expect(_canSave(t), isFalse);
+    await _type(t, _field(l.commonName), 'Copy');
+    await _frequency(t, 'interval');
+    for (final (label, invalid, valid) in [
+      (l.scheduleMinutes, '4', '5'),
+      (l.scheduleStartDate, '2030-02-29', '2032-02-29'),
+      (l.scheduleTime, '24:01', '23:59'),
+      (l.scheduleTimeZone, ' ', 'UTC'),
+    ]) {
+      await _type(t, _field(label), invalid);
+      expect(_canSave(t), isFalse);
+      expect(_canPreview(t), isFalse);
+      expect(t.widget<TRTextField>(_field(label)).errorText, isNotNull);
+      await _type(t, _field(label), valid);
+      expect(_canSave(t), isTrue);
+      expect(_canPreview(t), isTrue);
+    }
+    await t.tap(find.text(l.scheduleAdvanced));
+    await t.pumpAndSettle();
+    for (final (label, invalid) in [(l.scheduleTimeout, '61'), (l.scheduleGrace, '-1')]) {
+      await _type(t, _field(label), invalid);
+      expect(_canSave(t), isFalse);
+      expect(_canPreview(t), isTrue);
+      await _type(t, _field(label), '0');
+      expect(_canSave(t), isTrue);
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('weekly selection exposes state and requires a day before preview or save', (t) async {
     await _open(
       t,
@@ -95,17 +176,18 @@ void main() {
     await t.enterText(_field('End date'), '2030-');
     await t.enterText(_field('Occurrences'), 'oops');
     await t.pump();
-    await _toggle(t);
-    expect(find.text('Until 2030- · Run limit: oops'), findsOneWidget);
-    expect(_field('Occurrences'), findsNothing);
-    await t.tap(find.text('Preview schedule'));
-    await t.pumpAndSettle();
     expect(find.textContaining('Occurrences must be a number'), findsOneWidget);
-    expect(_field('Occurrences'), findsOneWidget);
+    expect(_canPreview(t), isFalse);
+    expect(_canSave(t), isFalse);
+    await _toggle(t);
+    expect(_field('Occurrences'), findsNothing);
+    expect(_canPreview(t), isFalse);
     await _frequency(t, 'once');
     expect(find.text('When to stop'), findsNothing);
+    expect(_canSave(t), isTrue);
     await _frequency(t, 'daily');
-    expect(find.text('Until 2030- · Run limit: oops'), findsOneWidget);
+    expect(_canSave(t), isFalse);
+    await _toggle(t);
     expect(t.widget<TRTextField>(_field('End date')).controller!.text, '2030-');
     expect(t.widget<TRTextField>(_field('Occurrences')).controller!.text, 'oops');
     await t.pumpWidget(const SizedBox.shrink());

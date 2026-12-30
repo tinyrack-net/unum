@@ -100,14 +100,26 @@ Future<void> _tap(WidgetTester t, Finder target) async {
 
 Future<void> _save(WidgetTester t) => _tap(t, find.byIcon(LucideIcons.save));
 
+void _expectInvalid(WidgetTester t, int index, String message) {
+  final save = find.ancestor(of: find.byIcon(LucideIcons.save), matching: find.byType(TRButton));
+  expect(t.widget<TRButton>(save).onPressed, isNull);
+  expect(t.widget<TRTextField>(find.byType(TRTextField).at(index)).errorText, message);
+}
+
 void main() {
   setUpAll(loadCaptureFonts);
   testWidgets('connected accounts can only be renamed', (t) async {
     final s = await _open(t, existing: _info(kind: 'o_auth'));
     expect(find.byType(TRSwitch), findsNothing);
     expect(_inputs, findsOneWidget);
+    await _enter(t, 0, '  ');
+    _expectInvalid(t, 0, t.element(_inputs.first).l10n.vaultEditorIncomplete);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(s.api.writes, 0);
     await _enter(t, 0, 'Other');
-    await _save(t);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
     expect(s.api.values, isNull);
     expect(s.result?.name, 'Other');
   });
@@ -128,7 +140,7 @@ void main() {
       'tls://a.test:993/',
     ]) {
       await _enter(t, 1, origin);
-      await _save(t);
+      _expectInvalid(t, 1, t.element(_inputs.first).l10n.vaultEditorInvalidOrigin);
       expect(s.api.writes, 0, reason: origin);
     }
     await _enter(t, 1, 'tls://mail.example.test:993');
@@ -151,7 +163,12 @@ void main() {
     await _tap(t, find.text('Add field'));
     await _enter(t, 4, ' client_id ');
     await _enter(t, 5, 'second');
-    await _save(t);
+    final l = t.element(_inputs.first).l10n;
+    _expectInvalid(t, 4, l.vaultEditorFieldError);
+    await _enter(t, 4, ' ToTp ');
+    _expectInvalid(t, 4, l.vaultEditorFieldError);
+    await _enter(t, 4, ' ');
+    _expectInvalid(t, 4, l.vaultEditorIncomplete);
     expect(s.api.writes, 0);
     await _enter(t, 4, 'client_secret');
     await _save(t);
@@ -178,7 +195,10 @@ void main() {
     await _tap(t, find.byType(TRSwitch));
     expect(t.widgetList<EditableText>(_inputs).map((e) => e.controller.text), ['Work', 'id', '', 'key', '']);
     await _enter(t, 2, 'one');
-    await _save(t);
+    _expectInvalid(t, 4, t.element(_inputs.first).l10n.vaultEditorIncomplete);
+    await t.showKeyboard(_inputs.last);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
     expect(s.api.writes, 0);
     await _enter(t, 4, 'two');
     await _save(t);

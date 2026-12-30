@@ -18,6 +18,10 @@ class _Session extends AppSession {
   @override
   final _Api api = _Api();
   int unauthorizedCalls = 0;
+  @override
+  Future<void> unauthorized() async {
+    unauthorizedCalls++;
+  }
 }
 
 class _Api extends Fake implements CoreApi {
@@ -62,7 +66,7 @@ Future<_Session> _mount(WidgetTester t) async {
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
       home: Scaffold(
-        body: EnvironmentsPage(session: session, onUnauthorized: () => session.unauthorizedCalls++),
+        body: EnvironmentSettingsPage(session: session, id: 'env-studio'),
       ),
     ),
   );
@@ -70,18 +74,11 @@ Future<_Session> _mount(WidgetTester t) async {
   return session;
 }
 
-Future<void> _openHost(WidgetTester t) async {
-  await t.tap(find.widgetWithText(TRNavigationRow, 'studio'));
-  await t.pumpAndSettle();
-  expect(find.byType(TRSwitch), findsOneWidget);
-}
-
 void main() {
   testWidgets('failed host refresh keeps the update action; retry reads without requeuing', (t) async {
     final api = (await _mount(t)).api;
     api.hosts.single.complete([_host]);
     await t.pumpAndSettle();
-    await _openHost(t);
     await t.ensureVisible(find.text('Update'));
     await t.pumpAndSettle();
     await t.tap(find.text('Update'));
@@ -91,12 +88,10 @@ void main() {
     expect(api.updates, ['link']);
     api.hosts[1].completeError(const ApiException(503, 'Hosts unavailable'));
     await t.pumpAndSettle();
-    expect(find.text('studio'), findsOneWidget);
+    expect(find.byType(TRSwitch), findsOneWidget);
     expect(t.widget<SettingsErrorState>(find.byType(SettingsErrorState)).message, 'Hosts unavailable');
-    await _openHost(t);
     expect(find.text('Update'), findsOneWidget);
-    await t.binding.handlePopRoute();
-    await t.pumpAndSettle();
+
     await t.tap(find.text('Retry'));
     await t.pumpAndSettle();
     expect(api.environmentReads, 3);
@@ -104,7 +99,6 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(SettingsErrorState), findsNothing);
     expect(api.updates, ['link']);
-    await _openHost(t);
     expect(find.text('Update'), findsNothing);
   });
 
@@ -133,7 +127,6 @@ void main() {
       await t.pumpAndSettle();
       expect(session.unauthorizedCalls, 0);
       expect(find.byType(SettingsErrorState), findsNothing);
-      await _openHost(t);
       expect(find.text('Update'), findsOneWidget);
     });
   }

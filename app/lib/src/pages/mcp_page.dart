@@ -590,11 +590,10 @@ class _McpDetailState extends State<McpDetail>
     if (e == null || !dirty || commandBusy) return;
     final l = context.l10n;
     final owner = session;
-    var valid = true;
+    if (_connectionDirty && _draft.errors(l).isNotEmpty) return;
     String? name;
     await runCommand(
       () async {
-        if (!valid) return;
         try {
           if (e.isLocal) {
             name = await _saveLocal(e, anyway: anyway);
@@ -621,7 +620,6 @@ class _McpDetailState extends State<McpDetail>
       onStart: () {
         _saveError = null;
         _draft.clearError();
-        valid = !_connectionDirty || _draft.validate(l);
       },
       onFinish: () => _draft.reveal(context),
     );
@@ -763,7 +761,9 @@ class _McpDetailState extends State<McpDetail>
     if (e == null) {
       final loading = entries == null && error == null;
       return SettingsPage(
-        pattern: loading ? Editing(label: l.commonSave, busy: false, save: null) : const Detail(),
+        pattern: loading
+            ? Editing(dirty: false, valid: false, label: l.commonSave, busy: false, save: null)
+            : const Detail(),
         leading: widget.leading,
         heading: SettingsHeading.secondary(McpEntry.parseId(widget.id)?.$2 ?? l.settingsMcp),
         error: error,
@@ -797,7 +797,13 @@ class _McpDetailState extends State<McpDetail>
     final rules = policy == null ? null : _withScope(policy.rules, _rules?.rules ?? _scope(policy.rules));
     return SettingsPage(
       pattern: writable || dirty
-          ? Editing(label: l.commonSave, busy: saving, save: working || !dirty ? null : _save)
+          ? Editing(
+              dirty: dirty,
+              valid: !working && (!_connectionDirty || _draft.errors(l).isEmpty),
+              label: l.commonSave,
+              busy: saving,
+              save: working || !dirty ? null : _save,
+            )
           : const Detail(),
       leading: widget.leading,
       heading: SettingsHeading.secondary(e.title),

@@ -21,7 +21,7 @@ void main() {
     expect(addressField, findsNothing);
     expect(keyField, findsNothing);
     await type(t, field(l.providerName), 'Renamed');
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_check), isEmpty);
     expect(server.sent(_patch), [
       {'name': 'Renamed'},
@@ -35,14 +35,14 @@ void main() {
     await t.pumpAndSettle();
     expect(t.widget<EditableText>(input(keyField)).focusNode.hasFocus, isTrue);
     await type(t, keyField, 'new');
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(errorOf(t, keyField), l.providerKeyRejected);
     expect(server.sent(_patch), isEmpty);
     server.saves.addAll([
       (503, {'error': 'later'}),
       (200, server.data),
     ]);
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_check).last, {
       'replace': 'p',
       'connection': {'kind': 'preset', 'preset': 'groq', 'api_key': 'new'},
@@ -61,11 +61,11 @@ void main() {
     expect(find.text(l.providerSwitchCustom), findsNothing);
     expect(textOf(t, addressField), 'https://example.test');
     await type(t, addressField, 'https://other.test');
-    await press(t, 'Save changes');
+    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
     expect(server.sent(_check), isEmpty);
     await type(t, addressField, 'https://example.test');
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_check).single, {
       'replace': 'p',
       'keep_credentials': true,
@@ -105,10 +105,10 @@ void main() {
       providerJson('p', name: 'Mine', kind: 'local', preset: 'ollama', key: 'vault'),
     );
     await type(t, addressField, 'http://10.0.0.2/v1');
-    await press(t, 'Save changes');
+    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
     await press(t, l.providerRemoveCredentials);
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_check).single, {
       'replace': 'p',
       'connection': {'kind': 'preset', 'preset': 'ollama', 'base_url': 'http://10.0.0.2/v1'},
@@ -130,10 +130,10 @@ void main() {
     expect(callbackField, findsNothing);
     for (final code in ['bad', 'good']) {
       await press(t, l.mcpSignInAgain);
-      await press(t, 'Save changes');
+      expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
       expect(errorOf(t, callbackField), l.providerSignInMissing);
       await type(t, callbackField, code);
-      await press(t, 'Save changes');
+      await press(t, 'Save');
       if (code == 'bad') expect(find.text(l.providerSignInFailed), findsOneWidget);
     }
     expect(server.sent(_check).last, {
@@ -163,12 +163,12 @@ void main() {
     );
     expect(find.textContaining('x-private', findRichText: true), findsOneWidget);
     await type(t, find.byKey(const ValueKey('provider-auth-header')), 'x-new');
-    await press(t, 'Save changes');
+    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
     await type(t, find.byKey(const ValueKey('provider-auth-header')), 'x-api-key');
     await press(t, l.providerBody);
     await type(t, find.byKey(const ValueKey('provider-extra-body')), '{"a":2}');
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     final sent = server.sent(_check).single;
     expect(sent['keep_credentials'], isTrue);
     expect(sent['connection'], containsPair('extra_body', {'a': 2}));
@@ -177,13 +177,25 @@ void main() {
   });
 
   testWidgets('the default stays until another is chosen, unless it is the last one', (t) async {
-    TRButton remove() => t.widget<TRButton>(find.widgetWithText(TRButton, 'Remove'));
+    final removal = find.ancestor(
+      of: find.text('Remove', findRichText: true),
+      matching: find.byType(TRNavigationRow),
+    );
+    TRNavigationRow remove() => t.widget<TRNavigationRow>(removal);
     await openProvider(t, presetProvider(), model: ('p', 'alpha'), others: [providerJson('other')]);
+    expect(find.ancestor(of: removal, matching: find.byType(TRSettingsGroup)), findsOneWidget);
     expect(remove().onPressed, isNull);
     expect(find.text(l.providerDefaultLocked), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
     final server = await openProvider(t, presetProvider(), model: ('p', 'alpha'));
-    final save = t.widget<TRButton>(find.widgetWithText(TRButton, 'Save changes')).onPressed!;
+    final staleRemove = remove().onPressed!;
+    await type(t, field(l.providerName), 'Modified');
+    expect(remove().onPressed, isNull);
+    staleRemove();
+    await t.pumpAndSettle();
+    expect(find.byType(TRAlertDialog), findsNothing);
+    final save = t.widget<TRIconButton>(headerAction('Save')).onPressed!;
+    await type(t, field(l.providerName), 'Mine');
     final action = remove().onPressed!;
     action();
     action();

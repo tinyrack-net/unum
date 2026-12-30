@@ -7,6 +7,7 @@ import 'package:unum_app/main.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/settings_framework.dart';
 
 /// Settings → MCP add and edit flows against the offline demo backend, which
 /// mirrors envd's test-before-save rules for `/api/envs/{name}/mcp`.
@@ -79,6 +80,26 @@ void main() {
     await tester.tap(box('github'));
     await tester.pump();
     expect(tester.widget<TRCheckbox>(box('github')).checked, isFalse);
+  });
+
+  testWidgets('only selected imports count towards validity', (tester) async {
+    await open(tester, 'mcp.create');
+    await tester.enterText(
+      find.byType(EditableText).first,
+      '{"broken":{"url":"https://"},"good":{"command":"node"}}',
+    );
+    await tester.pumpAndSettle();
+    Editing editing() => tester.widget<SettingsPage>(find.byType(SettingsPage).last).pattern as Editing;
+    expect(editing().valid, isFalse);
+    expect(find.text(l.mcpUrlNeeded), findsOneWidget);
+    await tester.tap(find.byType(TRCheckbox).first);
+    await tester.pumpAndSettle();
+    expect(editing().valid, isTrue);
+    expect(find.text(l.mcpUrlNeeded), findsNothing);
+    await tester.tap(find.byType(TRCheckbox).last);
+    await tester.pumpAndSettle();
+    expect(editing().valid, isFalse);
+    expect(find.text(l.mcpPickOne), findsOneWidget);
   });
 
   testWidgets('environments that cannot run a service say why', (tester) async {

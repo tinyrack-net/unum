@@ -93,20 +93,11 @@ void main() {
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.dark(),
         home: Scaffold(
-          body: Builder(
-            builder: (context) => TRButton(
-              onPressed: () => showTREditor<LlmProviders>(
-                context: context,
-                builder: (_) => ProviderDialog(session: session, provider: saved, canRemove: false),
-              ),
-              child: const Text('Open'),
-            ),
-          ),
+          body: ProviderEditor(session: session, provider: saved, canRemove: false),
         ),
       ),
     );
     await t.pumpAndSettle();
-    await press(t, 'Open');
     Rect text(String s) => t.getRect(find.text(s, findRichText: true).last);
     final title = text('Settings by model');
     expect(text(id).top, greaterThan(title.bottom));

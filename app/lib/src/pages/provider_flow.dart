@@ -6,7 +6,6 @@ import 'package:url_launcher/url_launcher.dart';
 import '../action_roles.dart';
 import '../chat/model_picker.dart';
 import '../core_client.dart';
-import '../editor.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../settings_framework.dart';
@@ -63,7 +62,18 @@ class ConnectionFlow extends ChangeNotifier {
   /// Switching to Custom suggests the preset's name.
   String get initialName => form?.switched ?? false ? form!.title : '';
 
-  bool get dirty => stage == ConnectionStage.model || name.text != initialName || (form?.edited ?? false);
+  ConnectionIssue? validate(AppLocalizations l) {
+    if (_choosing) {
+      return unlisted || model.text.trim().isNotEmpty
+          ? null
+          : ConnectionIssue(l.modelMissing, field: ConnectionField.model);
+    }
+    // A verified draft can be submitted again after its secrets were cleared.
+    return draft == null ? form?.validate(l) : null;
+  }
+
+  bool get dirty =>
+      draft != null || stage == ConnectionStage.model || name.text != initialName || (form?.edited ?? false);
 
   void _replace(ConnectionForm? next) {
     final old = form;
@@ -172,7 +182,7 @@ class ConnectionFlow extends ChangeNotifier {
 
   Future<void> connect() async {
     final current = form;
-    if (busy || current == null) return;
+    if (busy || signingIn || current == null || _choosing) return;
     // Only the save failed: the verified draft is still waiting.
     if (draft != null) return _save();
     final LlmConnection connection;
@@ -226,7 +236,7 @@ class ConnectionFlow extends ChangeNotifier {
   }
 
   Future<void> finish() async {
-    if (busy || draft == null) return;
+    if (busy || !_choosing || unlisted || draft == null) return;
     if (model.text.trim().isEmpty) {
       issue = ConnectionIssue(currentMessages.modelMissing, field: ConnectionField.model);
       notifyListeners();
@@ -403,7 +413,7 @@ class ConnectionStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final issue = flow.issue;
+    final issue = flow.issue ?? (flow.busy ? null : flow.validate(l));
     if (flow.stage == ConnectionStage.connect) {
       final form = flow.form!;
       return ConnectionFields(
@@ -455,7 +465,7 @@ TRButton connectionAction(AppLocalizations l, ConnectionFlow flow, {String? fini
   return TRButton(
     intent: AppAction.commit,
     loading: flow.busy,
-    onPressed: flow.busy
+    onPressed: flow.busy || flow.signingIn || flow.validate(l) != null
         ? null
         : (flow.unlisted
               ? flow.relist
@@ -472,47 +482,49 @@ TRButton connectionAction(AppLocalizations l, ConnectionFlow flow, {String? fini
   );
 }
 
-/// Adds a connection from Settings: a dialog, or a page on phones.
-Future<LlmProviders?> addConnection(
-  BuildContext context, {
-  required AppSession session,
-  required LlmProviders catalog,
-  void Function(ConnectionFlow flow)? onOpen,
-}) => showTRViewer<LlmProviders>(
-  context: context,
-  builder: (_) => _AddConnection(session: session, catalog: catalog, page: true, onOpen: onOpen),
-  wideBuilder: (_) => _AddConnection(session: session, catalog: catalog, page: false, onOpen: onOpen),
-);
-
-class _AddConnection extends StatefulWidget {
-  const _AddConnection({
+class AddConnectionPage extends StatefulWidget {
+  const AddConnectionPage({
     required this.session,
     required this.catalog,
-    required this.page,
+    required this.leading,
+    super.key,
     required this.onOpen,
   });
   final AppSession session;
   final LlmProviders catalog;
-  final bool page;
+  final Widget leading;
   final void Function(ConnectionFlow flow)? onOpen;
   @override
-  State<_AddConnection> createState() => _AddConnectionState();
+  State<AddConnectionPage> createState() => _AddConnectionPageState();
 }
 
-class _AddConnectionState extends State<_AddConnection> {
+class _AddConnectionPageState extends State<AddConnectionPage> with SettingsEditorController {
+  @override
+  bool get saving => flow.saving;
+  @override
+  // Picking a preset with a usable default endpoint is itself enough to connect.
+  bool get dirty =>
+      flow.dirty || (flow.stage == ConnectionStage.connect && flow.validate(context.l10n) == null);
+
+  @override
+  Future<bool> confirmExit() => flow.dirty || saving ? super.confirmExit() : Future.value(true);
+
   late final flow = ConnectionFlow(
     api: widget.session.api,
     needsModel: widget.catalog.defaultModel == null,
     unauthorized: widget.session.unauthorized,
     save: (draft, name, model) async {
       final result = await widget.session.api.saveConnection(draft.id, name: name, defaultModel: model);
-      if (mounted) Navigator.pop(context, result);
+      if (!mounted) return;
+      releaseDraft();
+      Navigator.pop(context, result);
     },
   );
 
   @override
   void initState() {
     super.initState();
+    protect(widget.session, SettingsDraft.provider);
     if (widget.onOpen case final open?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) open(flow);
@@ -534,44 +546,44 @@ class _AddConnectionState extends State<_AddConnection> {
       final title = connectionTitle(l, flow);
       if (flow.stage == ConnectionStage.pick) {
         final picker = ConnectionPicker(flow: flow, presets: widget.catalog.presets);
-        if (widget.page) {
-          return SettingsPage(
-            pattern: const Information(),
-            heading: SettingsHeading.secondary(title, readingColumn: true),
-            leading: TRIconButton(
-              label: l.commonBack,
-              icon: const Icon(LucideIcons.arrowLeft),
-              appearance: AppAction.auxiliary,
-              onPressed: () => Navigator.maybePop(context),
-            ),
-            children: [picker],
-          );
-        }
-        return TRDialog(
-          title: Text(title),
-          content: picker,
-          actions: TRButton(
-            appearance: AppAction.cancel,
-            onPressed: () => Navigator.maybePop(context),
-            child: Text(l.commonCancel),
-          ),
+        return SettingsPage(
+          pattern: const Information(),
+          heading: SettingsHeading.secondary(title, readingColumn: true),
+          leading: widget.leading,
+          children: [picker],
         );
       }
-      final form = flow.form;
-      return AppEditor(
-        key: ValueKey((flow.stage, form)),
-        title: Text(title),
-        busy: flow.saving,
-        onBack: flow.back,
-        // Going back while a check runs only cancels the check.
-        changed:
-            !flow.checking &&
-            (flow.stage == ConnectionStage.model ||
-                (form?.options.lookupChanged ?? false) ||
-                (form?.headers.isNotEmpty ?? false)),
-        fields: flow.checking || form == null ? const {} : {flow.name: flow.initialName, ...form.fields},
-        content: ConnectionStep(flow: flow),
-        primaryAction: connectionAction(l, flow),
+      final choosing = flow.stage == ConnectionStage.model;
+      return PopScope<LlmProviders>(
+        canPop: false,
+        onPopInvokedWithResult: (popped, _) async {
+          if (popped || flow.saving) return;
+          if (flow.checking || await confirmExit()) {
+            if (mounted) flow.back();
+          }
+        },
+        child: SettingsPage(
+          key: ValueKey((flow.stage, flow.form)),
+          leading: widget.leading,
+          heading: SettingsHeading.secondary(title, readingColumn: true),
+          pattern: Editing(
+            label: flow.unlisted || (flow.issue?.retry ?? false)
+                ? l.routerRetry
+                : choosing
+                ? l.chatDone
+                : l.requestConnect,
+            dirty: dirty,
+            valid: flow.validate(l) == null,
+            busy: flow.busy || flow.signingIn,
+            showSaveProgress: !flow.signingIn,
+            save: flow.unlisted
+                ? flow.relist
+                : choosing
+                ? flow.finish
+                : flow.connect,
+          ),
+          children: [ConnectionStep(flow: flow)],
+        ),
       );
     },
   );

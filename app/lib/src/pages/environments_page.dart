@@ -14,49 +14,48 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
-import '../editor.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../live_resources.dart';
 import '../loading.dart';
 import '../text_roles.dart';
 
-class EnvironmentsPage extends StatefulWidget {
-  const EnvironmentsPage({required this.session, required this.onUnauthorized, this.leading, super.key});
-
+abstract class _EnvironmentPage extends StatefulWidget {
+  const _EnvironmentPage({required this.session, this.leading, super.key});
   final AppSession session;
-  final VoidCallback onUnauthorized;
   final Widget? leading;
+}
+
+class EnvironmentsPage extends _EnvironmentPage {
+  const EnvironmentsPage({required super.session, required this.onUnauthorized, super.leading, super.key});
+
+  final VoidCallback onUnauthorized;
 
   @override
   State<EnvironmentsPage> createState() => _EnvironmentsPageState();
 }
 
-class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, LiveResources {
+class EnvironmentSettingsPage extends _EnvironmentPage {
+  const EnvironmentSettingsPage({required super.session, required this.id, super.leading, super.key});
+  final String id;
+  @override
+  State<EnvironmentSettingsPage> createState() => _EnvironmentSettingsPageState();
+}
+
+abstract class _EnvironmentState<T extends _EnvironmentPage> extends State<T>
+    with CommandLane, LiveResources {
   late final CoreApi _api = widget.session.api;
   List<EnvInfo>? _envs;
   String? _error;
-  final _changes = ValueNotifier<int>(0);
-
-  @override
-  void dispose() {
-    _changes.dispose();
-    super.dispose();
-  }
-
   // Reads never lock the controls. Each change instead supersedes reads
   // already in flight so they cannot overwrite the saved state.
   int _generation = 0;
   bool get _idle => !commandBusy;
   List<OnlineDevice> _online = [];
 
-  OnlineDevice? _updateDevice(EnvInfo env) {
-    if (env.state != 'connected' || !env.enabled || commandBusy) return null;
-    final host = env.wsl?.parentEnv ?? env.name;
-    final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
-    return d;
-  }
-
+  void _unauthorized() => widget.session.unauthorized();
+  void _loaded(List<EnvInfo> envs) {}
+  void _accept(List<EnvInfo> envs) => _envs = envs;
   @override
   void initState() {
     super.initState();
@@ -85,138 +84,48 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, L
     try {
       final envs = await widget.session.fetchEnvironments();
       if (stale()) return false;
-      setState(() => _envs = envs);
-      _changes.value++;
+      setState(() => _accept(envs));
       final devices = await widget.session.queries.fetch(Queries.devices);
       if (!mounted || stale()) return false;
       setState(() => _online = devices);
-      _changes.value++;
-      widget.session.onScenario(context, 'env.create', _create);
-      if (envs.isNotEmpty) {
-        widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
-        widget.session.onScenario(context, 'env.delete', () => _delete(envs.first));
-      }
+      _loaded(envs);
     } on ApiException catch (e) {
       if (stale()) return false;
       if (e.unauthorized) {
-        widget.onUnauthorized();
+        _unauthorized();
         return false;
       }
       _toast(e.message, error: true);
     }
     return true;
   }
+}
 
-  Future<bool> _run(Future<String?> Function() action) async {
-    var success = false;
-    var refresh = false;
-    await runCommand(
-      () async {
-        try {
-          final message = await action();
-          success = true;
-          if (message != null) {
-            _toast(message);
-            refresh = true;
-          }
-        } on ApiException catch (e) {
-          if (!mounted) return;
-          if (e.unauthorized) return widget.onUnauthorized();
-          _toast(e.message, error: true);
-        }
-      },
-      onStart: () {
-        _generation++;
-        _error = null;
-      },
-    );
-    if (refresh && mounted) await _refresh();
-    return success;
+class _EnvironmentsPageState extends _EnvironmentState<EnvironmentsPage> {
+  @override
+  void _unauthorized() => widget.onUnauthorized();
+  bool _visible = true;
+  bool _openedDeleteDemo = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) != false;
+    if (visible && !_visible) _refresh();
+    _visible = visible;
   }
 
-  Future<void> _create() async {
-    final result = await showTREditor<String>(
-      context: context,
-      builder: (_) => _CreateDialog(existing: {...?_envs?.map((e) => e.name)}),
-    );
-    if (result == null || !mounted) return;
-    final l = context.l10n;
-    await _run(() async {
-      final created = await _api.createEnv(name: result);
-      final token = created.pairingToken;
-      if (mounted) {
-        final host = CoreConfig.normalize(widget.session.config!.baseUrl).replaceFirst('http', 'ws');
-        await showTRViewer<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => _PairingDialog(inline: true, env: result, token: token, host: host),
-          wideBuilder: (_) => _PairingDialog(env: result, token: token, host: host),
-        );
+  void _create() => context.go(Routes.detail(SettingsCategory.environments, 'new'));
+  void _edit(EnvInfo env) => context.go(Routes.detail(SettingsCategory.environments, 'env-${env.name}'));
+  @override
+  void _loaded(List<EnvInfo> envs) {
+    widget.session.onScenario(context, 'env.create', _create);
+    if (envs.isNotEmpty) widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
+    if (widget.session case DemoSession(backend: final backend) when envs.isNotEmpty) {
+      if (!_openedDeleteDemo && backend.scenario == 'env.delete') {
+        _openedDeleteDemo = true;
+        _edit(envs.first);
       }
-      return l.environmentRegistered(result);
-    });
-  }
-
-  Future<void> _edit(EnvInfo env) async {
-    await showTREditor<void>(
-      context: context,
-      builder: (_) => ValueListenableBuilder<int>(
-        valueListenable: _changes,
-        builder: (context, _, _) {
-          final current = _envs?.where((e) => e.name == env.name).firstOrNull;
-          final parent = _envs?.where((e) => e.name == current?.wsl?.parentEnv).firstOrNull;
-          return _EnvironmentDetail(
-            env: current ?? env,
-            available: current != null,
-            parent: parent,
-            open: _edit,
-            device: current == null ? null : _updateDevice(current),
-            error: () => _error,
-            toggle: (value) => _toggle(env, value),
-            save: (name, description) => _run(() async {
-              final message = context.l10n.environmentSaved;
-              await _api.setEnvDetails(env.name, name, description);
-              return message;
-            }),
-            update: (device) => _run(() async {
-              final message = context.l10n.updateQueued;
-              await _api.requestDeviceUpdate(device.id);
-              return message;
-            }),
-            disconnect: () => _delete(env, from: context),
-          );
-        },
-      ),
-    );
-  }
-
-  Future<bool> _toggle(EnvInfo env, bool enabled) => _run(() async {
-    final saved = await _api.setEnvEnabled(env.name, enabled);
-    if (mounted) {
-      setState(
-        () => _envs = [
-          for (final item in _envs!)
-            if (item.name == saved.name) saved else item,
-        ],
-      );
     }
-    if (mounted) _changes.value++;
-    return null;
-  });
-
-  Future<bool> _delete(EnvInfo env, {BuildContext? from}) async {
-    final l = context.l10n;
-    final ok = await confirmSettingsDanger(
-      from ?? context,
-      title: context.l10n.environmentDisconnectTitle(env.name),
-      action: context.l10n.environmentDisconnect,
-      description: context.l10n.environmentDisconnectHint,
-    );
-    if (ok != true || !mounted) return false;
-    return _run(() async {
-      await _api.deleteEnv(env.name);
-      return l.environmentDisconnectDone(env.name);
-    });
   }
 
   @override
@@ -296,47 +205,199 @@ TRNavigationRow _environmentRow(BuildContext context, EnvInfo env, VoidCallback?
   );
 }
 
-class _EnvironmentDetail extends StatefulWidget {
-  const _EnvironmentDetail({
-    required this.env,
-    required this.available,
-    required this.parent,
-    required this.open,
-    required this.device,
-    required this.error,
-    required this.toggle,
-    required this.save,
-    required this.update,
-    required this.disconnect,
-  });
-  final EnvInfo env;
-  final bool available;
-  final EnvInfo? parent;
-  final OnlineDevice? device;
-  final Future<void> Function(EnvInfo) open;
-  final String? Function() error;
-  final Future<bool> Function(bool) toggle;
-  final Future<bool> Function(String, String) save;
-  final Future<bool> Function(OnlineDevice) update;
-  final Future<bool> Function() disconnect;
+class _EnvironmentSettingsPageState extends _EnvironmentState<EnvironmentSettingsPage>
+    with SettingsEditorController {
+  bool get _creating => widget.id == 'new';
+  EnvInfo? get _current => _envs?.where((e) => 'env-${e.name}' == widget.id).firstOrNull;
+  String? _name;
+  String? _description;
+  bool? _access;
+  String? _nameBase, _descriptionBase;
+  String? _saveError;
+  bool _closed = false;
+  bool _committing = false;
+  static final _valid = RegExp(r'^[a-z0-9][a-z0-9-]{0,39}$');
+  @override
+  bool get saving => commandBusy;
+  String get _displayName => (_name ?? _current?.displayName ?? '').trim();
+  String get _details => (_description ?? _current?.description ?? '').trim();
+  @override
+  bool get dirty =>
+      _creating ? _displayName.isNotEmpty : _name != null || _description != null || _access != null;
+
+  // Keep only local differences. A refresh can supply the untouched half of
+  // the details PUT, but must not silently overwrite a competing edit.
+  void _reconcile(EnvInfo env) {
+    if (_name?.trim() == env.displayName) _name = _nameBase = null;
+    if (_description?.trim() == env.description) _description = _descriptionBase = null;
+    if (_access == env.enabled) _access = null;
+    if (!dirty) _saveError = null;
+  }
 
   @override
-  State<_EnvironmentDetail> createState() => _EnvironmentDetailState();
-}
+  void _accept(List<EnvInfo> envs) {
+    super._accept(envs);
+    if (_current case final env?) _reconcile(env);
+  }
 
-class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane {
-  late final original = widget.env;
-  late String name = original.displayName;
-  late String description = original.description;
-  String? error;
+  bool get _conflict =>
+      (_nameBase != null && _nameBase != _current?.displayName) ||
+      (_descriptionBase != null && _descriptionBase != _current?.description);
 
-  Future<void> _perform(Future<bool> Function() action, {bool close = false}) async {
-    await runCommand(() async {
-      final done = await action();
-      if (!mounted) return;
-      if (!done) error = widget.error();
-      if (done && close && ModalRoute.isCurrentOf(context) == true) Navigator.pop(context);
-    }, onStart: () => error = null);
+  String? get _nameError {
+    final l = context.l10n;
+    if (!_creating) {
+      return _displayName.isEmpty || _displayName.runes.length > 80 ? l.accountInvalidName : null;
+    }
+    if (!_valid.hasMatch(_displayName)) return l.environmentsUseLowercaseLettersDigitsAndMax;
+    return _envs?.any((e) => e.name == _displayName) == true
+        ? l.environmentsAnEnvironmentWithThisNameAlreadyExists
+        : null;
+  }
+
+  bool get _canSave =>
+      !_closed &&
+      _envs != null &&
+      _nameError == null &&
+      (_creating || (_current != null && !_conflict && _details.runes.length <= 1000));
+
+  @override
+  void initState() {
+    super.initState();
+    protect(widget.session, SettingsDraft.environment);
+  }
+
+  @override
+  void didUpdateWidget(EnvironmentSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id) {
+      _name = _description = _nameBase = _descriptionBase = _saveError = null;
+      _access = null;
+      _closed = false;
+      protect(widget.session, SettingsDraft.environment);
+    }
+  }
+
+  @override
+  void _loaded(List<EnvInfo> envs) {
+    final env = _current;
+    if (env != null) widget.session.onScenario(context, 'env.delete', () => _delete(env));
+  }
+
+  OnlineDevice? _updateDevice(EnvInfo env) {
+    if (env.state != 'connected' || !env.enabled) return null;
+    final host = env.wsl?.parentEnv ?? env.name;
+    final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
+    return d;
+  }
+
+  Future<bool> _run(Future<String?> Function() action, {bool close = false, bool commit = false}) async {
+    final target = widget.id;
+    var success = false;
+    var refresh = false;
+    await runCommand(
+      () async {
+        try {
+          final message = await action();
+          if (!mounted || widget.id != target) return;
+          success = true;
+          _closed = close;
+          if (message != null) {
+            _toast(message);
+            refresh = true;
+          }
+        } on ApiException catch (e) {
+          if (!mounted || widget.id != target) return;
+          if (e.unauthorized) return _unauthorized();
+          if (commit) {
+            setState(() => _saveError = e.message);
+          } else {
+            _toast(e.message, error: true);
+          }
+        }
+      },
+      onStart: () {
+        _generation++;
+        _committing = commit;
+        _saveError = null;
+        _error = null;
+      },
+    );
+    if (mounted && success && close) {
+      releaseDraft();
+      context.go(Routes.settingsCategory(SettingsCategory.environments));
+    } else if (refresh && mounted) {
+      await _refresh();
+    }
+    return success;
+  }
+
+  Future<void> _save() async {
+    if (!mounted || saving || !dirty || !_canSave) return;
+    final result = _displayName;
+    if (!_creating) {
+      final env = _current!;
+      final description = _details;
+      final access = _access;
+      final message = context.l10n.environmentSaved;
+      await _run(
+        () async {
+          if (_name != null || _description != null) {
+            final saved = await _api.setEnvDetails(env.name, result, description);
+            if (!mounted || _current?.name != env.name) return null;
+            // Checkpoint the successful PUT before attempting the access change.
+            setState(() {
+              _name = _description = _nameBase = _descriptionBase = null;
+              _accept([
+                for (final item in _envs!)
+                  if (item.name == env.name) saved else item,
+              ]);
+            });
+          }
+          if (access != null && access != _current!.enabled) {
+            await _api.setEnvEnabled(env.name, access);
+          }
+          return message;
+        },
+        close: true,
+        commit: true,
+      );
+      return;
+    }
+    final l = context.l10n;
+    await _run(
+      () async {
+        final created = await _api.createEnv(name: result);
+        final token = created.pairingToken;
+        if (mounted) {
+          final host = CoreConfig.normalize(widget.session.config!.baseUrl).replaceFirst('http', 'ws');
+          await showTRViewer<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => _PairingDialog(inline: true, env: result, token: token, host: host),
+            wideBuilder: (_) => _PairingDialog(env: result, token: token, host: host),
+          );
+        }
+        return l.environmentRegistered(result);
+      },
+      close: true,
+      commit: true,
+    );
+  }
+
+  Future<bool> _delete(EnvInfo env) async {
+    final l = context.l10n;
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.environmentDisconnectTitle(env.name),
+      action: context.l10n.environmentDisconnect,
+      description: context.l10n.environmentDisconnectHint,
+    );
+    if (!ok || !mounted || dirty || _current?.name != env.name) return false;
+    return _run(() async {
+      await _api.deleteEnv(env.name);
+      return l.environmentDisconnectDone(env.name);
+    }, close: true);
   }
 
   Future<bool> _update(OnlineDevice device) async {
@@ -347,8 +408,12 @@ class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane
       description: l.updateDeviceHint,
       action: l.updateInstall,
     );
-    if (!mounted || !approved || widget.device?.id != device.id) return false;
-    return widget.update(device);
+    final env = _current;
+    if (!mounted || !approved || env == null || _updateDevice(env)?.id != device.id) return false;
+    return _run(() async {
+      await _api.requestDeviceUpdate(device.id);
+      return l.updateQueued;
+    });
   }
 
   TRNavigationRow _info(String label, String value) => TRNavigationRow.staticContent(
@@ -370,41 +435,95 @@ class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final env = widget.env;
-    final dirty = name.trim() != original.displayName || description.trim() != original.description;
-    final enabled = widget.available && !commandBusy;
-    final nameLength = name.trim().runes.length;
-    final length = description.trim().runes.length;
-    final valid = nameLength > 0 && nameLength <= 80 && length <= 1000;
-    return AppEditor(
-      title: Text(l.environmentDetail),
-      busy: commandBusy,
-      changed: dirty,
-      content: TRFlowColumn.pageGroups(
-        children: [
-          if (error case final message?) SettingsErrorState(message),
-          TRSettingsGroup(
+    final env = _current;
+    final parent = _envs?.where((e) => e.name == env?.wsl?.parentEnv).firstOrNull;
+    final enabled = !saving && _envs != null;
+    final nameLength = _displayName.runes.length;
+    final length = _details.runes.length;
+    final conflict = !_creating && env != null && _conflict;
+    return SettingsPage(
+      key: ValueKey(widget.id),
+      leading: widget.leading,
+      heading: SettingsHeading.secondary(
+        _creating ? l.environmentsAddEnvironment : env?.displayName ?? l.environmentDetail,
+        readingColumn: true,
+      ),
+      pattern: Editing(
+        label: _creating ? l.environmentsAdd : l.commonSave,
+        dirty: dirty,
+        valid: _canSave,
+        save: _save,
+        busy: saving,
+        showSaveProgress: _committing,
+      ),
+      error: !_creating && env == null && _envs != null
+          ? l.commonUnavailable
+          : conflict
+          ? l.draftConflict
+          : _saveError ?? _error,
+      retry: _saveError == null && !conflict ? _refresh : null,
+      children: [
+        if (_creating) ...[
+          if (_name == null || _nameError == null)
+            AppText.support(l.environmentsUseLowercaseLettersDigitsAndMax),
+          TRSettingsForm(
             children: [
-              TRNavigationRow.toggle(
-                label: Text(l.environmentAllowAccess),
-                checked: env.enabled,
-                onChanged: enabled ? (value) => _perform(() => widget.toggle(value)) : null,
+              TRTextField(
+                inlineValue: true,
+                label: l.commonName,
+                errorText: _name == null ? null : _nameError,
+                autofocus: true,
+                enabled: !saving,
+                onChanged: (v) => setState(() {
+                  _name = v;
+                  _saveError = null;
+                }),
+                onSubmitted: (_) => _save(),
               ),
             ],
           ),
+        ] else if (env != null) ...[
           TRSettingsForm(
             children: [
               TRTextField(
                 label: '${l.environmentDisplayName} ($nameLength/80)',
-                initialValue: original.displayName,
-                onChanged: (v) => setState(() => name = v),
+                enabled: !saving,
+                key: ValueKey(('name', _nameBase ?? env.displayName)),
+                errorText: _nameError,
+                initialValue: _name ?? env.displayName,
+                onChanged: (v) => setState(() {
+                  _nameBase ??= env.displayName;
+                  _name = v;
+                  _reconcile(env);
+                }),
               ),
               TRTextarea(
                 label: '${l.environmentDescription} ($length/1000)',
                 name: l.environmentDescription,
-                initialValue: original.description,
+                enabled: !saving,
+                key: ValueKey(('description', _descriptionBase ?? env.description)),
+                errorText: length > 1000 ? l.promptContentLimit(1000) : null,
+                initialValue: _description ?? env.description,
                 minLines: 3,
-                onChanged: (v) => setState(() => description = v),
+                onChanged: (v) => setState(() {
+                  _descriptionBase ??= env.description;
+                  _description = v;
+                  _reconcile(env);
+                }),
+              ),
+            ],
+          ),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(l.environmentAllowAccess),
+                checked: _access ?? env.enabled,
+                onChanged: enabled
+                    ? (value) => setState(() {
+                        _access = value;
+                        _reconcile(env);
+                      })
+                    : null,
               ),
             ],
           ),
@@ -414,9 +533,7 @@ class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane
               children: [
                 _info(
                   l.environmentConnection,
-                  widget.available && env.state == 'connected'
-                      ? l.environmentsConnected
-                      : l.environmentsDisconnected,
+                  env.state == 'connected' ? l.environmentsConnected : l.environmentsDisconnected,
                 ),
                 _info(l.environmentId, env.name),
                 _info(l.environmentType, env.wsl == null ? l.environmentsComputer : 'WSL'),
@@ -431,9 +548,12 @@ class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane
                 if (env.wsl case final wsl?) ...[
                   TRNavigationRow(
                     label: Text(l.environmentParent),
-                    description: Text(widget.parent?.displayName ?? wsl.parentEnv),
-                    disclosure: widget.parent != null,
-                    onPressed: widget.parent == null ? null : () => widget.open(widget.parent!),
+                    description: Text(parent?.displayName ?? wsl.parentEnv),
+                    disclosure: parent != null,
+                    onPressed: parent == null
+                        ? null
+                        : () =>
+                              context.go(Routes.detail(SettingsCategory.environments, 'env-${parent.name}')),
                   ),
                   TRNavigationRow.staticContent(
                     label: Text(l.environmentDistribution),
@@ -441,100 +561,28 @@ class _EnvironmentDetailState extends State<_EnvironmentDetail> with CommandLane
                   ),
                   _info('WSL', wsl.version.toString()),
                 ],
-                if (widget.device case final device?)
+                if (_updateDevice(env) case final device?)
                   TRNavigationRow(
                     label: Text(l.updateInstall),
                     disclosure: false,
-                    onPressed: enabled && !dirty ? () => _perform(() => _update(device), close: true) : null,
+                    onPressed: enabled && !dirty ? () => _update(device) : null,
                   ),
               ],
             ),
           ),
           TRSettingsGroup(
             children: [
-              TRNavigationRow(
-                label: AppText.destructive(l.environmentDisconnect),
-                disclosure: false,
-                onPressed: enabled && !dirty ? () => _perform(widget.disconnect, close: true) : null,
+              settingsDangerRow(
+                label: l.environmentDisconnect,
+                busy: saving,
+                dirty: dirty,
+                onPressed: () => _delete(env),
               ),
             ],
           ),
-        ],
-      ),
-      primaryAction: TRButton(
-        intent: AppAction.commit,
-        onPressed: enabled && valid && dirty
-            ? () => _perform(() => widget.save(name.trim(), description.trim()), close: true)
-            : null,
-        child: Text(l.commonSave),
-      ),
-    );
-  }
-}
-
-class _CreateDialog extends StatefulWidget {
-  const _CreateDialog({required this.existing});
-  final Set<String> existing;
-
-  @override
-  State<_CreateDialog> createState() => _CreateDialogState();
-}
-
-class _CreateDialogState extends State<_CreateDialog> {
-  final _name = TextEditingController();
-  String? _nameError;
-
-  static final _valid = RegExp(r'^[a-z0-9][a-z0-9-]{0,39}$');
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final name = _name.text.trim();
-    final error = !_valid.hasMatch(name)
-        ? context.l10n.environmentsUseLowercaseLettersDigitsAndMax
-        : widget.existing.contains(name)
-        ? context.l10n.environmentsAnEnvironmentWithThisNameAlreadyExists
-        : null;
-    if (error != null) {
-      setState(() => _nameError = error);
-      return;
-    }
-    Navigator.pop(context, name);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AppEditor(
-      title: Text(context.l10n.environmentsAddEnvironment),
-      content: TRFlowColumn.group(
-        children: [
-          AppText.support(context.l10n.environmentsUseLowercaseLettersDigitsAndMax),
-          TRSettingsForm(
-            children: [
-              TRTextField(
-                inlineValue: true,
-                label: context.l10n.commonName,
-                controller: _name,
-                errorText: _nameError,
-                autofocus: true,
-                onChanged: (_) => setState(() => _nameError = null),
-                onEditingComplete: _name.clearComposing,
-                onSubmitted: (_) => _submit(),
-              ),
-            ],
-          ),
-        ],
-      ),
-      fields: {_name: ''},
-      primaryAction: TRButton(
-        intent: AppAction.commit,
-        onPressed: _submit,
-        child: Text(context.l10n.environmentsAdd),
-      ),
+        ] else if (_envs == null && _error == null)
+          const LoadingRows(settings: true, widths: [.42, .56]),
+      ],
     );
   }
 }

@@ -70,8 +70,6 @@ void main() {
         return;
       }
       expect(where.value, isNull);
-      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave));
-      await t.pumpAndSettle();
       expect(find.text(l.requestRequiredField(l.mcpWhere)), findsOneWidget);
       where.onValueChange!('env:second');
       await t.pumpAndSettle();
@@ -87,10 +85,8 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(field(l.commonName), '');
     await t.pumpAndSettle();
-    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.mcpAdd));
-    await t.pumpAndSettle();
     expect(find.text(l.mcpNameNeeded), findsOneWidget);
-    expect(find.text(l.mcpCheckFields), findsOneWidget);
+    expect(find.text(l.mcpCheckFields), findsNothing);
     await t.enterText(field(l.commonName), 'Example');
     await t.pumpAndSettle();
     expect(find.text(l.mcpNameNeeded), findsNothing);
@@ -124,7 +120,7 @@ void main() {
     final session = Scenario.find('model.edit')!.create();
     addTearDown(session.dispose);
     final saved = provider('demo', key: 'vault', extra: {'auth': 'header', 'auth_header': 'x-api-key'});
-    await open(t, ProviderDialog(session: session, provider: saved, canRemove: true));
+    await open(t, ProviderEditor(session: session, provider: saved, canRemove: true));
     final key = t.widget<TRTextField>(field(l.modelKey));
     expect(key.obscureText, isTrue);
     expect(key.helperText, isNull);

@@ -345,6 +345,20 @@ void main() {
     );
   }
 
+  testWidgets('a missing command blocks a pending switch until corrected', (t) async {
+    final session = await open(t, 'pc~files');
+    final l = words(t);
+    await toggle(t);
+    expect(canSavePermissions(t), isTrue);
+    await type(t, l.mcpCommand, ' ');
+    expect(find.text(l.mcpCommandNeeded), findsOneWidget);
+    expect(canSavePermissions(t), isFalse);
+    await type(t, l.mcpCommand, 'bunx');
+    expect(find.text(l.mcpCommandNeeded), findsNothing);
+    expect(canSavePermissions(t), isTrue);
+    expect(session.api.patches, isEmpty);
+  });
+
   testWidgets('a local service saves its switch and connection in one write', (t) async {
     final session = await open(t, 'pc~files');
     await toggle(t);

@@ -7,7 +7,7 @@ import '../action_roles.dart';
 import '../chat/model_effort.dart';
 import '../chat/model_picker.dart';
 import '../core_client.dart';
-import '../editor.dart';
+import '../settings_framework.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../text_roles.dart';
@@ -77,6 +77,7 @@ class ModelTuningEditor extends StatefulWidget {
     required this.outputs,
     required this.efforts,
     this.model,
+    this.confirmProviderExit,
     super.key,
   });
   final AppSession session;
@@ -84,12 +85,33 @@ class ModelTuningEditor extends StatefulWidget {
   final Map<String, int> windows, inputs, outputs;
   final Map<String, String> efforts;
   final String? model;
+  final Future<bool> Function()? confirmProviderExit;
 
   @override
   State<ModelTuningEditor> createState() => _ModelTuningEditorState();
 }
 
-class _ModelTuningEditorState extends State<ModelTuningEditor> {
+class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEditorController {
+  @override
+  bool get saving => false;
+  @override
+  bool get dirty => !editing
+      ? model.text.isNotEmpty ||
+            window != null ||
+            typing ||
+            input.text.isNotEmpty ||
+            output.text.isNotEmpty ||
+            effort != null
+      : !valid ||
+            value !=
+                (
+                  model: widget.model!,
+                  window: widget.windows[widget.model],
+                  input: widget.inputs[widget.model],
+                  output: widget.outputs[widget.model],
+                  effort: widget.efforts[widget.model],
+                );
+
   static const _custom = -1;
   static const _sizes = [128000, 200000, 1000000];
   late final model = TextEditingController(text: widget.model);
@@ -98,7 +120,6 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> {
   late final tokens = TextEditingController();
   late final input = TextEditingController(text: widget.inputs[widget.model]?.toString());
   late final output = TextEditingController(text: widget.outputs[widget.model]?.toString());
-  final invalid = <TextEditingController>{};
   bool typing = false, manual = false;
   List<String>? models;
   bool failed = false;
@@ -115,8 +136,14 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> {
   @override
   void initState() {
     super.initState();
+    protect(widget.session, SettingsDraft.provider);
     if (!editing) _load();
   }
+
+  // Switching categories leaves both drafts. Back inside tuning only leaves this one.
+  @override
+  Future<bool> confirmExit() =>
+      dirty ? super.confirmExit() : widget.confirmProviderExit?.call() ?? Future.value(true);
 
   Future<void> _load() async {
     final queries = widget.session.queries;
@@ -150,28 +177,31 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> {
     super.dispose();
   }
 
-  void apply() {
-    if (id.isEmpty || (!editing && configured) || ModalRoute.isCurrentOf(context) == false) return;
-    int? read(TextEditingController field, int min) {
-      final text = field.text.trim();
-      if (text.isEmpty) return null;
-      final count = int.tryParse(text, radix: 10);
-      if (count == null || count < min || count > 100000000) invalid.add(field);
-      return count;
-    }
+  int? _read(TextEditingController field) => int.tryParse(field.text.trim(), radix: 10);
 
-    final size = typing ? read(tokens, 1024) : window;
-    final maxInput = read(input, 1024);
-    final maxOutput = read(output, 1);
-    if (invalid.isNotEmpty) return setState(() {});
-    if (!editing && size == null && maxInput == null && maxOutput == null && effort == null) return;
-    Navigator.pop<ModelTuning>(context, (
-      model: id,
-      window: size,
-      input: maxInput,
-      output: maxOutput,
-      effort: effort,
-    ));
+  bool _invalid(TextEditingController field) {
+    if (field.text.trim().isEmpty) return field == tokens && typing;
+    final count = _read(field);
+    return count == null || count < (field == output ? 1 : 1024) || count > 100000000;
+  }
+
+  ModelTuning get value => (
+    model: id,
+    window: typing ? _read(tokens) : window,
+    input: _read(input),
+    output: _read(output),
+    effort: effort,
+  );
+
+  bool get valid =>
+      id.isNotEmpty &&
+      (editing || !configured) &&
+      ![input, output, if (typing) tokens].any(_invalid) &&
+      (editing || value.window != null || value.input != null || value.output != null || effort != null);
+
+  void apply() {
+    if (!mounted || !valid || !dirty || ModalRoute.isCurrentOf(context) != true) return;
+    Navigator.pop<ModelTuning>(context, value);
   }
 
   @override
@@ -188,154 +218,152 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> {
       controller: field,
       keyboardType: TextInputType.number,
       textInputAction: TextInputAction.done,
-      errorText: invalid.contains(field)
-          ? (field == output ? l.providerOutputRange : l.providerWindowRange)
-          : null,
-      onChanged: (_) => setState(() => invalid.remove(field)),
+      errorText: _invalid(field) ? (field == output ? l.providerOutputRange : l.providerWindowRange) : null,
+      onChanged: (_) => setState(() {}),
       onSubmitted: (_) => apply(),
     );
     final duplicate = !editing && configured;
     String size(int count) => l.providerWindowCount(numbers.format(count));
-    final ready =
-        id.isNotEmpty &&
-        !duplicate &&
-        (editing ||
-            input.text.trim().isNotEmpty ||
-            output.text.trim().isNotEmpty ||
-            (typing ? tokens.text.trim().isNotEmpty : window != null) ||
-            effort != null);
-    return AppEditor(
-      title: Text(editing ? widget.model! : l.providerModelSettings),
-      fields: {
-        model: widget.model ?? '',
-        tokens: '',
-        input: widget.inputs[widget.model]?.toString() ?? '',
-        output: widget.outputs[widget.model]?.toString() ?? '',
+    return PopScope<ModelTuning>(
+      canPop: !dirty,
+      onPopInvokedWithResult: (popped, _) async {
+        if (!popped &&
+            await super.confirmExit() &&
+            context.mounted &&
+            ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context);
+        }
       },
-      changed: window != widget.windows[widget.model] || effort != widget.efforts[widget.model] || typing,
-      content: ModelOptionsBuilder(
-        session: widget.session,
-        choice: id.isEmpty || manual ? null : (provider: widget.provider.id, model: id),
-        builder: (context, options) {
-          final automatic = options?.automaticWindow ?? widget.provider.automaticWindows[id];
-          return TRFlowColumn.related(
-            children: [
-              TRSettingsForm(
+      child: SettingsPage(
+        leading: TRIconButton(
+          label: l.commonBack,
+          icon: const Icon(LucideIcons.arrowLeft),
+          appearance: AppAction.auxiliary,
+          onPressed: () => Navigator.maybePop(context),
+        ),
+        heading: SettingsHeading.secondary(
+          editing ? widget.model! : l.providerModelSettings,
+          readingColumn: true,
+        ),
+        pattern: Editing(label: l.commonApply, dirty: dirty, valid: valid, save: apply, busy: false),
+        children: [
+          ModelOptionsBuilder(
+            session: widget.session,
+            choice: id.isEmpty || manual ? null : (provider: widget.provider.id, model: id),
+            builder: (context, options) {
+              final automatic = options?.automaticWindow ?? widget.provider.automaticWindows[id];
+              return TRFlowColumn.related(
                 children: [
-                  if (!editing)
-                    ...modelIdRows(
-                      context,
-                      id: model,
-                      models: models?.where((m) => !_configured(m)).toList(),
-                      manual: manual,
-                      enabled: true,
-                      canList: failed || (models?.isNotEmpty ?? true),
-                      errorText: duplicate ? l.providerModelDuplicate : null,
-                      onManual: (value) => setState(() {
-                        manual = value;
-                        model.clear();
-                        effort = null;
-                      }),
-                      onChanged: () => setState(() => effort = null),
-                      onSubmitted: apply,
-                    ),
-                  if (failed && !manual)
-                    TRNavigationRow(
-                      label: Text(l.modelFailed),
-                      description: Text(l.routerRetry),
-                      disclosure: false,
-                      onPressed: () {
-                        setState(() {
-                          failed = false;
-                          models = null;
-                        });
-                        _load();
-                      },
-                    ),
-                  if (id.isNotEmpty) ...[
-                    effortSelect(
+                  TRSettingsForm(
+                    children: [
+                      if (!editing)
+                        ...modelIdRows(
                           context,
-                          options: options ?? const ModelOptions(),
-                          value: effort,
-                          onChanged: (v) => setState(() => effort = v),
-                        ) ??
-                        TRNavigationRow.staticContent(
-                          label: Text(l.modelEffort),
-                          description: Text(l.effortUnsupported),
+                          id: model,
+                          models: models?.where((m) => !_configured(m)).toList(),
+                          manual: manual,
+                          enabled: true,
+                          canList: failed || (models?.isNotEmpty ?? true),
+                          errorText: duplicate ? l.providerModelDuplicate : null,
+                          onManual: (value) => setState(() {
+                            manual = value;
+                            model.clear();
+                            effort = null;
+                          }),
+                          onChanged: () => setState(() => effort = null),
+                          onSubmitted: apply,
                         ),
-                    TRSelect<int>.controlled(
-                      key: const ValueKey('provider-window'),
-                      presentation: TRSelectPresentation.adaptive(context),
-                      width: double.infinity,
-                      inlineValue: true,
-                      label: l.providerWindowTokens,
-                      value: typing ? _custom : window ?? 0,
-                      items: [
-                        TRSelectItem(value: 0, label: l.effortAuto),
-                        for (final count in {..._sizes, ?window})
-                          TRSelectItem(value: count, label: size(count)),
-                        TRSelectItem(value: _custom, label: l.providerWindowCustom),
+                      if (failed && !manual)
+                        TRNavigationRow(
+                          label: Text(l.modelFailed),
+                          description: Text(l.routerRetry),
+                          disclosure: false,
+                          onPressed: () {
+                            setState(() {
+                              failed = false;
+                              models = null;
+                            });
+                            _load();
+                          },
+                        ),
+                      if (id.isNotEmpty) ...[
+                        effortSelect(
+                              context,
+                              options: options ?? const ModelOptions(),
+                              value: effort,
+                              onChanged: (v) => setState(() => effort = v),
+                            ) ??
+                            TRNavigationRow.staticContent(
+                              label: Text(l.modelEffort),
+                              description: Text(l.effortUnsupported),
+                            ),
+                        TRSelect<int>.controlled(
+                          key: const ValueKey('provider-window'),
+                          presentation: TRSelectPresentation.adaptive(context),
+                          width: double.infinity,
+                          inlineValue: true,
+                          label: l.providerWindowTokens,
+                          value: typing ? _custom : window ?? 0,
+                          items: [
+                            TRSelectItem(value: 0, label: l.effortAuto),
+                            for (final count in {..._sizes, ?window})
+                              TRSelectItem(value: count, label: size(count)),
+                            TRSelectItem(value: _custom, label: l.providerWindowCustom),
+                          ],
+                          onValueChange: (value) {
+                            if (value == null) return;
+                            setState(() {
+                              typing = value == _custom;
+                              if (!typing) {
+                                window = value == 0 ? null : value;
+                                tokens.clear();
+                              }
+                            });
+                          },
+                        ),
+                        if (typing)
+                          TRTextField(
+                            key: const ValueKey('provider-window-tokens'),
+                            inlineValue: true,
+                            autofocus: true,
+                            label: l.providerWindowCustom,
+                            controller: tokens,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.done,
+                            errorText: _invalid(tokens) ? l.providerWindowRange : null,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: (_) => apply(),
+                          ),
+                        limit(
+                          input,
+                          l.providerMaxInput,
+                          options?.automaticInput ?? widget.provider.automaticInputs[id],
+                        ),
+                        limit(
+                          output,
+                          l.providerMaxOutput,
+                          options?.automaticOutput ?? widget.provider.automaticOutputs[id],
+                        ),
                       ],
-                      onValueChange: (value) {
-                        if (value == null) return;
-                        setState(() {
-                          typing = value == _custom;
-                          invalid.remove(tokens);
-                          if (!typing) {
-                            window = value == 0 ? null : value;
-                            tokens.clear();
-                          }
-                        });
-                      },
-                    ),
-                    if (typing)
-                      TRTextField(
-                        key: const ValueKey('provider-window-tokens'),
-                        inlineValue: true,
-                        autofocus: true,
-                        label: l.providerWindowCustom,
-                        controller: tokens,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.done,
-                        errorText: invalid.contains(tokens) ? l.providerWindowRange : null,
-                        onChanged: (_) {
-                          setState(() => invalid.remove(tokens));
+                    ],
+                  ),
+                  if (automatic != null)
+                    AppText.support(
+                      [
+                        l.providerWindowAutomatic(numbers.format(automatic.window)),
+                        switch (automatic.windowSource) {
+                          WindowSource.provider => l.contextWindowSourceProvider,
+                          WindowSource.known => l.contextWindowSourceKnown,
+                          WindowSource.fallback => l.contextWindowSourceFallback,
+                          WindowSource.configured => l.contextWindowSourceConfigured,
                         },
-                        onSubmitted: (_) => apply(),
-                      ),
-                    limit(
-                      input,
-                      l.providerMaxInput,
-                      options?.automaticInput ?? widget.provider.automaticInputs[id],
+                      ].join('\n'),
                     ),
-                    limit(
-                      output,
-                      l.providerMaxOutput,
-                      options?.automaticOutput ?? widget.provider.automaticOutputs[id],
-                    ),
-                  ],
                 ],
-              ),
-              if (automatic != null)
-                AppText.support(
-                  [
-                    l.providerWindowAutomatic(numbers.format(automatic.window)),
-                    switch (automatic.windowSource) {
-                      WindowSource.provider => l.contextWindowSourceProvider,
-                      WindowSource.known => l.contextWindowSourceKnown,
-                      WindowSource.fallback => l.contextWindowSourceFallback,
-                      WindowSource.configured => l.contextWindowSourceConfigured,
-                    },
-                  ].join('\n'),
-                ),
-            ],
-          );
-        },
-      ),
-      primaryAction: TRButton(
-        intent: AppAction.commit,
-        onPressed: ready ? apply : null,
-        child: Text(l.commonApply),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

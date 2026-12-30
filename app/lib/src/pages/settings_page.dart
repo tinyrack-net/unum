@@ -600,9 +600,15 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
     }
   }
 
+  Future<LlmProviders?> _open(String id, {bool custom = false, void Function(ConnectionFlow)? onOpen}) =>
+      context.push<LlmProviders>(
+        Routes.detail(SettingsCategory.model, id),
+        extra: (catalog: _connections!, custom: custom, onOpen: onOpen),
+      );
+
   Future<void> _add([void Function(ConnectionFlow)? onOpen]) async {
     final previous = _connections!;
-    final result = await addConnection(context, session: widget.session, catalog: previous, onOpen: onOpen);
+    final result = await _open('new', onOpen: onOpen);
     if (result == null || !mounted) return;
     setState(() => _connections = result);
     final known = {for (final p in previous.providers) p.id};
@@ -617,16 +623,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
   }
 
   Future<void> _edit(LlmProviderView provider, {bool custom = false}) async {
-    final data = _connections!;
-    final result = await showTREditor<LlmProviders>(
-      context: context,
-      builder: (_) => ProviderDialog(
-        session: widget.session,
-        provider: provider,
-        custom: custom,
-        canRemove: provider.id != data.defaultModel?.provider || data.providers.length == 1,
-      ),
-    );
+    final result = await _open(provider.id, custom: custom);
     if (result != null && mounted) setState(() => _connections = result);
   }
 
@@ -704,6 +701,74 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
           _providers(null),
         ],
       ],
+    );
+  }
+}
+
+typedef _ProviderEntry = ({LlmProviders catalog, bool custom, void Function(ConnectionFlow)? onOpen});
+
+/// A deep link can open before the list has loaded. Pin the catalog once
+/// available so live updates never replace an in-progress edit.
+class ProviderSettingsPage extends StatefulWidget {
+  const ProviderSettingsPage({required this.session, required this.id, required this.leading, super.key});
+  final AppSession session;
+  final String id;
+  final Widget leading;
+
+  @override
+  State<ProviderSettingsPage> createState() => _ProviderSettingsPageState();
+}
+
+class _ProviderSettingsPageState extends State<ProviderSettingsPage> with CommandLane, SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
+  LlmProviders? _catalog;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_catalog != null || busy || error != null) return;
+    final extra = GoRouterState.of(context).extra;
+    if (extra is _ProviderEntry) _catalog = extra.catalog;
+    if (_catalog == null) _load();
+  }
+
+  Future<void> _load() => runRead(() async {
+    _catalog = await widget.session.queries.fetch(Queries.providers);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final catalog = _catalog;
+    if (catalog != null) {
+      final extra = GoRouterState.of(context).extra;
+      if (widget.id == 'new') {
+        return AddConnectionPage(
+          session: widget.session,
+          catalog: catalog,
+          leading: widget.leading,
+          onOpen: extra is _ProviderEntry ? extra.onOpen : null,
+        );
+      }
+      final provider = catalog.providers.where((p) => p.id == widget.id).firstOrNull;
+      if (provider != null) {
+        return ProviderEditor(
+          key: ValueKey(provider.id),
+          session: widget.session,
+          provider: provider,
+          leading: widget.leading,
+          custom: extra is _ProviderEntry && extra.custom,
+          canRemove: provider.id != catalog.defaultModel?.provider || catalog.providers.length == 1,
+        );
+      }
+    }
+    return SettingsPage(
+      pattern: const Information(),
+      leading: widget.leading,
+      heading: SettingsHeading.secondary(context.l10n.providerList, readingColumn: true),
+      error: error ?? (catalog == null ? null : context.l10n.errorResponse),
+      retry: _load,
+      children: [if (catalog == null && error == null) const LoadingRegion(child: LoadingLine(.5))],
     );
   }
 }
@@ -886,61 +951,28 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
         });
         if (me.role != AccountRole.admin) return;
         final users = await _api.users();
-        if (mounted && generation == _generation) setState(() => _users = users);
+        if (mounted && generation == _generation) {
+          setState(() => _users = users.where((user) => user.id != me.id).toList());
+        }
       },
     );
   }
 
-  Future<void> _editAccount([AccountInfo? account]) async {
-    final changed = await showTREditor<bool>(
-      context: context,
-      builder: (_) =>
-          AccountEditor(api: _api, account: account, profile: account != null && account.id == _me?.id),
-    );
-    if (mounted && changed == true) await _loadAccounts();
+  void _editAccount([AccountInfo? account]) {
+    context.go(Routes.detail(SettingsCategory.account, account?.id ?? 'new'));
   }
 
-  Future<void> _adminAction(AccountInfo account, {required bool reset}) async {
-    final l = context.l10n;
-    final action = reset ? l.accountIssue : l.accountRevoke;
-    String? issued;
-    await runCommand(
-      () => _guard(
-        widget.session,
-        (error) {
-          if (mounted) setState(() => _accountError = error);
-        },
-        () async {
-          if (!reset) {
-            await _api.revokeUserSessions(account.id);
-            if (mounted) TRToast.show(context, message: l.accountRevoked, variant: TRStatusVariant.success);
-            return;
-          }
-          issued = await _api.issueResetCode(account.id);
-        },
-      ),
-      key: account.id,
-      confirm: () =>
-          confirmSettingsDanger(context, title: action, description: account.email, action: action),
-      onStart: () => _accountError = null,
-    );
-    final code = issued;
-    if (code == null || !mounted || ModalRoute.isCurrentOf(context) == false) return;
-    await showTRDialog<void>(
-      context: context,
-      builder: (dialog) => TRDialog(
-        title: Text(l.authResetCode),
-        content: TRFlowColumn.fields(
-          children: [TRText(account.email), TRText.selectable(code), TRText(l.accountShare)],
-        ),
-        actions: TRButton(onPressed: () => Navigator.pop(dialog), child: Text(l.windowClose)),
-      ),
-    );
+  bool _visible = true;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) != false;
+    if (visible && !_visible) _loadAccounts();
+    _visible = visible;
   }
 
   TRNavigationRow _userRow(AppLocalizations l, AccountInfo user) {
-    final self = user.id == _me?.id;
-    return TRNavigationRow.staticContent(
+    return TRNavigationRow(
       leading: const Icon(LucideIcons.userRound),
       label: Text(user.displayName.isEmpty ? user.email : user.displayName),
       description: Text(
@@ -951,24 +983,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           if (user.hasPassword || user.hasOidc) _methods(l, user),
         ].join(' · '),
       ),
-      trailing: TRMenu.icon(
-        label: l.commonOptions(user.email),
-        enabled: !commandActive(user.id),
-        icon: commandRunning(user.id)
-            ? const TRSpinner(uiSize: TRVisualSize.sm)
-            : const Icon(LucideIcons.ellipsis),
-        menuChildren: [
-          TRMenuItem(
-            onPressed: () => _editAccount(user),
-            child: Text(self ? l.accountProfile : l.accountEdit),
-          ),
-          if (!self) ...[
-            TRMenuItem(onPressed: () => _adminAction(user, reset: false), child: Text(l.accountRevoke)),
-            if (_canUsePassword(widget.session, user) && user.status == AccountStatus.active)
-              TRMenuItem(onPressed: () => _adminAction(user, reset: true), child: Text(l.accountIssue)),
-          ],
-        ],
-      ),
+      onPressed: () => _editAccount(user),
     );
   }
 
@@ -986,8 +1001,9 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
   Widget build(BuildContext context) {
     final l = context.l10n;
     final sessions = _sessions;
+    final canCreate = _me?.role == AccountRole.admin && widget.session.status?.oidcOnly == false;
     return SettingsPage(
-      pattern: const Detail(),
+      pattern: Collection(create: canCreate ? CollectionCreate(l.accountCreate, _editAccount) : null),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.account),
       error: _sessionError ?? _onlineError ?? _accountError,
@@ -1033,18 +1049,11 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ],
         ),
 
-        if (_me?.role == AccountRole.admin &&
-            (_users?.isNotEmpty == true || _accountError == null || widget.session.status?.oidcOnly == false))
+        if (_me?.role == AccountRole.admin && (_users?.isNotEmpty ?? (_accountError == null)))
           TRSettingsSection(
             title: l.accountUsers,
             child: TRSettingsGroup(
               children: [
-                if (widget.session.status?.oidcOnly == false)
-                  TRNavigationRow(
-                    leading: const Icon(LucideIcons.userRoundPlus),
-                    label: Text(l.accountCreate),
-                    onPressed: () => _editAccount(),
-                  ),
                 if (_users case final users?)
                   for (final user in users) _userRow(l, user)
                 else if (_accountError == null)
@@ -1229,6 +1238,85 @@ class _PasswordDialogState extends State<_PasswordDialog> with CommandLane, Edit
       busy: submitting,
       fields: {_current: '', _next: ''},
       primaryAction: submitAction(context.l10n.settingsChange),
+    );
+  }
+}
+
+class AccountSettingsPage extends StatefulWidget {
+  const AccountSettingsPage({required this.session, required this.id, this.leading, super.key});
+  final AppSession session;
+  final String id;
+  final Widget? leading;
+
+  @override
+  State<AccountSettingsPage> createState() => _AccountSettingsPageState();
+}
+
+class _AccountSettingsPageState extends State<AccountSettingsPage> {
+  AccountInfo? _target;
+  bool _profile = false;
+  bool _ready = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final session = widget.session;
+    final id = widget.id;
+    setState(() => _error = null);
+    await _guard(
+      session,
+      (error) {
+        if (mounted) setState(() => _error = error);
+      },
+      () async {
+        final me = await session.api.me();
+        if (!mounted) return;
+        final profile = id == me.id;
+        AccountInfo? target;
+        if (profile) {
+          target = me;
+        } else if (me.role == AccountRole.admin && id != 'new') {
+          target = (await session.api.users()).where((user) => user.id == id).firstOrNull;
+        }
+        if (!mounted) return;
+        final create = id == 'new' && me.role == AccountRole.admin && session.status?.oidcOnly == false;
+        if (!create && target == null) {
+          context.go(Routes.settingsCategory(SettingsCategory.account));
+          return;
+        }
+        setState(() {
+          _profile = profile;
+          _target = target;
+          _ready = true;
+        });
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_ready) {
+      return AccountEditor(
+        session: widget.session,
+        leading: widget.leading,
+        account: _target,
+        profile: _profile,
+        canReset: _canUsePassword(widget.session, _target) && _target?.status == AccountStatus.active,
+        onSaved: () => context.go(Routes.settingsCategory(SettingsCategory.account)),
+      );
+    }
+    return SettingsPage(
+      leading: widget.leading,
+      heading: const SettingsHeading.category(SettingsCategory.account),
+      pattern: const Detail(),
+      error: _error,
+      retry: _load,
+      children: [if (_error == null) const LoadingLine(.6)],
     );
   }
 }

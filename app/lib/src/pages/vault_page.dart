@@ -13,7 +13,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import '../action_roles.dart';
 import 'vault_editor.dart';
 
 import 'package:intl/intl.dart';
@@ -285,8 +284,12 @@ class VaultUsageSection extends StatefulWidget {
     required this.secret,
     required this.allowDelete,
     required this.onDelete,
+    required this.busy,
+    required this.dirty,
     super.key,
   });
+  final bool busy;
+  final bool dirty;
   final VoidCallback? onDelete;
   final AppSession session;
   final SecretInfo secret;
@@ -397,11 +400,16 @@ class _VaultUsageSectionState extends State<VaultUsageSection> with CommandLane,
           ),
         ),
         if (widget.allowDelete)
-          TRButton(
-            intent: AppAction.destructive,
-            appearance: AppAction.editorRemoval,
-            onPressed: _usage == null ? null : widget.onDelete,
-            child: Text(l.commonDelete),
+          TRSettingsGroup(
+            children: [
+              settingsDangerRow(
+                label: l.commonDelete,
+                busy: widget.busy,
+                dirty: widget.dirty,
+                onPressed: _usage == null ? null : widget.onDelete,
+                description: l.vaultDeleteConsequences(widget.secret.origin),
+              ),
+            ],
           ),
       ],
     );

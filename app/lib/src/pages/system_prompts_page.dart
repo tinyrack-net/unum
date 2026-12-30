@@ -305,11 +305,12 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
                     padding: const EdgeInsets.only(top: TRLayoutGap.group),
                     child: TRSettingsGroup(
                       children: [
-                        TRNavigationRow(
-                          label: AppText.dangerAction(l.promptResetAll),
-                          description: Text(l.promptResetAllHint),
-                          disclosure: false,
-                          onPressed: commandActive(_write) ? null : _reset,
+                        settingsDangerRow(
+                          label: l.promptResetAll,
+                          description: l.promptResetAllHint,
+                          busy: commandActive(_write),
+                          dirty: false,
+                          onPressed: _reset,
                         ),
                       ],
                     ),
@@ -545,7 +546,13 @@ class _PromptEditorState extends State<PromptEditor>
     }
 
     return SettingsPage(
-      pattern: Editing(label: l.commonSave, busy: saving, save: busy || invalid || !dirty ? null : save),
+      pattern: Editing(
+        dirty: dirty,
+        valid: !invalid,
+        label: l.commonSave,
+        busy: saving,
+        save: busy || invalid || !dirty ? null : save,
+      ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(
         creating
@@ -669,9 +676,10 @@ class _PromptEditorState extends State<PromptEditor>
           if (custom && !creating && b != null)
             TRSettingsGroup(
               children: [
-                TRNavigationRow(
-                  label: AppText.dangerAction(l.commonDelete),
-                  disclosure: false,
+                settingsDangerRow(
+                  label: l.commonDelete,
+                  busy: busy,
+                  dirty: dirty,
                   onPressed: busy
                       ? null
                       : () async {

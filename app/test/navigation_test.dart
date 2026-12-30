@@ -982,7 +982,7 @@ void main() {
             SettingsCategory.agents => Collection,
             SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,
-            SettingsCategory.account => Detail,
+            SettingsCategory.account => Collection,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.chat ||

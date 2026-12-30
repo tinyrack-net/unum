@@ -61,6 +61,7 @@ Future<_Api> _mount(WidgetTester tester) async {
     ),
   );
   expect(find.byType(LoadingRegion), findsOneWidget);
+  expect((tester.widget<SettingsPage>(find.byType(SettingsPage)).pattern as Collection).create, isNull);
   return session.api;
 }
 

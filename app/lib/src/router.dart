@@ -25,6 +25,7 @@ import 'pages/login_page.dart';
 import 'pages/mcp_page.dart';
 import 'pages/vault_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/environments_page.dart';
 import 'pages/setup_page.dart';
 import 'pages/agent_preview.dart';
 import 'pages/instructions_page.dart';
@@ -425,6 +426,39 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     ),
     routes: switch (category) {
       SettingsCategory.agents => [_agentEditor(session, '')],
+      SettingsCategory.model => [
+        _detail(
+          session,
+          ':id',
+          (s) => ProviderSettingsPage(
+            session: session,
+            id: s.pathParameters['id']!,
+            leading: const SettingsUp(),
+          ),
+          draft: SettingsDraft.provider,
+        ),
+      ],
+      SettingsCategory.environments => [
+        _detail(
+          session,
+          ':id',
+          (s) => EnvironmentSettingsPage(
+            session: session,
+            id: s.pathParameters['id']!,
+            leading: const SettingsUp(),
+          ),
+          draft: SettingsDraft.environment,
+        ),
+      ],
+      SettingsCategory.account => [
+        _detail(
+          session,
+          ':id',
+          (s) =>
+              AccountSettingsPage(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
+          draft: SettingsDraft.account,
+        ),
+      ],
       SettingsCategory.vault => [
         _detail(
           session,

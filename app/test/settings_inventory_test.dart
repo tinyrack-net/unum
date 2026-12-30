@@ -40,6 +40,13 @@ const _destinations = {
 };
 
 class _Api implements CoreApi {
+  final openedProfiles = <String>[];
+  @override
+  Never? directBrowserSocket(String profile) {
+    openedProfiles.add(profile);
+    return null;
+  }
+
   final profiles = ['default'];
   @override
   Future<List<BrowserProfile>> browserProfiles() async => [for (final p in profiles) BrowserProfile(p, p)];
@@ -65,6 +72,15 @@ class _Api implements CoreApi {
 
   final revoked = <String>[];
   Completer<void>? holdReads;
+  final created = <String>[];
+  @override
+  Future<CreatedEnv> createEnv({required String name, WslOrigin? wsl}) async {
+    created.add(name);
+    return CreatedEnv(environment(name), 'demo');
+  }
+
+  final writes = <String>[];
+  bool failAccess = false;
   final envEnabled = <String, bool>{};
   final envDetails = <String, (String, String)>{};
   final disconnected = <String>[];
@@ -80,12 +96,15 @@ class _Api implements CoreApi {
 
   @override
   Future<EnvInfo> setEnvEnabled(String name, bool enabled) async {
+    writes.add('access');
+    if (failAccess) throw const ApiException(503, 'Access failed');
     envEnabled[name] = enabled;
     return environment(name);
   }
 
   @override
   Future<EnvInfo> setEnvDetails(String name, String displayName, String description) async {
+    writes.add('details');
     envDetails[name] = (displayName, description);
     return environment(name);
   }
@@ -138,6 +157,8 @@ class _Session extends ChangeNotifier implements AppSession {
   bool get isDemo => false;
 
   @override
+  CoreConfig get config => const CoreConfig(baseUrl: 'https://example.test');
+  @override
   final settingsExits = SettingsExits();
   @override
   final activity = ActivityStore();
@@ -156,7 +177,7 @@ class _Session extends ChangeNotifier implements AppSession {
   @override
   Future<List<EnvInfo>> fetchEnvironments() async {
     final snapshot = [
-      for (final name in ['studio', _longName])
+      for (final name in ['studio', _longName, ...api.created])
         if (!api.disconnected.contains(name)) api.environment(name),
     ];
     await api.holdReads?.future;
@@ -179,6 +200,40 @@ Future<void> _tap(WidgetTester t, Finder target) async {
   await t.pumpAndSettle();
   await t.tap(target);
   await t.pumpAndSettle();
+}
+
+Widget _environmentApp(_Session session) {
+  final path = Routes.settingsCategory(SettingsCategory.environments);
+  final router = GoRouter(
+    initialLocation: path,
+    routes: [
+      GoRoute(
+        path: path,
+        builder: (_, _) => Scaffold(
+          body: EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized')),
+        ),
+        routes: [
+          GoRoute(
+            path: ':id',
+            onExit: (_, _) => session.settingsExits.check(SettingsDraft.environment),
+            builder: (_, state) => Scaffold(
+              body: EnvironmentSettingsPage(
+                session: session,
+                id: state.pathParameters['id']!,
+                leading: const SettingsUp(),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+  return MaterialApp.router(
+    localizationsDelegates: appDelegates,
+    theme: TinyrackTheme.light(),
+    routerConfig: router,
+  );
 }
 
 Future<void> _openEnvironment(WidgetTester t, String name) async {
@@ -238,6 +293,27 @@ void main() {
     expect(await next, isFalse);
   });
 
+  testWidgets('one mobile tap opens only the requested profile, not its settings', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 800);
+    addTearDown(t.view.reset);
+    final session = _Session();
+    session.api.profiles.add('Personal');
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(BrowserSettings(session: session)));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(BrowserSettings)).l10n;
+    final action = find.byWidgetPredicate(
+      (w) => w is TRIconButton && w.label == '${l.directBrowserOpen} · Personal',
+    );
+    await t.tap(action);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(session.api.openedProfiles, ['Personal']);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+  });
+
   testWidgets('browser creates a named profile and deletes only after confirmation', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
@@ -270,9 +346,13 @@ void main() {
     );
     await t.pumpAndSettle();
     final l = t.element(find.byType(BrowserSettings)).l10n;
-    final open = find.widgetWithText(TRButton, l.directBrowserOpen);
-    expect(find.text(l.browserChooseProfile), findsOneWidget);
-    expect(t.widget<TRButton>(open).onPressed, isNull);
+    final open = find.byWidgetPredicate(
+      (w) => w is TRIconButton && w.label == '${l.directBrowserOpen} · default',
+    );
+    expect(find.text(l.browserChooseProfile), findsNothing);
+    expect(t.widget<TRIconButton>(open).onPressed, isNotNull);
+    expect(open.hitTestable(), findsOneWidget);
+    expect(t.getRect(open).overlaps(t.getRect(find.text('default'))), isFalse);
     expect(find.text('default'), findsOneWidget);
     expect(find.text(l.browserDeleteAction), findsNothing);
     expect(find.byType(EditableText), findsNothing);
@@ -388,19 +468,54 @@ void main() {
       }
     }
   });
+  testWidgets('creation validates, pairs once, then opens a real environment named new', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_environmentApp(session));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(EnvironmentsPage)).l10n;
+    final add = find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.environmentsAdd);
+    await _tap(t, add);
+    String id() => t.widget<EnvironmentSettingsPage>(find.byType(EnvironmentSettingsPage)).id;
+    expect(id(), 'new');
+    for (final value in ['Invalid', 'studio', 'new']) {
+      await t.enterText(find.byType(EditableText), value);
+      await t.pumpAndSettle();
+      expect(session.api.created, isEmpty);
+      if (value == 'new') {
+        await _tap(t, add);
+      } else {
+        expect(t.widget<TRIconButton>(add).onPressed, isNull);
+        expect(t.widget<TRTextField>(find.byType(TRTextField)).errorText, isNotNull);
+      }
+    }
+    expect(session.api.created, ['new']);
+    expect(find.text(l.environmentsConnectYourComputer), findsOneWidget);
+    await _tap(t, find.text(l.chatDone));
+    await _openEnvironment(t, 'new');
+    expect(id(), 'env-new');
+    expect(find.text(l.environmentsConnectYourComputer), findsNothing);
+    await t.enterText(find.byType(EditableText).first, 'edited');
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byType(TRAlertDialog), findsOneWidget);
+    expect(session.api.envDetails, isEmpty);
+  });
+
   testWidgets('environment switch stays usable during a background refresh and keeps the change', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
     session.activity.resources.reload = null;
-    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpWidget(_environmentApp(session));
     await t.pumpAndSettle();
-    await _changeRemotely(t, session, 'envs');
     await _openEnvironment(t, 'studio');
+    await _changeRemotely(t, session, 'envs');
     final toggle = find.byWidgetPredicate((w) => w is TRNavigationRow && w.checked != null);
     expect(t.widget<TRNavigationRow>(toggle).checked, isTrue);
     await t.tap(toggle);
     await t.pump();
-    expect(session.api.envEnabled, {'studio': false});
+    expect(session.api.envEnabled, isEmpty);
     expect(session.api.envDetails, isEmpty);
     session.api.holdReads!.complete();
     await t.pumpAndSettle();
@@ -408,12 +523,99 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     await t.pumpAndSettle();
     expect(t.widget<TRNavigationRow>(toggle).checked, isFalse);
+    final l = t.element(find.byType(EnvironmentSettingsPage)).l10n;
+    await _tap(t, find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave));
+    expect(session.api.envEnabled, {'studio': false});
+    expect(session.api.writes, ['access']);
+  });
+
+  Editing editor(WidgetTester t) => t.widget<SettingsPage>(find.byType(SettingsPage)).pattern as Editing;
+
+  testWidgets('environment toggle reverts cleanly and discards without writes', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_environmentApp(session));
+    await t.pumpAndSettle();
+    await _openEnvironment(t, 'studio');
+    final l = t.element(find.byType(EnvironmentSettingsPage)).l10n;
+    for (final changed in [true, false, true]) {
+      await _tap(t, find.byWidgetPredicate((w) => w is TRNavigationRow && w.checked != null));
+      expect(editor(t).onSave != null, changed);
+      expect(
+        t.widget<TRNavigationRow>(find.widgetWithText(TRNavigationRow, l.environmentDisconnect)).onPressed ==
+            null,
+        changed,
+      );
+    }
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await _tap(t, find.text(l.commonDiscard));
+    await _openEnvironment(t, 'studio');
+    expect(editor(t).dirty, isFalse);
+    expect(session.api.writes, isEmpty);
+  });
+
+  testWidgets('environment validates and retries only failed access after details save', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    final api = session.api..failAccess = true;
+    await t.pumpWidget(_environmentApp(session));
+    await t.pumpAndSettle();
+    await _openEnvironment(t, 'studio');
+    await _tap(t, find.byWidgetPredicate((w) => w is TRNavigationRow && w.checked != null));
+    final fields = find.byType(EditableText);
+    await t.enterText(fields.first, '   ');
+    await t.pumpAndSettle();
+    expect(editor(t).save, isNull);
+    expect(t.widget<TRTextField>(find.byType(TRTextField)).errorText, isNotNull);
+    await t.enterText(fields.first, ' Studio PC ');
+    await t.enterText(fields.last, 'x' * 1001);
+    await t.pumpAndSettle();
+    expect(editor(t).save, isNull);
+    expect(t.widget<TRTextarea>(find.byType(TRTextarea)).errorText, isNotNull);
+    await t.enterText(fields.last, ' Builds ');
+    await t.pumpAndSettle();
+    expect(api.writes, isEmpty);
+    final save = editor(t).save!;
+    save();
+    save();
+    await t.pumpAndSettle();
+    expect(api.writes, ['details', 'access']);
+    expect(api.envDetails['studio'], ('Studio PC', 'Builds'));
+    expect(find.text('Access failed'), findsOneWidget);
+    api.failAccess = false;
+    editor(t).save!();
+    await t.pumpAndSettle();
+    expect(api.writes, ['details', 'access', 'access']);
+    expect(api.envEnabled['studio'], isFalse);
+  });
+
+  testWidgets('environment live refresh merges untouched fields and blocks competing edits', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    session.activity.resources.reload = null;
+    await t.pumpWidget(_environmentApp(session));
+    await t.pumpAndSettle();
+    await _openEnvironment(t, 'studio');
+    final fields = find.byType(EditableText);
+    await t.enterText(fields.first, 'Local');
+    for (final name in ['studio', 'Remote']) {
+      session.api.envDetails['studio'] = (name, 'Updated');
+      await _changeRemotely(t, session, 'envs');
+      session.api.holdReads!.complete();
+      await t.pumpAndSettle();
+      expect(t.widget<EditableText>(fields.first).controller.text, 'Local');
+      expect(t.widget<EditableText>(fields.last).controller.text, 'Updated');
+      expect(editor(t).save == null, name == 'Remote');
+    }
+    expect(find.byType(SettingsErrorState), findsOneWidget);
+    expect(session.api.writes, isEmpty);
   });
 
   testWidgets('environment details save both fields for the tapped row only on Save', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
-    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpWidget(_environmentApp(session));
     await t.pumpAndSettle();
     final l = t.element(find.byType(EnvironmentsPage)).l10n;
     await _openEnvironment(t, _longName);
@@ -431,7 +633,7 @@ void main() {
     await t.enterText(fields.last, 'Desktop builds');
     await t.pumpAndSettle();
     expect(session.api.envDetails, isEmpty);
-    await _tap(t, find.text(l.commonSave));
+    await _tap(t, find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave));
     expect(session.api.envDetails, {_longName: ('Build machine', 'Desktop builds')});
     expect(session.api.envEnabled, isEmpty);
     expect(find.widgetWithText(TRNavigationRow, 'studio'), findsOneWidget);
@@ -442,7 +644,7 @@ void main() {
   testWidgets('disconnect requires confirmation and removes only the selected environment', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
-    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpWidget(_environmentApp(session));
     await t.pumpAndSettle();
     final l = t.element(find.byType(EnvironmentsPage)).l10n;
     await _openEnvironment(t, 'studio');
@@ -593,7 +795,7 @@ void main() {
         'update_host': 'studio',
       }),
     );
-    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpWidget(_environmentApp(session));
     await t.pumpAndSettle();
     await _openEnvironment(t, _longName);
     expect(find.text('Update'), findsNothing);

@@ -9,7 +9,6 @@ import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
@@ -448,6 +447,8 @@ class _NotesPageState extends State<NotesPage>
           : null,
       pattern: editing
           ? Editing(
+              dirty: dirty,
+              valid: initialized && _canSave,
               label: context.l10n.commonSave,
               busy: saving,
               save: !initialized || busy || !_canSave
@@ -459,14 +460,6 @@ class _NotesPageState extends State<NotesPage>
                         _finish();
                       });
                     },
-              remove: current == null
-                  ? null
-                  : TRPaneAction(
-                      iconOnly: true,
-                      icon: LucideIcons.trash2,
-                      label: context.l10n.commonDelete,
-                      onPressed: busy ? null : () => remove(current!, label(current!.project)),
-                    ),
             )
           : viewing
           ? Collection(create: create)
@@ -519,6 +512,17 @@ class _NotesPageState extends State<NotesPage>
               placeholder: context.l10n.notesPlaceholder,
               enabled: !saving,
             ),
+            if (current case final note?)
+              TRSettingsGroup(
+                children: [
+                  settingsDangerRow(
+                    label: l.commonDelete,
+                    busy: busy,
+                    dirty: dirty,
+                    onPressed: () => remove(note, label(note.project)),
+                  ),
+                ],
+              ),
           ],
         ] else if (!editing && !viewing) ...[
           if (initialized || busy) ...[

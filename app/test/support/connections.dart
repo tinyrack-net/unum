@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +14,7 @@ import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/queries.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/widgets.dart' show AppDensity;
 
@@ -94,6 +96,8 @@ class ConnectionServer {
 class ConnectionSession extends Fake implements AppSession {
   ConnectionSession(this.server);
   final ConnectionServer server;
+  @override
+  final settingsExits = SettingsExits();
   bool rejected = false;
   @override
   final activity = ActivityStore();
@@ -126,6 +130,46 @@ Future<void> show(WidgetTester t, Widget child, {Size size = const Size(1100, 14
   t.view.physicalSize = size;
   addTearDown(t.view.resetPhysicalSize);
   addTearDown(t.view.resetDevicePixelRatio);
+  if (child is ModelSettings) {
+    final session = child.session;
+    final path = Routes.settingsCategory(SettingsCategory.model);
+    final router = GoRouter(
+      initialLocation: path,
+      routes: [
+        GoRoute(
+          path: path,
+          builder: (_, _) => Scaffold(body: AppDensity(child: child)),
+          routes: [
+            GoRoute(
+              path: ':id',
+              builder: (_, state) => Scaffold(
+                body: AppDensity(
+                  child: ProviderSettingsPage(
+                    session: session,
+                    id: state.pathParameters['id']!,
+                    leading: const SettingsUp(),
+                  ),
+                ),
+              ),
+              onExit: (_, _) => session.settingsExits.check(SettingsDraft.provider),
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        routerConfig: router,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        builder: (_, child) => TRFeedbackRegion(semanticLabel: 'Messages', child: child!),
+      ),
+    );
+    await t.pumpAndSettle();
+    return;
+  }
   await t.pumpWidget(
     MaterialApp(
       supportedLocales: AppLocalizations.supportedLocales,
@@ -154,9 +198,12 @@ Future<void> type(WidgetTester t, Finder field, String value) async {
   await t.pumpAndSettle();
 }
 
+Finder headerAction(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+
 /// Presses the topmost control with this label.
 Future<void> press(WidgetTester t, String label, {bool settle = true}) async {
-  final all = find.text(label, findRichText: true);
+  final action = headerAction(label);
+  final all = action.evaluate().isNotEmpty ? action : find.text(label, findRichText: true);
   await t.ensureVisible(all.last);
   await t.pump();
   // An open menu can repeat a label of the form behind it.

@@ -7,7 +7,7 @@ import 'support/connections.dart';
 import 'support/providers.dart';
 
 void main() {
-  final apply = find.widgetWithText(TRButton, 'Apply');
+  final apply = headerAction('Apply');
 
   Future<void> open(WidgetTester t, Size size, ConnectionServer server, List<ModelTuning?> results) async {
     final session = ConnectionSession(server);
@@ -17,15 +17,18 @@ void main() {
       Builder(
         builder: (context) => TRButton(
           onPressed: () async => results.add(
-            await showTREditor<ModelTuning>(
-              context: context,
-              builder: (_) => ModelTuningEditor(
-                session: session,
-                provider: provider('p'),
-                windows: const {'taken': 4096},
-                inputs: const {},
-                outputs: const {},
-                efforts: const {},
+            await Navigator.of(context).push<ModelTuning>(
+              MaterialPageRoute(
+                builder: (_) => Scaffold(
+                  body: ModelTuningEditor(
+                    session: session,
+                    provider: provider('p'),
+                    windows: const {'taken': 4096},
+                    inputs: const {},
+                    outputs: const {},
+                    efforts: const {},
+                  ),
+                ),
               ),
             ),
           ),
@@ -40,7 +43,7 @@ void main() {
     await t.pump(const Duration(seconds: 1));
   }
 
-  testWidgets('model settings dialog keeps its rails through discovery and validation', (t) async {
+  testWidgets('model settings page keeps its rails through discovery and validation', (t) async {
     final results = <ModelTuning?>[];
     final server = ConnectionServer()..models = ['alpha', 'taken'];
     await open(t, const Size(1000, 850), server, results);
@@ -49,17 +52,17 @@ void main() {
     double checkLayout() {
       final body = t.getRect(form);
       final primary = t.getRect(apply);
-      final cancel = t.getRect(find.widgetWithText(TRButton, 'Cancel'));
+      final back = t.getRect(headerAction('Back'));
       expect(t.getRect(modelSelect).left, body.left);
       expect(t.getRect(modelSelect).right, body.right);
-      expect(primary.right, body.right);
-      expect(cancel.center.dy, primary.center.dy);
-      expect(cancel.right, lessThan(primary.left));
-      return primary.top - body.bottom;
+      expect(primary.bottom, lessThan(body.top));
+      expect(back.center.dy, primary.center.dy);
+      expect(back.right, lessThan(primary.left));
+      return body.top - primary.bottom;
     }
 
     final gap = checkLayout();
-    expect(t.widget<TRButton>(apply).onPressed, isNull);
+    expect(t.widget<TRIconButton>(apply).onPressed, isNull);
     t.widget<TRSelect<String>>(modelSelect).onValueChange!('alpha');
     await t.pumpAndSettle();
     expect(checkLayout(), gap);

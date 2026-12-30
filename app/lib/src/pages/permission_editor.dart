@@ -643,7 +643,13 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
         heading: SettingsHeading.secondary(widget.scope.title(l), readingColumn: true),
         pattern: widget.save == null
             ? const Detail()
-            : Editing(label: l.commonSave, busy: saving, save: widget.loading || !_changed ? null : _save),
+            : Editing(
+                dirty: _changed,
+                valid: !widget.loading,
+                label: l.commonSave,
+                busy: saving,
+                save: widget.loading || !_changed ? null : _save,
+              ),
         tools: BrowseTools(
           controller: _search,
           placeholder: widget.capsules

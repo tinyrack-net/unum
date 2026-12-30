@@ -57,6 +57,8 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   String? _pasteError;
   int _inputLength = 0;
   bool _typingCommand = false;
+  bool _pasteEdited = false;
+  bool _tokenEdited = false;
 
   bool _loading = true;
   String? _loadError;
@@ -162,6 +164,8 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   void _pasted(String text, {bool submit = false}) {
     final incremental = (text.length - _inputLength).abs() <= 1;
     _typingCommand = false;
+    _pasteEdited = true;
+    _tokenEdited = false;
     _inputLength = text.length;
     _token.clear();
     _draft.clearError();
@@ -236,6 +240,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
         case PastedServers(:final servers) when servers.length == 1:
           final entry = servers.entries.single;
           _draft.fill(entry.value);
+          _draft.edited.addAll([McpField.command, McpField.name]);
           _inputLength = _paste.text.length;
           suggest(
             entry.key.isNotEmpty
@@ -261,30 +266,70 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
       _batch == null ? _draft.disabled : _picked.any((name) => _batch![name]!['enabled'] == false);
   bool get _mixed => _batch != null && _disabled && _picked.any((name) => _batch![name]!['enabled'] != false);
 
-  bool _validate() {
+  String? get _addressError {
+    if (_pasteError != null) return _pasteError;
+    if (_typingCommand || _batch != null) return null;
+    if (!_isRemote && !_draft.localUrl && _paste.text.isNotEmpty) return context.l10n.mcpUrlNeeded;
+    if (_draft.localUrl && _target?.wsl != null) return context.l10n.mcpErrorWslUrl;
+    return _draft.errors(context.l10n, remote: _isRemote)[McpField.url];
+  }
+
+  String? _entryError(String name, Map<String, dynamic> raw) {
     final l = context.l10n;
-    if (_pasteError != null || (!_isRemote && !_draft.localUrl && _paste.text.isNotEmpty)) {
-      _draft.error = _pasteError ?? l.mcpUrlNeeded;
-      _draft.errorField = McpField.url;
+    if (raw['url'] != null && _target?.wsl != null) return l.mcpErrorWslUrl;
+    return McpDraft.connectionErrors(
+      l,
+      name: name,
+      url: raw['url'] as String?,
+      command: raw['command'] as String?,
+      variables: (raw['env'] as Map?)?.keys.cast<String>() ?? const [],
+    ).values.firstOrNull;
+  }
+
+  String? get _tokenError {
+    final value = _token.text.trim();
+    if (value.isEmpty) return context.l10n.mcpTokenNeeded;
+    return value.contains(RegExp(r'[\x00-\x1f\x7f]')) ? context.l10n.errorApiKey : null;
+  }
+
+  String? get _headerError {
+    final value = _header.text.trim();
+    return value.isNotEmpty && !RegExp(r"^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$").hasMatch(value)
+        ? context.l10n.errorHeaderName
+        : null;
+  }
+
+  String? get _schemeError {
+    final value = _scheme.text.trim();
+    return value.isNotEmpty && (!value.contains('{token}') || value.contains(RegExp(r'[\x00-\x1f\x7f]')))
+        ? context.l10n.mcpTokenReplacement('{token}')
+        : null;
+  }
+
+  bool get _valid {
+    if (_loading || _loadError != null || _addressError != null) return false;
+    // A typed command first opens the review step; it never writes directly.
+    if (_typingCommand) return true;
+    if (_location == null || _mixed) return false;
+    if (_batch case final batch?) {
+      return _picked.isNotEmpty && _picked.every((name) => _entryError(name, batch[name]!) == null);
+    }
+    if (_isRemote &&
+        _auth == 'token' &&
+        (_tokenError != null || _headerError != null || _schemeError != null)) {
       return false;
     }
-    if (_location == null || _mixed) {
-      _draft.error = _mixed ? l.mcpMixedEnabled : l.requestRequiredField(l.mcpWhere);
-      return false;
-    }
-    if (_batch == null) return _draft.validate(l, remote: _isRemote);
-    if (_picked.isEmpty) _draft.error = l.mcpPickOne;
-    return _picked.isNotEmpty;
+    return _draft.errors(context.l10n, remote: _isRemote).isEmpty;
   }
 
   Future<void> _save({bool anyway = false}) async {
+    if (!_valid) return;
     if (_typingCommand) {
       _pasted(_paste.text, submit: true);
       return; // Review the selected computer and arguments before saving.
     }
     await runCommand(
       () async {
-        if (_draft.error != null) return;
         final session = widget.session;
         final l = context.l10n;
         try {
@@ -365,7 +410,6 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
       onStart: () {
         _draft.clearError();
         _supportsDisabledSave = false;
-        _validate();
       },
       onFinish: () => _draft.reveal(context),
     );
@@ -444,7 +488,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
           onChanged: _pasted,
           onSubmitted: (v) => _pasted(v, submit: true),
           help: TRDisclosureButton(label: Text(l.mcpPasteHelp), content: AppText.detail(l.mcpPasteHint)),
-          errorText: _pasteError ?? _draft.errorFor(McpField.url),
+          errorText: (_pasteEdited ? _addressError : null) ?? _draft.errorFor(McpField.url),
         ),
       ],
     );
@@ -479,6 +523,8 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                     runSpacing: TRLayoutGap.caption,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      if (_picked.contains(name))
+                        if (_entryError(name, raw) case final message?) AppText.error(message),
                       if (raw['enabled'] == false)
                         TRBadge(variant: TRStatusVariant.warning, child: Text(l.mcpOff)),
                       if (_target?.mcpServers.any((s) => s.name == name) == true)
@@ -493,6 +539,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                 ),
             ],
           ),
+          if (_picked.isEmpty) AppText.error(l.mcpPickOne),
         ] else
           McpFields(draft: _draft, remote: _isRemote, busy: commandBusy, update: setState, showUrl: false),
       ],
@@ -519,6 +566,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
             if (!mounted || v == null || v == _auth) return;
             setState(() {
               _token.clear();
+              _tokenEdited = false;
               _auth = v;
               _draft.clearError();
             });
@@ -530,13 +578,21 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
           ],
         ),
         if (_auth == 'token') ...[
-          TRTextField(label: l.mcpToken, controller: _token, obscureText: true, maxLines: 1),
-          TRTextField(inlineValue: true, label: l.mcpHeader, controller: _header),
+          TRTextField(
+            label: l.mcpToken,
+            controller: _token,
+            errorText: _tokenEdited ? _tokenError : null,
+            onChanged: (_) => setState(() => _tokenEdited = true),
+            obscureText: true,
+            maxLines: 1,
+          ),
+          TRTextField(inlineValue: true, label: l.mcpHeader, controller: _header, errorText: _headerError),
           TRTextField(
             inlineValue: true,
             label: l.mcpValue,
             helperText: l.mcpTokenReplacement('{token}'),
             controller: _scheme,
+            errorText: _schemeError,
           ),
         ],
       ],
@@ -550,10 +606,11 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     final remote = _loading || _isRemote;
     return SettingsPage(
       pattern: Editing(
+        dirty: dirty,
+        valid: _valid,
         label: remote ? l.mcpAdd : l.commonSave,
         saveIcon: remote ? LucideIcons.plus : LucideIcons.save,
-        // An incomplete draft can still be submitted: that explains what is missing.
-        save: _loading || _loadError != null || !dirty ? null : _save,
+        save: _save,
         busy: commandBusy,
       ),
       leading: widget.leading,
@@ -572,7 +629,13 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               child: TRFlowColumn.pageGroups(
                 children: [
                   _setupSection(),
-                  TRFlowColumn.related(children: [_locationSection(), AppText.support(l.mcpSharedScope)]),
+                  TRFlowColumn.related(
+                    children: [
+                      _locationSection(),
+                      if (_location == null) AppText.error(l.requestRequiredField(l.mcpWhere)),
+                      AppText.support(l.mcpSharedScope),
+                    ],
+                  ),
                   _serviceSection(),
                   if (_isRemote) _authSection(),
                   McpSaveNotice(
@@ -611,7 +674,7 @@ class McpDraft {
   String? error, errorDetail;
   McpField? errorField;
   bool failedTest = false;
-  Set<int> badVariables = {};
+  final edited = <McpField>{};
   final fields = {for (final field in McpField.values) field: GlobalKey()};
   final result = GlobalKey();
 
@@ -676,7 +739,6 @@ class McpDraft {
     error = errorDetail = null;
     errorField = null;
     failedTest = false;
-    badVariables = {};
   }
 
   String? errorFor(McpField f) => errorField == f ? error : null;
@@ -689,31 +751,58 @@ class McpDraft {
     failedTest = test && e.status == 400;
   }
 
-  /// Client-side checks with the same rules envd applies.
-  bool validate(AppLocalizations l, {bool remote = false}) {
-    bool invalid(String message, McpField field) {
-      error = message;
-      errorField = field;
-      return false;
-    }
+  // Validation is derived from the live inputs, never stored in the API failure.
+  static bool _invalidVariable(String key) =>
+      !variableName.hasMatch(key) || key.toUpperCase().startsWith('ENVD_');
 
-    if (remote || localUrl) {
-      final uri = Uri.tryParse(url.text.trim());
-      if (uri == null || !(uri.scheme == 'https' || uri.scheme == 'http') || uri.host.isEmpty) {
-        return invalid(l.mcpUrlNeeded, McpField.url);
-      }
+  Set<int> get badVariables => {
+    for (final (i, row) in env.indexed)
+      if ((row.first.trim().isNotEmpty || row.last.isNotEmpty) && _invalidVariable(row.first.trim())) i,
+  };
+
+  static Map<McpField, String> connectionErrors(
+    AppLocalizations l, {
+    required String name,
+    String? url,
+    String? command,
+    required Iterable<String> variables,
+    bool remote = false,
+  }) {
+    final errors = <McpField, String>{};
+    if (name.trim().isEmpty) {
+      errors[McpField.name] = l.mcpNameNeeded;
+    } else if (!remote &&
+        (utf8.encode(name).length > 128 || name.contains(RegExp(r'[\x00-\x1f\x7f-\x9f]')))) {
+      errors[McpField.name] = l.mcpErrorName;
     }
-    if (name.text.trim().isEmpty) return invalid(l.mcpNameNeeded, McpField.name);
-    if (remote || localUrl) return true;
-    if (command.text.trim().isEmpty) return invalid(l.mcpCommandNeeded, McpField.command);
-    badVariables = {
-      for (final (i, row) in env.indexed)
-        if (row[0].trim().isNotEmpty &&
-            (!variableName.hasMatch(row[0].trim()) || row[0].toUpperCase().startsWith('ENVD_')))
-          i,
-    };
-    return badVariables.isEmpty || invalid(l.mcpErrorVariables, McpField.variables);
+    if (url != null) {
+      final uri = Uri.tryParse(url);
+      if (uri == null ||
+          !['http', 'https'].contains(uri.scheme) ||
+          uri.host.isEmpty ||
+          uri.hasFragment ||
+          url.contains(RegExp(r'\s')) ||
+          uri.port > 65535) {
+        errors[McpField.url] = l.mcpUrlNeeded;
+      }
+    } else {
+      if (command == null || command.trim().isEmpty) errors[McpField.command] = l.mcpCommandNeeded;
+      if (variables.any(_invalidVariable)) errors[McpField.variables] = l.mcpErrorVariables;
+    }
+    return errors;
   }
+
+  Map<McpField, String> errors(AppLocalizations l, {bool remote = false}) => connectionErrors(
+    l,
+    name: name.text.trim(),
+    remote: remote,
+    url: remote || localUrl ? url.text.trim() : null,
+    command: command.text,
+    variables: [
+      for (final row in env)
+        if (row.first.trim().isNotEmpty || row.last.isNotEmpty) row.first.trim(),
+    ],
+  );
 
   void reveal(BuildContext context) {
     if (error == null) return;
@@ -749,9 +838,14 @@ class McpFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    void edited(McpField field) {
-      if (draft.errorField == field || draft.failedTest) update(draft.clearError);
-    }
+    final errors = draft.errors(l, remote: remote);
+    String? inline(McpField field) =>
+        draft.errorFor(field) ??
+        (draft.edited.contains(field) || field == McpField.variables ? errors[field] : null);
+    void edited(McpField field) => update(() {
+      draft.edited.add(field);
+      if (draft.errorField == field || draft.failedTest) draft.clearError();
+    });
 
     return TRFlowColumn.group(
       children: [
@@ -764,7 +858,7 @@ class McpFields extends StatelessWidget {
               label: l.commonName,
               controller: draft.name,
               placeholder: remote ? 'Notion' : 'filesystem',
-              errorText: draft.errorFor(McpField.name),
+              errorText: inline(McpField.name),
               onChanged: (_) => edited(McpField.name),
               textInputAction: TextInputAction.next,
             ),
@@ -775,7 +869,7 @@ class McpFields extends StatelessWidget {
                 controller: draft.url,
                 placeholder: 'https://mcp.example.com/mcp',
                 keyboardType: TextInputType.url,
-                errorText: draft.errorFor(McpField.url),
+                errorText: inline(McpField.url),
                 onChanged: (_) {
                   edited(McpField.url);
                 },
@@ -786,7 +880,7 @@ class McpFields extends StatelessWidget {
                 label: l.mcpCommand,
                 controller: draft.command,
                 placeholder: 'npx',
-                errorText: draft.errorFor(McpField.command),
+                errorText: inline(McpField.command),
                 onChanged: (_) => edited(McpField.command),
               ),
           ],
@@ -818,7 +912,7 @@ class McpFields extends StatelessWidget {
             placeholders: const ['API_KEY', r'${env:API_KEY}'],
             addLabel: l.mcpAddVariable,
             removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
-            errorText: draft.errorFor(McpField.variables),
+            errorText: inline(McpField.variables),
             invalidRows: draft.badVariables,
             disabled: busy,
             onChanged: (v) => update(() {
@@ -835,7 +929,7 @@ class McpFields extends StatelessWidget {
                 helperText: l.mcpFolderHint,
                 controller: draft.cwd,
                 placeholder: '~/projects',
-                errorText: draft.errorFor(McpField.folder),
+                errorText: inline(McpField.folder),
                 onChanged: (_) => edited(McpField.folder),
               ),
             ],

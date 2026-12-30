@@ -59,11 +59,8 @@ class _BrowserSettingsState extends State<BrowserSettings>
   final _name = TextEditingController();
   final _description = TextEditingController();
   List<BrowserProfile>? _profiles;
-  String? _profile;
-
-  Future<void> _openTab() async {
-    final profile = _profile;
-    if (profile == null || busy || widget.session.isDemo) return;
+  Future<void> _openTab(String profile) async {
+    if (busy || widget.session.isDemo) return;
     final api = widget.session.api;
     await showTRViewer<void>(
       context: context,
@@ -103,7 +100,6 @@ class _BrowserSettingsState extends State<BrowserSettings>
     final profiles = await widget.session.api.browserProfiles();
     if (!mounted) return;
     _profiles = profiles;
-    if (!profiles.any((p) => p.id == _profile)) _profile = null;
     if (widget.profile case final id?) _restore(profiles.where((p) => p.id == id).firstOrNull);
   }
 
@@ -224,6 +220,8 @@ class _BrowserSettingsState extends State<BrowserSettings>
     final l = context.l10n;
     return SettingsPage(
       pattern: Editing(
+        dirty: dirty,
+        valid: _valid,
         label: l.browserAddProfile,
         saveIcon: LucideIcons.plus,
         save: _valid ? _save : null,
@@ -327,52 +325,39 @@ class _BrowserSettingsState extends State<BrowserSettings>
         ...settingsCollection<BrowserProfile>(
           items: _profiles,
           error: error,
-          skeleton: const LoadingRows(settings: true, description: true),
+          skeleton: const LoadingRows(
+            settings: true,
+            description: true,
+            trailing: loadingMenu,
+            disclosure: false,
+          ),
           empty: create.empty(),
           content: (profiles) => [
             Section(
-              title: l.directBrowser,
+              title: l.browserProfiles,
               description: l.directBrowserHint,
-              child: TRSettingsForm(
+              child: TRSettingsGroup(
                 children: [
-                  TRSelect<String>.controlled(
-                    presentation: TRSelectPresentation.adaptive(context),
-                    label: l.browserProfileLabel,
-                    placeholder: l.browserChooseProfile,
-                    enabled: !busy,
-                    value: _profile,
-                    items: [for (final p in profiles) TRSelectItem(value: p.id, label: p.name)],
-                    onValueChange: (value) {
-                      if (value != null) setState(() => _profile = value);
-                    },
-                  ),
-                  TRActionGroup(
-                    alignment: WrapAlignment.end,
-                    children: [
-                      TRButton(
-                        intent: AppAction.commit,
-                        onPressed: !busy && !widget.session.isDemo && _profile != null ? _openTab : null,
-                        child: Text(l.directBrowserOpen),
+                  for (final p in profiles)
+                    TRNavigationRow(
+                      label: Text(p.name),
+                      description: Text(
+                        [
+                          if (p.description.isNotEmpty) p.description,
+                          l.browserLoginCount(p.logins.length),
+                        ].join(' · '),
                       ),
-                    ],
-                  ),
+                      disclosure: false,
+                      onPressed: () => context.go(Routes.browserProfile(p.id)),
+                      trailing: TRIconButton(
+                        appearance: AppAction.auxiliary,
+                        label: '${l.directBrowserOpen} · ${p.name}',
+                        icon: const Icon(LucideIcons.externalLink),
+                        onPressed: busy || widget.session.isDemo ? null : () => _openTab(p.id),
+                      ),
+                    ),
                 ],
               ),
-            ),
-            TRSettingsGroup(
-              children: [
-                for (final p in profiles)
-                  TRNavigationRow(
-                    label: Text(p.name),
-                    description: Text(
-                      [
-                        if (p.description.isNotEmpty) p.description,
-                        l.browserLoginCount(p.logins.length),
-                      ].join(' · '),
-                    ),
-                    onPressed: () => context.go(Routes.browserProfile(p.id)),
-                  ),
-              ],
             ),
           ],
         ),
@@ -391,14 +376,21 @@ class _BrowserSettingsState extends State<BrowserSettings>
       widget.session.onScenario(context, 'browser.reset', () => _reset(profile, unlink: true));
     }
     TRNavigationRow danger(String label, String description, void Function(BrowserProfile) action) =>
-        TRNavigationRow(
-          label: AppText.destructive(label),
-          description: Text(description),
-          disclosure: false,
+        settingsDangerRow(
+          label: label,
+          description: description,
+          busy: busy,
+          dirty: dirty,
           onPressed: disabled ? null : () => action(profile),
         );
     return SettingsPage(
-      pattern: Editing(label: l.commonSave, save: _valid ? _save : null, busy: saving),
+      pattern: Editing(
+        dirty: dirty,
+        valid: _valid,
+        label: l.commonSave,
+        save: _valid ? _save : null,
+        busy: saving,
+      ),
       heading: SettingsHeading.secondary(profile?.name ?? l.browserProfileLabel, readingColumn: true),
       leading: widget.leading,
       error: error ?? (missing ? l.browserProfileMissing : null),

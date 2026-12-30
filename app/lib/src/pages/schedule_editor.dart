@@ -61,15 +61,6 @@ class _EditorState extends State<_Editor>
 
   bool get updating => widget.task != null && !widget.duplicate;
 
-  /// A duplicate is a new task, so it can be created as it is.
-  bool get _canSave => !_missingDay && (dirty || widget.duplicate);
-
-  /// The [dirty] value on screen. Typing only rebuilds the page when it changes.
-  bool _shownDirty = false;
-  void _fieldChanged() {
-    if (mounted && dirty != _shownDirty) setState(() {});
-  }
-
   @override
   void initState() {
     super.initState();
@@ -111,9 +102,6 @@ class _EditorState extends State<_Editor>
     _limitsOpen = getText('End date').isNotEmpty || getText('Occurrences').isNotEmpty;
     _initialFields = fields.map((k, v) => MapEntry(k, v.text));
     _initialOptions = _options;
-    for (final c in fields.values) {
-      c.addListener(_fieldChanged);
-    }
     protect(widget.session, SettingsDraft.schedule);
     final queries = widget.session.queries;
     projects = queries.peek(Queries.projects) ?? [];
@@ -173,29 +161,74 @@ class _EditorState extends State<_Editor>
     super.dispose();
   }
 
-  int? number(String key) {
-    final value = getText(key);
-    if (value.isEmpty) return null;
-    final parsed = int.tryParse(value);
-    if (parsed == null) {
-      // Reveal the offending field before the editor reports validation.
-      if (key == 'Occurrences') _limitsOpen = true;
-      throw FormatException(context.l10n.scheduleNumberRequired(_fieldLabel(key)));
+  String get _body => type == 'agent' ? 'Instructions' : 'Message';
+
+  int? number(String key) => int.tryParse(getText(key), radix: 10);
+
+  String? _numberError(String key, int min, int max, String message) {
+    if (getText(key).isEmpty && key != 'Minutes') return null;
+    final value = number(key);
+    if (value == null) return context.l10n.scheduleNumberRequired(_fieldLabel(key));
+    return value < min || value > max ? message : null;
+  }
+
+  bool _validDate(String value) {
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) return false;
+    final date = DateTime.tryParse('${value}T00:00Z');
+    return date != null && date.year >= 1970 && date.year <= 9998 && date.toIso8601String().startsWith(value);
+  }
+
+  Map<String, String?> _triggerErrors() {
+    final l = context.l10n;
+    final start = getText('Start date');
+    final end = getText('End date');
+    return {
+      if (!_validDate(start)) 'Start date': l.errorDateRange,
+      if (!RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(getText('Time'))) 'Time': l.scheduleDateHint,
+      if (getText('Time zone').isEmpty) 'Time zone': l.requestRequiredField(l.scheduleTimeZone),
+      if (frequency == 'interval') 'Minutes': _numberError('Minutes', 5, 525600, l.errorInterval),
+      if (frequency != 'once') ...{
+        if (end.isNotEmpty && (!_validDate(end) || (_validDate(start) && end.compareTo(start) < 0)))
+          'End date': l.errorDateRange,
+        'Occurrences': _numberError('Occurrences', 1, 1000000, l.errorOccurrences),
+      },
+    };
+  }
+
+  bool _validArguments() {
+    try {
+      final args = jsonDecode(getText('Arguments'));
+      return args is Map && utf8.encode(jsonEncode(args)).length <= 32768;
+    } on FormatException {
+      return false;
+    } on JsonUnsupportedObjectError {
+      return false;
     }
-    return parsed;
+  }
+
+  Map<String, String?> _taskErrors() {
+    final l = context.l10n;
+    final name = getText('Name');
+    final model = getText('Model ID');
+    return {
+      if (name.isEmpty || utf8.encode(name).length > 256) 'Name': l.errorTaskName,
+      if (type == 'capsule') ...{
+        if (capsule.isEmpty) 'Capsule': l.scheduleSelectCapsule,
+        if (!_validArguments()) 'Arguments': l.errorCapsuleScope,
+      } else if (getText(_body).isEmpty)
+        _body: l.requestRequiredField(_fieldLabel(_body))
+      else if (utf8.encode(getText(_body)).length > 32768)
+        _body: l.errorTaskInstructions,
+      if (type == 'agent' &&
+          (utf8.encode(model).length > 512 || RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(model)))
+        'Model ID': l.errorModel,
+      if (type != 'reminder') 'Timeout': _numberError('Timeout', 0, 60, l.scheduleTimeoutHint),
+      'Grace period': _numberError('Grace period', 0, 525600, l.errorTimeout),
+    };
   }
 
   int get initialTimeout =>
       (widget.task?.definition['timeout_minutes'] as int?) ?? (widget.task == null ? 0 : 15);
-
-  int timeoutMinutes() {
-    if (type == 'reminder') return initialTimeout;
-    final minutes = number('Timeout') ?? 0;
-    if (minutes < 0 || minutes > 60) {
-      throw FormatException(context.l10n.scheduleTimeoutHint);
-    }
-    return minutes;
-  }
 
   ScheduleJson trigger() => {
     'frequency': frequency,
@@ -214,7 +247,7 @@ class _EditorState extends State<_Editor>
     'name': getText('Name'),
     'project_id': project.isEmpty ? null : project,
     'notify': notify,
-    'timeout_minutes': timeoutMinutes(),
+    'timeout_minutes': type == 'reminder' ? initialTimeout : number('Timeout') ?? 0,
     'grace_minutes': number('Grace period'),
     'trigger': trigger(),
     'action': switch (type) {
@@ -284,29 +317,8 @@ class _EditorState extends State<_Editor>
     description: hint,
     child: TRSettingsForm(children: children),
   );
-  Widget field(String key, [String? hint]) => TRTextField(
-    inlineValue: const {
-      'Time',
-      'Start date',
-      'End date',
-      'Time zone',
-      'Minutes',
-      'Occurrences',
-      'Timeout',
-      'Grace period',
-      'Name',
-    }.contains(key),
-    label: _fieldLabel(key),
-    controller: fields[key],
-    placeholder: hint,
-    onChanged: (_) {
-      if (key == "Time zone") zoneEdited = true;
-      if (key == 'End date' || key == 'Occurrences' || upcoming.isNotEmpty || busy) update(() {});
-    },
-  );
-  Widget _endConditions() {
+  Widget _endConditions(Widget Function(String, [String?]) field, String? problem) {
     final l = context.l10n;
-    // Incomplete drafts must remain editable. Only parse numbers on preview/save.
     final date = getText('End date');
     final count = getText('Occurrences');
     final summary = [
@@ -315,7 +327,9 @@ class _EditorState extends State<_Editor>
     ];
     return TRDisclosureRow(
       label: Text(l.scheduleEndConditions),
-      summary: Text(summary.isEmpty ? l.scheduleNoEnd : summary.join(' · ')),
+      summary: !_limitsOpen && problem != null
+          ? AppText.error(problem)
+          : Text(summary.isEmpty ? l.scheduleNoEnd : summary.join(' · ')),
       open: _limitsOpen,
       onOpenChange: (open) => setState(() => _limitsOpen = open),
       content: TRDividedRows(
@@ -326,15 +340,31 @@ class _EditorState extends State<_Editor>
 
   @override
   Widget build(BuildContext context) {
-    _shownDirty = dirty;
+    final triggerErrors = _triggerErrors();
+    final canPreview = !_missingDay && !triggerErrors.values.any((e) => e != null);
+    final errors = {...triggerErrors, ..._taskErrors()}..removeWhere((_, value) => value == null);
+    final changed = dirty || widget.duplicate;
+    String? feedback(String key) => changed || getText(key).isNotEmpty ? errors[key] : null;
+    Widget field(String key, [String? hint]) => TRTextField(
+      inlineValue: key != 'Arguments' && key != 'Model ID',
+      label: _fieldLabel(key),
+      controller: fields[key],
+      errorText: feedback(key),
+      placeholder: hint,
+      onChanged: (_) => update(() {
+        if (key == 'Time zone') zoneEdited = true;
+      }),
+    );
     final projectMap = {'': context.l10n.notesGlobal, for (final p in projects) p.id: p.name};
     return SettingsPage(
       pattern: Editing(
+        dirty: changed,
+        valid: canPreview && errors.isEmpty,
         label: updating ? context.l10n.scheduleSave : context.l10n.scheduleCreate,
         saveIcon: updating ? LucideIcons.save : LucideIcons.plus,
         busy: busy,
         showSaveProgress: !_previewing,
-        save: _canSave ? () => submit(false) : null,
+        save: () => submit(false),
       ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(
@@ -405,6 +435,7 @@ class _EditorState extends State<_Editor>
                           loadTools(v);
                         },
                       ),
+                    if (changed && capsules.isNotEmpty && capsule.isEmpty) AppText.error(errors['Capsule']!),
                     if (tools.isNotEmpty || tool.isNotEmpty)
                       _select(context, context.l10n.capsuleTool, tool, {
                         '': context.l10n.requestChoose,
@@ -414,8 +445,10 @@ class _EditorState extends State<_Editor>
                     field('Arguments', context.l10n.scheduleJson),
                   ] else ...[
                     TRTextarea(
-                      label: _fieldLabel(type == 'agent' ? 'Instructions' : 'Message'),
-                      controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
+                      label: _fieldLabel(_body),
+                      controller: fields[_body],
+                      errorText: feedback(_body),
+                      onChanged: (_) => update(() {}),
                       minLines: 3,
                       placeholder: type == 'agent'
                           ? context.l10n.scheduleAgentHint
@@ -459,11 +492,11 @@ class _EditorState extends State<_Editor>
               field('Start date', 'YYYY-MM-DD'),
               field('Time', 'HH:MM'),
               field('Time zone', 'Asia/Seoul'),
-              if (frequency != 'once') _endConditions(),
+              if (frequency != 'once') _endConditions(field, errors['End date'] ?? errors['Occurrences']),
               TRNavigationRow(
                 disclosure: false,
                 trailing: busy && _previewing ? const TRSpinner(uiSize: TRVisualSize.sm) : null,
-                onPressed: busy || _missingDay ? null : () => submit(true),
+                onPressed: busy || !canPreview ? null : () => submit(true),
                 label: Text(context.l10n.schedulePreview),
               ),
               if (upcoming.isNotEmpty)

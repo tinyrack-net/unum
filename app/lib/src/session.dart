@@ -38,6 +38,9 @@ enum SettingsDraft {
   mcp,
   permissions,
   vault,
+  provider,
+  environment,
+  account,
 }
 
 class SettingsExits {

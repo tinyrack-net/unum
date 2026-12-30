@@ -84,6 +84,6 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Replacement failed'), findsOneWidget);
     expect(t.widgetList<EditableText>(fields).map((field) => field.controller.text), ['Example', '', '']);
-    expect(t.widget<TRButton>(replace).onPressed, isNotNull);
+    expect(t.widget<TRButton>(replace).onPressed, isNull);
   });
 }

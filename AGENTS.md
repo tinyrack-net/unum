@@ -144,6 +144,30 @@ protecting outputs in the same tree.
 
 ## Client
 
+### Settings UX (required)
+
+* Use `Preferences` for immediate preferences, `Collection` for lists with
+  header creation, `Editing` for drafts, and `Detail` for inspection. Open
+  entity editors as pages. Reserve dialogs for confirmations and one-shot
+  tasks such as pairing, password changes and authentication.
+* Editors must pass real `dirty`, `valid` and `busy` state to `Editing`.
+  Header and Ctrl/Cmd+S share `onSave`; gate IME submission identically.
+  Reject incomplete/invalid input inline. Protect pending drafts on exit.
+  No immediate settings writes from draft fields or toggles. Retain drafts
+  on failure without retaining submitted secrets. Never replay a partial save.
+* Put destructive commands last. Use `settingsDangerRow` or
+  `SettingsDangerZone`, with confirmation, no disclosure arrow and no
+  execution while busy or dirty. Check authorization separately.
+* A row opens details. Put a frequent independent action in a labelled
+  trailing control. Do not repeat the list in a selector, stack a separate
+  action row under a selector, or dedicate a card to a single button.
+  Preserve touch targets. Use shared loading rows and empty/error states.
+* CI runs `settings_ux_contract_test.dart`, `settings_surfaces_test.dart`
+  and editor behavior tests. Extend their positive and negative cases when
+  introducing a new pattern; do not bypass the framework or weaken checks.
+
+### Layout and components
+
 * Minimize layout shifts throughout the app. Keep content and controls in place
   as data loads or state changes so users can keep reading and interacting.
 

@@ -19,6 +19,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'permission_test_helpers.dart';
 import 'support/providers.dart';
+import 'support/connections.dart' as connections;
 
 class _Session implements AppSession {
   @override
@@ -398,24 +399,13 @@ void main() {
     expect(edit().onCheckedChange == null || edit().disabled, isTrue);
   });
   testWidgets('phone model settings keep Add provider beside the title', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(320, 720);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
     final session = _Session();
     addTearDown(session.queries.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(
-          body: AppDensity(
-            child: ModelSettings(session: session, leading: const SizedBox.square(dimension: 48)),
-          ),
-        ),
-      ),
+    await connections.show(
+      tester,
+      ModelSettings(session: session, leading: const SizedBox.square(dimension: 48)),
+      size: const Size(320, 720),
     );
-    await tester.pumpAndSettle();
     final add = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider');
     expect(tester.widget<TRIconButton>(add).intent, TRIntent.neutral);
     expect(tester.widget<TRIconButton>(add).appearance, TRAppearance.ghost);

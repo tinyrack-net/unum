@@ -82,31 +82,45 @@ void main() {
     expect(canSave(t), isFalse);
   });
 
-  testWidgets('MCP: an untouched or restored form cannot be added', (t) async {
+  testWidgets('MCP: only a complete connection can be added', (t) async {
     await open(t, 'mcp.create', (s) => McpEditor(session: s));
     expect(header(t).saveIcon, LucideIcons.plus);
     expect(canSave(t), isFalse);
     await type(t, field(l.commonName), 'Example');
-    expect(canSave(t), isTrue);
-    await type(t, field(l.commonName), '');
-    expect(canSave(t), isFalse);
-    await choose(t, l.providerAuth, 'token');
-    expect(canSave(t), isTrue);
-    await choose(t, l.providerAuth, 'oauth');
     expect(canSave(t), isFalse);
     await choose(t, l.mcpWhere, 'env:studio-1');
     expect(header(t).saveIcon, LucideIcons.save);
+    expect(canSave(t), isFalse);
+    await type(t, field(l.mcpCommand), 'node');
     expect(canSave(t), isTrue);
     await choose(t, l.mcpWhere, 'remote');
     expect(canSave(t), isFalse);
+    await type(t, field(l.mcpPaste), 'https://example.test/mcp');
+    expect(canSave(t), isTrue);
+    await choose(t, l.providerAuth, 'token');
+    expect(canSave(t), isFalse);
+    await type(t, field(l.mcpToken), '  ');
+    expect(find.text(l.mcpTokenNeeded), findsOneWidget);
+    await type(t, field(l.mcpToken), 'test-only');
+    expect(canSave(t), isTrue);
+    await type(t, field(l.mcpHeader), 'bad header');
+    expect(find.text(l.errorHeaderName), findsOneWidget);
+    expect(canSave(t), isFalse);
+    await choose(t, l.providerAuth, 'oauth');
+    expect(canSave(t), isTrue);
   });
 
-  testWidgets('MCP: submitting an incomplete draft still says what is missing', (t) async {
+  testWidgets('MCP: malformed address is explained before submission', (t) async {
     await open(t, 'mcp.create', (s) => McpEditor(session: s));
-    await type(t, field(l.commonName), 'Example');
-    header(t).save!();
-    await t.pumpAndSettle();
+    expect(find.text(l.mcpUrlNeeded), findsNothing);
+    await type(t, field(l.mcpPaste), 'https://');
+    expect(canSave(t), isFalse);
     expect(find.text(l.mcpUrlNeeded), findsOneWidget);
+    await type(t, field(l.mcpPaste), 'https://example.test/mcp');
+    expect(find.text(l.mcpUrlNeeded), findsNothing);
+    expect(canSave(t), isTrue);
+    await type(t, field(l.commonName), '');
+    expect(canSave(t), isFalse);
   });
 
   testWidgets('new schedule needs a change; whitespace is not saved', (t) async {
@@ -118,6 +132,8 @@ void main() {
     expect(header(t).saveIcon, LucideIcons.plus);
     expect(canSave(t), isFalse);
     await type(t, field(l.commonName), 'Task');
+    expect(canSave(t), isFalse);
+    await type(t, find.byType(TRTextarea), 'Prepare a report');
     expect(canSave(t), isTrue);
     await type(t, field(l.commonName), '   ');
     expect(canSave(t), isFalse);

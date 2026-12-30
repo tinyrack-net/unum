@@ -1,4 +1,3 @@
-import '../text_roles.dart';
 import '../command_lane.dart';
 
 import 'package:flutter/foundation.dart' show mapEquals;
@@ -406,7 +405,13 @@ class _InstructionsPageState extends State<InstructionsPage>
       isDefault ? null : (v) => setState(() => makeDefault = v),
     );
     return SettingsPage(
-      pattern: Editing(label: l.commonSave, busy: saving, save: busy || invalid || !dirty ? null : write),
+      pattern: Editing(
+        dirty: dirty,
+        valid: !invalid,
+        label: l.commonSave,
+        busy: saving,
+        save: busy || invalid || !dirty ? null : write,
+      ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(
         creating ? l.profileNew : a?.name ?? l.profileAgents,
@@ -574,10 +579,11 @@ class _InstructionsPageState extends State<InstructionsPage>
                   disclosure: false,
                   onPressed: busy || dirty ? null : () => open('new', copy: a.id),
                 ),
-                TRNavigationRow(
-                  label: AppText.destructive(l.commonDelete),
-                  description: isDefault ? Text(l.profileDeleteHint) : null,
-                  disclosure: false,
+                settingsDangerRow(
+                  label: l.commonDelete,
+                  busy: busy,
+                  dirty: dirty,
+                  description: isDefault ? l.profileDeleteHint : null,
                   onPressed: busy || isDefault || dirty
                       ? null
                       : () async {

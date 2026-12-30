@@ -13,7 +13,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../widgets.dart';
 import '../session.dart';
-import '../text_roles.dart';
 
 class PermissionModePicker extends StatelessWidget {
   const PermissionModePicker({
@@ -191,10 +190,11 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
           if (p != null && (p.mode != 'auto' || p.rules.isNotEmpty))
             TRSettingsGroup(
               children: [
-                TRNavigationRow(
-                  label: AppText.dangerAction(context.l10n.policyResetAction),
-                  disclosure: false,
-                  onPressed: commandBusy ? null : _reset,
+                settingsDangerRow(
+                  label: context.l10n.policyResetAction,
+                  busy: commandBusy,
+                  dirty: false,
+                  onPressed: _reset,
                 ),
               ],
             ),

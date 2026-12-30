@@ -641,10 +641,10 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
                 label: Text(l.skillsExportZip),
                 onPressed: ready ? _downloadZip : null,
               ),
-              TRNavigationRow(
-                disclosure: false,
-                leading: const Icon(LucideIcons.trash2),
-                label: _system ? Text(l.requestDeleteSkill) : AppText.destructive(l.requestDeleteSkill),
+              settingsDangerRow(
+                busy: !ready,
+                dirty: dirty,
+                label: l.requestDeleteSkill,
                 onPressed: ready && !_system ? _delete : null,
               ),
             ],
@@ -653,6 +653,8 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
     );
     return SettingsPage(
       pattern: Editing(
+        dirty: dirty,
+        valid: ready && !_system && _validName && _validWhen,
         label: l.commonSave,
         busy: commandRunning(),
         showSaveProgress: !_removing,

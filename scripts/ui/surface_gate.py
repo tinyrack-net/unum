@@ -54,18 +54,24 @@ def check(page, origin, folder):
         page.goto(origin + '/?scene=model.edit&lang=ja')
         page.locator('flt-semantics-placeholder').evaluate('node => node.click()')
         back = button('戻る')
-        title = page.get_by_role('heading', name='Unum Demo', exact=True)
-        back.wait_for()
-        title.wait_for()
-        capture('editor-header-ja')
+        banner = page.get_by_role('banner', name='Unum Demo', exact=True)
         action = button('(変更を)?保存')
+        banner.wait_for()
+        back.wait_for()
+        action.wait_for()
+        image = capture('editor-header-ja')
         bx, by, bw, bh = bounds(back)
-        tx, ty, tw, th = bounds(title)
         ax, ay, aw, ah = bounds(action)
-        if by + bh/2 != ay + ah/2 or not (by <= ty < ty+th <= by+bh):
-            raise AssertionError(f'Wrapped header: {bounds(back)}, {bounds(title)}, {bounds(action)}')
-        if not (bx+bw <= tx < tx+tw <= ax and ax+aw <= 320 and min(ah, bh) >= 48):
-            raise AssertionError('Overlapping editor header or small target')
+        if by + bh/2 != ay + ah/2 or min(ah, bh) < 48 or not (0 <= bx < bx+bw < ax < ax+aw <= 320):
+            raise AssertionError(f'Wrapped or overlapping controls: {bounds(back)}, {bounds(action)}')
+        # The banner spans the page, so measure the painted title between controls.
+        slot = image.crop((round(bx+bw), 0, round(ax), round(by+bh+8)))
+        dark = page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches")
+        ink = slot.point(lambda v: 255 if (v > 165 if dark else v < 100) else 0).getbbox()
+        if not ink or not (7 <= ink[0] <= 12 and ink[2] < slot.width and
+                           by <= ink[1] < ink[3] <= by+bh and 8 <= ink[3]-ink[1] <= 28 and
+                           abs((ink[1]+ink[3])/2 - (by+bh/2)) <= 4):
+            raise AssertionError(f'Missing, wrapped or overlapping editor title: {ink}')
         page.set_viewport_size(dict(width=390, height=844))
 
     # Compare actual paint, not textbox semantics: the native editable target
@@ -84,7 +90,7 @@ def check(page, origin, folder):
     left, top, right, bottom = url_paint
     # The demo has single-line labels at both widths. Check painted height:
     # the browser's editable semantics extend outside the visual bounds.
-    # Centered dialogs can start on half pixels. Rasterize the logical
+    # Rows can start on half pixels. Rasterize the logical
     # rectangle outwards, while checking the exact logical target height.
     url_y = bounds(url)[1]
     if (top, bottom) != (floor(url_y), ceil(url_y + 56)):
@@ -96,6 +102,13 @@ def check(page, origin, folder):
         raise AssertionError('Credential preservation notice missing')
     if not page.get_by_role('heading', name='고급 설정', exact=True).count():
         raise AssertionError('Advanced settings must be a section, not a button')
+    # The desktop pane starts after the 256px sidebar and 1px divider.
+    # Its centered 768px column has half-pixel edges at 1280px.
+    width = page.viewport_size['width']
+    rail_x = 16 if width == 390 else (width + 257 - 768) / 2
+    rail_w = width - 32 if width == 390 else 768
+    # Sample only whole pixels inside the straight section between end caps.
+    inner_left, inner_right = ceil(rail_x + 16), floor(rail_x + rail_w - 16)
     for name, prefix in [('protocol', 'API 프로토콜'), ('auth', '인증 방식')]:
         field = button(prefix)
         if field.count() != 1:
@@ -107,7 +120,8 @@ def check(page, origin, folder):
             next_y = heading_y + bounds(heading)[3]
             if not next_y <= y <= next_y + 24:
                 raise AssertionError('Authentication row separated from its heading')
-        if (x, x+w, h) != (left, right, 48) or (name == 'protocol' and y != next_y):
+        if ((x, w, h) != (rail_x, rail_w, 48) or (floor(x), ceil(x+w)) != (left, right)
+                or (name == 'protocol' and y != next_y)):
             raise AssertionError(f'{name}: {bounds(field)} does not tile the URL rails {url_paint}')
         next_y = y+h+1
         bottom = ceil(y+h)
@@ -120,9 +134,9 @@ def check(page, origin, folder):
             # rounded end cap can touch the next raster line at its tangent.
             top = floor(y)
             middle = floor(y+h/2)
-            vertical = diff.crop((left+16, 0, right-16, idle.height)).getbbox()
+            vertical = diff.crop((inner_left, 0, inner_right, idle.height)).getbbox()
             horizontal = diff.crop((0, middle, idle.width, middle+1)).getbbox()
-            if vertical != (0, top, right-left-32, bottom) or horizontal != (left, 0, right, 1):
+            if vertical != (0, top, inner_right-inner_left, bottom) or horizontal != (left, 0, right, 1):
                 raise AssertionError(f'{name} {part}: {vertical}, {horizontal} != {expected}')
             # No paint may cross the straight divider or enter a neighbor.
             if name == 'protocol' and diff.crop((0, 0, idle.width, top)).getbbox():
@@ -141,10 +155,10 @@ def check(page, origin, folder):
     diff = ImageChops.difference(idle, capture('provider-key'))
     # Exclude the two rounded end caps from the vertical sample. Verify the
     # full horizontal span separately along the straight center line.
-    key_paint = diff.crop((left+16, 0, right-16, idle.height)).getbbox()
+    key_paint = diff.crop((inner_left, 0, inner_right, idle.height)).getbbox()
     center = floor(next_y + 28)
     span = diff.crop((0, center, idle.width, center+1)).getbbox()
-    if key_paint != (0, floor(next_y), right-left-32, ceil(next_y+56)) or span != (left,0,right,1):
+    if key_paint != (0, floor(next_y), inner_right-inner_left, ceil(next_y+56)) or span != (left,0,right,1):
         raise AssertionError(f'Key must keep guidance outside its 56px target: {key_paint}')
     print(folder.name, 'URL and key', url_paint, key_paint, flush=True)
     protocol = button('API 프로토콜')

@@ -462,7 +462,7 @@ void main() {
     expect(t.widget<TRNavigationRow>(skillRow('Download saved ZIP')).onPressed, isNotNull);
   });
 
-  testWidgets('skill deletion confirms the saved name even with renamed or blank drafts', (t) async {
+  testWidgets('skill deletion requires a clean draft and confirms the stored name', (t) async {
     final session = await _mount(t, (s) => SkillEditor(session: s, id: 'original-id'));
     for (final draft in ['changed', '', 'another']) {
       await t.enterText(find.byType(EditableText).first, draft);
@@ -470,14 +470,21 @@ void main() {
       final delete = skillRow('Delete skill');
       await t.ensureVisible(delete);
       await t.pumpAndSettle();
+      expect(t.widget<TRNavigationRow>(delete).onPressed, isNull);
+    }
+    await t.enterText(find.byType(EditableText).first, 'saved-name');
+    await t.pumpAndSettle();
+    for (final action in ['Cancel', 'Delete']) {
+      final delete = skillRow('Delete skill');
+      await t.ensureVisible(delete);
+      await t.pumpAndSettle();
       await t.tap(delete);
       await t.pumpAndSettle();
       expect(find.text('Delete saved-name?'), findsOneWidget);
-      expect(find.textContaining('Discard changes?'), findsOneWidget);
       expect(session.api.deletedSkills, isEmpty);
-      await t.tap(find.text(draft == 'another' ? 'Delete' : 'Cancel'));
+      await t.tap(find.text(action));
       await t.pumpAndSettle();
-      expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, draft);
+      expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, 'saved-name');
     }
     expect(session.api.deletedSkills, ['original-id']);
     expect(find.text('Delete failed'), findsOneWidget);
@@ -485,7 +492,7 @@ void main() {
   });
 
   for (final scope in <String?>[null, 'p', 'q']) {
-    testWidgets('note deletion uses stored title and scope $scope, preserving failed draft', (t) async {
+    testWidgets('note deletion uses stored title and scope $scope, only after restoring draft', (t) async {
       final session = await _mount(t, (s) {
         for (final id in ['p', 'q']) {
           s.api.folders.add(Project.fromJson({'id': id, 'name': 'Folder $id', 'env': 'box', 'path': '/$id'}));
@@ -493,17 +500,24 @@ void main() {
         return NotesPage(session: s, id: 'n', project: scope);
       });
       await t.enterText(find.byType(EditableText).first, 'Draft');
+      await t.pumpAndSettle();
+      final delete = find.widgetWithText(TRNavigationRow, 'Delete');
+      expect(t.widget<TRNavigationRow>(delete).onPressed, isNull);
+      await t.enterText(find.byType(EditableText).first, 'Original');
+      await t.pumpAndSettle();
       for (final action in ['Cancel', 'Delete']) {
-        await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Delete'));
+        await t.ensureVisible(delete);
+        await t.pumpAndSettle();
+        await t.tap(delete);
         await t.pumpAndSettle();
         final description = t.widget<TRAlertDialog>(find.byType(TRAlertDialog)).description! as Text;
         expect(description.data, contains('Original\nScope: ${scope == null ? 'Global' : 'Folder $scope'}'));
         expect(description.data, isNot(contains('Draft')));
-        expect(description.data, contains('Discard changes?'));
+        expect(description.data, isNot(contains('Discard changes?')));
         expect(session.api.deletedNotes, isEmpty);
-        await t.tap(find.text(action));
+        await t.tap(find.text(action).last);
         await t.pumpAndSettle();
-        expect(find.text('Draft'), findsOneWidget);
+        expect(find.text('Original'), findsOneWidget);
       }
       final note = session.api.deletedNotes.single;
       expect((note.id, note.project, note.revision), ('n', scope, 1));

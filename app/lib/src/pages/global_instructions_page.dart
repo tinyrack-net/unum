@@ -130,7 +130,13 @@ class _GlobalInstructionsPageState extends State<GlobalInstructionsPage>
       ],
     );
     return SettingsPage(
-      pattern: Editing(label: l.commonSave, busy: saving, save: busy || over || !dirty ? null : write),
+      pattern: Editing(
+        dirty: dirty,
+        valid: !over,
+        label: l.commonSave,
+        busy: saving,
+        save: busy || over || !dirty ? null : write,
+      ),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.instructions),
       error: error ?? (data != null && data.globalInstructions == null ? l.instructionsGlobalMissing : null),

@@ -69,7 +69,6 @@ def check(page, origin, folder, scene):
     mobile = width == 390
     size = 48 if mobile else 40
     center = 8 + size / 2
-    dialog = scene == 'model.edit' and not mobile
     failures = []
 
     def expect(ok, detail):
@@ -89,8 +88,8 @@ def check(page, origin, folder, scene):
                f'off-row or small {node}: {r}')
         return r
 
-    # This form can fit a full window. Its body must overflow to test scrolling.
-    if scene == 'agents.edit':
+    # These forms can fit a full window. Its body must overflow to test scrolling.
+    if scene in ('agents.edit', 'model.edit'):
         page.set_viewport_size(dict(width=width, height=500))
     page.mouse.move(1, 1)
     page.goto(f'{origin}/?scene={scene}&lang=ko')
@@ -108,15 +107,13 @@ def check(page, origin, folder, scene):
         nav = button('뒤로$')
         field = page.get_by_role('textbox', name='설정 검색')
         field.wait_for()
-    elif scene == 'model.edit':
-        marker = page.get_by_role('textbox', name='연결 이름')
-        if dialog:
-            title = page.get_by_role('dialog').get_by_text('Unum Demo', exact=True)
-        else:
-            nav, title, actions = button('뒤로$'), heading('Unum Demo'), [button('저장$')]
-    elif scene == 'agents.edit':
-        # Flutter merges this title into the route's banner. Measure its ink below.
-        marker = page.get_by_role('textbox', name='이름', exact=True)
+    elif scene in ('model.edit', 'agents.edit'):
+        # Flutter merges the title into the route banner. Measure its ink below.
+        editor = page
+        if scene == 'model.edit':
+            editor = page.get_by_role('banner', name='Unum Demo', exact=True)
+        label = '연결 이름' if scene == 'model.edit' else '이름'
+        marker = editor.get_by_role('textbox', name=label, exact=True)
         nav, actions = button('뒤로$'), [button('저장$')]
     else:
         title = heading({'settings.agents': '에이전트$', 'settings.policy': '권한$',
@@ -147,10 +144,10 @@ def check(page, origin, folder, scene):
         t = box(title) if title else None
         if t:
             expect(0 < t.h <= 28 and t.w > 0 and 0 <= t.x < t.right <= width and
-                   (0 < t.y < 80 if dialog else abs(t.center - center) <= 1), f'title {t}')
+                   abs(t.center - center) <= 1, f'title {t}')
             if left:
                 expect(abs(t.x - left.right - 8) < 1, f'title gap {t.x - left.right:.2f}')
-            if not left and not dialog:
+            if not left:
                 expect(256 <= t.x <= 300, f'heading tied to body column {t}')
         slots = [r for r in [left, t, *right] if r]
         expect(all(a.right <= b.x + .1 for a, b in zip(slots, slots[1:])), f'overlap {slots}')
@@ -215,7 +212,7 @@ def check(page, origin, folder, scene):
         original = ink(image)
         bounds = original.getbbox()
         expect(bounds and 8 <= bounds[3] - bounds[1] <= 28 and
-               abs(crop[1] + (bounds[1] + bounds[3]) / 2 - (t.center if dialog else center)) <= 4,
+               abs(crop[1] + (bounds[1] + bounds[3]) / 2 - center) <= 4,
                f'missing or wrapped painted title {bounds}')
         if not t and bounds:
             expect(7 <= bounds[0] <= 12, f'editor title gap {bounds[0]}')

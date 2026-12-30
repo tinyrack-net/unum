@@ -32,7 +32,7 @@ void main() {
     server.calls.clear();
     account['codex_version'] = '0.182.0';
     server.models = ['new-model'];
-    await press(t, l.settingsSaveChanges);
+    await press(t, l.commonSave);
     expect(server.sent(_patch), [
       {'codex_version': '0.182.0'},
     ]);
@@ -51,12 +51,12 @@ void main() {
     expect(textOf(t, field), isEmpty);
     server.calls.clear();
     server.saves.add(ConnectionServer.failure(400, 'invalid'));
-    await press(t, l.settingsSaveChanges);
+    await press(t, l.commonSave);
     expect(server.sent(_patch).single, {'codex_version': ''});
     expect(server.sent(_models), isEmpty);
     expect(textOf(t, field), isEmpty);
     server.saves.clear();
-    await press(t, l.settingsSaveChanges);
+    await press(t, l.commonSave);
     expect(server.sent(_models), hasLength(1));
   });
 
@@ -69,17 +69,17 @@ void main() {
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
     expect(server.sent(_patch), isEmpty);
-    expect(t.widget<TRButton>(find.widgetWithText(TRButton, l.settingsSaveChanges)).onPressed, isNull);
+    expect(t.widget<TRIconButton>(headerAction(l.commonSave)).onPressed, isNull);
     await type(t, field, '99999.0.10000');
     expect(errorOf(t, field), isNull);
-    await press(t, l.settingsSaveChanges);
+    await press(t, l.commonSave);
     expect(server.sent(_patch).single, {'codex_version': '99999.0.10000'});
   });
 
   testWidgets('unchanged override is omitted on rename', (t) async {
     final server = await openProvider(t, _account(version: '1.2.3'));
     await type(t, find.byWidgetPredicate((w) => w is TRTextField && w.label == l.providerName), 'Renamed');
-    await press(t, l.settingsSaveChanges);
+    await press(t, l.commonSave);
     expect(server.sent(_patch).single, {'name': 'Renamed'});
   });
 

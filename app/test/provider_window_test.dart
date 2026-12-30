@@ -11,6 +11,24 @@ const _patch = 'PATCH /api/settings/providers/p';
 void main() {
   final l = lookupAppLocalizations(const Locale('en'));
 
+  testWidgets('discarding a pushed model edit keeps the protected provider draft', (t) async {
+    final server = await openProvider(t, presetProvider());
+    final name = find.byWidgetPredicate((w) => w is TRTextField && w.label == l.providerName);
+    await type(t, name, 'Draft name');
+    await t.tap(find.byKey(const ValueKey('provider-add-model')));
+    await t.pumpAndSettle();
+    expect(find.byType(TRDialog), findsNothing);
+    t.widget<TRSelect<String>>(modelSelect).onValueChange!('alpha');
+    await t.pumpAndSettle();
+    await press(t, 'Back');
+    await press(t, 'Discard');
+    expect(textOf(t, name), 'Draft name');
+    await press(t, 'Back');
+    await press(t, 'Cancel');
+    expect(textOf(t, name), 'Draft name');
+    expect(server.sent(_patch), isEmpty);
+  });
+
   testWidgets('model settings are chosen from the list and saved with the provider', (t) async {
     final server = await openProvider(
       t,
@@ -25,7 +43,7 @@ void main() {
     );
     await t.tap(find.byKey(const ValueKey('provider-add-model')));
     await t.pumpAndSettle();
-    TRButton apply() => t.widget<TRButton>(find.widgetWithText(TRButton, 'Apply'));
+    TRIconButton apply() => t.widget<TRIconButton>(headerAction('Apply'));
     final models = t.widget<TRSelect<String>>(modelSelect);
     expect(models.items.map((i) => i.label), ['alpha', 'Enter a model not in the list']);
     expect(apply().onPressed, isNull);
@@ -36,7 +54,7 @@ void main() {
     await press(t, l.providerWindowCustom);
     final tokens = find.byKey(const ValueKey('provider-window-tokens'));
     await type(t, tokens, '1023');
-    await press(t, 'Apply');
+    expect(apply().onPressed, isNull);
     expect(errorOf(t, tokens), l.providerWindowRange);
     await type(t, tokens, '64000');
     await press(t, l.modelEffort);
@@ -49,7 +67,7 @@ void main() {
     await press(t, 'Apply');
     expect(find.text('beta'), findsNothing);
     expect(server.sent(_patch), isEmpty);
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_check), isEmpty);
     expect(server.sent(_patch), [
       {
@@ -82,7 +100,7 @@ void main() {
     for (final (input, output) in [('1023', '0'), ('100000001', '100000001'), ('1.5', 'a')]) {
       await type(t, maxInput, input);
       await type(t, maxOutput, output);
-      await press(t, 'Apply');
+      expect(t.widget<TRIconButton>(headerAction('Apply')).onPressed, isNull);
       expect(errorOf(t, maxInput), l.providerWindowRange);
       expect(errorOf(t, maxOutput), l.providerOutputRange);
     }
@@ -91,13 +109,41 @@ void main() {
     await press(t, 'Apply');
     expect(find.textContaining('Max input tokens: 1,024'), findsOneWidget);
     expect(find.textContaining('Max output tokens: 1'), findsOneWidget);
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_patch), [
       {
         'model_input_overrides': {'alpha': 1024},
         'model_output_overrides': {'alpha': 1},
       },
     ]);
+  });
+
+  testWidgets('Apply and Enter require a valid effective model change', (t) async {
+    await openProvider(
+      t,
+      presetProvider(
+        extra: {
+          'model_output_overrides': {'alpha': 256},
+        },
+      ),
+    );
+    await press(t, 'alpha');
+    TRIconButton apply() => t.widget<TRIconButton>(headerAction('Apply'));
+    expect(apply().onPressed, isNull);
+    for (final text in ['0', '0256', '256']) {
+      await type(t, maxOutput, text);
+      expect(apply().onPressed, isNull);
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pumpAndSettle();
+      expect(maxOutput, findsOneWidget);
+    }
+    await type(t, maxOutput, '512');
+    final submit = apply().onPressed!;
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    submit();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Max output tokens: 512'), findsOneWidget);
+    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNotNull);
   });
 
   testWidgets('blank removes an output-only override without patching other limits', (t) async {
@@ -117,7 +163,7 @@ void main() {
     expect(t.widget<TRTextField>(maxOutput).placeholder, 'Auto: 4,096');
     await press(t, 'Apply');
     expect(find.text('alpha'), findsNothing);
-    await press(t, 'Save changes');
+    await press(t, 'Save');
     expect(server.sent(_patch), [
       {'model_output_overrides': {}},
     ]);

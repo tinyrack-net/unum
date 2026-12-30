@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/activity.dart';
@@ -15,6 +16,8 @@ import 'support/providers.dart';
 class _Session implements AppSession {
   @override
   final activity = ActivityStore();
+  @override
+  final settingsExits = SettingsExits();
   @override
   final _Api api = _Api();
   @override
@@ -61,6 +64,41 @@ Widget _app(_Session session) => MaterialApp(
 );
 
 void main() {
+  testWidgets('direct provider links retry a failed read without editing the cached copy', (t) async {
+    final session = _Session();
+    addTearDown(session.queries.dispose);
+    await session.queries.fetch(Queries.providers);
+    session.api.offline = true;
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => Scaffold(
+            body: ProviderSettingsPage(session: session, id: 'demo', leading: const SettingsUp()),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        routerConfig: router,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Providers unavailable'), findsOneWidget);
+    expect(find.byType(TRTextField), findsNothing);
+    session.api.offline = false;
+    await t.tap(find.text('Retry'));
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsErrorState), findsNothing);
+    expect(t.widget<SettingsPage>(find.byType(SettingsPage)).pattern, isA<Editing>());
+    expect(session.api.writes, isEmpty);
+  });
+
   testWidgets('one provider stays searchable without repeated row metadata', (t) async {
     final session = _Session();
     await t.pumpWidget(_app(session));
