@@ -1187,8 +1187,10 @@ of nesting or 1 Mi UTF-16 units of formatted output. Large or long-line text
 uses virtualized blocks, including during search (first 10,000 hits). Archives
 are limited to 8 MiB (16 MiB inflated gzip); other binary previews to 32 MiB.
 Media playback uses a local snapshot, not a network playlist. HTML and HTM previews rebuild allowlisted static HTML, inline CSS and basic
-SVG in an opaque sandbox with a restrictive CSP. Automatic previews disable scripts, navigation and remote resources.
-In the detail viewer, Run JavaScript asks for consent for this snapshot only.
+SVG in an opaque sandbox with a restrictive CSP. Automatic previews disable scripts and remote resources.
+Detail previews support same-document fragment links without JavaScript.
+Run is available for every HTML document, without scanning for scripts, and
+asks for consent for this snapshot only.
 Inline scripts run inside a separate opaque sandbox with no API bridge. CSP
 restricts connections, resource loads and navigation; this is not an OS-level
 network or CPU boundary. Only run trusted files. Stop, source view, search or

@@ -16,6 +16,21 @@ import 'package:unum_app/src/files/viewer_find.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 void main() {
+  testWidgets('HTML without scripts still offers Run and asks for consent', (t) async {
+    final preview = await loadPreview(FileSource.memory('demo.html', utf8.encode('<p>Static</p>')));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: PreviewBody(preview: preview)),
+      ),
+    );
+    await t.pumpAndSettle(const Duration(seconds: 3));
+    await t.tap(find.byIcon(LucideIcons.play));
+    await t.pumpAndSettle();
+    expect(find.text('Run JavaScript in this file?'), findsOneWidget);
+    expect(find.byIcon(LucideIcons.square), findsNothing);
+  });
   testWidgets('HTML playback lives in the viewer rail and requires explicit consent', (t) async {
     final preview = await loadPreview(FileSource.memory('demo.html', utf8.encode('<script>go()</script>')));
     await t.pumpWidget(

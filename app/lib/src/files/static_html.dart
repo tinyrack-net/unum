@@ -158,13 +158,12 @@ const _attrs = {
   'gradientTransform',
 };
 
-String staticHtml(String source) => prepareHtml(source, detectScripts: false).document;
-
-// Avoid reparsing large embedded scripts and images to build the toolbar.
-({String document, bool executable}) prepareHtml(String source, {bool detectScripts = true}) {
+// A srcdoc otherwise resolves #links against the embedding app URL. Pin the
+// base before locking it down, preserving literal hrefs for CSS selectors.
+String staticHtml(String source) {
   if (source.length > maxHtmlBytes) throw const FormatException();
   final doc = html.parse(source);
-  final out = StringBuffer('''<!doctype html><html><head><meta charset="utf-8">
+  final out = StringBuffer('''<!doctype html><html><head><meta charset="utf-8"><base href="about:srcdoc">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'">
 <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>:root{color-scheme:light dark}body{overflow-wrap:anywhere}img,svg{max-width:100%}</style>''');
@@ -189,6 +188,7 @@ String staticHtml(String source) => prepareHtml(source, detectScripts: false).do
     node.attributes.forEach((key, value) {
       if (key is! String) return;
       if (!_attrs.contains(key) &&
+          !(tag == 'a' && key == 'href' && value.startsWith('#')) &&
           !(tag == 'img' &&
               key == 'src' &&
               RegExp(r'^data:image/(png|jpeg|gif|webp);base64,', caseSensitive: false).hasMatch(value))) {
@@ -211,42 +211,5 @@ String staticHtml(String source) => prepareHtml(source, detectScripts: false).do
   emit(doc.body!, 0);
   out.write('</html>');
   if (out.length > outputLimit) throw const FormatException();
-  return (document: out.toString(), executable: detectScripts && _hasScript(doc));
-}
-
-bool hasInlineJavaScript(String source) => _hasScript(html.parse(source));
-
-bool _hasScript(dom.Document doc) {
-  final pending = <dom.Element>[...doc.children];
-  while (pending.isNotEmpty) {
-    final element = pending.removeLast();
-    pending.addAll(element.children);
-    if (element.attributes.keys.any(
-      (key) =>
-          key is String &&
-          key.startsWith('on') &&
-          key.length > 2 &&
-          element.attributes[key]!.trim().isNotEmpty,
-    )) {
-      return true;
-    }
-    if (element.localName != 'script' ||
-        element.attributes.containsKey('src') ||
-        element.attributes.containsKey('href') ||
-        element.text.trim().isEmpty) {
-      continue;
-    }
-    final type = (element.attributes['type'] ?? '').trim().toLowerCase();
-    if (const {
-      '',
-      'module',
-      'text/javascript',
-      'application/javascript',
-      'text/ecmascript',
-      'application/ecmascript',
-    }.contains(type)) {
-      return true;
-    }
-  }
-  return false;
+  return out.toString();
 }

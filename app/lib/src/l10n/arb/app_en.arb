@@ -1201,6 +1201,7 @@
   "viewerWrap": "Wrap lines",
   "viewerDeleted": "File no longer available.",
   "viewerDenied": "Access denied.",
+  "viewerHtmlRun": "Run HTML",
   "viewerJsRun": "Run JavaScript",
   "viewerJsStop": "Stop",
   "viewerJsRestart": "Restart",

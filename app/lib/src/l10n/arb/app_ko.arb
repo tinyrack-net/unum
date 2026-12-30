@@ -1021,6 +1021,7 @@
   "viewerWrap": "줄바꿈",
   "viewerDeleted": "더 이상 사용할 수 없는 파일이에요.",
   "viewerDenied": "접근 권한이 없어요.",
+  "viewerHtmlRun": "HTML 실행",
   "viewerJsRun": "JavaScript 실행",
   "viewerJsStop": "실행 중지",
   "viewerJsRestart": "다시 실행",

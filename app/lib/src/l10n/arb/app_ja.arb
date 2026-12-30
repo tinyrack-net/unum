@@ -1021,6 +1021,7 @@
   "viewerWrap": "折り返し",
   "viewerDeleted": "ファイルは利用できません。",
   "viewerDenied": "アクセスが拒否されました。",
+  "viewerHtmlRun": "HTML を実行",
   "viewerJsRun": "JavaScript を実行",
   "viewerJsStop": "停止",
   "viewerJsRestart": "再実行",

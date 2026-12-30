@@ -8,14 +8,16 @@ import 'package:unum_app/src/files/preview.dart';
 import 'package:unum_app/src/files/source.dart';
 
 void main() {
-  test('offer execution only for inline code, not remote scripts or JSON', () {
-    expect(hasInlineJavaScript('<button onclick="go()">Run</button>'), isTrue);
-    expect(hasInlineJavaScript('<script type="module">go()</script>'), isTrue);
-    expect(
-      hasInlineJavaScript('<script src="remote.js"></script><script type="application/json">{}</script>'),
-      isFalse,
+  test('only fragment links survive and resolve inside the isolated document', () {
+    final doc = html.parse(
+      staticHtml('''<base href="https://invalid.test/"><a href="#phone" target="_top">Mobile</a>
+      <article id="phone"></article><a href="//invalid.test/#x">Remote</a><a href="next">Next</a>'''),
     );
-    expect(hasInlineJavaScript('<p>Static</p>'), isFalse);
+    expect(doc.querySelectorAll('base').single.attributes['href'], 'about:srcdoc');
+    final link = doc.querySelectorAll('a[href]').single;
+    expect(link.attributes['href'], '#phone');
+    expect(link.attributes['target'], isNull);
+    expect(doc.querySelector('#phone'), isNotNull);
   });
   test('HTML accepts 32 MiB while automatic previews stop at 2 MiB', () async {
     expect(maxHtmlThumbnailBytes, 2 * 1024 * 1024);
@@ -27,10 +29,9 @@ void main() {
     data.setAll(size - tail.length, tail);
     final preview = await loadPreview(FileSource.memory('page.HTM', data));
     expect(preview.kind, FileKind.html);
-    final prepared = prepareHtml(preview.text!);
-    expect(prepared.executable, isTrue);
-    expect(prepared.document, contains('<p>한글</p>'));
-    expect(prepared.document, isNot(contains('<script>')));
+    final prepared = staticHtml(preview.text!);
+    expect(prepared, contains('<p>한글</p>'));
+    expect(prepared, isNot(contains('<script>')));
   });
   test('expanded HTML structure budget preserves nested content', () {
     expect(staticHtml('${'<div>' * 100}${'<p>x</p>' * 9000}'), contains('<p>x</p>'));
@@ -62,7 +63,7 @@ void main() {
     );
     expect(
       doc.querySelectorAll(
-        'script,base,link,iframe,form,input,use,animate,foreignObject,[onload],[onerror],[onclick],[href],[srcset],[ping]',
+        'script,link,iframe,form,input,use,animate,foreignObject,[onload],[onerror],[onclick],body [href],[srcset],[ping]',
       ),
       isEmpty,
     );
