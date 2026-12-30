@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Optional CI run ID (default latest successful main build)
+        description: Optional CI run ID (default latest eligible main build)
         type: string
       approve_sha:
         description: Full build SHA to approve an older commit after reviewing the summary
@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
+      checks: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -34,7 +35,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - name: Select and review a successful main build
+      - name: Select and review an eligible main build
         env:
           APPROVE_SHA: ${{ inputs.approve_sha }}
         run: python3 scripts/release/select_run.py

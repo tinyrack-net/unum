@@ -7,7 +7,7 @@ from pathlib import Path
 
 from next_version import advance
 from verify_published import verify
-from select_run import choose, confirm, eligible
+from select_run import MAC, NOT_ACQUIRED, REQUIRED, choose, confirm, eligible
 
 
 class ReleaseTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class ReleaseTests(unittest.TestCase):
     def test_auto_and_explicit_selection(self):
         artifact = dict(name='server-release', expired=False)
         responses = {
-            'actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100': {
+            'actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=100': {
                 'workflow_runs': [self.run | dict(event='pull_request'), self.run, self.run | dict(id=2)]},
             'actions/runs/2': self.run | dict(id=2),
             'actions/runs/1/artifacts?name=server-release': {'artifacts': [artifact]},
@@ -61,6 +61,41 @@ class ReleaseTests(unittest.TestCase):
         for value in ['', '2', '../3']:
             with self.assertRaises(SystemExit):
                 choose(self.repo, value, responses.get)
+
+    def test_defer_only_an_unassigned_hosted_mac(self):
+        run = self.run | dict(conclusion='failure')
+        mac = dict(id=33, name=MAC, status='completed', conclusion='cancelled',
+                   labels=['macos-latest'], runner_id=0, runner_name='', steps=[])
+        required = [dict(name=name, status='completed', conclusion='success') for name in REQUIRED]
+        jobs = [mac, *required, dict(name='envd', status='completed', conclusion='skipped')]
+        page = dict(total_count=len(jobs), jobs=jobs)
+        failure = dict(annotation_level='failure', message=NOT_ACQUIRED)
+        responses = {
+            'actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=100': {'workflow_runs': [run]},
+            'actions/runs/1': run,
+            'actions/runs/1/jobs?filter=latest&per_page=100': page,
+            'check-runs/33/annotations?per_page=100': [failure],
+            'actions/runs/1/artifacts?name=server-release': {'artifacts': [dict(name='server-release', expired=False)]},
+        }
+        for requested in ['', '1']:
+            self.assertEqual(choose(self.repo, requested, responses.__getitem__), run)
+        for change in [dict(runner_id=1), dict(runner_name='assigned'), dict(steps=[{'number': 1}]),
+                       dict(labels=['windows-latest']), dict(conclusion='timed_out'), dict(status='queued')]:
+            page['jobs'][0] = mac | change
+            self.assertFalse(eligible(run, self.repo, responses.__getitem__), change)
+        page['jobs'][0] = mac
+        for conclusion in ['failure', 'skipped', 'cancelled']:
+            page['jobs'][1] = required[0] | dict(conclusion=conclusion)
+            self.assertFalse(eligible(run, self.repo, responses.__getitem__))
+        page['jobs'][1] = required[0]
+        page['total_count'] += 1
+        self.assertFalse(eligible(run, self.repo, responses.__getitem__))
+        page['total_count'] -= 1
+        for evidence in [[], [failure | dict(message='Cancelled by user')],
+                         [failure, failure | dict(message='Test failure')]]:
+            responses['check-runs/33/annotations?per_page=100'] = evidence
+            with self.assertRaises(SystemExit):
+                choose(self.repo, '1', responses.__getitem__)
 
     def test_approval_binds_to_exact_ancestor(self):
         sha = self.run['head_sha']

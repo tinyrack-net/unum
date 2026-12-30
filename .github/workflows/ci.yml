@@ -20,12 +20,10 @@ concurrency:
 jobs:
   local-runner:
     strategy:
+      # A hosted Mac allocation timeout must not cancel either required runner.
+      fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              github.event.before == '4012699d0b45d75dc44467d8fd1a9151a0805021' &&
-              github.event.head_commit.message == 'Prepare v0.1.43 without the unavailable macOS runner' &&
-              '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:

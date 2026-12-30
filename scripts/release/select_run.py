@@ -10,13 +10,48 @@ def api(path):
     return json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["GH_REPO"]}/{path}']))
 
 
-def eligible(run, repo):
+# Only GitHub's own unassigned hosted-runner cancellation can be deferred.
+# A failed test, a manually cancelled run or missing evidence is not capacity.
+MAC = 'local-runner (macos-latest)'
+NOT_ACQUIRED = 'The job was not acquired by Runner of type hosted even after multiple attempts'
+REQUIRED = {
+    'local-runner (ubuntu-24.04)', 'local-runner (windows-latest)',
+    'version', 'web', 'rust', 'flutter', 'images (amd64, ubuntu-24.04)',
+    'images (arm64, ubuntu-24.04-arm)', 'publish-preview', 'installation-bundles',
+}
+
+
+def only_mac_unassigned(run, get):
+    page = get(f'actions/runs/{run["id"]}/jobs?filter=latest&per_page=100')
+    jobs = page['jobs']
+    if len(jobs) != page['total_count'] or any(j['status'] != 'completed' for j in jobs):
+        return False
+    mac = [j for j in jobs if j['name'] == MAC]
+    if len(mac) != 1 or not REQUIRED.issubset(j['name'] for j in jobs if j['conclusion'] == 'success'):
+        return False
+    for job in jobs:
+        if job['name'] == MAC or job['conclusion'] == 'success':
+            continue
+        if job['conclusion'] != 'skipped' or job['name'] not in ('visual-gate', 'envd'):
+            return False
+    job = mac[0]
+    if not (job['conclusion'] in ('cancelled', 'failure') and job['labels'] == ['macos-latest']
+            and job.get('runner_id') == 0 and job.get('runner_name') == '' and job.get('steps') == []):
+        return False
+    annotations = get(f'check-runs/{job["id"]}/annotations?per_page=100')
+    return [a['message'] for a in annotations if a['annotation_level'] == 'failure'] == [NOT_ACQUIRED]
+
+
+def eligible(run, repo, get=api):
     return (
-        run['conclusion'] == 'success' and run['status'] == 'completed'
+        run['status'] == 'completed'
         and run['head_branch'] == 'main' and run['head_repository']['full_name'] == repo
         and run['path'] == '.github/workflows/ci.yml'
         and (run['event'] == 'push' or (
             run['event'] == 'workflow_dispatch' and run['actor']['login'] == 'github-actions[bot]'
+        ))
+        and (run['conclusion'] == 'success' or (
+            run['conclusion'] == 'failure' and only_mac_unassigned(run, get)
         ))
     )
 
@@ -27,16 +62,16 @@ def choose(repo, requested, get=api):
             raise SystemExit('Invalid run ID')
         runs = [get(f'actions/runs/{requested}')]
     else:
-        runs = get('actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100')['workflow_runs']
+        runs = get('actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=100')['workflow_runs']
     for run in runs:
-        if not eligible(run, repo):
+        if not eligible(run, repo, get):
             continue
         artifacts = get(f'actions/runs/{run["id"]}/artifacts?name=server-release')['artifacts']
         if any(a['name'] == 'server-release' and not a['expired'] for a in artifacts):
             return run
         # Older artifacts expire first. Do not silently fall back after deletion.
         break
-    raise SystemExit('No eligible successful main CI run with a live server-release artifact. Run a fresh main build.')
+    raise SystemExit('No eligible main CI run with a live server-release artifact. Run a fresh main build.')
 
 
 def confirm(repo, run, approved, summary, get=api):
@@ -45,6 +80,9 @@ def confirm(repo, run, approved, summary, get=api):
     base = f'https://github.com/{repo}'
     print(f'### [CI run {run["id"]}]({base}/actions/runs/{run["id"]})\n\n'
           f'Build: `{sha}`  \nmain: `{head}`\n', file=summary)
+    if run['conclusion'] != 'success':
+        print('**macOS deferred:** GitHub assigned no runner. The Mac client must pass the checks '
+              'before upload. Retry Unum release clients on the published tag with `darwin-arm64`.', file=summary)
     if sha != head:
         comparison = get(f'compare/{sha}...{head}?per_page=1')
         if comparison['status'] != 'ahead':

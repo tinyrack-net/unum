@@ -90,12 +90,30 @@ If no session remains, **do not reset setup or enable public signup**.
 A successful push to `main` publishes commit-specific GHCR images and attaches
 `server-release` to the Unum CI run for 14 days. To prepare a release, run
 **Actions → Prepare Unum release → Run workflow** on `main`. Leave both inputs
-blank for the latest successful main build. To pin a build, enter its numeric
+blank for the latest eligible main build. To pin a build, enter its numeric
 `run_id`. If the build is behind main, the workflow stops before creating a
 draft. Review the comparison in the run summary and either wait for CI or
 rerun with the displayed `run_id` and full build SHA in `approve_sha`.
 The workflow verifies the commit and checksums. Review and publish the draft
 in GitHub Releases; creating a draft alone does not change versions or `latest`.
+
+Every main build tries macOS. If GitHub explicitly reports that no hosted Mac
+runner acquired the job, the CI run can still appear red. Release preparation
+accepts that run only when every required non-Mac job passed, no Mac step ran,
+and the hosted-runner failure annotation is confirmed. A failed test, a cancelled
+workflow or missing evidence is not eligible. No exception commit is needed.
+The draft summary identifies a deferred Mac check. Publishing still attempts
+Apple builds alongside the other platforms. If capacity is unavailable, retry
+only the missing client against the **published tag**, never a newer main:
+
+```sh
+gh workflow run clients.yml --ref "$TAG" -f platform=darwin-arm64
+# For a missing iOS IPA, use platform=ios separately.
+```
+
+The Mac package build runs the runner checks before packaging. The existing
+attachment workflow verifies the tag and updates the same release, checksums
+and signed index. Do not republish the release or replace an existing binary.
 
 The draft contains the verified Compose and Kubernetes archives, `release.json`
 and `SHA256SUMS`. Publishing starts **Unum release clients** on that tag.
