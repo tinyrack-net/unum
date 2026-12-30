@@ -115,6 +115,7 @@ impl<'a> ToolSockets<'a> {
             .await?;
         }
         check_turn(turn)?;
+        let _guard = access::credential_use(turn.server).await;
         ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
         turn.runtime.check_capsule_stamp(id, self.stamp).await?;
         self.sockets.call(turn.vault, args).await

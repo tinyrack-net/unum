@@ -338,6 +338,7 @@ impl Resources {
         let result = sqlx::query(stmt).bind(self.db.owner.to_string()).bind(name).execute(&mut *tx).await?;
         ensure!(result.rows_affected() == 1, "automation not found");
         if !reset {
+            super::access::clear(&mut tx, &self.db.owner.to_string(), name).await?;
             self.db.clear_capsule_rules(&mut tx, name).await?;
         }
         tx.commit().await?;

@@ -42,6 +42,27 @@ pub struct SecretInfo {
     pub last_used_at: Option<u64>,
 }
 
+/// Optimistic edit precondition. Legacy PUT and DELETE may omit it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretEdit {
+    pub expected_updated_at: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameSecret {
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "name")]
+pub enum SecretUsage {
+    Capsule(String),
+    Mcp(String),
+    Provider(String),
+}
+
 /// `POST /secrets`: store a new secret. `PUT /secrets/{id}` replaces the
 /// values of an existing one (same body).
 #[derive(Debug, Clone, Serialize, Deserialize)]

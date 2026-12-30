@@ -1,0 +1,206 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/vault_editor.dart';
+import 'package:unum_app/src/session.dart';
+
+import 'capture_fonts.dart';
+
+class _Session extends AppSession {
+  _Session() : super.demo();
+  @override
+  final _Api api = _Api();
+  SecretInfo? result;
+}
+
+SecretInfo _info({
+  String name = 'Work',
+  String kind = 'api_token',
+  String origin = 'https://example.test:8443',
+  List<String> fields = const ['token'],
+}) => SecretInfo.fromJson({
+  'id': 'work',
+  'name': name,
+  'origin': origin,
+  'kind': kind,
+  'fields': fields,
+  'updated_at': 0,
+});
+
+// No read methods: an attempted fetch fails the test.
+class _Api extends Fake implements CoreApi {
+  int writes = 0;
+  bool fail = false;
+  Map<String, String>? values;
+  SecretInfo? updated;
+  @override
+  Future<SecretInfo> createSecret({
+    required String kind,
+    required String name,
+    required String origin,
+    required Map<String, String> fields,
+  }) async {
+    writes++;
+    if (fail) throw Exception('private transport details');
+    values = fields;
+    return _info(name: name, kind: kind, origin: origin, fields: fields.keys.toList());
+  }
+
+  @override
+  Future<SecretInfo> updateSecret(
+    SecretInfo secret, {
+    required String name,
+    Map<String, String>? fields,
+  }) async {
+    updated = secret;
+    writes++;
+    values = fields;
+    return _info(
+      name: name,
+      kind: secret.kind,
+      origin: secret.origin,
+      fields: fields?.keys.toList() ?? secret.fields,
+    );
+  }
+}
+
+Future<_Session> _open(WidgetTester t, {SecretInfo? existing, CapsuleCredential? credential}) async {
+  final s = _Session();
+  addTearDown(s.dispose);
+  await t.pumpWidget(
+    MaterialApp(localizationsDelegates: appDelegates, theme: TinyrackTheme.light(), home: const Scaffold()),
+  );
+  showVaultEditor(
+    t.element(find.byType(Scaffold)),
+    s,
+    existing: existing,
+    credential: credential,
+  ).then((result) => s.result = result);
+  await t.pumpAndSettle();
+  return s;
+}
+
+Finder get _inputs => find.byType(EditableText);
+Future<void> _enter(WidgetTester t, int index, String text) async {
+  await t.enterText(_inputs.at(index), text);
+  await t.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester t, Finder target) async {
+  await t.ensureVisible(target);
+  await t.pumpAndSettle();
+  await t.tap(target);
+  await t.pumpAndSettle();
+}
+
+Future<void> _save(WidgetTester t) => _tap(t, find.text('Save'));
+
+void main() {
+  setUpAll(loadCaptureFonts);
+  testWidgets('connected accounts can only be renamed', (t) async {
+    final s = await _open(t, existing: _info(kind: 'o_auth'));
+    expect(find.byType(TRSwitch), findsNothing);
+    expect(_inputs, findsOneWidget);
+    await _enter(t, 0, 'Other');
+    await _save(t);
+    expect(s.api.values, isNull);
+    expect(s.result?.name, 'Other');
+  });
+  testWidgets('login validates exact scope and preserves password whitespace', (t) async {
+    final s = await _open(t);
+    await _enter(t, 0, ' Work ');
+    await _enter(t, 2, 'alice');
+    await _enter(t, 3, ' sample ');
+    expect(t.widget<EditableText>(_inputs.last).obscureText, isTrue);
+    for (final origin in [
+      'http://a.test',
+      'https://user@a.test',
+      'https://a.test/path',
+      'https://a.test:65536',
+      'tls://a.test',
+      'tls://a.test:0',
+      'tls://127.0.0.1:443',
+      'tls://a.test:993/',
+    ]) {
+      await _enter(t, 1, origin);
+      await _save(t);
+      expect(s.api.writes, 0, reason: origin);
+    }
+    await _enter(t, 1, 'tls://mail.example.test:993');
+    await _save(t);
+    expect(s.result?.origin, 'tls://mail.example.test:993');
+    expect(s.result?.name, 'Work');
+    expect(s.result?.kind, 'login');
+    expect(s.api.values, {'username': 'alice', 'password': ' sample '});
+  });
+  testWidgets('custom token fields reject duplicates and never reuse login values', (t) async {
+    final s = await _open(t);
+    await _enter(t, 0, 'Service');
+    await _enter(t, 1, 'https://example.test:8443');
+    await _enter(t, 3, 'discarded');
+    t.widget<TRSelect<String>>(find.byType(TRSelect<String>)).onValueChange!('api_token');
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(_inputs.last).controller.text, isEmpty);
+    await _enter(t, 2, 'client_id');
+    await _enter(t, 3, 'sample');
+    await _tap(t, find.text('Add field'));
+    await _enter(t, 4, ' client_id ');
+    await _enter(t, 5, 'second');
+    await _save(t);
+    expect(s.api.writes, 0);
+    await _enter(t, 4, 'client_secret');
+    await _save(t);
+    expect(s.result?.kind, 'api_token');
+    expect(s.result?.origin, 'https://example.test:8443');
+    expect(s.api.values, {'client_id': 'sample', 'client_secret': 'second'});
+  });
+  testWidgets('rename alone sends no fields, including after abandoning replacement', (t) async {
+    final existing = _info();
+    final s = await _open(t, existing: existing);
+    expect(_inputs, findsOneWidget);
+    await _tap(t, find.byType(TRSwitch));
+    await _enter(t, 2, 'discarded');
+    await _tap(t, find.byType(TRSwitch));
+    await _enter(t, 0, 'Renamed');
+    await _save(t);
+    expect(s.api.updated, same(existing));
+    expect(s.result?.name, 'Renamed');
+    expect(s.api.values, isNull);
+  });
+  testWidgets('replacement starts blank and requires all new values', (t) async {
+    final existing = _info(fields: ['id', 'key']);
+    final s = await _open(t, existing: existing);
+    await _tap(t, find.byType(TRSwitch));
+    expect(t.widgetList<EditableText>(_inputs).map((e) => e.controller.text), ['Work', 'id', '', 'key', '']);
+    await _enter(t, 2, 'one');
+    await _save(t);
+    expect(s.api.writes, 0);
+    await _enter(t, 4, 'two');
+    await _save(t);
+    expect(s.api.updated, same(existing));
+    expect(s.api.values, {'id': 'one', 'key': 'two'});
+  });
+  testWidgets('capsule creation fixes scope, clears rejected input, never binds', (t) async {
+    final credential = CapsuleCredential.fromJson({
+      'title': 'Mail',
+      'origin': 'tls://mail.example.test:993',
+      'kind': 'api_token',
+    });
+    final s = await _open(t, credential: credential);
+    expect(find.byType(TRSelect<String>), findsNothing);
+    expect(_inputs, findsNWidgets(3));
+    s.api.fail = true;
+    await _enter(t, 2, 'sample');
+    await _save(t);
+    expect(find.textContaining('private transport'), findsNothing);
+    expect(t.widget<EditableText>(_inputs.last).controller.text, isEmpty);
+    s.api.fail = false;
+    await _enter(t, 2, 'new');
+    await _save(t);
+    expect(credential.matches(s.result!), isTrue);
+    expect(s.api.values, {'token': 'new'});
+    expect(credential.id, isNull);
+  });
+}

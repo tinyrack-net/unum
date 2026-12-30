@@ -337,6 +337,17 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     return run(_readDetail);
   }
 
+  @override
+  Future<void> accessSaved() async {
+    if (widget.name == null) return;
+    // Do not resume an old DOM, form or refresh stream under new bindings.
+    setState(() {
+      paused = failed = false;
+      instance++;
+    });
+    await _readDetail();
+  }
+
   Future<void> _readDetail() async {
     _stopRefresh();
     view = null;
@@ -521,6 +532,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         name: item.id,
         title: item.title,
         leading: widget.leading,
+        accountsAction: busy ? null : () => editAccess(item, accountsOnly: true),
         permissionsAction: busy ? null : () => editAccess(item),
         historyAction: item.hasHistory
             ? () async {

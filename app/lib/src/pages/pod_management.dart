@@ -3,6 +3,7 @@ part of 'capsules_page.dart';
 // Reading source and refreshing management data never launch a capsule.
 mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSettings> {
   Future<void> refreshLibrary();
+  Future<void> accessSaved();
 
   Widget options(PodSummary item, {VoidCallback? onOpen, VoidCallback? onClose}) {
     final l = context.l10n;
@@ -25,6 +26,11 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
           leadingIcon: const Icon(LucideIcons.pencil),
           onPressed: () => editInfo(item),
           child: Text(l.capsuleEditInfo),
+        ),
+        TRMenuItem(
+          leadingIcon: const Icon(LucideIcons.keyRound),
+          onPressed: () => editAccess(item, accountsOnly: true),
+          child: Text(l.capsuleAccounts),
         ),
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.shield),
@@ -93,7 +99,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     if (mounted) await refreshLibrary();
   }
 
-  Future<void> editAccess(PodSummary selected) => review(selected, (item) async {
+  Future<void> editAccess(PodSummary selected, {bool accountsOnly = false}) => review(selected, (item) async {
     final api = widget.session.api;
     final access = await api.capsuleAccess(item.id);
     if (!mounted) return;
@@ -108,16 +114,29 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     }
     final queries = widget.session.queries;
     final secrets = access.credentials.isEmpty ? <SecretInfo>[] : await queries.fresh(Queries.secrets);
-    final envs = access.environments.isEmpty ? <EnvInfo>[] : await queries.fresh(Queries.envs);
-    final profiles = access.profiles.isEmpty ? <BrowserProfile>[] : await api.browserProfiles();
+    final envs = accountsOnly || access.environments.isEmpty
+        ? <EnvInfo>[]
+        : await queries.fresh(Queries.envs);
+    final profiles = accountsOnly || access.profiles.isEmpty
+        ? <BrowserProfile>[]
+        : await api.browserProfiles();
     if (!mounted) return;
     final save = await showTRDialog<bool>(
       context: context,
-      builder: (context) => _CapsuleAccessEditor(item, access, secrets, envs, profiles),
+      builder: (context) => _CapsuleAccessEditor(
+        widget.session,
+        item,
+        access,
+        secrets,
+        envs,
+        profiles,
+        accountsOnly: accountsOnly,
+      ),
     );
     if (save == true && mounted) {
       await mutate((api) async {
         await api.saveCapsuleAccess(item.id, access);
+        if (mounted) await accessSaved();
       });
     }
   });

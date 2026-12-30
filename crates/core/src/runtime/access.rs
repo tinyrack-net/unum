@@ -1,6 +1,9 @@
 //! Capsule source requests capabilities; only the owner can bind them.
+mod accounts;
 use super::pods::Changed;
 use crate::{UserScope, db::Db};
+pub(crate) use accounts::begin_credential_edit;
+pub(super) use accounts::clear;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use sqlx::AnyConnection;
@@ -187,6 +190,7 @@ async fn read(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<AccessS
 }
 
 pub(crate) async fn load_db(db: &Db, id: &str) -> Result<CapsuleAccess> {
+    let _guard = accounts::edits(db.owner).read_owned().await;
     let mut conn = db.pool.acquire().await?;
     let AccessSnapshot { revision, source_revision, files, saved } =
         read(&mut conn, &db.owner.to_string(), id).await?;
@@ -195,6 +199,11 @@ pub(crate) async fn load_db(db: &Db, id: &str) -> Result<CapsuleAccess> {
         Some(raw) => Ok(apply(requests, &serde_json::from_str(&raw)?)),
         None => Ok(requests),
     }
+}
+
+// Hold from the last policy check through the Vault call, never across Ask.
+pub(super) async fn credential_use(app: &UserScope) -> tokio::sync::OwnedRwLockReadGuard<()> {
+    accounts::edits(app.store.db.owner).read_owned().await
 }
 
 pub(crate) async fn load(app: &UserScope, id: &str) -> Result<CapsuleAccess> {
@@ -219,7 +228,7 @@ async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &Capsule
 
 /// Called under the capsule write lock. Removed requests must not regain consent
 /// when restored later. A broken manifest can still be saved for repair.
-pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<()> {
+pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<bool> {
     let AccessSnapshot { source_revision, files, saved, .. } = read(conn, owner, id).await?;
     if let Some(raw) = saved {
         let old: CapsuleAccess = serde_json::from_str(&raw)?;
@@ -229,9 +238,11 @@ pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Re
             ..Default::default()
         });
         let access = apply(requests, &old);
+        let switched = accounts::switch(conn, owner, id, &old, &access).await?;
         write(conn, owner, id, &access).await?;
+        return Ok(switched);
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn validate_bindings(app: &UserScope, access: &CapsuleAccess) -> Result<()> {
@@ -265,6 +276,7 @@ async fn validate_bindings(app: &UserScope, access: &CapsuleAccess) -> Result<()
 pub(crate) async fn save(app: &UserScope, id: &str, mut change: CapsuleAccess) -> Result<CapsuleAccess> {
     let db = &app.store.db;
     let owner = db.owner.to_string();
+    let _guard = accounts::edits(db.owner).write_owned().await;
     validate_bindings(app, &change).await?;
     let mut tx = db.pool.begin().await?;
     // Same lock order as deletion: capsule, then global policy.
@@ -274,10 +286,12 @@ pub(crate) async fn save(app: &UserScope, id: &str, mut change: CapsuleAccess) -
         .execute(&mut *tx)
         .await?;
     ensure!(lock.rows_affected() == 1, Changed);
-    let AccessSnapshot { revision, source_revision, files, .. } = read(&mut tx, &owner, id).await?;
+    let AccessSnapshot { revision, source_revision, files, saved } = read(&mut tx, &owner, id).await?;
     ensure!(revision == change.revision && source_revision == change.source_revision, Changed);
     let requests = discover(revision, source_revision, &files)?;
     ensure!(apply(requests, &change) == change, "invalid capsule access");
+    let old = saved.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+    accounts::switch(&mut tx, &owner, id, &old, &change).await?;
     change.revision = db.bump_policy(&mut tx).await?.try_into()?;
     write(&mut tx, &owner, id, &change).await?;
     change.revision = read(&mut tx, &owner, id).await?.revision;

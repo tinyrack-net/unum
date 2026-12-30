@@ -1,7 +1,17 @@
 part of 'capsules_page.dart';
 
 class _CapsuleAccessEditor extends StatefulWidget {
-  const _CapsuleAccessEditor(this.item, this.access, this.secrets, this.envs, this.profiles);
+  const _CapsuleAccessEditor(
+    this.session,
+    this.item,
+    this.access,
+    this.secrets,
+    this.envs,
+    this.profiles, {
+    required this.accountsOnly,
+  });
+  final AppSession session;
+  final bool accountsOnly;
   final PodSummary item;
   final CapsuleAccess access;
   final List<SecretInfo> secrets;
@@ -12,6 +22,19 @@ class _CapsuleAccessEditor extends StatefulWidget {
 }
 
 class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor> {
+  late final secrets = {for (final secret in widget.secrets) secret.id: secret};
+
+  Future<void> account(CapsuleCredential credential, {SecretInfo? existing}) async {
+    final result = existing == null
+        ? await showVaultEditor(context, widget.session, credential: credential)
+        : await showVaultDetails(context, widget.session, existing, allowDelete: false);
+    if (!mounted || result == null) return;
+    setState(() {
+      secrets[result.id] = result;
+      if (credential.matches(result)) credential.id = result.id;
+    });
+  }
+
   late final initial = jsonEncode(widget.access);
   @override
   Widget build(BuildContext context) {
@@ -70,36 +93,65 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor> {
       );
     }
 
-    final controls = <Widget>[
-      for (final scope in access.tools.keys) decision(l.capsuleTools, access.tools, scope),
-      for (final origin in access.network.keys) decision(l.sourceNetwork, access.network, origin),
-      if (access.credentials.isNotEmpty) Text(l.capsuleAccessWarning),
-      for (final MapEntry(key: alias, value: credential) in access.credentials.entries)
+    List<Widget> accountPicker(String alias, CapsuleCredential credential) {
+      final matches = {for (final secret in secrets.values.where(credential.matches)) secret.id: secret};
+      final selected = matches[credential.id];
+      return [
         binding(
           l.settingsVault,
           alias,
           credential.id,
-          {for (final s in widget.secrets.where(credential.matches)) s.id: s.name},
+          {for (final secret in matches.values) secret.id: secret.name},
           (id) => credential.id = id,
           credential: credential,
         ),
-      for (final e in access.environments.entries)
-        binding(l.settingsEnvironments, e.key, e.value, {
-          for (final env in widget.envs)
-            if (env.enabled) env.name: env.displayName,
-        }, (id) => access.environments[e.key] = id),
-      for (final e in access.profiles.entries)
-        binding(l.browserProfiles, e.key, e.value, {
-          for (final p in widget.profiles) p.id: p.name,
-        }, (id) => access.profiles[e.key] = id),
+        TRActionGroup(
+          children: [
+            TRButton(onPressed: () => account(credential), child: Text(l.capsuleAccountCreate)),
+            if (selected != null)
+              TRButton(
+                appearance: AppAction.auxiliary,
+                onPressed: () => account(credential, existing: selected),
+                child: Text(l.capsuleAccountDetails),
+              ),
+            if (credential.id != null)
+              TRButton(
+                appearance: AppAction.auxiliary,
+                onPressed: () => setState(() => credential.id = null),
+                child: Text(l.capsuleAccountDisconnect),
+              ),
+          ],
+        ),
+      ];
+    }
+
+    final controls = <Widget>[
+      if (access.credentials.isNotEmpty) ...[
+        Text(l.capsuleAccessWarning),
+        Text(l.capsuleAccountHint),
+        for (final e in access.credentials.entries) ...accountPicker(e.key, e.value),
+      ],
+      if (!widget.accountsOnly) ...[
+        for (final scope in access.tools.keys) decision(l.capsuleTools, access.tools, scope),
+        for (final origin in access.network.keys) decision(l.sourceNetwork, access.network, origin),
+        for (final e in access.environments.entries)
+          binding(l.settingsEnvironments, e.key, e.value, {
+            for (final env in widget.envs)
+              if (env.enabled) env.name: env.displayName,
+          }, (id) => access.environments[e.key] = id),
+        for (final e in access.profiles.entries)
+          binding(l.browserProfiles, e.key, e.value, {
+            for (final p in widget.profiles) p.id: p.name,
+          }, (id) => access.profiles[e.key] = id),
+      ],
     ];
     return AppEditor(
-      title: Text(l.capsulePermissions),
+      title: Text(widget.accountsOnly ? l.capsuleAccounts : l.capsulePermissions),
       changed: changed,
       content: TRSettingsForm(
         children: [
           Text('${widget.item.title} · ${l.capsuleVersion} ${widget.item.revision}'),
-          if (controls.isEmpty) Text(l.capsuleAccessEmpty),
+          if (controls.isEmpty) Text(widget.accountsOnly ? l.capsuleAccountsEmpty : l.capsuleAccessEmpty),
           ...controls,
         ],
       ),

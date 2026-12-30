@@ -532,6 +532,7 @@ class SecretInfo {
       name = j['name'] as String,
       origin = j['origin'] as String,
       fields = (j['fields'] as List).cast<String>(),
+      createdAt = DateTime.fromMillisecondsSinceEpoch(((j['created_at'] ?? j['updated_at']) as int) * 1000),
       updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000),
       lastUsedAt = j['last_used_at'] == null
           ? null
@@ -544,8 +545,15 @@ class SecretInfo {
   final String name;
   final String origin;
   final List<String> fields;
+  final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? lastUsedAt;
+}
+
+class SecretUsage {
+  const SecretUsage(this.kind, this.name);
+  final String kind;
+  final String name;
 }
 
 /// Mirrors `proto::skills`.
@@ -2379,19 +2387,54 @@ class CoreApi {
         .toList();
   }
 
-  /// Stores new values for a secret. Nothing comes back but metadata.
-  Future<SecretInfo> replaceSecret(SecretInfo s, Map<String, String> fields) async => SecretInfo.fromJson(
+  Uri _secretWrite(SecretInfo secret) => config
+      .http('/api/vault/secrets/${Uri.encodeComponent(secret.id)}')
+      .replace(
+        queryParameters: {
+          'expected_updated_at': (secret.updatedAt.millisecondsSinceEpoch ~/ 1000).toString(),
+        },
+      );
+
+  Future<SecretInfo> createSecret({
+    required String kind,
+    required String name,
+    required String origin,
+    required Map<String, String> fields,
+  }) async => SecretInfo.fromJson(
     await _json(
-      _http.put(
-        config.http('/api/vault/secrets/${s.id}'),
+      _http.post(
+        config.http('/api/vault/secrets'),
         headers: _headers,
-        body: jsonEncode({'kind': s.kind, 'name': s.name, 'origin': s.origin, 'fields': fields}),
+        body: jsonEncode({'kind': kind, 'name': name, 'origin': origin, 'fields': fields}),
       ),
     ) as Map<String, dynamic>,
   );
 
-  Future<void> deleteSecret(String id) =>
-      _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
+  /// A rename must never need to read or retransmit any stored value.
+  Future<SecretInfo> updateSecret(
+    SecretInfo secret, {
+    required String name,
+    Map<String, String>? fields,
+  }) async {
+    final uri = _secretWrite(secret);
+    final request = fields == null
+        ? _http.patch(uri, headers: _headers, body: jsonEncode({'name': name}))
+        : _http.put(
+            uri,
+            headers: _headers,
+            body: jsonEncode({'kind': secret.kind, 'name': name, 'origin': secret.origin, 'fields': fields}),
+          );
+    return SecretInfo.fromJson(await _json(request) as Map<String, dynamic>);
+  }
+
+  Future<List<SecretUsage>> secretUsage(String id) async {
+    final uri = config.http('/api/vault/secrets/${Uri.encodeComponent(id)}/usage');
+    final uses = await _json(_metadata(uri)) as List;
+    return [for (final use in uses) SecretUsage(use['kind'] as String, use['name'] as String)];
+  }
+
+  Future<void> removeSecret(SecretInfo secret) =>
+      _json(_http.delete(_secretWrite(secret), headers: _headers));
 
   Uri _podPath(String id, String suffix) => config.http('/api/capsules/${Uri.encodeComponent(id)}/$suffix');
   Future<CapsuleAccess> capsuleAccess(String id) async =>

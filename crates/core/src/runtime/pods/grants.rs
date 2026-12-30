@@ -177,6 +177,8 @@ impl View<'_> {
                     !super::super::net::authorize(&self.sockets, &access, &mut args)?,
                     "network approval required"
                 );
+                let _guard = super::super::access::credential_use(app).await;
+                ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
                 r.claim_generation(id, s).await?;
                 Reply::Tool(self.sockets.call(&app.vault, args).await?.to_string())
             }
@@ -187,6 +189,8 @@ impl View<'_> {
                     !super::super::net::authorize_fetch(&access, &mut request, Some(alias.as_str()))?,
                     "network approval required"
                 );
+                let _guard = super::super::access::credential_use(app).await;
+                ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
                 r.claim_generation(id, s).await?;
                 Reply::Data(json!(app.vault.fetch(&request).await?))
             }
