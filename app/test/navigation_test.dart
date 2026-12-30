@@ -11,6 +11,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/files/viewer.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/capsules_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
@@ -418,6 +419,73 @@ void main() {
     } while (t.binding.hasScheduledFrame);
     expect(t.element(list), isNot(same(preview)));
   });
+
+  for (final (width, rotate) in [(390.0, false), (650.0, false), (390.0, true), (650.0, true)]) {
+    testWidgets('phone gallery owns horizontal swipes at $width (rotate: $rotate)', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = rotate ? const Size(844, 390) : Size(width, 800);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final session = _Session()
+        ..stage = AppStage.ready
+        ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test');
+      final files = [
+        for (final name in ['first', 'second'])
+          FileSource.memory(
+            '$name.png',
+            base64Decode(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            ),
+          ),
+      ];
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: HomeShell(
+            session: session,
+            location: Routes.chat,
+            child: FileWorkspace(
+              child: Builder(
+                builder: (context) => Center(
+                  child: TRButton(
+                    onPressed: () => viewFile(context, files.last, gallery: files),
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('Open'));
+      await t.pumpAndSettle();
+      if (rotate) {
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+      }
+      expect(find.text('2 / 2'), findsOneWidget);
+      final right = Offset(width * .65, 0);
+      final start = Offset(width * .15, 400);
+      await t.dragFrom(start, right);
+      await t.pumpAndSettle();
+      expect(find.byType(TRAppShellSidebar), findsNothing);
+      expect(find.text('1 / 2'), findsOneWidget);
+      // A swipe past the first file must not fall through to the drawer.
+      await t.dragFrom(start, right);
+      await t.pumpAndSettle();
+      expect(find.byType(TRAppShellSidebar), findsNothing);
+      expect(find.text('1 / 2'), findsOneWidget);
+      await t.dragFrom(start + right, -right);
+      await t.pumpAndSettle();
+      expect(find.text('2 / 2'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      await t.dragFrom(start, right);
+      await t.pumpAndSettle();
+      expect(find.byType(TRAppShellSidebar), findsOneWidget);
+    });
+  }
 
   testWidgets('phone navigation opens by header tap with IME or deliberate right swipe', (t) async {
     t.view.devicePixelRatio = 1;
