@@ -176,16 +176,33 @@ class _QuestionsCardState extends State<_QuestionsCard> {
       title: q.question,
       description: q.multiple ? l.factMultiple : null,
       header: questions.length > 1 ? AppText.support(l.requestStep(step + 1, questions.length)) : null,
-      body: TRChatRequestOptions(
-        key: ValueKey(step),
-        options: q.options,
-        selected: _selected[step],
-        onSelect: (option) => _select(step, option),
-        multiple: q.multiple,
-        enabled: !_sent,
-        otherController: other,
-        otherPlaceholder: other == null ? null : l.requestOtherAnswer,
-        onOtherSubmitted: other == null ? null : (_) => FocusScope.of(context).unfocus(),
+      body: Focus(
+        canRequestFocus: false,
+        onKeyEvent: (_, event) {
+          // A composing IME can consume Enter without sending a Done action.
+          if (event is! KeyDownEvent ||
+              (event.logicalKey != LogicalKeyboardKey.enter &&
+                  event.logicalKey != LogicalKeyboardKey.numpadEnter) ||
+              other == null ||
+              !other.value.isComposingRangeValid ||
+              other.value.composing.isCollapsed) {
+            return KeyEventResult.ignored;
+          }
+          other.clearComposing();
+          _advance(step);
+          return KeyEventResult.handled;
+        },
+        child: TRChatRequestOptions(
+          key: ValueKey(step),
+          options: q.options,
+          selected: _selected[step],
+          onSelect: (option) => _select(step, option),
+          multiple: q.multiple,
+          enabled: !_sent,
+          otherController: other,
+          otherPlaceholder: other == null ? null : l.requestOtherAnswer,
+          onOtherSubmitted: other == null ? null : (_) => _advance(step),
+        ),
       ),
       secondaryActions: [
         if (step > 0)

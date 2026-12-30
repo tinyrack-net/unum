@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:pinenacl/x25519.dart' as nacl;
 
+import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
