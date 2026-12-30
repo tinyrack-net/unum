@@ -108,7 +108,22 @@ impl LlmClient {
                 return result;
             }
             let Some(wait) = delay(error, attempt, active_goal) else { return result };
+            let turn = crate::turn_log::current();
+            // Never format provider or transport errors: they may contain sensitive data.
+            let reason = match error.downcast_ref::<Transient>().map(|e| e.status.as_u16()) {
+                Some(429) => "rate_limit",
+                Some(408 | 504) => "timeout",
+                Some(500..=599) => "server_error",
+                Some(_) => "transient",
+                None => "network",
+            };
             tracing::warn!(
+                event = "llm.retry",
+                conversation_id = turn.as_ref().map(|ctx| tracing::field::display(ctx.conversation_id)),
+                turn_id = turn.as_ref().map(|ctx| tracing::field::display(ctx.turn_id)),
+                step = turn.as_ref().map(|ctx| ctx.step),
+                trigger = turn.as_ref().map(|ctx| ctx.trigger),
+                reason,
                 attempt = attempt + 1,
                 ?wait,
                 "Transient inference failure; retrying model request"
