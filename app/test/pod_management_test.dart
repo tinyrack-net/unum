@@ -37,8 +37,10 @@ class _Source extends _Version implements PodSource {
 }
 
 const _tokenId = '68be8e38-4cda-4332-ac28-6e21623b8e0e';
+const _accessToken = 381729405182713;
 const _access = <String, dynamic>{
-  'revision': 2,
+  'revision': _accessToken,
+  'source_revision': 2,
   'tools': {'notes_read': 'ask'},
   'network': {'https://reports.example.test:8443': 'deny'},
   'credentials': {
@@ -55,12 +57,20 @@ const _access = <String, dynamic>{
 
 class _Api implements CoreApi {
   CapsuleAccess? saved;
-  int accessRevision = 2;
+  int? sourceRevision = 2;
+  int saveAttempts = 0;
   @override
-  Future<CapsuleAccess> capsuleAccess(String id) async =>
-      CapsuleAccess.fromJson({..._access, 'revision': accessRevision});
+  Future<CapsuleAccess> capsuleAccess(String id) async {
+    return CapsuleAccess.fromJson({..._access, 'source_revision': sourceRevision});
+  }
+
   @override
-  Future<CapsuleAccess> saveCapsuleAccess(String id, CapsuleAccess access) async => saved = access;
+  Future<CapsuleAccess> saveCapsuleAccess(String id, CapsuleAccess access) async {
+    saveAttempts++;
+    if (conflict) throw const ApiException(409, 'Conflict');
+    return saved = access;
+  }
+
   @override
   Future<List<SecretInfo>> secrets() async => [
     for (final (id, kind, origin) in [
@@ -234,6 +244,7 @@ void main() {
   testWidgets('permissions list only matching Vault IDs, unbind and save exact scopes', (t) async {
     final api = await _show(t);
     await _menu(t, _l.capsulePermissions);
+    expect(find.text('Counter · ${_l.capsuleVersion} 2'), findsOneWidget);
     TRSelect<String> picker(String key) => t.widget(find.byKey(ValueKey(key)));
     final vault = picker('Vault:reports');
     expect(vault.items.map((i) => i.value), ['', _tokenId]);
@@ -248,16 +259,35 @@ void main() {
     await t.pumpAndSettle();
     await _tap(t, _l.commonSave);
     final saved = api.saved!;
-    expect(saved.revision, 2);
+    expect(saved.accessToken, _accessToken);
+    expect(saved.sourceRevision, 2);
     expect(saved.credentials['reports']!.id, isNull);
     expect(saved.environments['workspace'], 'studio');
     expect(saved.profiles['account'], isNull);
     expect(saved.network, {'https://reports.example.test:8443': CapsuleDecision.allow});
     expect(saved.tools, {'notes_read': CapsuleDecision.ask});
   });
+  testWidgets('a conflicting access save is not replayed', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsulePermissions);
+    t.widget<TRSelect<String>>(find.byKey(const ValueKey('Vault:reports'))).onValueChange!('');
+    await t.pumpAndSettle();
+    api.conflict = true;
+    await _tap(t, _l.commonSave);
+    expect(find.text(_l.capsuleChanged), findsWidgets);
+    expect(api.saveAttempts, 1);
+    expect(api.saved, isNull);
+  });
+  testWidgets('legacy server cannot authorize an unversioned source', (t) async {
+    final api = await _show(t);
+    api.sourceRevision = null;
+    await _menu(t, _l.capsulePermissions);
+    expect(find.text(_l.capsuleAccessUpdateRequired), findsWidgets);
+    expect(api.saveAttempts, 0);
+  });
   testWidgets('never edit stale scopes', (t) async {
     final api = await _show(t);
-    api.accessRevision = 3;
+    api.sourceRevision = 3;
     await _menu(t, _l.capsulePermissions);
     expect(find.text(_l.capsuleChanged), findsWidgets);
     expect(api.saved, isNull);

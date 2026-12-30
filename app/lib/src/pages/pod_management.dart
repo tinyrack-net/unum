@@ -97,7 +97,11 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     final api = widget.session.api;
     final access = await api.capsuleAccess(item.id);
     if (!mounted) return;
-    if (access.revision != item.revision) {
+    if (access.sourceRevision == null) {
+      error = context.l10n.capsuleAccessUpdateRequired;
+      return;
+    }
+    if (access.sourceRevision != item.revision) {
       error = context.l10n.capsuleChanged;
       await refreshLibrary();
       return;

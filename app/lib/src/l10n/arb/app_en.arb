@@ -683,6 +683,7 @@
   "capsulesCreateHint": "Ask Unum to create and test a capsule.",
   "settingsModel": "Language model",
   "capsuleUnavailable": "This capsule is no longer available.",
+  "capsuleAccessUpdateRequired": "Update the Unum server to edit capsule permissions.",
   "capsuleChanged": "This capsule changed. Reload before continuing.",
   "capsuleGrant": "I understand, allow access",
   "capsuleBrowserWarning": "Only this version of the view will be approved. Capsules can run JavaScript, access the internet and send stored data to external sites.",

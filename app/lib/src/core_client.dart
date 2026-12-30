@@ -1476,7 +1476,8 @@ class CapsuleCredential {
 /// Editable snapshot of the exact scopes returned for one source revision.
 class CapsuleAccess {
   CapsuleAccess.fromJson(Map<String, dynamic> json)
-    : revision = json['revision'] as int,
+    : sourceRevision = json['source_revision'] as int?,
+      accessToken = json['revision'] as int,
       tools = _rules(json['tools']),
       network = _rules(json['network']),
       credentials = (json['credentials'] as Map<String, dynamic>).map(
@@ -1484,14 +1485,18 @@ class CapsuleAccess {
       ),
       environments = Map<String, String?>.from(json['environments']),
       profiles = Map<String, String?>.from(json['profiles']);
-  final int revision;
+  // Absent on older servers: never authorize changes without a source match.
+  final int? sourceRevision;
+  // The wire field `revision` is an opaque compare-and-swap token.
+  final int accessToken;
   final Map<String, CapsuleDecision> tools, network;
   final Map<String, CapsuleCredential> credentials;
   final Map<String, String?> environments, profiles;
   static Map<String, CapsuleDecision> _rules(Map<String, dynamic> rules) =>
       rules.map((k, v) => MapEntry(k, CapsuleDecision.values.byName(v)));
   Map<String, dynamic> toJson() => {
-    'revision': revision,
+    'source_revision': sourceRevision,
+    'revision': accessToken,
     'tools': tools.map((k, v) => MapEntry(k, v.name)),
     'network': network.map((k, v) => MapEntry(k, v.name)),
     'credentials': credentials.map((k, v) => MapEntry(k, v.toJson())),
