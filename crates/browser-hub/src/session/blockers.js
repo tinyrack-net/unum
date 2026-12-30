@@ -162,6 +162,59 @@ const layers = (() => {
     state.last = next;
     return rows;
   };
-  return {scan, transient, blocked:e=>{state.failed=new WeakRef(e);return 'obscured';},
+  // CDP resolves nodes in their own frame. Recheck every embedding boundary
+  // in the isolated world, including open roots inside parent documents.
+  const scope = (e, focused=false) => {
+    if (!e.isConnected || e.ownerDocument!==document || e.matches('iframe,frame,object,embed,:disabled')) return null;
+    const frames = [];
+    for (let w=window;;) {
+      for (;;) {
+        const root = e.getRootNode();
+        if (focused && root.activeElement!==e) return null;
+        if (e.closest('[inert],[aria-disabled=true]')) return null;
+        if (window!==top && (e.closest('a[download],input[type=file]') ||
+            e.closest('label')?.control?.matches('input[type=file]'))) return null;
+        if (root===w.document) break;
+        if (root.mode!=='open') return null;
+        e = root.host;
+      }
+      if (w===top) return frames;
+      const frame = w.frameElement;
+      if (!frame || frame.localName!=='iframe' || frame.contentDocument!==w.document ||
+          w.origin==='null' || w.origin!==w.parent.origin) return null;
+      frames.push(frame);
+      e = frame;
+      w = w.parent;
+    }
+  };
+  const point = (e, scroll=true) => {
+    const frames = scope(e);
+    if (!frames) return null;
+    if (scroll) e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+    const box = e.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    let x = box.left+box.width/2, y = box.top+box.height/2;
+    const hit = node => {
+      if (!node.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+      for (;;) {
+        const root = node.getRootNode();
+        const at = root.elementFromPoint(x,y);
+        if (!at || !(node===e ? node.contains(at) : node===at)) return false;
+        if (!root.host) return true;
+        node = root.host;
+      }
+    };
+    if (!hit(e)) return layers.blocked(e);
+    for (const frame of frames) {
+      const b = frame.getBoundingClientRect();
+      const css = frame.ownerDocument.defaultView.getComputedStyle(frame);
+      if (!frame.offsetWidth || !frame.offsetHeight) return null;
+      x = b.left+(frame.clientLeft+parseFloat(css.paddingLeft)+x)*b.width/frame.offsetWidth;
+      y = b.top+(frame.clientTop+parseFloat(css.paddingTop)+y)*b.height/frame.offsetHeight;
+      if (!hit(frame)) return layers.blocked(e);
+    }
+    return [x,y];
+  };
+  return {scope, point, scan, transient, blocked:e=>{state.failed=new WeakRef(e);return 'obscured';},
     valid:(binding,id,e)=>scan(binding)?.[0]?.id===id && state.actions.some(ref=>ref.deref()===e)};
 })();

@@ -1,8 +1,10 @@
 //! Project Chromium's columnar snapshot, never page JavaScript or serialized markup.
 mod privacy;
+mod scopes;
 use super::{ElementRegistry, Session};
 use anyhow::{Context, Result, ensure};
 use privacy::{attributes, public_attributes};
+pub(super) use scopes::FrameBinding;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -126,7 +128,7 @@ pub(super) fn selections(snapshot: &Value) -> BTreeMap<usize, Vec<String>> {
 // Fixed inspector in the host's isolated world. Only a boolean crosses this
 // boundary; all content and parent relations still come from the one snapshot.
 const PUBLIC_CONTENTS: &str = r#"
-    if (!this.isConnected || this.getRootNode() !== document) return false;
+    if (!this.isConnected || this.getRootNode({composed:true}) !== document) return false;
     const s = getComputedStyle(this);
     return s.display === 'contents' && s.visibility === 'visible' && Number(s.opacity) > 0
         && ['visible','auto'].includes(s.contentVisibility) && s.webkitTextSecurity === 'none'
@@ -143,6 +145,9 @@ enum Layout {
 }
 
 fn classify(snapshot: &Value) -> Result<Vec<Layout>> {
+    classify_for(snapshot, false)
+}
+fn classify_for(snapshot: &Value, scopes: bool) -> Result<Vec<Layout>> {
     let strings = &snapshot["strings"];
     let doc = &snapshot["documents"][0];
     let nodes = &doc["nodes"];
@@ -164,7 +169,13 @@ fn classify(snapshot: &Value) -> Result<Vec<Layout>> {
         }
     }
     for key in ["shadowRootType", "pseudoType"] {
-        for index in nodes[key]["index"].as_array().context("missing node metadata")? {
+        for (pos, index) in
+            nodes[key]["index"].as_array().context("missing node metadata")?.iter().enumerate()
+        {
+            if scopes && key == "shadowRootType" && string(strings, &nodes[key]["value"][pos]) == Some("open")
+            {
+                continue;
+            }
             if let Some(slot) = index.as_u64().and_then(|i| rendered.get_mut(i as usize)) {
                 *slot = Layout::Excluded;
             }
@@ -198,8 +209,17 @@ fn project_with_layout(
     refs: &mut ElementRegistry,
     mask: impl Fn(&str) -> String,
 ) -> Result<Value> {
+    project_rows(snapshot, rendered, refs, mask, false)
+}
+fn project_rows(
+    snapshot: &Value,
+    rendered: &[Layout],
+    refs: &mut ElementRegistry,
+    mask: impl Fn(&str) -> String,
+    scoped: bool,
+) -> Result<Value> {
     let strings = &snapshot["strings"];
-    let doc = &snapshot["documents"][0]; // All further documents are subframes.
+    let doc = &snapshot["documents"][0];
     let nodes = &doc["nodes"];
     let layout = &doc["layout"];
     let parents = nodes["parentIndex"].as_array().context("missing document nodes")?;
@@ -254,8 +274,6 @@ fn project_with_layout(
                     | "style"
                     | "noscript"
                     | "template"
-                    | "iframe"
-                    | "frame"
                     | "object"
                     | "embed"
                     | "head"
@@ -268,14 +286,15 @@ fn project_with_layout(
                     | "body"
                     | "option"
                     | "output"
-            ) || !tag.starts_with(|c: char| c.is_ascii_alphabetic())
+            ) || (!scoped && matches!(tag.as_str(), "iframe" | "frame"))
+                || !tag.starts_with(|c: char| c.is_ascii_alphabetic())
                 || !tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
             {
                 continue;
             }
             let reference = reference(i)?;
             // Preserve controls for targeting but never copy editable/default values.
-            if !matches!(tag.as_str(), "textarea" | "input" | "select") {
+            if !matches!(tag.as_str(), "textarea" | "input" | "select" | "iframe" | "frame") {
                 output[i] = Some(rows.len());
             }
             let mut attrs = attributes(&tag, &nodes["attributes"][i], strings, base.as_ref(), &mask);

@@ -311,6 +311,26 @@ fn needs_answer(policy: &Policy, key: &str) -> Result<bool> {
     }
 }
 impl Browsers {
+    // Discovery must not prompt for every embedded origin. Only standing or
+    // already confirmed grants for this exact profile and task are reusable.
+    pub(super) fn scope_access(&self, turn: &Turn<'_>, policy: &Policy, url: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url) else { return false };
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || turn.refresh.is_some_and(|a| a.page(self.profile, &parsed).is_err())
+        {
+            return false;
+        }
+        let task = turn.conv.browser_turn();
+        let origin = parsed.origin().ascii_serialization();
+        let key = turn.grant_key(policy, &format!("browser-access:{task:?}:{:?}:{origin}", self.profile));
+        match needs_answer(policy, super::SITE) {
+            Ok(false) => true,
+            Ok(true) => task.is_some() && turn.conv.granted(policy.revision, &key),
+            Err(_) => false,
+        }
+    }
     pub(super) async fn access(&self, turn: &Turn<'_>, url: &str) -> Result<()> {
         self.authorize_url(turn, url, false).await
     }

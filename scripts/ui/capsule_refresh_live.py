@@ -109,6 +109,33 @@ fetch('/api/usage?line='+pick.value).then(r=>r.json()).then(d=>{
 </script>''' % ''.join(f'<option value={i}>{line}</option>' for i, line in enumerate(LINES))
 
 
+SCOPES_PAGE = """<!doctype html><title>Plan comparison</title>
+<style>body{font:16px system-ui;margin:20px}iframe{width:98%;height:215px;border:1px solid #abc}</style>
+<h1>Plan comparison</h1>
+<iframe id="plans" title="Available plans" src="/scopes/frame"></iframe>
+<iframe sandbox srcdoc="<b class='decoy'>Unreadable</b>" title="sandbox"></iframe>
+<button id="replace" onclick="document.querySelector('#plans').src='/scopes/frame?new=1'">Reload</button>"""
+
+SCOPES_FRAME = """<!doctype html><title>Available plans</title>
+<style>body{font:16px system-ui;margin:16px}button{font:inherit}</style>
+<div id="catalog"><a slot="offer" class="plan" href="/plans/basic">Basic plan</a></div>
+<div id="closed"></div>
+<script>
+const catalog = document.querySelector('#catalog').attachShadow({mode:'open'});
+catalog.innerHTML = `<slot name="offer">Fallback offer</slot> &middot; <span id="details"></span>`;
+const details = catalog.querySelector('#details').attachShadow({mode:'open'});
+details.innerHTML = `<a class="plan" href="/plans/plus">Plus plan</a>
+  <div hidden><a class="plan decoy" href="/hidden">Hidden offer</a></div>
+  <h2 id="status">Choose a plan</h2><button id="choose">Select Plus</button>`;
+details.querySelector('#choose').onclick = () => {
+  details.querySelector('#status').textContent = 'Plus selected';
+  details.querySelector('#choose').remove();
+};
+document.querySelector('#closed').attachShadow({mode:'closed'}).innerHTML =
+  `<a class="plan decoy" href="/closed">Closed offer</a>`;
+</script>"""
+
+
 def handler(carrier):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -132,6 +159,10 @@ def handler(carrier):
             if url.path.startswith('/ready/'):
                 carrier.ready.add(url.path.split('/')[-1])
                 return self.answer(status=204)
+            if url.path == '/scopes':
+                return self.answer(SCOPES_PAGE)
+            if url.path == '/scopes/frame':
+                return self.answer(SCOPES_FRAME)
             if url.path == '/search' and parse_qs(url.query) == {'q': ['mobile']}:
                 return self.answer('''<title>Mobile search</title><nav><a href="/help">Help</a></nav>
                     <main><h1>Mobile results</h1>
@@ -681,13 +712,43 @@ SEARCH = r"""export default async (_, ctx) => {
 };""" % SEARCH_URL
 
 
-async def dom_search(api, base, token):
-    profile = api.post('/api/browser/profiles', json={'name': 'Search fixture'}).raise_for_status().json()
+SCOPES_URL = SITE + '/scopes'
+SCOPES = r"""export default async (_, ctx) => {
+  const page = await ctx.browser.open({profile:'search', tab:'scopes', url:'%s'});
+  try {
+    const frame = await page.frame('#plans');
+    const catalog = await frame.shadow('#catalog');
+    const details = await catalog.shadow('#details');
+    const deep = {deep:true};
+    const before = {
+      scoped:await details.text('#status'),
+      deep:await page.text('#status', deep),
+      links:await page.links('a.plan', deep),
+      shallow:await page.exists('#catalog') || await frame.exists('#details') || await catalog.exists('#choose'),
+      visible:await details.exists('#choose'),
+      decoy:await page.exists('.decoy', deep)
+    };
+    await details.click('#choose');
+    const after = {before, scoped:await details.text('#status'), deep:await page.text('#status', deep),
+            removed:!(await details.exists('#choose'))};
+    after.unreadable = (await page.scopes()).some(s=>s.type==='frame'&&!s.readable);
+    await page.click('#replace');
+    after.reloaded = !!(await page.waitFor('#choose',{deep:true, timeoutMs:3000}));
+    try { await details.exists('#status'); after.stale=false; } catch(e) { after.stale=String(e).includes('stale'); }
+    return after;
+  } finally {
+    await page.close();
+  }
+};""" % SCOPES_URL
+
+
+async def run_dom_fixture(api, base, token, script, title):
+    profile = api.post('/api/browser/profiles', json={'name': title}).raise_for_status().json()
     lookup = dict(description='Collect result links', entry='search.js', inputSchema={'type': 'object'},
                   calls=['browser_open', 'browser_snapshot', 'browser_click', 'browser_close'])
     manifest = dict(permissions={'profiles': ['search']}, tools={'lookup': lookup})
-    files = {'capsule.json': json.dumps(manifest), 'search.js': SEARCH, 'server.js': 'export default {}'}
-    source = dict(format='unum-capsule-v1', title='Search fixture', files=files)
+    files = {'capsule.json': json.dumps(manifest), 'search.js': script, 'server.js': 'export default {}'}
+    source = dict(format='unum-capsule-v1', title=title, files=files)
     capsule = api.post('/api/capsules/-/import', json=source).raise_for_status().json()['id']
     path = f'/api/capsules/{capsule}/access'
     access = api.get(path).raise_for_status().json()
@@ -697,11 +758,15 @@ async def dom_search(api, base, token):
     args = json.dumps(dict(capsule=capsule, tool='lookup'))
     events = await chat(base, token, f'Search @call runtime_run {args} @say {{{{last}}}}')
     answer = ''.join(e['text'] for e in events if e['type'] == 'assistant_delta')
-    expected = [SITE + '/plans/basic', SITE + '/plans/plus']
     try:
-        result = json.loads(answer)['result']
+        return json.loads(answer)['result']
     except (ValueError, KeyError, TypeError) as error:
-        raise AssertionError('Expected a JSON capsule result') from error
+        raise AssertionError(f'{title}: expected a JSON capsule result') from error
+
+
+async def dom_search(api, base, token):
+    result = await run_dom_fixture(api, base, token, SEARCH, 'Search fixture')
+    expected = [SITE + '/plans/basic', SITE + '/plans/plus']
     links = result['links']
     check([href for href, ref in links] == expected and result['domClean'],
           'format dom keeps visible results and body but excludes hidden and private content')
@@ -719,6 +784,22 @@ async def dom_search(api, base, token):
           'page.links() returns only matching visible links in DOM order with their snapshot refs')
     check(selectors['text'] == 'Mobile results' and selectors['afterClick'] == 'Plus selected',
           'page.text() reflects the fixture heading change after page.click(selector)')
+
+
+async def dom_scopes(api, base, token):
+    result = await run_dom_fixture(api, base, token, SCOPES, 'Scopes fixture')
+    before = result['before']
+    check(before['visible'] is True and before['shallow'] is False,
+          'frame and nested shadow scopes isolate selectors by default')
+    check(before['scoped'] == before['deep'] == 'Choose a plan',
+          'deep text reaches the same heading as explicit frame and shadow scopes')
+    check(before['decoy'] is False and [(a['text'], a['href']) for a in before['links']] == [
+        ('Basic plan', SITE + '/plans/basic'), ('Plus plan', SITE + '/plans/plus')],
+        'deep links include the slotted offer once and skip hidden and closed-root offers')
+    check(result['scoped'] == result['deep'] == 'Plus selected' and result['removed'] is True,
+          'scoped click refreshes both the existing shadow scope and deep page queries')
+    check(result['unreadable'] and result['reloaded'] and result['stale'],
+          'sandbox is unreadable and a replaced frame invalidates old scopes')
 
 
 async def run(cleanup, work, out, built, *, search=False):
@@ -746,8 +827,13 @@ async def run(cleanup, work, out, built, *, search=False):
             preview = await remote.new_page(viewport={'width': 720, 'height': 360})
             await preview.goto(SEARCH_URL)
             await preview.screenshot(path=out / 'dom-search.png')
+            await preview.goto(SCOPES_URL)
+            await preview.screenshot(path=out / 'dom-scopes.png')
+            await preview.frame_locator('#plans').locator('#choose').click()
+            await preview.screenshot(path=out / 'dom-scopes-selected.png')
             await preview.close()
             await dom_search(api, base, token)
+            await dom_scopes(api, base, token)
             await remote.close()
             return
         profile = api.get('/api/browser/profiles').raise_for_status().json()[0]['id']

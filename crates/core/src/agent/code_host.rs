@@ -273,7 +273,11 @@ impl<'a> CodeHost<'a> {
             if turn.refresh.is_some() {
                 browser = browser.in_background();
             }
-            return if document { browser.document(turn).await } else { browser.outline(turn).await };
+            return if document {
+                browser.document(turn, args["scopes"] == true).await
+            } else {
+                browser.outline(turn).await
+            };
         }
         if matches!(name, "browser_upload" | "browser_download")
             || (name == "browser_screenshot" && args["model"] == true)

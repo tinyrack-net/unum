@@ -131,6 +131,7 @@ impl Target {
         self.details["destination"].as_str()
     }
     pub fn download_url(&self) -> Result<&str> {
+        anyhow::ensure!(self.details["frameUrl"].is_null(), "downloads require the main document");
         let url = self.details["href"].as_str().context("select a same-origin link")?;
         anyhow::ensure!(web_origin(url)? == self.origin()?, "only same-origin downloads");
         Ok(url)
@@ -177,11 +178,12 @@ impl Session {
     }
     async fn isolated(&self, node: Option<u64>) -> Result<Remote> {
         let cdp = &self.shared.cdp;
+        let frame = match node.and_then(|id| self.scope_frame(id)) {
+            Some(frame) => frame,
+            None => self.frame_value("id").await?,
+        };
         let world = cdp
-            .call(
-                "Page.createIsolatedWorld",
-                json!({"frameId":self.frame_value("id").await?,"worldName":"unum-operations"}),
-            )
+            .call("Page.createIsolatedWorld", json!({"frameId":frame,"worldName":"unum-operations"}))
             .await?;
         let context = world["executionContextId"].as_i64().context("isolated world unavailable")?;
         let mut remote = Remote { cdp: cdp.clone(), group: Uuid::new_v4().to_string(), id: String::new() };
@@ -208,7 +210,7 @@ impl Session {
         remote.id = object["objectId"].as_str().context("element unavailable")?.to_owned();
         Ok(remote)
     }
-    async fn inspect_control(
+    pub(super) async fn inspect_control(
         &self,
         r: Option<u32>,
         focused: bool,
@@ -232,8 +234,8 @@ impl Session {
                             .context("no keyboard target")?
                     }
                 };
-            let details =
-                remote.invoke(INSPECT, json!({"url":target.url,"edit":edit,"select":select})).await?;
+            let args = json!({"url":target.url,"edit":edit,"select":select,"focused":focused});
+            let details = remote.invoke(INSPECT, args).await?;
             anyhow::ensure!(details.is_object(), "unavailable target");
             if let Some(error) = details["error"].as_str() {
                 bail!("{error}");
@@ -352,15 +354,10 @@ impl Session {
                 self.record_action("select");
                 self.result().await
             }
-            Action::Type { text, submit, .. } => {
+            Action::Type { text, submit, r#ref } => {
+                anyhow::ensure!(r == Some(r#ref), "field reference changed");
                 self.verification.lock().unwrap().take();
-                self.focus(target.node.context("field required")?, "plain", Some(target.url())).await?;
-                self.check_focus(&target).await?;
-                self.shared.cdp.call("Input.insertText", json!({"text":text})).await?;
-                if submit {
-                    self.check_focus(&target).await?;
-                    self.key("Enter").await?;
-                }
+                self.type_plain(r#ref, &target, &text, submit).await?;
                 self.settle().await;
                 self.record_action("type");
                 self.result().await
@@ -391,8 +388,25 @@ impl Session {
         }
         Ok(())
     }
-    async fn check_focus(&self, target: &Target) -> Result<()> {
-        let mut current = self.inspect_control(None, true, target.edit, None).await?;
+    pub(super) async fn type_plain(
+        &self,
+        reference: u32,
+        target: &Target,
+        text: &str,
+        submit: bool,
+    ) -> Result<()> {
+        anyhow::ensure!(target.edit && target.plain_input(), "plain field required");
+        self.focus(target.node.context("field required")?, "plain", Some(target.url())).await?;
+        self.check_focus(reference, target).await?;
+        self.shared.cdp.call("Input.insertText", json!({"text":text})).await?;
+        if submit {
+            self.check_focus(reference, target).await?;
+            self.key("Enter").await?;
+        }
+        Ok(())
+    }
+    async fn check_focus(&self, reference: u32, target: &Target) -> Result<()> {
+        let mut current = self.inspect_control(Some(reference), true, target.edit, None).await?;
         current.focused = false;
         current.clear = target.clear;
         self.check_clear(target).await?;
@@ -413,6 +427,7 @@ impl Session {
         Ok(shot)
     }
     async fn transfer_stream(&self, target: &Target, download: bool) -> Result<Remote> {
+        anyhow::ensure!(target.details["frameUrl"].is_null(), "transfers require the main document");
         let mut remote = self.isolated(target.node).await?;
         let args = json!({"url":target.url,"href":target.details["href"],"download":download,"max":MAX_FILE_BYTES,"chunk":CHUNK});
         let params = json!({

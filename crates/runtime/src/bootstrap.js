@@ -20,7 +20,9 @@
       return invoke(name, {tool: {name, arguments: args}});
     }
     function snapshotDocument(target) {
-      const rows = tool('browser_snapshot', {...target, document: true});
+      return project(tool('browser_snapshot', {...target, document: true}));
+    }
+    function project(rows) {
       projectDocument ??= loadProjection();
       return projectDocument(rows);
     }
@@ -32,92 +34,164 @@
     function checkSelector(selector) {
       if (typeof selector !== 'string' || !selector.trim()) throw TypeError('Expected a CSS selector');
     }
-    function page(target, openingSnapshot) {
+    function unique(doc, selector) {
+      const matches = doc.querySelectorAll(selector);
+      if (matches.length !== 1) throw Error(`Expected exactly one match, got ${matches.length}`);
+      return matches[0];
+    }
+    function checkedRef(ref) {
+      if (!Number.isSafeInteger(ref) || ref <= 0) throw TypeError('Expected a positive integer ref');
+      return ref;
+    }
+    function page(target, openingSnapshot, scopeId = null) {
       // Copy only explicit arguments. Neither options nor a borrowed method can retarget a page.
       const send = (name, args) => tool(name, {...args, ...target});
-      // Record identities before exposing a mutable detached tree, never trust a caller's .ref.
       let elements;
-      function read() {
+      function subtree() {
         elements = undefined;
-        return snapshotDocument(target);
+        const all = send('browser_snapshot', {document: true, scopes: true});
+        const root = all.findIndex(s => scopeId === null ? s.type === 'document' : s.id === scopeId);
+        let ancestor = root;
+        for (let depth = 0; ancestor !== null; depth++) {
+          if (depth >= all.length || !all[ancestor]?.readable) throw Error('Browser scope is stale or unreadable');
+          ancestor = all[ancestor].parent;
+        }
+        // Parent indices are local to each snapshot. Never bind a scope by index or host ref.
+        const children = new Map();
+        all.forEach(({parent}, i) => {
+          if (!children.has(parent)) children.set(parent, []);
+          children.get(parent).push(i);
+        });
+        const included = new Set([root]);
+        for (const i of included) {
+          if (all[i].readable) for (const child of children.get(i) ?? []) included.add(child);
+        }
+        const order = [root];
+        for (const i of all.keys()) if (i !== root && included.has(i)) order.push(i);
+        const indices = new Map(order.map((i, n) => [i, n]));
+        return order.map(i => ({...all[i], parent: i === root ? null : indices.get(all[i].parent)}));
       }
-      function remember(doc) {
+      function child(type, selector) {
+        checkSelector(selector);
+        const scopes = subtree();
+        const ref = checkedRef(unique(project(scopes[0].rows), selector).ref);
+        const match = scopes.find(s => s.parent === 0 && s.type === type && s.hostRef === ref);
+        if (!match?.readable || typeof match.id !== 'string') throw Error(`Missing or unreadable ${type}`);
+        return page(target, undefined, match.id);
+      }
+      function* documents(deep = false) {
+        elements = undefined;
+        if (typeof deep !== 'boolean') throw TypeError('Expected boolean deep');
+        if (!deep && scopeId === null) {
+          yield {doc: snapshotDocument(target), id: null};
+          return;
+        }
+        for (const {rows, readable, id} of subtree()) {
+          if (readable) yield {doc: project(rows), id};
+          if (!deep) break;
+        }
+      }
+      // Record identities before exposing a mutable detached tree, never trust a caller's .ref.
+      function remember({doc, id}) {
         elements = new WeakMap();
-        for (const node of doc.querySelectorAll('*')) elements.set(node, node.ref);
+        for (const node of doc.querySelectorAll('*')) elements.set(node, {ref: node.ref, id});
         return doc;
       }
-      function first(selector) {
+      function first(selector, {deep} = {}, retain = false) {
         checkSelector(selector);
-        return read().querySelector(selector);
+        for (const entry of documents(deep)) {
+          const match = entry.doc.querySelector(selector);
+          if (match) {
+            if (retain) remember(entry);
+            return match;
+          }
+        }
+        return null;
       }
       function resolve(ref) {
         if (typeof ref === 'string') {
           checkSelector(ref);
-          const matches = read().querySelectorAll(ref);
-          if (matches.length !== 1) throw Error(`Expected exactly one match, got ${matches.length}`);
-          ref = matches[0].ref;
-        } else if (typeof ref === 'object' && ref !== null) {
-          if (!elements?.has(ref)) throw TypeError('Expected an Element from the latest document of this page');
-          ref = elements.get(ref);
+          return checkedRef(unique(documents().next().value.doc, ref).ref);
         }
-        if (!Number.isSafeInteger(ref) || ref <= 0) throw TypeError('Expected a positive integer ref');
+        let id = scopeId;
+        if (typeof ref === 'object' && ref !== null) {
+          if (!elements?.has(ref)) throw TypeError('Expected an Element from the latest document of this scope');
+          ({ref, id} = elements.get(ref));
+        }
+        checkedRef(ref);
+        // Revalidate numeric refs and retained Elements, including deep waitFor results.
+        if (id !== null) {
+          const scope = subtree().find(s => s.id === id);
+          if (!scope?.readable || !scope.rows.some(row => row[3] === ref))
+            throw Error('Stale ref or ref outside browser scope');
+        }
         return ref;
       }
       function action(name, args) {
         elements = undefined;
         return send(name, args);
       }
-      return Object.freeze({
-        openingSnapshot,
-        async snapshot({format = 'text'} = {}) {
-          if (format !== 'text' && format !== 'dom') throw TypeError('Expected text or dom');
-          return send('browser_snapshot', {format});
+      const common = {
+        async scopes() {
+          return subtree().map(({type, hostRef, parent, readable, id}) => ({type, hostRef, parent, readable, id}));
         },
-        async document() { return remember(read()); },
-        async text(selector) { return first(selector)?.textContent.trim() ?? null; },
-        async exists(selector) { return first(selector) !== null; },
-        async attribute(selector, name) {
+        async frame(selector) { return child('frame', selector); },
+        async shadow(selector) { return child('shadow', selector); },
+        async document() { return remember(documents().next().value); },
+        async text(selector, options) { return first(selector, options)?.textContent.trim() ?? null; },
+        async exists(selector, options) { return first(selector, options) !== null; },
+        async attribute(selector, name, options) {
           if (typeof name !== 'string' || !name.trim()) throw TypeError('Expected an attribute name');
-          return first(selector)?.getAttribute(name) ?? null;
+          return first(selector, options)?.getAttribute(name) ?? null;
         },
-        async links(selector = 'a[href]') {
+        async links(selector = 'a[href]', options = {}) {
+          if (selector && typeof selector === 'object' && Object.hasOwn(selector, 'deep')) {
+            options = selector;
+            selector = 'a[href]';
+          }
           checkSelector(selector);
-          const doc = read();
-          const roots = new Set(doc.querySelectorAll(selector));
           const links = [];
-          for (const link of doc.querySelectorAll('a[href]')) {
-            for (let node = link; node; node = node.parentElement) {
-              if (!roots.has(node)) continue;
-              links.push({text: link.textContent.trim(), href: link.getAttribute('href'), ref: link.ref});
-              break;
+          for (const {doc} of documents(options.deep)) {
+            const roots = new Set(doc.querySelectorAll(selector));
+            for (const link of doc.querySelectorAll('a[href]')) {
+              for (let node = link; node; node = node.parentElement) {
+                if (!roots.has(node)) continue;
+                links.push({text: link.textContent.trim(), href: link.getAttribute('href'), ref: link.ref});
+                break;
+              }
             }
           }
           return links;
         },
-        async waitFor(selector, {timeoutMs = 5000} = {}) {
+        async waitFor(selector, {timeoutMs = 5000, deep} = {}) {
           checkSelector(selector);
           if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 10000)
             throw RangeError('Expected timeoutMs from 0 to 10000');
           const deadline = tick(0) + timeoutMs;
           // One immediate read, then back off. Never retry a host error or perform an action.
           for (let attempt = 0; attempt < 13; attempt++) {
-            const doc = read();
-            const match = doc.querySelector(selector);
-            if (match) {
-              remember(doc);
-              return match;
-            }
+            const match = first(selector, {deep}, true);
+            if (match) return match;
             const remaining = deadline - tick(0);
             const delay = Math.min(250 * 2 ** attempt, 1000, remaining);
             if (delay <= 0 || tick(delay) >= deadline) break;
           }
           return null;
         },
-        async close() { return action('browser_close'); },
         async click(ref) { return action('browser_click', {ref: resolve(ref)}); },
         async type(ref, text) { return action('browser_type', {ref: resolve(ref), text}); },
-        async press(key) { return action('browser_press', {key}); },
         async select(ref, value) { return action('browser_select', {ref: resolve(ref), value}); },
+      };
+      if (scopeId !== null) return Object.freeze(common);
+      return Object.freeze({
+        ...common,
+        openingSnapshot,
+        async snapshot({format = 'text'} = {}) {
+          if (format !== 'text' && format !== 'dom') throw TypeError('Expected text or dom');
+          return send('browser_snapshot', {format});
+        },
+        async close() { return action('browser_close'); },
+        async press(key) { return action('browser_press', {key}); },
         async fillSecret({ref, credential, field = 'password'}) {
           if (typeof credential !== 'string' || !credential) throw TypeError('Expected a credential ID or alias');
           return action('browser_fill_secret', {ref: resolve(ref), secret: credential, field});

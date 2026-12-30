@@ -15,7 +15,7 @@ const choose = () => {
   return {option:option.label, optionValue:option.value, optionIndex:option.index, selectedIndex:this.selectedIndex};
 };
 const inspect = () => {
-  if (location.href !== op.url || !this.isConnected || this.ownerDocument !== document || top !== window) return null;
+  if (!layers.scope(this, op.focused) || top.location.href !== op.url) return null;
   const choice = selecting ? choose() : {};
   if (choice.error) return choice;
   if (this.matches('iframe,frame,object,embed,:disabled') || this.closest('[inert],[aria-disabled=true]')) return null;
@@ -56,7 +56,7 @@ const inspect = () => {
   const plain = (this.isContentEditable || this.matches('textarea') || (this.matches('input') &&
     ['text','tel','email','number','search','url'].includes(this.type))) && !this.matches('[data-unum-filled],[autocomplete~=one-time-code]');
   const label = this.getAttribute('aria-label') || (this.matches('button,a,[role=button]') ? this.innerText : '') || this.localName;
-  const info = {revisions:revisions.join(','), label:label.slice(0,256), href, destination:href || action, target, plain,
+  const info = {frameUrl:window===top ? undefined : location.href, revisions:revisions.join(','), label:label.slice(0,256), href, destination:href || action, target, plain,
     tag:this.localName, type:control.type, role:this.getAttribute('role'), name:control.name, id:this.id,
     method:sender?.getAttribute('formmethod') || formAttr('method'), form:form && Object.getOwnPropertyDescriptor(Element.prototype, 'id').get.call(form), action,
     download:a?.hasAttribute('download'), accept:this.accept, multiple:this.multiple,
@@ -67,11 +67,8 @@ const inspect = () => {
 const info = inspect();
 if (!op.click) return info;
 if (!info || info.error || typeof this.click !== 'function') return false;
-if (!op.blocker) this.scrollIntoView({block:'center',inline:'center'});
-const b = this.getBoundingClientRect();
-const hit = this.getRootNode().elementFromPoint(b.left+b.width/2, b.top+b.height/2);
-if (!hit || !b.width || !b.height || !this.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
-if (!this.contains(hit)) return layers.blocked(this);
+const point = layers.point(this, !op.blocker);
+if (!Array.isArray(point)) return point;
 if (op.clear && layers.scan(op.binding)?.some(x=>x.blocking)!==false) return 'obscured';
 if (op.blocker && !layers.valid(op.binding,op.blocker,this)) return false;
 const now = inspect();
