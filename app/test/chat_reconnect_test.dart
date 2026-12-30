@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:unum_app/src/chat/action_facts.dart';
+import 'package:unum_app/src/chat/chat_layout.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:unum_app/src/chat/chat_setup.dart';
@@ -690,6 +691,10 @@ void main() {
       await t.pump();
       expect(y('first'), closeTo(first, 1));
       var last = y('second');
+      final gap =
+          t.getTopLeft(find.byType(TRChatUserBubble).last).dy -
+          t.getBottomLeft(find.byType(TRChatResponse).last).dy;
+      expect(gap, closeTo(ChatLayout.betweenTurnsGap, 0.5));
       final travel = last - first;
       expect(travel, greaterThan(50));
       for (var i = 0; i < 40; i++) {
@@ -2460,7 +2465,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(scroll.position.extentAfter, closeTo(0, 0.5));
     // No part of the previous response (including its action rail) is onstage.
-    expect(find.byType(StreamingReply), findsNothing);
+    expect(find.byType(StreamingReply).hitTestable(at: Alignment.bottomCenter), findsNothing);
     expect(find.text('next'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });

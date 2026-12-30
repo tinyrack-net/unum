@@ -148,7 +148,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // Rebase the centered slivers at the match, not an estimated pixel offset.
     // The row need not have been laid out (or even built) before navigation.
     _match = item;
-    _pages = null;
+    _pageTurn = null;
     _following.value = false;
     _scroll.restoreOffset = null;
   }
@@ -258,11 +258,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   // Only a live question gets a viewport; history opens at its real end.
   // The absolute user turn survives object replacement and older-page inserts.
   // This is layout state, independent of whether the reader is following.
-  _PageRange? _pages;
-  void _startPage(int turn) {
-    final previous = _pages;
-    _pages = (first: previous != null && previous.last + 1 == turn ? previous.first : turn, last: turn);
-  }
+  int? _pageTurn;
 
   int get _nextTurn => _turnStart + _items.whereType<_UserItem>().length;
   bool _running = false;
@@ -277,7 +273,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   ({ChatDraft draft, _UserItem item, String original, int turn})? _sending;
   // A route can change before the socket acknowledges the send. Keep only
   // its layout metadata, never an optimistic transcript preview.
-  ({String id, _PageRange pages})? _departedSend;
+  ({String id, int pageTurn})? _departedSend;
   // Local rejections never enter the paged transcript or its turn numbering.
   ({_UserItem item, String original, _ErrorItem error})? _rejected;
   bool _stopping = false;
@@ -435,16 +431,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         identical(widget.session.config, _cacheSession) &&
         !widget.session.conversationRemoved(departed.id)) {
       if (_open == departed.id) {
-        _pages = departed.pages;
+        _pageTurn = departed.pageTurn;
       } else {
-        _recent.rememberPage(departed.id, departed.pages);
+        _recent.rememberPage(departed.id, departed.pageTurn);
       }
     }
     pending.draft.finish(accepted: accepted);
     if (!accepted && update && pending.draft == _current) {
       _input.value = _current.value;
       _items.remove(pending.item);
-      if (_pages?.last == pending.turn) _pages = null;
+      if (_pageTurn == pending.turn) _pageTurn = null;
     }
   }
 
@@ -509,7 +505,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   // visible on rejection, or discard a confirmed transcript on reconnect.
   void _discardUnconfirmedPreview() {
     if (_loading || _restoring != null) {
-      _pages = null;
+      _pageTurn = null;
       _restoring = null;
       _items.clear();
       _index.reset(_items);
@@ -979,10 +975,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final id = _open;
     if (id == null || widget.session.conversationRemoved(id)) return;
     if (_sending?.draft == _current) {
-      if (_pages case final pages?) _departedSend = (id: id, pages: pages);
+      if (_pageTurn case final turn?) _departedSend = (id: id, pageTurn: turn);
       return;
     }
-    _recent.rememberPage(id, _pages);
+    _recent.rememberPage(id, _pageTurn);
     final mark = _readingPosition();
     _recent.rememberPosition(id, mark);
     if (_restoring != null || (mark != null && mark.offset < 0 && _snapshotStart != null)) return;
@@ -1029,7 +1025,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     setState(() {
       _viewport = Object();
       _restoring = preview == null && widget.searchIndex == null ? position : null;
-      _pages = page;
+      _pageTurn = page;
       _rejected = null;
       _match = null;
       _seeking = false;
@@ -1304,7 +1300,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (accepted || _checkingAdd) _finishAdd(accepted: accepted);
         case QueueApplied(:final id, :final item):
           if (id == _adding?.message.id) _finishAdd(accepted: true);
-          _startPage(_nextTurn);
+          _pageTurn = _nextTurn;
           if (_following.value) _scroll.moveToTail(sent: true);
           _items.add(_fromTranscript(item));
           _running = true;
@@ -1345,8 +1341,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _index.reset(_items, e);
           // Lay out the newest turn first. Keep the same origin while reading
           // a cached page, even if its refresh appends another turn.
-          if (_pages != null && _pages?.last != _nextTurn - 1) _pages = null;
-          final keepOrigin = _pages != null && samePage && (_origin == null || _origin! < _items.length);
+          if (_pageTurn != null && _pageTurn != _nextTurn - 1) _pageTurn = null;
+          final keepOrigin = _pageTurn != null && samePage && (_origin == null || _origin! < _items.length);
           if (!keepOrigin && (_following.value || _origin == null || _origin! >= _items.length)) {
             _origin = _tailOrigin();
           }
@@ -1384,7 +1380,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           widget.session.addConversation(conversation);
           if (origin != _current) {
             final turn = _sending!.turn;
-            _departedSend = (id: conversation.id, pages: (first: turn, last: turn));
+            _departedSend = (id: conversation.id, pageTurn: turn);
             return;
           }
           // The server has applied the new-chat default. Keep that route even
@@ -1637,7 +1633,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     setState(() {
       _rejected = null;
       _seeking = false;
-      _startPage(_sending!.turn);
+      _pageTurn = _sending!.turn;
       _items.add(item);
       _activity = null;
       _running = true;
@@ -1922,7 +1918,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           following: _following,
                           running: _running,
                           online: _synced,
-                          pages: _pages,
+                          pageTurn: _pageTurn,
                           activity: _activity,
                           responder: this,
                           conversation: _open,

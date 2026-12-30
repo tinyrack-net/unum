@@ -109,7 +109,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.loadOlder,
     this.running = false,
     this.online = false,
-    this.pages,
+    this.pageTurn,
     this.activity,
     this.responder,
     this.conversation,
@@ -136,7 +136,7 @@ class _ConversationTranscript extends StatefulWidget {
   final List<_RequestItem> pendingRequests;
   final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
-  final _PageRange? pages;
+  final int? pageTurn;
   final TurnActivity? activity;
   final RequestResponder? responder;
   final String? conversation, archiveId;
@@ -598,7 +598,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
               item is _ImageItem ||
               item is _AttachmentItem,
         );
-    final pages = widget.session.pageTurns.value ? widget.pages : null;
+    final pageTurn = widget.session.pageTurns.value ? widget.pageTurn : null;
     var turn = widget.turnStart - 1;
     var answer = <_AssistantItem>[];
     final savedPods = <String, PodSummary>{};
@@ -615,15 +615,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
       final prev = i > 0 ? items[i - 1] : null;
       final joinBefore = _compact(prev);
-      final anchored = item is _UserItem && turn == pages?.last;
-      if (prev != null) {
-        // The floating header is transparent. Keep the previous turn outside
-        // the viewport while the new prompt rests at the normal top inset.
-        final space = _gap(prev, item);
-        // Moving the reserved viewport must not shrink the preceding gap.
-        final pageBreak = item is _UserItem && pages != null && turn >= pages.first && turn <= pages.last;
-        gap(pageBreak && space < padding.top ? padding.top : space);
-      }
+      final anchored = item is _UserItem && turn == pageTurn;
+      if (prev != null) gap(_gap(prev, item));
       if (i == boundary && widget.snapshotStart != null) split = children.length;
       if (anchored) anchorIndex = children.length;
       source(item, turn);
@@ -805,7 +798,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         final control = TRControlMetrics.heightOf(size);
         final header = inset.top + control + ChatLayout.historyControlGap;
         if (centered) _checkHistory();
-        return CustomScrollView(
+        final history = CustomScrollView(
           controller: widget.scroll,
           center: centered ? center : null,
           anchor: centered ? (inset.top / constraints.maxHeight).clamp(0.0, 1.0) : 0,
@@ -863,6 +856,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ),
           ],
         );
+        // Keep the previous action rail behind the floating header out of
+        // view without adding header-sized gaps to the scrollable history.
+        return ClipRect(clipper: _TranscriptClip(start == null ? 0 : inset.top), child: history);
       },
     );
   }
@@ -1483,4 +1479,15 @@ class _StepRow extends StatelessWidget {
       onPressed: onPressed,
     );
   }
+}
+
+class _TranscriptClip extends CustomClipper<Rect> {
+  const _TranscriptClip(this.top);
+  final double top;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(0, top.clamp(0, size.height), size.width, size.height);
+
+  @override
+  bool shouldReclip(_TranscriptClip oldClipper) => oldClipper.top != top;
 }

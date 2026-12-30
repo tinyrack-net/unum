@@ -1,9 +1,5 @@
 part of 'chat_page.dart';
 
-// Keep the page boundaries with the scroll origin. Only the last question
-// reserves a viewport; earlier boundaries retain their header clearance.
-typedef _PageRange = ({int first, int last});
-
 /// Owned by one chat page (and therefore one socket session). Entries move
 /// out on a hit and back on departure. Never retain a controller, widget,
 /// request form, optimistic send or a subscription to the live tail.
@@ -23,10 +19,10 @@ class _RecentTranscripts {
 
   // Keep only absolute turn numbers even when the transcript itself
   // cannot be cached. Opened validates it against the latest turn.
-  final _pages = <String, _PageRange>{};
-  _PageRange? takePage(String id) => _pages.remove(id);
+  final _pages = <String, int>{};
+  int? takePage(String id) => _pages.remove(id);
 
-  void rememberPage(String id, _PageRange? turn) {
+  void rememberPage(String id, int? turn) {
     if (turn == null || id.length > 256) return;
     if (_pages.length >= 64) _pages.remove(_pages.keys.first);
     _pages[id] = turn;
