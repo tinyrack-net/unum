@@ -553,6 +553,7 @@ void main() {
     final rows = find.byType(TRDisclosureRow);
     expect(rows, findsNWidgets(2));
     expect(find.text('Read'), findsOneWidget);
+    expect(find.byIcon(LucideIcons.squareFunction), findsNWidgets(2));
     final first = t.getRect(rows.first);
     final second = t.getRect(rows.last);
     final title = t.getRect(find.text('Archive'));

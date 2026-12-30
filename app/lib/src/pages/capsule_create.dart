@@ -3,7 +3,7 @@ part of 'capsules_page.dart';
 Future<void> createCapsule(BuildContext context, AppSession session) async {
   final config = session.config;
   if (config == null) return;
-  final id = await showTRDialog<String>(
+  final id = await showAdaptiveEditor<String>(
     context: context,
     builder: (_) => _CapsuleRequest(session: session),
   );
@@ -22,18 +22,41 @@ class _CapsuleRequest extends StatefulWidget {
 }
 
 class _CapsuleRequestState extends State<_CapsuleRequest> with CommandLane {
-  String _input = '';
+  final _input = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  bool get _ready => !commandBusy && _input.text.trim().isNotEmpty && _input.value.composing.isCollapsed;
+
+  void _example(String text) {
+    if (commandBusy || _input.text.isNotEmpty) return;
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _focus.requestFocus();
+  }
+
   String? _error;
 
-  Future<void> _start() => runCommand(() async {
-    final l = context.l10n;
-    try {
-      final chat = await _send(l.capsuleCreationMessage(_input.trim()));
-      if (mounted) Navigator.pop(context, chat?.id);
-    } catch (error) {
-      if (mounted) _error = error is CoreError ? l.serverError(error.message) : l.authConnectionFailed;
-    }
-  }, onStart: () => _error = null);
+  Future<void> _start() async {
+    if (!_ready) return;
+    await runCommand(() async {
+      final l = context.l10n;
+      try {
+        final chat = await _send(l.capsuleCreationMessage(_input.text.trim()));
+        if (mounted) Navigator.pop(context, chat?.id);
+      } catch (error) {
+        if (mounted) _error = error is CoreError ? l.serverError(error.message) : l.authConnectionFailed;
+      }
+    }, onStart: () => _error = null);
+  }
 
   /// Null when the account changed meanwhile; nothing may be opened then.
   Future<ConversationSummary?> _send(String request) async {
@@ -79,30 +102,51 @@ class _CapsuleRequestState extends State<_CapsuleRequest> with CommandLane {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return AppEditor(
-      changed: _input.isNotEmpty,
-      busy: commandBusy,
-      title: Text(l.capsuleCreate),
-      content: TRSettingsForm(
-        children: [
-          TRText(l.capsuleCreatePrompt),
-          TRTextarea(
-            autofocus: true,
-            minLines: 4,
-            placeholder: l.capsuleCreateHint,
-            errorText: _error,
-            onChanged: (value) => setState(() {
-              _input = value;
-              _error = null;
-            }),
-          ),
-        ],
-      ),
-      primaryAction: TRButton(
-        intent: AppAction.commit,
-        loading: commandBusy,
-        onPressed: commandBusy || _input.trim().isEmpty ? null : _start,
-        child: Text(l.capsuleStartChat),
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _input,
+      builder: (context, value, _) => AppEditor(
+        changed: value.text.isNotEmpty,
+        busy: commandBusy,
+        title: Text(l.capsuleCreate),
+        content: TRSettingsForm(
+          children: [
+            AppText.support(l.capsuleLibraryChatHint),
+            TRTextarea(
+              label: l.capsuleCreatePrompt,
+              controller: _input,
+              focusNode: _focus,
+              enabled: !commandBusy,
+              autofocus: true,
+              minLines: 4,
+              placeholder: l.capsuleCreateHint,
+              errorText: _error,
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+            ),
+            Wrap(
+              spacing: TRLayoutGap.inline,
+              runSpacing: TRLayoutGap.inline,
+              children: [
+                for (final (title, example) in [
+                  (l.capsuleLibraryTimer, l.capsuleLibraryTimerExample),
+                  (l.capsuleLibraryExpenses, l.capsuleLibraryExpensesExample),
+                ])
+                  TRButton(
+                    appearance: AppAction.auxiliary,
+                    onPressed: commandBusy || value.text.isNotEmpty ? null : () => _example(example),
+                    child: Text(title),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        primaryAction: TRButton(
+          intent: AppAction.commit,
+          loading: commandBusy,
+          onPressed: _ready ? _start : null,
+          child: Text(l.capsuleStartChat),
+        ),
       ),
     );
   }

@@ -415,6 +415,22 @@ pub(super) const ICONS: &[&str] = &[
     "plane",
     "code",
     "star",
+    "house",
+    "shopping",
+    "car",
+    "mail",
+    "bell",
+    "camera",
+    "map",
+    "globe",
+    "cloud",
+    "folder",
+    "lock",
+    "lightbulb",
+    "gamepad",
+    "utensils",
+    "pet",
+    "moon",
 ];
 pub(super) const COLORS: &[&str] =
     &["", "blue", "indigo", "violet", "pink", "red", "orange", "emerald", "teal"];
@@ -1316,6 +1332,18 @@ impl Resources {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn capsule_icon_choices() {
+        let choices: std::collections::HashSet<_> = ICONS.iter().copied().collect();
+        assert_eq!(choices.len(), 33); // 32 icons plus automatic selection.
+        assert!(choices.contains(""));
+        for key in choices {
+            assert!(check_card(None, Some(key), None).is_ok(), "{key}");
+        }
+        assert!(check_card(None, None, None).is_ok());
+        assert!(check_card(None, Some("unknown"), None).is_err());
+    }
 
     async fn resources() -> Result<Resources> {
         Resources::memory().await

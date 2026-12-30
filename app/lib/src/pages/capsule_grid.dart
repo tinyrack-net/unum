@@ -17,6 +17,22 @@ const _marks = <String, IconData>{
   'plane': LucideIcons.plane,
   'code': LucideIcons.code,
   'star': LucideIcons.star,
+  'house': LucideIcons.house,
+  'shopping': LucideIcons.shoppingCart,
+  'car': LucideIcons.car,
+  'mail': LucideIcons.mail,
+  'bell': LucideIcons.bell,
+  'camera': LucideIcons.camera,
+  'map': LucideIcons.map,
+  'globe': LucideIcons.globe,
+  'cloud': LucideIcons.cloud,
+  'folder': LucideIcons.folder,
+  'lock': LucideIcons.lock,
+  'lightbulb': LucideIcons.lightbulb,
+  'gamepad': LucideIcons.gamepad2,
+  'utensils': LucideIcons.utensils,
+  'pet': LucideIcons.pawPrint,
+  'moon': LucideIcons.moon,
 };
 final capsuleIcons = _marks.keys.toList(growable: false);
 IconData capsuleIcon(String key) => _marks[key] ?? LucideIcons.blocks;
@@ -60,99 +76,179 @@ Widget capsuleMark(BuildContext context, String icon, String color, String id, {
 }
 
 class _CapsuleGrid extends StatelessWidget {
-  const _CapsuleGrid({super.key, this.items, required this.options, required this.open});
+  const _CapsuleGrid({
+    super.key,
+    this.items,
+    this.listView = false,
+    required this.options,
+    required this.open,
+  });
+  final bool listView;
   final List<PodSummary>? items;
   final Widget Function(PodSummary) options;
   final ValueChanged<PodSummary>? open;
+  VoidCallback? _activate(BuildContext context, PodSummary item) {
+    if (open == null) return null;
+    if (!item.hasView || !item.runAllowed) return () => context.go(Routes.capsule(item.id));
+    return () => open!(item);
+  }
+
+  String? _status(BuildContext context, PodSummary item) {
+    final l = context.l10n;
+    if (!item.runAllowed) return l.statusBlocked;
+    if (!item.hasView) return null;
+    if (item.hasBrowser && !item.browser) return l.capsuleLibraryReview;
+    return null;
+  }
+
+  TRNavigationRow _row(BuildContext context, PodSummary? item) {
+    if (item == null) {
+      return TRNavigationRow(
+        disclosure: false,
+        leading: LoadingSlot(capsuleMark(context, '', '', '')),
+        label: const LoadingLine(.55),
+        description: const LoadingLine(.8),
+        trailing: loadingMenu,
+      );
+    }
+    final detail = [?_status(context, item), if (item.description.isNotEmpty) item.description].join(' · ');
+    return TRNavigationRow(
+      leading: capsuleMark(context, item.icon, item.color, item.id),
+      label: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      description: detail.isEmpty ? null : Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis),
+      trailing: options(item),
+      disclosure: false,
+      enabled: open != null,
+      onPressed: _activate(context, item),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => (items == null ? TRPreviewGrid.new : TRPreviewGrid.sliver)(
-    itemCount: items?.length,
-    itemBuilder: (context, index) {
-      final item = items?[index];
-      if (item == null) {
-        return const TRCard(
-          padding: TRCardPadding.md,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            spacing: TRLayoutGap.inline,
-            children: [LoadingLine(.3), LoadingLine(.65), LoadingLine(.9)],
+  Widget build(BuildContext context) {
+    if (listView) {
+      const size = 5;
+      final entries = items;
+      if (entries == null) return TRSettingsGroup(children: List.generate(size, (_) => _row(context, null)));
+      return SliverList.builder(
+        itemCount: (entries.length + size - 1) ~/ size,
+        itemBuilder: (context, index) => Padding(
+          padding: index == 0 ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.pageGroup),
+          child: TRSettingsGroup(
+            children: [for (final item in entries.skip(index * size).take(size)) _row(context, item)],
           ),
-        );
-      }
-      final activate = open == null ? null : () => open!(item);
-      // The menu is a sibling, never a descendant of the launch target.
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          FocusableActionDetector(
-            enabled: activate != null,
-            mouseCursor: SystemMouseCursors.click,
-            actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => activate?.call())},
-            child: Builder(
-              builder: (context) => Semantics(
-                button: true,
-                label: item.title,
-                hint: item.hasView ? null : context.l10n.capsuleAutomation,
-                excludeSemantics: true,
-                onTap: activate,
-                child: TRPressTarget(
+        ),
+      );
+    }
+    return (items == null ? TRPreviewGrid.new : TRPreviewGrid.sliver)(
+      itemCount: items?.length,
+      itemBuilder: (context, index) {
+        final item = items?[index];
+        if (item == null) {
+          return const TRCard(
+            padding: TRCardPadding.md,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: TRLayoutGap.inline,
+              children: [LoadingLine(.3), LoadingLine(.65), LoadingLine(.9)],
+            ),
+          );
+        }
+        final activate = _activate(context, item);
+        final status = _status(context, item);
+        // The menu is a sibling, never a descendant of the launch target.
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            FocusableActionDetector(
+              enabled: activate != null,
+              mouseCursor: SystemMouseCursors.click,
+              actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => activate?.call())},
+              child: Builder(
+                builder: (context) => Semantics(
+                  button: true,
+                  label: item.title,
+                  hint: [
+                    ?status,
+                    item.hasView && item.runAllowed
+                        ? context.l10n.capsuleOpen
+                        : context.l10n.capsuleLibraryDetails,
+                  ].join(' · '),
+                  excludeSemantics: true,
                   onTap: activate,
-                  child: TRCard(
-                    semanticContainer: false,
-                    focused: Focus.of(context).hasFocus,
-                    padding: TRCardPadding.md,
-                    child: LayoutBuilder(
-                      builder: (context, box) {
-                        final small = box.maxHeight < TRMeasurements.measureSm;
-                        return Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          spacing: TRLayoutGap.inline,
-                          children: [
-                            capsuleMark(context, item.icon, item.color, item.id, large: !small),
-                            Flexible(
-                              flex: 2,
-                              child: AppText.label(
-                                item.title,
-                                weight: TRTextWeight.strong,
-                                align: TRTextAlign.center,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (item.description.isNotEmpty)
+                  child: TRPressTarget(
+                    onTap: activate,
+                    child: TRCard(
+                      semanticContainer: false,
+                      focused: Focus.of(context).hasFocus,
+                      padding: TRCardPadding.md,
+                      child: LayoutBuilder(
+                        builder: (context, box) {
+                          final small = box.maxHeight < TRMeasurements.measureSm;
+                          return Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            spacing: TRLayoutGap.inline,
+                            children: [
+                              capsuleMark(context, item.icon, item.color, item.id, large: !small),
                               Flexible(
                                 flex: 2,
-                                child: AppText.support(
-                                  item.description,
+                                child: AppText.label(
+                                  item.title,
+                                  weight: TRTextWeight.strong,
                                   align: TRTextAlign.center,
-                                  maxLines: small ? 1 : 2,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                          ],
-                        );
-                      },
+                              if (item.description.isNotEmpty)
+                                Flexible(
+                                  flex: 2,
+                                  child: AppText.support(
+                                    item.description,
+                                    align: TRTextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          Align(alignment: AlignmentDirectional.topEnd, child: options(item)),
-          if (!item.hasView)
-            ExcludeSemantics(
-              child: IgnorePointer(
-                child: Align(
-                  alignment: AlignmentDirectional.topStart,
-                  child: Padding(
-                    padding: const EdgeInsets.all(ProductLayout.capsuleBadgeInset),
-                    child: TRBadge(uiSize: TRVisualSize.sm, child: Text(context.l10n.capsuleAutomation)),
+            PositionedDirectional(
+              top: ProductLayout.capsuleBadgeInset,
+              start: ProductLayout.capsuleBadgeInset,
+              end: ProductLayout.capsuleBadgeInset,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: status == null
+                        ? const SizedBox.shrink()
+                        : ExcludeSemantics(
+                            child: IgnorePointer(
+                              child: Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: TRBadge(
+                                  uiSize: TRVisualSize.sm,
+                                  variant: !item.runAllowed
+                                      ? TRStatusVariant.danger
+                                      : TRStatusVariant.warning,
+                                  child: Text(status, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                            ),
+                          ),
                   ),
-                ),
+                  options(item),
+                ],
               ),
             ),
-        ],
-      );
-    },
-  );
+          ],
+        );
+      },
+    );
+  }
 }

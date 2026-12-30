@@ -17,7 +17,7 @@ import '../chat/capsule_source_review.dart';
 import '../core_client.dart';
 import '../demo/capsule_refresh.dart';
 import '../demo/demo_session.dart' show DemoActions;
-import '../editor.dart' show AppEditor;
+import '../editor.dart' show AppEditor, showAdaptiveEditor;
 import '../files/actions.dart';
 import '../files/source.dart';
 import '../l10n/localization.dart';
@@ -31,6 +31,8 @@ import '../product_layout.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart';
+import 'agent_permissions.dart' show openPermissions;
+import 'permission_editor.dart' show PermissionScope;
 import 'asset_documents.dart';
 import 'capsule_refresh.dart';
 import 'pod_browser.dart';
@@ -59,10 +61,12 @@ class _ToolCapsuleDetails extends StatefulWidget {
     required this.name,
     required this.title,
     required this.accountsAction,
+    required this.editAction,
+    required this.policyAction,
     required this.permissionsAction,
     this.historyAction,
   });
-  final VoidCallback? accountsAction, permissionsAction, historyAction;
+  final VoidCallback? editAction, policyAction, accountsAction, permissionsAction, historyAction;
   final String name, title;
   final AppSession session;
   final Widget? leading;
@@ -206,35 +210,27 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
     return SettingsPage(
       pattern: const Detail(),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(widget.title),
+      heading: SettingsHeading.secondary(widget.title, readingColumn: true),
       error: error,
       retry: reload,
       children: [
         if (opening != null) ...[
           Section(
-            title: l.capsuleTools,
-            child: LoadingRegion(
-              child: TRSettingsForm(
-                children: [
-                  for (final width in [.6, .48])
-                    TRDisclosureRow.placeholder(
-                      label: const LoadingLine(.24),
-                      description: LoadingLine(width),
-                    ),
-                ],
+            title: l.capsuleConnections,
+            child: const LoadingRegion(
+              child: LoadingRows(
+                settings: true,
+                widths: [.4, .52, .48],
+                leading: Icon(LucideIcons.shield),
+                trailing: Icon(LucideIcons.chevronRight),
               ),
             ),
-          ),
-          Section(
-            title: l.capsulesRequestedAccess,
-            child: const LoadingRegion(child: TRSettingsForm(children: [LoadingLine(.4)])),
           ),
           const LoadingRegion(
             child: LoadingRows(
               settings: true,
-              widths: [.4],
-              description: true,
-              leading: Icon(LucideIcons.folder),
+              widths: [.5, .42],
+              leading: Icon(LucideIcons.pencil),
               trailing: Icon(LucideIcons.chevronRight),
             ),
           ),
@@ -244,67 +240,61 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
             child: const LoadingRegion(child: LoadingRows(settings: true, widths: [.4, .5])),
           ),
         ] else if (name != null) ...[
-          if (script == null)
-            if (tools is! Map || tools.isEmpty)
-              Section(title: l.capsuleTools, child: Text(tools is Map ? l.mcpToolCount(0) : l.capsuleInvalid))
-            else
-              Section(
-                title: l.capsuleTools,
-                child: TRSettingsForm(
-                  children: [
-                    for (final e in tools.entries)
-                      TRDisclosureRow(
-                        key: ValueKey(e.key),
-                        label: Text(e.key.toString()),
-                        description: _toolDescription(e.value, e.key),
-                        content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(e.value)),
-                      ),
-                  ],
-                ),
+          Section.list(
+            title: l.capsuleConnections,
+            children: [
+              ..._accessRows(
+                l,
+                busy: busy,
+                policy: widget.policyAction,
+                permissions: widget.permissionsAction,
+                accounts: widget.accountsAction,
               ),
-          if (script != null || tools is Map)
-            Section(
-              title: l.capsulesRequestedAccess,
-              child: TRSettingsForm(
-                children: [
-                  if (grants.isEmpty)
-                    Text(l.mcpNone)
-                  else
-                    for (final grant in grants) TRText.selectable(grant),
-                ],
-              ),
-            ),
+            ],
+          ),
           TRSettingsGroup(
             children: [
               TRNavigationRow(
-                label: Text(l.capsuleAccounts),
-                leading: const Icon(LucideIcons.keyRound),
-                onPressed: widget.accountsAction,
-              ),
-              TRNavigationRow(
-                label: Text(l.capsulePermissions),
-                leading: const Icon(LucideIcons.shield),
-                onPressed: widget.permissionsAction,
+                label: Text(l.capsuleEditInfo),
+                leading: const Icon(LucideIcons.pencil),
+                onPressed: busy ? null : widget.editAction,
               ),
               if (widget.historyAction != null)
                 TRNavigationRow(
                   label: Text(l.capsuleHistory),
                   leading: const Icon(LucideIcons.history),
-                  onPressed: widget.historyAction,
+                  onPressed: busy ? null : widget.historyAction,
                 ),
             ],
           ),
-          if (sources.isNotEmpty)
-            TRSettingsGroup(
-              children: [
+          Section.list(
+            title: l.capsuleDeveloper,
+            children: [
+              if (sources.isNotEmpty)
                 TRNavigationRow(
-                  label: Text(l.sourceFiles),
+                  label: Text(l.capsuleSourceCode),
                   description: Text(l.skillsFileCount(sources.length)),
                   leading: const Icon(LucideIcons.folder),
                   onPressed: busy ? null : () => _sources(data!, sources, script != null),
                 ),
-              ],
-            ),
+              if (grants.isNotEmpty)
+                TRDisclosureRow(
+                  label: Text(l.capsulesRequestedAccess),
+                  leading: const Icon(LucideIcons.shieldCheck),
+                  content: TRText.selectable(grants.join('\n')),
+                ),
+              if (script == null && tools is! Map) Text(l.capsuleInvalid),
+              if (tools is Map)
+                for (final e in tools.entries)
+                  TRDisclosureRow(
+                    key: ValueKey(e.key),
+                    leading: const Icon(LucideIcons.squareFunction),
+                    label: Text(e.key.toString()),
+                    description: _toolDescription(e.value, e.key),
+                    content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(e.value)),
+                  ),
+            ],
+          ),
           Section(
             title: l.sourceData,
             description: l.capsulesPrivateStorage(selected!['stored_keys'].toString()),
@@ -326,3 +316,27 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
     );
   }
 }
+
+List<Widget> _accessRows(
+  AppLocalizations l, {
+  required bool busy,
+  required VoidCallback? policy,
+  required VoidCallback? permissions,
+  required VoidCallback? accounts,
+}) => [
+  TRNavigationRow(
+    label: Text(l.capsuleRunPolicy),
+    leading: const Icon(LucideIcons.play),
+    onPressed: busy ? null : policy,
+  ),
+  TRNavigationRow(
+    label: Text(l.capsulePermissions),
+    leading: const Icon(LucideIcons.shield),
+    onPressed: busy ? null : permissions,
+  ),
+  TRNavigationRow(
+    label: Text(l.capsuleAccounts),
+    leading: const Icon(LucideIcons.keyRound),
+    onPressed: busy ? null : accounts,
+  ),
+];

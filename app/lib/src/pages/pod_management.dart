@@ -22,6 +22,12 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
       onOpen: onOpen,
       onClose: onClose,
       menuChildren: [
+        if (item.hasView)
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.settings),
+            onPressed: () => navigate(Routes.capsuleManage(item.id)),
+            child: Text(l.capsuleManage),
+          ),
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.pencil),
           onPressed: () => editInfo(item),
@@ -121,30 +127,25 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
         ? <BrowserProfile>[]
         : await api.browserProfiles();
     if (!mounted) return;
-    final save = await showTRDialog<bool>(
-      context: context,
-      builder: (context) => _CapsuleAccessEditor(
-        widget.session,
-        item,
-        access,
-        secrets,
-        envs,
-        profiles,
-        accountsOnly: accountsOnly,
-      ),
+    final save = await showCapsuleAccessEditor(
+      context,
+      widget.session,
+      item,
+      access,
+      secrets,
+      envs,
+      profiles,
+      accountsOnly: accountsOnly,
     );
-    if (save == true && mounted) {
-      await mutate((api) async {
-        await api.saveCapsuleAccess(item.id, access);
-        if (mounted) await accessSaved();
-      });
-    }
+    if (!mounted || save == null) return;
+    if (save || widget.name != null) await accessSaved();
+    if (mounted) await refreshLibrary();
   });
 
   Future<void> editInfo(PodSummary selected) => review(selected, (item) async {
     final l = context.l10n;
     var name = item.title, description = item.description, icon = item.icon, color = item.color;
-    final save = await showTRDialog<bool>(
+    final save = await showAdaptiveEditor<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, update) {
@@ -183,37 +184,12 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
                   invalid: !_validDescription(text),
                   onChanged: (v) => update(() => description = v),
                 ),
-                TRSelect<String>.controlled(
-                  presentation: TRSelectPresentation.adaptive(c),
-                  label: l.capsuleIcon,
-                  inlineValue: true,
-                  value: icon,
-                  items: [
-                    TRSelectItem(value: '', label: l.capsuleAutomatic),
-                    for (final key in capsuleIcons.where((key) => key.isNotEmpty))
-                      TRSelectItem(
-                        value: key,
-                        label: l.capsuleIconLabel(key),
-                        leading: Icon(capsuleIcon(key)),
-                      ),
-                  ],
-                  onValueChange: (v) => update(() => icon = v ?? ''),
-                ),
-                TRSelect<String>.controlled(
-                  presentation: TRSelectPresentation.adaptive(c),
-                  label: l.capsuleColor,
-                  inlineValue: true,
-                  value: color,
-                  items: [
-                    TRSelectItem(value: '', label: l.capsuleAutomatic),
-                    for (final key in capsuleColors.where((key) => key.isNotEmpty))
-                      TRSelectItem(
-                        value: key,
-                        label: l.capsuleColorLabel(key),
-                        leading: Icon(LucideIcons.circle, color: capsuleColor(c, key, item.id)),
-                      ),
-                  ],
-                  onValueChange: (v) => update(() => color = v ?? ''),
+                _AppearancePicker(
+                  id: item.id,
+                  icon: icon,
+                  color: color,
+                  onIcon: (v) => update(() => icon = v),
+                  onColor: (v) => update(() => color = v),
                 ),
               ],
             ),
@@ -242,7 +218,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
   Future<void> duplicatePod(PodSummary selected) => review(selected, (item) async {
     final l = context.l10n;
     var name = item.title;
-    final title = await showTRDialog<String>(
+    final title = await showAdaptiveEditor<String>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, update) {
@@ -294,6 +270,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     if (ok && mounted) {
       await mutate((api) async {
         await api.managePod(item, 'delete');
+        if (mounted && widget.name != null) context.go(Routes.capsules);
       });
     }
   });
@@ -597,6 +574,137 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
             TRButton(onPressed: busy ? null : restore, child: Text(l.capsuleRestore)),
         ],
       ),
+    );
+  }
+}
+
+class _AppearancePicker extends StatefulWidget {
+  const _AppearancePicker({
+    required this.id,
+    required this.icon,
+    required this.color,
+    required this.onIcon,
+    required this.onColor,
+  });
+  final String id, icon, color;
+  final ValueChanged<String> onIcon, onColor;
+  @override
+  State<_AppearancePicker> createState() => _AppearancePickerState();
+}
+
+class _AppearancePickerState extends State<_AppearancePicker> {
+  String? search;
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final query = search?.trim().toLowerCase() ?? '';
+    final keys = capsuleIcons.where(
+      (k) => k.contains(query) || l.capsuleIconLabel(k).toLowerCase().contains(query),
+    );
+    Widget choice(String key, {required bool palette}) {
+      final selected = key == (palette ? widget.color : widget.icon);
+      final style = AppAction.choice(selected, navigation: true);
+      final tint = capsuleColor(context, key, widget.id);
+      return Semantics(
+        selected: selected,
+        child: TRIconButton(
+          key: ValueKey('capsule-${palette ? 'color' : 'icon'}:$key'),
+          label: key.isEmpty
+              ? '${palette ? l.capsuleColor : l.capsuleIcon} · ${l.capsuleAutomatic}'
+              : palette
+              ? l.capsuleColorLabel(key)
+              : l.capsuleIconLabel(key),
+          intent: palette ? TRIntent.neutral : style.intent,
+          appearance: style.appearance,
+          icon: key.isEmpty
+              ? const Icon(LucideIcons.sparkles)
+              : !palette
+              ? Icon(capsuleIcon(key))
+              : SizedBox.square(
+                  dimension: ProductLayout.capsuleGlyph(large: true),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: tint, shape: BoxShape.circle),
+                    child: selected ? Icon(LucideIcons.check, color: context.tinyrackTheme.surface) : null,
+                  ),
+                ),
+          onPressed: () {
+            FocusScope.of(context).unfocus();
+            if (palette) {
+              widget.onColor(key);
+            } else {
+              widget.onIcon(key);
+              if (search != null) setState(() => search = null);
+            }
+          },
+        ),
+      );
+    }
+
+    Widget grid(Iterable<String> values, {required bool palette}) => LayoutBuilder(
+      builder: (context, box) {
+        final entries = values.toList();
+        final capacity = box.maxWidth ~/ TRSpacing.twoExtraLarge;
+        final columns = capacity >= 8 ? 8 : 4;
+        return Column(
+          spacing: TRSpacing.extraSmall,
+          children: [
+            for (var i = 0; i < entries.length; i += columns)
+              Row(
+                children: [
+                  for (var j = i; j < i + columns; j++)
+                    Expanded(
+                      child: Center(child: j < entries.length ? choice(entries[j], palette: palette) : null),
+                    ),
+                ],
+              ),
+          ],
+        );
+      },
+    );
+    return TRFlowColumn.group(
+      children: [
+        TRFlowColumn.related(
+          children: [
+            Row(
+              children: [
+                Expanded(child: AppText.label('${l.capsuleColor} · ${l.capsuleColorLabel(widget.color)}')),
+                choice('', palette: true),
+              ],
+            ),
+            grid(capsuleColors, palette: true),
+          ],
+        ),
+        TRFlowColumn.related(
+          children: [
+            if (search == null)
+              Row(
+                children: [
+                  Expanded(child: AppText.label('${l.capsuleIcon} · ${l.capsuleIconLabel(widget.icon)}')),
+                  choice('', palette: false),
+                  TRIconButton(
+                    appearance: AppAction.auxiliary,
+                    label: l.capsuleSearchIcons,
+                    icon: const Icon(LucideIcons.search),
+                    onPressed: () => setState(() => search = ''),
+                  ),
+                ],
+              )
+            else
+              TRTextField(
+                autofocus: true,
+                leadingIcon: LucideIcons.search,
+                placeholder: l.capsuleSearchIcons,
+                onChanged: (v) => setState(() => search = v),
+                trailingAction: TRFieldAction(
+                  icon: LucideIcons.x,
+                  label: l.commonCancel,
+                  onPressed: () => setState(() => search = null),
+                ),
+              ),
+            if (keys.isEmpty) AppText.support(l.capsuleNoResults) else grid(keys, palette: false),
+          ],
+        ),
+      ],
     );
   }
 }

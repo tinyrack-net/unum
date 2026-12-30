@@ -51,6 +51,24 @@ mixin EditorSubmission<T extends StatefulWidget> on State<T>, CommandLane<T> {
   );
 }
 
+/// Short, single-step editors. Keep the presentation chosen when opening so
+/// rotation or an IME resize never replaces the form or its draft.
+Future<T?> showAdaptiveEditor<T>({required BuildContext context, required WidgetBuilder builder}) {
+  if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) != TRAdaptiveWidthClass.compact) {
+    return showTRDialog<T>(context: context, builder: builder);
+  }
+  return showTRDrawer<T>(
+    context: context,
+    builder: (_) => _EditorSheet(child: Builder(builder: builder)),
+  );
+}
+
+class _EditorSheet extends InheritedWidget {
+  const _EditorSheet({required super.child});
+  @override
+  bool updateShouldNotify(_EditorSheet oldWidget) => false;
+}
+
 /// Compare against the opening values, not focus/selection or edit history.
 class AppEditor extends StatelessWidget {
   const AppEditor({
@@ -75,22 +93,54 @@ class AppEditor extends StatelessWidget {
     listenable: Listenable.merge(fields.keys.toList()),
     builder: (context, _) {
       final dirty = changed || fields.entries.any((e) => e.key.text != e.value);
+      final body = AbsorbPointer(
+        absorbing: busy,
+        child: ExcludeFocus(excluding: busy, child: content),
+      );
+      final cancel = onBack == null ? context.l10n.commonCancel : context.l10n.commonBack;
+      final Future<bool> Function()? confirm = switch (onBack) {
+        final back? => () async {
+          if (!dirty || await confirmDiscard(context)) back();
+          return false;
+        },
+        null => dirty ? () => confirmDiscard(context) : null,
+      };
+      if (context.dependOnInheritedWidgetOfExactType<_EditorSheet>() != null) {
+        return PopScope<Object?>(
+          canPop: !busy && confirm == null,
+          onPopInvokedWithResult: (popped, _) async {
+            if (popped || busy || confirm == null || ModalRoute.isCurrentOf(context) != true) return;
+            FocusScope.of(context).unfocus();
+            if (await confirm() && context.mounted && ModalRoute.isCurrentOf(context) == true) {
+              Navigator.pop(context);
+            }
+          },
+          child: TRDrawer(
+            title: title,
+            content: body,
+            actions: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: TRSpacing.small,
+              runSpacing: TRSpacing.small,
+              children: [
+                TRButton(
+                  appearance: AppAction.cancel,
+                  onPressed: busy ? null : () => Navigator.maybePop(context),
+                  child: Text(cancel),
+                ),
+                primaryAction,
+              ],
+            ),
+          ),
+        );
+      }
       return TREditor(
         title: title,
-        content: AbsorbPointer(
-          absorbing: busy,
-          child: ExcludeFocus(excluding: busy, child: content),
-        ),
+        content: body,
         primaryAction: primaryAction,
         busy: busy,
-        cancelLabel: onBack == null ? context.l10n.commonCancel : context.l10n.commonBack,
-        confirmDiscard: switch (onBack) {
-          final back? => () async {
-            if (!dirty || await confirmDiscard(context)) back();
-            return false;
-          },
-          null => dirty ? () => confirmDiscard(context) : null,
-        },
+        cancelLabel: cancel,
+        confirmDiscard: confirm,
       );
     },
   );

@@ -29,6 +29,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   final search = TextEditingController();
   bool searching = false, viewing = false, failed = false, paused = false;
   bool _menuOpen = false;
+  bool get _listView => widget.session.capsuleListView;
   int instance = 0;
 
   /// Present while a view that may refresh is open.
@@ -368,6 +369,17 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     browserAvailable = pod!.hasBrowser && await podBrowserAvailable();
   }
 
+  Future<void> _policy() async {
+    if (busy) return;
+    await openPermissions(context, widget.session, PermissionScope.capsules);
+    if (mounted) await reload();
+  }
+
+  Future<void> _manage(PodSummary item, Future<void> Function(PodSummary) action) async {
+    await action(item);
+    if (mounted && error == null) await reload();
+  }
+
   bool usesViewer(PodSummary item) => browserAvailable && item.hasBrowser;
 
   Future<void> openCapsule(PodSummary current) async {
@@ -532,6 +544,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         name: item.id,
         title: item.title,
         leading: widget.leading,
+        editAction: busy ? null : () => _manage(item, editInfo),
+        policyAction: busy ? null : _policy,
         accountsAction: busy ? null : () => editAccess(item, accountsOnly: true),
         permissionsAction: busy ? null : () => editAccess(item),
         historyAction: item.hasHistory
@@ -558,8 +572,21 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       context.go(Routes.capsule(item.id), extra: CapsuleLaunch(item.id, item.revision));
     }
 
-    Widget grid([List<PodSummary>? items]) =>
-        _CapsuleGrid(key: ValueKey(term), items: items, options: options, open: busy ? null : launch);
+    final layout = TRPaneAction(
+      label: _listView ? l.filesGridView : l.filesListView,
+      icon: _listView ? LucideIcons.layoutGrid : LucideIcons.list,
+      iconOnly: true,
+      onPressed: () => setState(() {
+        unawaited(widget.session.setCapsuleListView(!_listView));
+      }),
+    );
+    Widget grid([List<PodSummary>? items]) => _CapsuleGrid(
+      key: ValueKey((term, _listView)),
+      listView: _listView,
+      items: items,
+      options: options,
+      open: busy ? null : launch,
+    );
     final showing = list && matches != null && matches.isNotEmpty;
     return SettingsPage(
       collection: showing ? grid(matches) : null,
@@ -571,22 +598,101 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               changed: searchChanged,
               searching: searching,
               toggle: () => setState(() => searching = !searching),
-              filter: TRIconButton(
-                appearance: AppAction.auxiliary,
-                icon: Icon(upload.icon),
-                label: upload.label,
-                onPressed: upload.onPressed,
+              filter: TRMenu.icon(
+                label: l.chatView,
+                icon: const Icon(LucideIcons.ellipsis),
+                menuChildren: [
+                  for (final action in [layout, upload])
+                    TRMenuItem(
+                      leadingIcon: Icon(action.icon),
+                      onPressed: action.onPressed,
+                      child: Text(action.label),
+                    ),
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.shield),
+                    onPressed: busy ? null : _policy,
+                    child: Text(l.capsulePermissionTitle),
+                  ),
+                ],
               ),
             )
           : null,
-      pattern: list ? Collection(create: create, secondary: [upload]) : const Detail(),
+      pattern: list ? Collection(create: create, secondary: [upload, layout]) : const Detail(),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(list ? l.settingsCapsules : pod?.title ?? l.settingsCapsules),
+      heading: SettingsHeading.secondary(
+        list ? l.settingsCapsules : pod?.title ?? l.settingsCapsules,
+        readingColumn: !list && view == null,
+      ),
       error: error,
       retry: list ? reload : null,
       children: [
-        if (pod case final item? when item.hasView && error == null && view == null)
-          TRButton(onPressed: busy ? null : () => openCapsule(item), child: Text(l.capsuleOpen)),
+        if (pod case final item?
+            when item.hasView && view == null && (error == null || !item.runAllowed)) ...[
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                leading: capsuleMark(context, item.icon, item.color, item.id),
+                label: Text(l.capsuleEditInfo),
+                description: Text(
+                  [
+                    if (item.description.isNotEmpty) item.description,
+                    '${l.capsuleVersion} ${item.revision}',
+                  ].join(' · '),
+                ),
+                onPressed: busy ? null : () => _manage(item, editInfo),
+                trailing: item.runAllowed
+                    ? TRButton(onPressed: busy ? null : () => openCapsule(item), child: Text(l.capsuleOpen))
+                    : null,
+                disclosure: !item.runAllowed,
+              ),
+            ],
+          ),
+          Section.list(
+            title: l.capsuleConnections,
+            children: _accessRows(
+              l,
+              busy: busy,
+              policy: _policy,
+              permissions: () => editAccess(item),
+              accounts: () => editAccess(item, accountsOnly: true),
+            ),
+          ),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                label: Text(l.capsuleHistory),
+                leading: const Icon(LucideIcons.history),
+                onPressed: busy ? null : () => _manage(item, history),
+              ),
+              TRNavigationRow(
+                label: Text(l.capsuleSourceCode),
+                leading: const Icon(LucideIcons.code),
+                onPressed: busy ? null : () => history(item, currentOnly: true),
+              ),
+              TRNavigationRow(
+                label: Text(l.capsuleDuplicate),
+                leading: const Icon(LucideIcons.copyPlus),
+                onPressed: busy ? null : () => duplicatePod(item),
+              ),
+              TRNavigationRow(
+                label: Text(l.capsuleExport),
+                leading: const Icon(LucideIcons.download),
+                disclosure: false,
+                onPressed: busy || widget.session.isDemo ? null : () => exportSource(item),
+              ),
+            ],
+          ),
+          TRSettingsGroup(
+            children: [
+              settingsDangerRow(
+                label: l.commonDelete,
+                busy: busy,
+                dirty: false,
+                onPressed: () => deletePod(item),
+              ),
+            ],
+          ),
+        ],
         if (showing) ...[
           if (_cursor != null && error == null)
             TRButton(loading: _reading, onPressed: more ? loadMore : null, child: Text(l.commonLoadMore)),
@@ -604,7 +710,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                   ),
             content: (_) => const [],
           )
-        else if (error != null)
+        else if (error != null && pod?.runAllowed != false)
           TRButton(onPressed: reload, child: Text(l.capsuleReload))
         else if (view case final current?) ...[
           document(current),

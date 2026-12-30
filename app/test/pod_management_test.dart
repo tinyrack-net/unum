@@ -277,6 +277,14 @@ Future<void> _menu(WidgetTester t, String text, {String title = 'Counter'}) asyn
   await _tap(t, text);
 }
 
+Future<void> _chooseMark(WidgetTester t, String key) async {
+  final control = find.byKey(ValueKey('capsule-$key'));
+  await t.ensureVisible(control);
+  await t.pumpAndSettle();
+  await t.tap(control);
+  await t.pumpAndSettle();
+}
+
 Future<void> _pick(WidgetTester t) async {
   t
       .widget<SettingsPage>(find.byType(SettingsPage))
@@ -299,6 +307,22 @@ Future<void> _capture(WidgetTester t, GlobalKey key, String name) async {
   });
 }
 
+Finder _saveHeader() => find.byWidgetPredicate((w) => w is TRIconButton && w.label == _l.commonSave);
+
+Future<void> _saveEditor(WidgetTester t) async {
+  await t.tap(_saveHeader());
+  await t.pumpAndSettle();
+}
+
+Future<void> _checkAccountDetails(WidgetTester t, Matcher matcher) async {
+  await t.tap(_options('reports'));
+  await t.pumpAndSettle();
+  expect(find.text(_l.capsuleAccountCreate), findsOneWidget);
+  expect(find.text(_l.capsuleAccountDetails), matcher);
+  await t.tapAt(const Offset(1, 1));
+  await t.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadCaptureFonts);
@@ -315,7 +339,7 @@ void main() {
       await _menu(t, _l.capsuleAccounts);
       expect(find.byType(TRSelect<CapsuleDecision>), findsNothing);
       expect(find.byType(TRSelect<String>), findsOneWidget);
-      expect(find.text(_l.capsuleAccountDetails), findsOneWidget);
+      await _checkAccountDetails(t, findsOneWidget);
       final vault = t.widget<TRSelect<String>>(find.byType(TRSelect<String>));
       expect(vault.items.map((i) => i.value), ['', _tokenId, 'second']);
       vault.onValueChange!('second');
@@ -323,7 +347,7 @@ void main() {
       expect(api.saveAttempts, 0);
       expect(find.text('Team account'), findsOneWidget);
       await _capture(t, key, 'capsule-accounts-$variant');
-      await _tap(t, _l.commonSave);
+      await _saveEditor(t);
       expect(api.saveAttempts, 1);
       final expected = CapsuleAccess.fromJson(_access);
       expected.credentials['reports']!.id = 'second';
@@ -336,30 +360,29 @@ void main() {
     final key = GlobalKey();
     final api = await _show(t, boundary: key);
     await _menu(t, _l.capsulePermissions);
-    await _tap(t, _l.capsuleAccountCreate);
+    await _menu(t, _l.capsuleAccountCreate, title: 'reports');
     await t.enterText(find.byType(EditableText).last, 'fixture');
     await t.pumpAndSettle();
-    await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == _l.commonSave));
-    await t.pumpAndSettle();
+    await _saveEditor(t);
     expect(api.saveAttempts, 0);
     expect(find.textContaining('created'), findsWidgets);
     await _capture(t, key, 'capsule-permissions-created');
-    await _tap(t, _l.capsuleAccountDetails);
+    await _menu(t, _l.capsuleAccountDetails, title: 'reports');
     expect(find.text(_l.commonDelete), findsNothing);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(api.saveAttempts, 0);
-    await _tap(t, _l.commonSave);
+    await _saveEditor(t);
     expect(api.saved!.credentials['reports']!.id, 'created');
   });
   testWidgets('saving a disconnect closes the running view without executing again', (t) async {
     final api = await _show(t, running: true);
     expect(find.textContaining('Account snapshot 1'), findsOneWidget);
     await _menu(t, _l.capsuleAccounts);
-    await _tap(t, _l.capsuleAccountDisconnect);
-    expect(find.text(_l.capsuleAccountDetails), findsNothing);
+    await _menu(t, _l.capsuleAccountDisconnect, title: 'reports');
+    await _checkAccountDetails(t, findsNothing);
     expect(api.saveAttempts, 0);
-    await _tap(t, _l.commonSave);
+    await _saveEditor(t);
     expect(api.saved!.credentials['reports']!.id, isNull);
     expect(find.textContaining('Account snapshot 1'), findsNothing);
     expect(api.runs, 1);
@@ -421,7 +444,7 @@ void main() {
       await _tap(t, 'Work');
       expect(api.saveAttempts, 0);
       await _capture(t, key, 'websearch-${decision.name}');
-      await _tap(t, _l.commonSave);
+      await _saveEditor(t);
       expect(api.saveAttempts, 1);
       expect(api.saved!.toJson(), {
         ...api.accessResponse,
@@ -448,7 +471,7 @@ void main() {
         )
         .onValueChange!(CapsuleDecision.allow);
     await t.pumpAndSettle();
-    await _tap(t, _l.commonSave);
+    await _saveEditor(t);
     final saved = api.saved!;
     expect(saved.accessToken, _accessToken);
     expect(saved.sourceRevision, 2);
@@ -464,8 +487,10 @@ void main() {
     t.widget<TRSelect<String>>(find.byKey(const ValueKey('Vault:reports'))).onValueChange!('');
     await t.pumpAndSettle();
     api.conflict = true;
-    await _tap(t, _l.commonSave);
+    await _saveEditor(t);
     expect(find.text(_l.capsuleChanged), findsWidgets);
+    expect(find.byKey(const ValueKey('Vault:reports')), findsOneWidget);
+    expect(t.widget<TRIconButton>(_saveHeader()).onPressed, isNull);
     expect(api.saveAttempts, 1);
     expect(api.saved, isNull);
   });
@@ -707,6 +732,33 @@ void main() {
     await _tap(t, 'Delete');
     expect(api.writes, [('delete', null, null)]);
   });
+  testWidgets('compact metadata sheet guards drag, barrier and back, then saves exactly once', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final api = await _show(t);
+    await _menu(t, _l.capsuleEditInfo);
+    expect(find.byType(TRDrawer), findsOneWidget);
+    await _chooseMark(t, 'color:teal');
+    for (final dismiss in <Future<void> Function()>[
+      () => t.tapAt(const Offset(4, 4)),
+      () async {
+        await t.binding.handlePopRoute();
+      },
+      () => t.drag(find.byKey(const ValueKey('tr-drawer-drag-handle')), const Offset(0, 460)),
+    ]) {
+      await dismiss();
+      await t.pumpAndSettle();
+      expect(find.text(_l.discardChanges), findsOneWidget);
+      await _tap(t, _l.commonCancel);
+      expect(find.byType(TRDrawer), findsOneWidget);
+      expect(api.metadata, isEmpty);
+    }
+    await _tap(t, _l.commonSave);
+    expect(api.metadata.single.$5, 'teal');
+    expect(find.byType(TRDrawer), findsNothing);
+  });
   testWidgets('metadata guards invalid drafts on outside click, Escape and Cancel', (t) async {
     final api = await _show(t);
     await _menu(t, _l.capsuleEditInfo);
@@ -731,16 +783,37 @@ void main() {
     expect(find.byType(TREditor), findsNothing);
     expect(api.metadata, isEmpty);
   });
+  testWidgets('search filters without editing and a new icon saves with the chosen color', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleEditInfo);
+    final search = find.byWidgetPredicate((w) => w is TRIconButton && w.label == _l.capsuleSearchIcons);
+    await t.ensureVisible(search);
+    await t.pumpAndSettle();
+    await t.tap(search);
+    await t.pumpAndSettle();
+    final field = find.byType(EditableText).last;
+    await t.enterText(field, 'no match');
+    await t.pumpAndSettle();
+    expect(find.text(_l.capsuleNoResults), findsOneWidget);
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonSave)).onPressed, isNull);
+    await t.enterText(field, 'CAMERA');
+    await t.pumpAndSettle();
+    await _chooseMark(t, 'icon:camera');
+    await _chooseMark(t, 'color:violet');
+    expect(api.metadata, isEmpty);
+    await _tap(t, _l.commonSave);
+    expect(api.metadata.single.$4, 'camera');
+    expect(api.metadata.single.$5, 'violet');
+  });
   testWidgets('metadata guards appearance changes and closes directly after reverting', (t) async {
     final api = await _show(t);
     await _menu(t, _l.capsuleEditInfo);
-    final icon = find.byType(TRSelect<String>).first;
-    t.widget<TRSelect<String>>(icon).onValueChange!('timer');
+    await _chooseMark(t, 'icon:timer');
     await t.pumpAndSettle();
     await _tap(t, _l.commonCancel);
     expect(find.text(_l.discardChanges), findsOneWidget);
     await _tap(t, _l.commonCancel);
-    t.widget<TRSelect<String>>(icon).onValueChange!('');
+    await _chooseMark(t, 'icon:');
     await t.pumpAndSettle();
     await _tap(t, _l.commonCancel);
     expect(find.text(_l.discardChanges), findsNothing);
@@ -785,10 +858,8 @@ void main() {
     await t.pumpAndSettle();
     expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonSave)).onPressed, isNull);
     await t.enterText(find.byType(EditableText).last, '  Daily count  ');
-    final choices = find.byType(TRSelect<String>);
-    expect(t.widgetList<TRSelect<String>>(choices).map((s) => s.inlineValue), [true, true]);
-    t.widget<TRSelect<String>>(choices.first).onValueChange!('timer');
-    t.widget<TRSelect<String>>(choices.last).onValueChange!('teal');
+    await _chooseMark(t, 'icon:timer');
+    await _chooseMark(t, 'color:teal');
     await t.pumpAndSettle();
     expect(find.text('Daily count'), findsOneWidget);
     await _tap(t, _l.commonSave);
