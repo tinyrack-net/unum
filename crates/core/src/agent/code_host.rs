@@ -28,7 +28,7 @@ impl Principal {
     }
 
     pub(super) fn requires_approval(&self, name: &str) -> Result<bool> {
-        ensure!(callable(name) && !matches!(name, "fetch" | "mcp_add"), "not callable from capsule: {name}");
+        ensure!(crate::host_features::capsule_callable(name), "not callable from capsule: {name}");
         match self.grants.last().and_then(|a| a.tools.get(name)).map(String::as_str) {
             Some("allow") => Ok(false),
             Some("ask") => Ok(true),
@@ -151,10 +151,10 @@ impl<'a> CodeHost<'a> {
                 read: true,
                 write: true,
                 fetch: true,
-                document: false,
+                document: true,
             };
         }
-        r.manifest.bindings(r.worker.is_none() && !r.turn.conv.unattended())
+        r.manifest.bindings(true)
     }
     pub(crate) async fn search(&mut self, query: &Value) -> Result<String> {
         let r = self.runner;
@@ -227,17 +227,7 @@ impl<'a> CodeHost<'a> {
         }
         let result = async {
             authorize(r.turn, &r.mcp, name, &args, r.worker).await?;
-            // Only authorized, declared calls from inline code. A child can forge
-            // any frame, but cannot set the parent's capsule stack or turn mode.
-            if name == "browser_snapshot" && args["document"] == true {
-                ensure!(
-                    self.principal.ids.is_empty() && r.worker.is_none() && !conv.unattended(),
-                    "browser.document requires interactive inline code"
-                );
-                r.turn.browsers.select(&args).await?.document(r.turn).await
-            } else {
-                self.dispatch_as(r, name, &args).await
-            }
+            self.dispatch_as(r, name, &args, true).await
         }
         .await;
         let summary = match &result {
@@ -252,18 +242,17 @@ impl<'a> CodeHost<'a> {
         result
     }
     pub(super) async fn dispatch(&mut self, name: &str, args: &Value) -> Result<String> {
-        self.dispatch_as(self.runner, name, args).await
+        self.dispatch_as(self.runner, name, args, false).await
     }
-    async fn dispatch_as(&mut self, r: &Runner<'_>, name: &str, args: &Value) -> Result<String> {
+    async fn dispatch_as(
+        &mut self,
+        r: &Runner<'_>,
+        name: &str,
+        args: &Value,
+        from_code: bool,
+    ) -> Result<String> {
         if name == "browser_dialog" {
             ensure!(self.principal.ids.is_empty() && r.worker.is_none(), "dialog requires interactive owner");
-        }
-        if name == "browser_snapshot" && args["format"] == "dom" {
-            ensure!(
-                self.principal.ids.is_empty() && r.worker.is_none() && !r.turn.conv.unattended(),
-                "DOM inspection requires an interactive owner session"
-            );
-            return r.turn.browsers.select(args).await?.outline(r.turn).await;
         }
         let visible;
         let turn = if let Some(w) = r.worker {
@@ -276,19 +265,29 @@ impl<'a> CodeHost<'a> {
         if turn.capsule.is_some() {
             ensure!(turn.current_policy().await? == turn.policy, "Permissions changed; restart the run");
         }
+        // Both projections use the authorized snapshot profile and the same
+        // rechecked, owner-visible session as ordinary browser operations.
+        let document = from_code && args["document"] == true;
+        if name == "browser_snapshot" && (document || args["format"] == "dom") {
+            let mut browser = turn.browsers.select(args).await?;
+            if turn.refresh.is_some() {
+                browser = browser.in_background();
+            }
+            return if document { browser.document(turn).await } else { browser.outline(turn).await };
+        }
         if matches!(name, "browser_upload" | "browser_download")
             || (name == "browser_screenshot" && args["model"] == true)
         {
             ensure!(
-                self.principal.ids.is_empty() && r.worker.is_none() && !turn.conv.unattended(),
+                !r.turn.conv.unattended() && !turn.conv.unattended(),
                 "browser media requires interactive owner"
             );
             return turn.browsers.transfer(turn, name, args, &mut self.tool_media).await;
         }
         if name == "file_preview" {
             ensure!(
-                args["javascript"] != true || self.principal.ids.is_empty(),
-                "capsules cannot run files in the preview browser"
+                args["javascript"] != true || (!r.turn.conv.unattended() && !turn.conv.unattended()),
+                "JavaScript previews are unavailable in scheduled tasks"
             );
             return crate::file_preview::preview(turn, args, &mut self.tool_media).await;
         }
@@ -383,6 +382,29 @@ fn capsule_grants_are_exact_and_bind_aliases_before_defaults() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn capsule_browser_variants_require_exact_grants_and_bound_profiles() -> Result<()> {
+    for (name, mut args) in [
+        ("browser_snapshot", json!({"document":true})),
+        ("browser_snapshot", json!({"format":"dom"})),
+        ("browser_upload", json!({"ref":1})),
+        ("browser_download", json!({"ref":2})),
+        ("browser_screenshot", json!({"model":true})),
+    ] {
+        let mut grant = CapsuleAccess::default();
+        grant.profiles.insert("web".into(), Some("bound".into()));
+        let mut p = Principal { ids: vec!["app".into()], grants: vec![grant] };
+        args["profile"] = json!("web");
+        assert!(p.bind(name, &mut args).is_err());
+        p.grants[0].tools.insert(name.into(), "ask".into());
+        assert!(p.requires_approval(name)?);
+        p.bind(name, &mut args)?;
+        assert_eq!(args["profile"], "bound");
+        assert!(p.bind(name, &mut args).is_err());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn capsule_dispatch_uses_only_the_leaf_grants_and_rechecks_ancestors() -> Result<()> {
     use crate::{api::turn_deps, test_app::TestApp};
@@ -415,6 +437,8 @@ async fn capsule_dispatch_uses_only_the_leaf_grants_and_rechecks_ancestors() -> 
     let manifest = registry(&turn).await?;
     let runner = Runner { turn: &turn, manifest: &manifest, system: "", worker: None };
     let mut host = CodeHost::new(&runner);
+    assert!(host.bindings(false).document);
+    assert_eq!(host.bindings(true).document, host.has("browser_snapshot"));
     assert!(!host.has("time_now") && !host.has("capsule__inner__check"));
     assert!(host.invoke("time_now", json!({})).await.is_err());
     host.enter("outer").await?;

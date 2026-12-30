@@ -168,7 +168,7 @@ Project skills:\n\
     }
 }
 
-fn restore_previous_texts(deps: &mut TurnDeps, edit: bool) {
+fn restore_previous_texts(deps: &mut TurnDeps, edit: bool, unattended: bool) {
     let allows =
         |name| crate::policy::decide(&deps.policy, name, None, false, &Value::Null) != Decision::Deny;
     let mut text = "## Editing custom instructions\n".to_owned();
@@ -180,6 +180,13 @@ fn restore_previous_texts(deps: &mut TurnDeps, edit: bool) {
     }
     deps.prompts.blocks.retain(|b| b.id != "agent");
     restore_templates(&mut deps.prompts);
+    // This fixture predates owner-only input. Restore its original conditional
+    // for noninteractive cases without adding a credential tool to a live turn.
+    if allows("request_credential") && (deps.policy.delegated_by.is_some() || unattended) {
+        let tools = deps.prompts.blocks.iter_mut().find(|b| b.id == "tools").unwrap();
+        let content = tools.content.as_mut().unwrap();
+        *content = content.replace("{{#if request_credential}}\nCredentials go through request_credential; only the Vault ID is returned.{{/if}}", "\nCredentials go through request_credential; only the Vault ID is returned.");
+    }
     let block = deps.prompts.blocks.iter_mut().find(|b| b.id == "instruction_editing").unwrap();
     block.enabled = edit;
     block.content = Some(text);
@@ -238,7 +245,7 @@ async fn matrix(f: &Fixture) -> Result<BTreeMap<String, String>> {
                     if delegated {
                         deps.policy.delegated_by = Some(deps.agent_id);
                     }
-                    restore_previous_texts(&mut deps, edit && !delegated);
+                    restore_previous_texts(&mut deps, edit && !delegated, conv.unattended());
                     if browser {
                         deps.browsers = f.browser.clone();
                     }

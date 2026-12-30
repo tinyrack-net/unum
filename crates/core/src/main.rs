@@ -19,6 +19,7 @@ mod diagnostics;
 mod features;
 mod file_preview;
 mod file_response;
+mod host_features;
 mod llm;
 mod mcp;
 mod mcp_input;
@@ -168,10 +169,21 @@ fn main() -> Result<()> {
     if std::env::args_os().skip(1).eq(["runtime"]) {
         return unum_runtime::worker();
     }
+    // Unoptimized nested capsule dispatch exceeds the default Windows worker
+    // stack. Reserve headroom on debug workers, not in the sandbox or release.
+    #[cfg(all(windows, debug_assertions))]
+    {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(16 * 1024 * 1024)
+            .build()?
+            .block_on(serve())
+    }
+    #[cfg(not(all(windows, debug_assertions)))]
     serve()
 }
 
-#[tokio::main]
+#[cfg_attr(not(all(windows, debug_assertions)), tokio::main)]
 async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(

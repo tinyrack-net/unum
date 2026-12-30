@@ -186,6 +186,22 @@ fn clipped(s: &str, n: usize) -> String {
     if s.len() <= n { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(n)]) }
 }
 impl Worker<'_> {
+    #[cfg(test)]
+    pub(crate) fn test_worker<'a>(
+        parent: &'a Conversation,
+        coordinator: &'a Coordinator,
+        dirty: &'a AtomicBool,
+    ) -> Worker<'a> {
+        Worker {
+            parent,
+            coordinator,
+            id: Uuid::new_v4(),
+            task: Task { agent: "Worker".into(), title: "Report".into(), task: "inspect".into() },
+            dirty,
+            background: true,
+            resumed: false,
+        }
+    }
     pub(crate) fn id(&self) -> Uuid {
         self.id
     }
@@ -200,6 +216,9 @@ impl Worker<'_> {
             "Agent access revoked"
         );
         let p = turn.current_policy().await?;
+        if name == "file_send" {
+            ensure!(turn.capsule.is_none() && p == turn.policy, "File delivery permissions changed");
+        }
         // The parent authorized the handoff. A worker that itself forbids
         // delegation may still do its own work.
         let mut owner = turn.store.policy().await?;

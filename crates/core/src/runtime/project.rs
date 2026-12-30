@@ -129,7 +129,7 @@ impl Definition {
         );
         if !validate {
             code.push_str(
-                "return fn(args,{storage,files,fetch,console,tools,DB,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
+                "return fn(args,{storage,files,fetch,console,tools,browser,DB,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
             );
         }
         let tests = match d.tests {
@@ -156,6 +156,13 @@ impl Snapshot {
         for name in manifest(&self.files)?.keys() {
             let check = async {
                 let script = self.script(Some(name), &Value::Null, true)?;
+                for call in &script.calls {
+                    ensure!(
+                        crate::host_features::capsule_callable(call),
+                        "{call} is not available to capsule code ({:?})",
+                        crate::host_features::required(call)
+                    );
+                }
                 let req = serde_json::from_value(json!({"code":script.code,"modules":self.modules()}))?;
                 let WorkerMessage::Done(out) = Worker::start(req).await?.next().await? else {
                     bail!("unexpected call")

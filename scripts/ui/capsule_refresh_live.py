@@ -5,6 +5,7 @@
 """A capsule refreshing itself from a signed-in site: real server, Chromium and web app.
 
 uv run scripts/ui/capsule_refresh_live.py [out/capsule-refresh-live] [--no-build]
+uv run scripts/ui/capsule_refresh_live.py --no-build --dom-search  # debug server only, no Flutter
 
 Builds the server and web app, then starts both with temporary data, a scripted model
 and a synthetic phone-carrier site. The site is a real https origin: the server's own
@@ -131,6 +132,12 @@ def handler(carrier):
             if url.path.startswith('/ready/'):
                 carrier.ready.add(url.path.split('/')[-1])
                 return self.answer(status=204)
+            if url.path == '/search' and parse_qs(url.query) == {'q': ['mobile']}:
+                return self.answer('''<title>Mobile search</title><nav><a href="/help">Help</a></nav>
+                    <main><h1>Mobile results</h1>
+                    <a class="result" href="/plans/basic">Basic plan</a>
+                    <a class="result" href="/plans/plus">Plus plan</a>
+                    <a href="/search?q=mobile&amp;page=2">Next page</a></main>''')
             if url.path == '/login':
                 return self.answer(LOGIN)
             if url.path == '/enter':  # Preparation only: an earlier sign-in from a chat.
@@ -626,7 +633,46 @@ async def chat(base, token, text):
         return events
 
 
-async def run(cleanup, work, out, built):
+SEARCH = r"""export default async (_, {tools}) => {
+  const profile = 'search';
+  await tools.call('browser_open', {profile, url:'%s/search?q=mobile'});
+  const dom = await tools.call('browser_snapshot', {profile, format:'dom'});
+  const links = [];
+  for (const line of dom.split('\n')) {
+    const match = line.match(/^\[\d+\] a parent=\d+ (\{.*\})$/);
+    if (!match) continue;
+    const attrs = JSON.parse(match[1]);
+    if (attrs.class === 'result') links.push(attrs.href);
+  }
+  return links;
+};""" % SITE
+
+
+async def dom_search(api, base, token):
+    profile = api.post('/api/browser/profiles', json={'name': 'Search fixture'}).raise_for_status().json()
+    lookup = dict(description='Collect result links', entry='search.js', inputSchema={'type': 'object'},
+                  calls=['browser_open', 'browser_snapshot'])
+    manifest = dict(permissions={'profiles': ['search']}, tools={'lookup': lookup})
+    files = {'capsule.json': json.dumps(manifest), 'search.js': SEARCH, 'server.js': 'export default {}'}
+    source = dict(format='unum-capsule-v1', title='Search fixture', files=files)
+    capsule = api.post('/api/capsules/-/import', json=source).raise_for_status().json()['id']
+    path = f'/api/capsules/{capsule}/access'
+    access = api.get(path).raise_for_status().json()
+    access['profiles']['search'] = profile['id']
+    access['tools'].update(dict.fromkeys(lookup['calls'], 'allow'))
+    api.put(path, json=access).raise_for_status()
+    args = json.dumps(dict(capsule=capsule, tool='lookup'))
+    events = await chat(base, token, f'Search @call runtime_run {args} @say {{{{last}}}}')
+    answer = ''.join(e['text'] for e in events if e['type'] == 'assistant_delta')
+    expected = [SITE + '/plans/basic', SITE + '/plans/plus']
+    try:
+        result = json.loads(answer)['result']
+    except (ValueError, KeyError, TypeError) as error:
+        raise AssertionError('Expected a JSON capsule result') from error
+    check(result == expected, 'saved capsule collects only result links from DOM')
+
+
+async def run(cleanup, work, out, built, *, search=False):
     carrier = Carrier()
     async with async_playwright() as pw:
         port, pin = serve(cleanup, work, carrier)
@@ -637,14 +683,19 @@ async def run(cleanup, work, out, built):
         settings = dict(service, CORE_SETUP_CODE='DEV-SETUP', LLM_API_KEY='mock', LLM_MODEL='mock-model',
                         LLM_BASE_URL=f'http://{HOST}:{llm}/v1', BROWSER_BACKEND='cdp', BROWSER_CDP_URL=cdp,
                         RUST_LOG='unum_server=info')
-        base = f'http://{HOST}:' + _start(cleanup, work, settings, 'unum-server', [
-            built['UNUM_TEST_SERVER'], '--listen', f'{HOST}:0', '--data-dir', str(work / 'data'),
-            '--web-dir', built['UNUM_TEST_WEB']], server=True)
+        argv = [built['UNUM_TEST_SERVER'], '--listen', f'{HOST}:0', '--data-dir', str(work / 'data')]
+        if not search:
+            argv.extend(['--web-dir', built['UNUM_TEST_WEB']])
+        base = f'http://{HOST}:' + _start(cleanup, work, settings, 'unum-server', argv, server=True)
         token = setup(base, device='refresh-live')
         api = httpx.Client(base_url=base, headers={'authorization': 'Bearer ' + token}, timeout=60)
         cleanup.callback(api.close)
         policy = api.get('/api/settings/policy').raise_for_status().json()
         api.put('/api/settings/policy', json={**policy, 'mode': 'auto'}).raise_for_status()
+        if search:
+            await dom_search(api, base, token)
+            await remote.close()
+            return
         profile = api.get('/api/browser/profiles').raise_for_status().json()[0]['id']
         call = json.dumps(dict(name='browser_open', arguments=dict(profile=profile, url=SITE + '/enter')))
         close = json.dumps(dict(name='browser_close', arguments=dict(profile=profile)))
@@ -669,21 +720,24 @@ async def run(cleanup, work, out, built):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != '--no-build']
+    search = '--dom-search' in sys.argv
+    args = [a for a in sys.argv[1:] if a not in ('--no-build', '--dom-search')]
     out = Path(args[0] if args else ROOT / 'out/capsule-refresh-live').resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    if not search:
+        out.mkdir(parents=True, exist_ok=True)
     os.chdir(ROOT)
     with tempfile.TemporaryDirectory(prefix='unum-refresh-', ignore_cleanup_errors=True) as tmp, ExitStack() as cleanup:
         work = Path(tmp).resolve()
-        if '--no-build' in sys.argv:
+        if search or '--no-build' in sys.argv:
             suffix = '.exe' if os.name == 'nt' else ''
             built = dict(environment(), UNUM_TEST_SERVER=str(ROOT / f'target/debug/unum-server{suffix}'),
                          UNUM_TEST_WEB=str(ROOT / 'app/build/native-profile'))
         else:
             with lease('rust'), lease('flutter'), (out / 'prepare.log').open('wb') as log:
                 built = prepare(['ui-files'], work, environment(), log)
-        asyncio.run(run(cleanup, work, out, built))
-    print('Artifacts:', out)
+        asyncio.run(run(cleanup, work, out, built, search=search))
+    if not search:
+        print('Artifacts:', out)
 
 
 if __name__ == '__main__':

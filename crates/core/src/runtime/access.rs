@@ -109,7 +109,10 @@ fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleA
     }
     for tool in req.tools {
         ensure!(name(&tool), "invalid tool name");
-        access.tools.insert(tool, "ask".into());
+        // Do not offer a switch for capabilities a capsule cannot receive.
+        if crate::host_features::capsule_callable(&tool) {
+            access.tools.insert(tool, "ask".into());
+        }
     }
     for target in req.network {
         ensure!(origin(&target), "invalid network origin");
@@ -317,6 +320,11 @@ mod tests {
             "tools":{"run":{"calls":["env_exec","env_list"],"read":["a"],"write":["b"],
             "fetch":[{"url":"https://api.example/path"}]}}}))?;
         assert_eq!(a.tools.len(), 4);
+        let search = parse(
+            json!({"permissions":{"profiles":["personal"],"tools":["ask_user","request_credential"]},"tools":{"search":{"calls":["browser_snapshot","browser_enter_code","browser_dialog","browser_request_help"]}}}),
+        )?;
+        assert_eq!(search.tools, BTreeMap::from([("browser_snapshot".into(), "ask".into())]));
+        assert_eq!(search.profiles["personal"], None);
         assert!(a.tools.values().all(|v| v == "ask"));
         assert_eq!(a.network["https://api.example"], "ask");
         assert_eq!(a.network["tls://mail.example:993"], "ask");

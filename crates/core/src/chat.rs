@@ -1874,6 +1874,10 @@ impl Conversation {
     pub fn unattended(&self) -> bool {
         self.with(|s| s.unattended)
     }
+    pub(crate) fn require_attention(&self) {
+        self.with(|s| s.attention = true);
+        self.stop();
+    }
     pub fn needs_attention(&self) -> bool {
         self.with(|s| s.attention)
     }
@@ -1883,8 +1887,7 @@ impl Conversation {
     }
     pub(crate) async fn ask_for(&self, request: RequestKind, detached: bool) -> Option<Answer> {
         if self.unattended() {
-            self.with(|s| s.attention = true);
-            self.stop();
+            self.require_attention();
             return None;
         }
         let id = Uuid::new_v4();

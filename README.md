@@ -387,8 +387,8 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   links or `{"unlink":true}` to remove them. The `default` profile includes
   legacy site data. `POST /api/browser/reset` still closes all of the current
   account's browser sessions and clears site data while keeping login links. Runtime scripts have no direct CDP or page execution
-  access. Interactive inline code declaring `browser_snapshot` can use
-  `await browser.document()` to explore a detached projection in
+  access. Code declaring `browser_snapshot` can use `await browser.document({profile})`
+  (in agent-invoked capsules: `await ctx.browser.document({profile: alias})`) to explore a detached projection in
   QuickJS. Only Browser Hub reads Chromium's DOM snapshot. It retains structural
   attributes, sanitized HTTP(S) links and form controls, not field values
   (except the selected labels of a native `<select>`),
@@ -1433,6 +1433,20 @@ Adding `--live` is **billable**: uses `opencode-go/deepseek-v4.1-flash` with
 `BIFROST_BASE_URL` and `BIFROST_DEV_API_KEY` or the LLM settings in `deploy/.env`.
 The disposable server receives synthetic records only. The report separates
 protocol checks from exact-string recall and obsolete-value mentions.
+
+## Tool availability contract
+
+Classify each built-in in `crates/core/src/host_features.rs`. The inventory test compares
+against `agent::builtins()`; dynamic services still require their own scoped registry.
+Host requirements are not permission grants. Use the same classification for discovery,
+validation and dispatch; check policy, declared calls and live resource bindings separately.
+User input tools are foreground-only, not callable from capsules. Snapshot text, DOM and
+detached documents use the same `browser_snapshot` permission and bound profile.
+Refresh also needs a declared browser origin and no interactive approval. A view has no
+agent turn: its supported handlers and isolated backend-only calls must be reflected in
+both search and execution. Workers may publish using `file_send` via the live parent,
+not by implicitly exporting runtime outputs. Add a positive and a negative test when
+changing a host requirement, including revocation for grants with external effects.
 
 ## Tests
 

@@ -146,18 +146,7 @@ impl Turn<'_> {
 }
 
 fn available_in_context(name: &str, unattended: bool, delegated: bool, capture: bool) -> bool {
-    match name {
-        "subagent_notify" => delegated && !unattended,
-        n if matches!(n, "goal_create" | "goal_update" | "goal_get" | "goal_control")
-            || crate::subagents::is_tool(n) =>
-        {
-            !unattended && !delegated
-        }
-        "file_send" | "instructions_write" | "agent_read" => !delegated,
-        "capsule_save" | "capsule_delete" | "browser_dialog" => !unattended && !delegated,
-        "capsule_capture" => !unattended && !delegated && capture,
-        _ => true,
-    }
+    crate::host_features::required(name).available(unattended, delegated, capture)
 }
 
 #[test]
@@ -174,7 +163,7 @@ fn foreground_tools_are_owner_only() {
         assert!(available_in_context(name, true, false, false));
         assert!(available_in_context(name, false, true, false));
     }
-    assert!(!available_in_context("file_send", false, true, false));
+    assert!(available_in_context("file_send", false, true, false));
     for tool in crate::subagents::controls().into_iter().chain([
         crate::subagents::spec(),
         crate::subagents::spawn_spec(),
@@ -307,7 +296,11 @@ async fn manifest(
     specs.extend(turn.runtime.capsule_specs().await?);
     let mut skills = skill_tools::Permissions::new(policy, turn.skill_access).catalog(turn.skills).await?;
     specs.extend(skills.specs());
-    specs.extend(crate::runtime::specs());
+    let mut runtime = crate::runtime::specs();
+    if delegated {
+        crate::runtime::remove_worker_outputs(&mut runtime);
+    }
+    specs.extend(runtime);
     let capture = turn.capture_renderer().is_some();
     if turn.browsers.configured() {
         specs.extend(crate::browser::specs());
@@ -350,7 +343,11 @@ async fn manifest(
     specs.extend(file_specs());
     specs.extend(features.specs());
     crate::scheduler::tools::prepare(turn, &mut specs).await?;
-    specs.retain(|s| available_in_context(&s.function.name, unattended, delegated, capture));
+    specs.retain(|s| {
+        let name = s.function.name.as_str();
+        available_in_context(name, unattended, delegated, capture)
+            && !(delegated && turn.capsule.is_some() && name == "file_send")
+    });
     let (catalog, specs, capabilities) = crate::composition::assemble(specs, &mcp, policy, &mut skills)?;
     Ok(AgentManifest { capabilities, skills, catalog, specs, mcp, features })
 }
@@ -692,6 +689,12 @@ impl Runner<'_> {
                     Err(e) => (call.function.name.clone(), Value::Null, Some(e)),
                 };
                 let name = actual.as_str();
+                // A stale scheduled plan cannot actually present an input form.
+                if conv.unattended()
+                    && crate::host_features::required(name) == crate::host_features::Requirement::UserInput
+                {
+                    conv.require_attention();
+                }
                 tools::apply_model_defaults(name, &mut args);
                 if problem.is_none()
                     && let Some(project) = turn.project
@@ -934,6 +937,16 @@ async fn authorize(
     args: &Value,
     worker: Option<&crate::subagents::Worker<'_>>,
 ) -> Result<()> {
+    // Only CodeHost with a live worker can project a child onto its parent chat.
+    // A capsule principal drops the agent profiles, so it cannot authorize this edge.
+    if name == "file_send" && (worker.is_some() || turn.policy.delegated_by.is_some()) {
+        anyhow::ensure!(
+            turn.policy.delegated_by.is_some()
+                && turn.capsule.is_none()
+                && worker.is_some_and(|w| !w.parent.unattended()),
+            "Missing delegated file delivery context"
+        );
+    }
     if !available_in_context(
         name,
         turn.conv.unattended(),
@@ -991,7 +1004,7 @@ async fn authorize(
         return Ok(());
     }
     if name == "file_preview" && args["javascript"] == true {
-        return authorize_script(turn, args, worker, current).await;
+        return authorize_script(turn, args, worker, current, capsule_ask).await;
     }
     // Only reads may be remembered across different arguments. No blanket
     // approval for payments, messaging, browser clicks or shell commands.
@@ -1079,6 +1092,7 @@ async fn authorize_script(
     args: &Value,
     worker: Option<&crate::subagents::Worker<'_>>,
     current: Policy,
+    capsule_ask: bool,
 ) -> Result<()> {
     let grant = turn.grant_key(&current, "file_preview:javascript");
     let consent = crate::policy::script_consent(&current, args);
@@ -1090,10 +1104,12 @@ async fn authorize_script(
     );
     // Refuse files that can never run before interrupting the user.
     crate::file_preview::runnable(turn, args).await?;
-    let remember = worker.is_none()
+    let remember = turn.capsule.is_none()
+        && worker.is_none()
         && consent == ScriptConsent::OncePerChat
         && !crate::policy::agent_scoped(&current, "file_preview", None);
-    if consent == ScriptConsent::Allowed || remember && conv.granted(current.revision, &grant) {
+    if !capsule_ask && consent == ScriptConsent::Allowed || remember && conv.granted(current.revision, &grant)
+    {
         return Ok(());
     }
     let summary = "Run this file, written by Unum, in an isolated offline browser. Screenshots, text and errors go to the model. Isolation cannot rule out that scripts transmit data.";
@@ -1137,6 +1153,13 @@ async fn send_files(turn: &Turn<'_>, args: &Value) -> Result<String> {
             files.push(prepare_file(turn, item).await.with_context(|| format!("files[{i}]"))?);
         }
         let output = serde_json::to_string(&files)?;
+        // Staging can block on envd. Do not publish under stale worker permissions.
+        if turn.policy.delegated_by.is_some() {
+            anyhow::ensure!(
+                turn.capsule.is_none() && turn.current_policy().await? == turn.policy,
+                "Permissions changed; request the tool again"
+            );
+        }
         turn.conv.show_attachments(&files).await?;
         Ok(output)
     }
@@ -1255,7 +1278,7 @@ async fn dispatch(
     }
 }
 
-fn current_time(args: &Value, now: chrono::DateTime<chrono::Utc>) -> Result<String> {
+pub(crate) fn current_time(args: &Value, now: chrono::DateTime<chrono::Utc>) -> Result<String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Args {
@@ -1308,6 +1331,9 @@ async fn environment_call(
 
 /// One line for the approval card.
 fn describe(name: &str, args: &Value) -> String {
+    if name == "file_send" {
+        return "Share these files in this chat and the owner's Files library.".into();
+    }
     if name == "goal_control" {
         return match args["action"].as_str() {
             Some("pause") => "Pause this goal and stop the current turn.",

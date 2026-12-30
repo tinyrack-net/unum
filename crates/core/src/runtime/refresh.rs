@@ -42,26 +42,6 @@ impl std::error::Error for NotGranted {}
 const DIALOG: &str = "A website dialog interrupted the refresh. Run the tool from chat.";
 const OUTSIDE: &str = "The page is outside the sites approved for this refresh.";
 
-/// Browser tools by what they do. A new tool is refused until it is classified:
-/// credentials, codes, transfers and handing over control need the owner.
-#[derive(Debug, PartialEq)]
-enum BrowserUse {
-    /// May navigate. Page, destination and landing page must be approved.
-    Act,
-    /// Returns page content. The page it ends on must be approved.
-    Read,
-    Close,
-}
-fn browser_use(name: &str) -> Option<BrowserUse> {
-    Some(match name {
-        "browser_open" | "browser_popup" | "browser_click" | "browser_select" | "browser_type"
-        | "browser_press" | "browser_back" | "browser_resolve" => BrowserUse::Act,
-        "browser_blockers" | "browser_snapshot" | "browser_wait" | "browser_scroll" => BrowserUse::Read,
-        "browser_close" => BrowserUse::Close,
-        _ => return None,
-    })
-}
-
 fn empty_args() -> Value {
     json!({})
 }
@@ -194,7 +174,8 @@ impl Declaration {
     }
 
     fn allows(&self, name: &str) -> bool {
-        callable(name) && (name != "browser_resolve" || self.blockers().iter().any(|r| r.kind == "modal"))
+        crate::host_features::refresh_callable(name)
+            && (name != "browser_resolve" || self.blockers().iter().any(|r| r.kind == "modal"))
     }
 
     /// Refuse access an unattended run can never have.
@@ -247,13 +228,6 @@ impl Declaration {
         }
         script_digest(&scope)
     }
-}
-
-fn callable(name: &str) -> bool {
-    if crate::browser::is_browser_tool(name) {
-        return browser_use(name).is_some();
-    }
-    !matches!(name, "ask_user" | "request_credential")
 }
 
 // Unattended execution needs standing Run consent. The shared runtime checks

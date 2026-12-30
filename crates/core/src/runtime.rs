@@ -161,24 +161,25 @@ pub fn is_tool(name: &str) -> bool {
 // Shared by discovery and declaration validation. A visible model tool may
 // require interaction or a separate runtime entry point.
 pub(crate) fn callable(name: &str) -> bool {
-    !crate::subagents::is_tool(name)
-        && !matches!(
-            name,
-            "tool_execute"
-                | "tool_search"
-                | "goal_create"
-                | "goal_update"
-                | "goal_get"
-                | "goal_control"
-                | "ask_user"
-                | "request_credential"
-                | "browser_request_help"
-                | "browser_dialog"
-        )
-        && (!crate::runtime::is_tool(name) || name.starts_with("capsule__"))
+    crate::host_features::required(name).from_code()
 }
 
 const CALL_HINT: &str = " Inline: declare calls and use await tools.call(name,args).";
+
+// A direct tools.call("file_send", ...) has a worker and a per-call approval.
+// Implicit runtime outputs do not. Keep the schema consistent with allowed().
+pub(crate) fn remove_worker_outputs(specs: &mut [ToolSpec]) {
+    for spec in specs {
+        let key = match spec.function.name.as_str() {
+            "runtime_run" | "dry_run" => "write",
+            "fetch" => "save_to",
+            _ => continue,
+        };
+        if let Some(props) = spec.function.parameters["properties"].as_object_mut() {
+            props.remove(key);
+        }
+    }
+}
 
 pub(crate) fn compose_specs(specs: &mut [ToolSpec], caps: &crate::composition::Capabilities) {
     let call = caps.names().any(callable);
@@ -214,6 +215,21 @@ pub(crate) fn compose_specs(specs: &mut [ToolSpec], caps: &crate::composition::C
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[test]
+fn worker_file_send_does_not_enable_implicit_runtime_outputs() {
+    let mut tools = specs();
+    remove_worker_outputs(&mut tools);
+    compose_specs(&mut tools, &["file_send", "runtime_run", "fetch"].into_iter().collect());
+    for name in ["runtime_run", "dry_run", "fetch"] {
+        let tool = tools.iter().find(|s| s.function.name == name).unwrap();
+        let props = &tool.function.parameters["properties"];
+        assert!(props.get("write").is_none() && props.get("save_to").is_none());
+        if name != "fetch" {
+            assert!(props.get("calls").is_some());
         }
     }
 }
@@ -1159,7 +1175,10 @@ async fn run(
     limits::check("write grants", s.write.len(), 16)?;
     limits::check("fetch grants", s.fetch.len(), 8)?;
     limits::check("tool grants", s.calls.len(), 32)?;
-    let bindings = host.bindings(capsule_name.is_none());
+    let mut bindings = host.bindings(capsule_name.is_none());
+    if turn.policy.delegated_by.is_some() {
+        bindings.write = false;
+    }
     if let Some(mut req) = mock {
         req.bindings = Some(bindings);
         req.pod_db_write = pod_db.is_some();
@@ -1181,6 +1200,10 @@ async fn run(
             && (!has_tests || !out.tests.is_empty());
         return Ok(json!({"dry_run":true,"ok":ok,"output":out}).to_string());
     }
+    ensure!(
+        turn.policy.delegated_by.is_none() || s.write.is_empty(),
+        "delegated file publishing unavailable"
+    );
     if let Some(id) = capsule_name.as_ref().and_then(Value::as_str) {
         host.enter(id).await?;
         let access = access::load(turn.server, id).await?;

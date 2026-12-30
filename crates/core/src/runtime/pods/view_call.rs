@@ -100,6 +100,123 @@ mod tests {
     use super::*;
     use crate::test_app::TestApp;
     #[tokio::test]
+    async fn view_and_exposed_tool_share_only_approved_reads() -> Result<()> {
+        let test = TestApp::new().await?;
+        let app = &test.app;
+        let r = &app.runtime;
+        // Only the server backend may discover this isolated sibling, even
+        // though both entry points have the same capsule-wide grants.
+        r.manage("capsule_create", &json!({"capsule":"math"})).await?;
+        let math =
+            json!({"tools":{"sum":{"description":"sum","entry":"op.js","inputSchema":{"type":"object"}}}});
+        for (path, content) in [("capsule.json", math.to_string()), ("op.js", "export default ()=>1".into())]
+        {
+            r.manage("capsule_write", &json!({"capsule":"math","path":path,"content":content})).await?;
+        }
+        let manifest = json!({"tools":{"clock":{
+            "description":"clock","entry":"clock.js","view":true,"inputSchema":{"type":"object"},
+            "calls":["time_now", "device_list", "env_list", "file_search", "ask_user", "capsule__math__sum"]
+        }}});
+        let files = Files::from([
+            ("capsule.json".into(), manifest.to_string()),
+            ("public/app.html".into(), "<main/>".into()),
+            ("public/app.js".into(), String::new()),
+            ("public/app.css".into(), String::new()),
+            (
+                "server.js".into(),
+                "export default {async fetch(r,e){return Response.json(await e.UNUM.search({}))}}".into(),
+            ),
+            (
+                "clock.js".into(),
+                r#"export default async (_, {tools}) => {
+                const {matches} = await tools.search({});
+                const clock = await tools.call('time_now', {timezone:'Asia/Seoul'});
+                const files = await tools.call('file_search', {query:'missing'});
+                const devices = await tools.call('device_list');
+                const envs = await tools.call('env_list');
+                return [matches.map(m=>m.name).sort(), clock.timezone, files.files, devices, envs];
+            }"#
+                .into(),
+            ),
+        ]);
+        r.put_pod(
+            PodSource {
+                id: "clock".into(),
+                title: "Clock".into(),
+                revision: 0,
+                description: None,
+                icon: None,
+                color: None,
+                files,
+                code: String::new(),
+            },
+            false,
+        )
+        .await?;
+        let call = || {
+            r.pod_http(
+                app,
+                "clock",
+                PodHttpInput {
+                    revision: 1,
+                    generation: Some(0),
+                    request: PodRequest {
+                        path: "/api/__unum/call".into(),
+                        method: "POST".into(),
+                        content_type: Some("application/json".into()),
+                        body: Some(json!({"tool":"clock","args":{}}).to_string()),
+                    },
+                },
+                Access::Browser,
+            )
+        };
+        let search = || {
+            r.pod_http(
+                app,
+                "clock",
+                PodHttpInput {
+                    revision: 1,
+                    generation: Some(0),
+                    request: PodRequest {
+                        path: "/api/list".into(),
+                        method: "GET".into(),
+                        content_type: None,
+                        body: None,
+                    },
+                },
+                Access::Browser,
+            )
+        };
+        assert_eq!(call().await?.response.status, 500);
+        let mut access = crate::runtime::access::load(app, "clock").await?;
+        for decision in access.tools.values_mut() {
+            *decision = "allow".into();
+        }
+        crate::runtime::access::save(app, "clock", access).await?;
+        let mut policy = app.store.policy().await?;
+        policy.rules.insert("time_now".into(), Decision::Ask);
+        app.store.set_policy(policy).await?;
+        assert!(!search().await?.response.body.contains("time_now"));
+        assert_eq!(call().await?.response.status, 500);
+        let mut policy = app.store.policy().await?;
+        policy.rules.insert("time_now".into(), Decision::Auto);
+        policy.rules.insert("capsule:run:math".into(), Decision::Auto);
+        app.store.set_policy(policy).await?;
+        let listing = search().await?;
+        assert!(listing.response.body.contains("time_now"));
+        assert!(!listing.response.body.contains("ask_user"));
+        assert!(listing.response.body.contains("capsule__math__sum"));
+        let out = call().await?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.response.body)?,
+            json!({"ok":true,"result":[
+                ["device_list", "env_list", "file_search", "time_now"], "Asia/Seoul", [], [], []
+            ]})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn view_sdk_exposes_only_declared_tools_and_commits_once() -> Result<()> {
         let test = TestApp::new().await?;
         let app = &test.app;

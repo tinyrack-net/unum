@@ -75,6 +75,76 @@ async fn worker_intersects_live_profiles_and_original_restrictions() -> Result<(
 }
 
 #[tokio::test]
+async fn worker_file_send_requires_parent_approval_and_publishes_only_to_parent() -> Result<()> {
+    use crate::subagents::{Coordinator, Worker};
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let parent = app.conversations.create("owner", None).await?;
+    let child = parent.child("private task".into());
+    let coordinator = Coordinator::default();
+    let dirty = std::sync::atomic::AtomicBool::new(false);
+    let worker = Worker::test_worker(&parent, &coordinator, &dirty);
+    let mut profiles = app.store.agent_profiles().await?;
+    profiles.agents[0].permissions.insert("file_send".into(), Ask);
+    let mut profile = profiles.agents[0].clone();
+    profile.id = Uuid::new_v4();
+    profile.name = "Worker".into();
+    profile.permissions.insert("file_send".into(), Auto);
+    profiles.agents.push(profile.clone());
+    let mut profiles = app.store.set_agent_profiles(profiles).await?;
+    let deps = turn_deps(app, &parent, LlmClient::unconfigured(), None).await?;
+    let mut turn = deps.turn(&child);
+    turn.policy.delegated_by = Some(turn.agent_id);
+    turn.agent_id = profile.id;
+    policy::delegate(&mut turn.policy, &profile.permissions);
+    let manifest = registry(&turn).await?;
+    assert!(manifest.capabilities.has("file_send"));
+    let runner = Runner { turn: &turn, manifest: &manifest, system: "", worker: Some(&worker) };
+    let mut host = CodeHost::new(&runner);
+    let args = json!({"files":[{"name":"report.txt","text":"delivered"}]});
+    assert!(authorize(&turn, &manifest.mcp, "file_send", &args, None).await.is_err());
+    let mut events = parent.open().events;
+    let answer = async {
+        let CoreToClient::Request { id, request } = events.recv().await? else { panic!() };
+        let RequestKind::Approval {
+            tool,
+            arguments,
+            summary,
+            remember_chat: false,
+            remember_service: false,
+            ..
+        } = request
+        else {
+            panic!()
+        };
+        assert_eq!(tool, "file_send");
+        assert_eq!(arguments, args);
+        assert!(summary.contains("Report") && summary.contains("Files"));
+        assert!(app.attachments.list(parent.id).await?.is_empty());
+        parent.respond(&app.vault, id, RequestResponse::Approve).await
+    };
+    let request = host.invoke("file_send", args.clone());
+    let (result, response) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(request, answer) })
+            .await?;
+    response?;
+    let published: Value = serde_json::from_str(&result?)?;
+    let files = app.attachments.list(parent.id).await?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(published[0]["id"], json!(files[0].id));
+    assert!(app.attachments.list(child.id).await?.is_empty());
+    assert!(parent.active_history().2.is_empty());
+    profiles.agents[0].permissions.insert("file_send".into(), Deny);
+    app.store.set_agent_profiles(profiles).await?;
+    assert!(host.dispatch("file_send", &args).await.is_err());
+    assert_eq!(app.attachments.list(parent.id).await?.len(), 1);
+    drop(host);
+    turn.policy = turn.current_policy().await?;
+    assert!(!registry(&turn).await?.capabilities.has("file_send"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn profile_ask_ignores_chat_grants_and_rejects_stale_approval() -> Result<()> {
     let test = TestApp::new().await?;
     let app = &test.app;
@@ -189,5 +259,128 @@ async fn manifest_round_trip_does_not_retain_hidden_tools_or_grant_dependencies(
     let (restored, again) = prepare(&deps.turn(&conv), false).await?;
     assert_eq!(initial, restored);
     assert_eq!(all.capabilities, again.capabilities);
+    Ok(())
+}
+
+// Only Chromium is simulated: use the real capsule principal, catalog, browser hub and DOM projection.
+async fn search_browser(
+    socket: axum::extract::ws::WebSocket,
+    captures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use axum::extract::ws::Message;
+    let mut socket = socket;
+    let mut url = json!("about:blank");
+    while let Some(Ok(Message::Text(msg))) = socket.recv().await {
+        let req: Value = serde_json::from_str(&msg).unwrap();
+        let result = match req["method"].as_str().unwrap() {
+            "Target.createBrowserContext" => json!({"browserContextId":"ctx"}),
+            "Target.createTarget" => json!({"targetId":"page"}),
+            "Target.getTargetInfo" => json!({"targetInfo":{"targetId":"page","browserContextId":"ctx"}}),
+            "Page.getFrameTree" => json!({"frameTree":{"frame":{"id":"page","loaderId":"doc","url":url}}}),
+            "Page.navigate" => {
+                url = req["params"]["url"].clone();
+                let loaded = json!({"method":"Page.loadEventFired","params":{}});
+                if socket.send(Message::Text(loaded.to_string().into())).await.is_err() {
+                    break;
+                }
+                json!({"frameId":"page"})
+            }
+            "Accessibility.getFullAXTree" => json!({"nodes":[]}),
+            "Page.createIsolatedWorld" => json!({"executionContextId":1}),
+            "Runtime.evaluate" => json!({"result":{"objectId":"body"}}),
+            "Runtime.callFunctionOn" => json!({"result":{"value":[]}}),
+            "DOMSnapshot.captureSnapshot" => {
+                captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                json!({"strings":["HTML","BODY","A","#text","visible","1","none","read-only","class","hit","Search result"],
+                    "documents":[{"nodes":{
+                        "parentIndex":[-1,0,1,2,3],"nodeName":[-1,0,1,2,3],"nodeType":[9,1,1,1,3],
+                        "backendNodeId":[1,2,3,4,5],"attributes":[[],[],[],[8,9],[]],
+                        "shadowRootType":{"index":[]},"pseudoType":{"index":[]}},
+                        "layout":{"nodeIndex":[1,2,3,4],"styles":[[4,5,4,6,7],[4,5,4,6,7],[4,5,4,6,7],[4,5,4,6,7]],
+                            "bounds":[[],[],[],[0,0,10,10]],"text":[-1,-1,-1,10]}}]})
+            }
+            _ => json!({}),
+        };
+        let reply = json!({"id":req["id"],"result":result});
+        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn websearch_capsule_dom_snapshot_respects_tool_and_profile_access() -> Result<()> {
+    use crate::runtime::access;
+    use axum::{
+        Json, Router,
+        extract::ws::WebSocketUpgrade,
+        routing::{any, get},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let captures = Arc::new(AtomicUsize::new(0));
+    let hits = captures.clone();
+    let cdp = Router::new()
+        .route(
+            "/json/version",
+            get(|| async { Json(json!({"webSocketDebuggerUrl":"ws://localhost/devtools/browser/test"})) }),
+        )
+        .route(
+            "/devtools/{*path}",
+            any(move |ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(move |socket| search_browser(socket, hits))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, cdp).await.unwrap() });
+    let test = TestApp::open("sqlite::memory:", Some(url)).await?;
+    let app = &test.app;
+    let conv = app.conversations.create("websearch", None).await?;
+    let profile = app.browsers.profile_settings(&app.vault).await?[0].id;
+    let mut policy = app.store.policy().await?;
+    for key in ["browser_open", "browser_snapshot", "browser_site", "browser_action_url"] {
+        policy.rules.insert(key.into(), Auto);
+    }
+    app.store.set_policy(policy).await?;
+    let manifest = json!({"permissions":{"profiles":["search"]},"tools":{"lookup":{
+        "description":"Lookup","entry":"lookup.js","calls":["browser_open","browser_snapshot"],
+        "inputSchema":{"type":"object"}
+    }}});
+    let source = serde_json::from_value(json!({"id":"websearch","title":"Web search","revision":0,
+        "files":{"capsule.json":manifest.to_string(),"lookup.js":"export default async () => 1",
+            "server.js":"export default {fetch(){return Response.json(null)}}"}}))?;
+    app.runtime.put_pod(source, false).await?;
+    let mut grant = access::load(app, "websearch").await?;
+    grant.profiles.insert("search".into(), Some(profile.to_string()));
+    grant.tools.insert("browser_open".into(), "allow".into());
+    grant.tools.insert("browser_snapshot".into(), "allow".into());
+    let mut grant = access::save(app, "websearch", grant).await?;
+    let deps = turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
+    let turn = deps.turn(&conv);
+    let manifest = registry(&turn).await?;
+    let runner = Runner { turn: &turn, manifest: &manifest, system: "", worker: None };
+    let mut host = CodeHost::new(&runner);
+    host.enter("websearch").await?;
+    host.invoke("browser_open", json!({"profile":"search","url":"https://search.example/"})).await?;
+    let args = json!({"profile":"search","format":"dom"});
+    let outline = host.invoke("browser_snapshot", args.clone()).await?;
+    assert!(outline.contains(r#"text="Search result""#), "{outline}");
+    assert_eq!(captures.load(Ordering::SeqCst), 1);
+    let raw = json!({"profile":profile,"format":"dom"});
+    let err = host.invoke("browser_snapshot", raw).await.unwrap_err();
+    assert!(err.to_string().contains("bound profile alias"), "{err}");
+    grant.tools.insert("browser_snapshot".into(), "deny".into());
+    access::save(app, "websearch", grant).await?;
+    let err = host.invoke("browser_snapshot", args.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("access changed"), "{err}");
+    let mut fresh = CodeHost::new(&runner);
+    fresh.enter("websearch").await?;
+    let err = fresh.invoke("browser_snapshot", args).await.unwrap_err();
+    assert!(err.to_string().contains("does not allow browser_snapshot"), "{err}");
+    assert_eq!(captures.load(Ordering::SeqCst), 1);
+    server.abort();
     Ok(())
 }
