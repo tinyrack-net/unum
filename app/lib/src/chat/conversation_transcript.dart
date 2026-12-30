@@ -713,7 +713,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         children.add(prepare);
       }
       if (turn >= 0 &&
-          !(latest && widget.rejected != null) &&
+          !(latest && (widget.running || widget.rejected != null)) &&
           (widget.responder != null || (!partial && answer.isNotEmpty)) &&
           (item is! _AssistantItem || latest && preparing) &&
           // A prompt sent before any reply leaves no response to act on.
@@ -722,10 +722,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         insetRows.add(children.length);
         children.add(
           () => TRChatResponse(
-            footer: ReplyActions(
-              key: ValueKey(number),
-              child: latest && widget.running ? null : actions(latest),
-            ),
+            footer: ReplyActions(key: ValueKey(number), child: actions(latest)),
           ),
         );
       }
@@ -996,7 +993,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           text: text,
           latest: latest,
           streaming: streaming,
-          reserveActions: !streaming,
           complete: endsTurn,
           actions: actions,
           fresh: fresh,

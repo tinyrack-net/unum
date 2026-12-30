@@ -58,7 +58,7 @@ void main() {
   });
 
   for (final density in TRUiDensity.values) {
-    testWidgets('reply actions keep their space at $density', (tester) async {
+    testWidgets('only visible actions take space at $density', (tester) async {
       Widget render(bool done) => TRUiDensityScope(
         density: density,
         child: reply('Final line', done: done),
@@ -68,9 +68,10 @@ void main() {
       expect(find.byType(CopyIconButton), findsNothing);
       await tester.pumpWidget(render(true));
       expect(find.byType(CopyIconButton), findsOneWidget);
-      expect(tester.getRect(find.byType(TRChatResponse)), rect);
+      final completed = tester.getRect(find.byType(TRChatResponse));
+      expect(completed.height, greaterThan(rect.height));
       await tester.pumpAndSettle();
-      expect(tester.getRect(find.byType(TRChatResponse)), rect);
+      expect(tester.getRect(find.byType(TRChatResponse)), completed);
     });
   }
 
