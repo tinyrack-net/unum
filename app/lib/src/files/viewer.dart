@@ -9,6 +9,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../control_sizes.dart';
 import '../core_client.dart';
 import '../session.dart';
+import '../pages/home_shell.dart' show DrawerSwipeBlock;
 import '../live_resources.dart';
 import '../l10n/localization.dart';
 import 'actions.dart';
@@ -223,7 +224,7 @@ class _FileWorkspaceState extends State<FileWorkspace> {
       final file = current;
       if (file == null) return content;
       void close() => open(null);
-      final viewer = KeyedSubtree(
+      final viewer = DrawerSwipeBlock(
         key: panel,
         child: file(
           close,

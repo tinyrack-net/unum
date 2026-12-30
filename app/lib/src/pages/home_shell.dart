@@ -37,6 +37,48 @@ import 'sidebar_anchor.dart';
 
 part 'command_center.dart';
 
+/// A visible workspace panel owns horizontal gestures, even if it was
+/// opened on a wide layout before the shell switched to a drawer.
+class DrawerSwipeBlock extends StatefulWidget {
+  const DrawerSwipeBlock({required this.child, super.key});
+  final Widget child;
+
+  @override
+  State<DrawerSwipeBlock> createState() => _DrawerSwipeBlockState();
+}
+
+class _DrawerSwipeBlockState extends State<DrawerSwipeBlock> {
+  _HomeShellState? _owner;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = (ModalRoute.isCurrentOf(context) ?? true) && TickerMode.valuesOf(context).enabled;
+    // Layout and route transitions can reparent the panel. Update the shell
+    // only after the final tree for this frame is known.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final next = visible ? context.findAncestorStateOfType<_HomeShellState>() : null;
+      if (next == _owner) return;
+      _owner?._blockSwipe(this, false);
+      _owner = next;
+      _owner?._blockSwipe(this, true);
+    });
+  }
+
+  @override
+  void dispose() {
+    final owner = _owner;
+    if (owner != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => owner._blockSwipe(this, false));
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 /// Signed-in chrome: the main sidebar (new chat, conversations, settings at
 /// the bottom) beside the routed content. On phones the sidebar is a drawer
 /// opened by [menuButton] or a rightward swipe.
@@ -132,6 +174,18 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
   }
 
   final _shell = TRAppShellController();
+  final _swipeBlocks = <_DrawerSwipeBlockState>{};
+
+  void _blockSwipe(_DrawerSwipeBlockState panel, bool active) {
+    final wasEmpty = _swipeBlocks.isEmpty;
+    if (active) {
+      _swipeBlocks.add(panel);
+    } else {
+      _swipeBlocks.remove(panel);
+    }
+    if (mounted && wasEmpty != _swipeBlocks.isEmpty) setState(() {});
+  }
+
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
   // Row elements can be recycled at any scroll offset, including the selected
@@ -310,7 +364,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
     final mobile = breakpoint.isMobile(MediaQuery.sizeOf(context).width);
     final visible = ModalRoute.isCurrentOf(context) ?? true;
     final chat = TRAppShell(
-      swipeMobileDrawer: true,
+      swipeMobileDrawer: _swipeBlocks.isEmpty,
       loadingLabel: context.l10n.homeLoadingPage,
       controller: _shell,
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
