@@ -13,14 +13,128 @@
       throw Error('Missing tool fixture: ' + name);
     return tool_results[name].shift();
   }
-  let projectDocument;
-  const browser = bindings && !bindings.document ? undefined : {
-    async document(target = {}) {
-      const rows = invoke('browser_snapshot', {tool: {name: 'browser_snapshot', arguments: {...target, document: true}}});
+  const browser = bindings && !bindings.document ? undefined : (() => {
+    let projectDocument;
+    const tick = browserTick;
+    function tool(name, args) {
+      return invoke(name, {tool: {name, arguments: args}});
+    }
+    function snapshotDocument(target) {
+      const rows = tool('browser_snapshot', {...target, document: true});
       projectDocument ??= loadProjection();
       return projectDocument(rows);
-    },
-  };
+    }
+    function bind({profile, tab = 'main'}) {
+      if (typeof profile !== 'string' || !profile || typeof tab !== 'string' || !tab)
+        throw TypeError('Expected browser profile and optional tab name');
+      return {profile, tab};
+    }
+    function checkSelector(selector) {
+      if (typeof selector !== 'string' || !selector.trim()) throw TypeError('Expected a CSS selector');
+    }
+    function page(target, openingSnapshot) {
+      // Copy only explicit arguments. Neither options nor a borrowed method can retarget a page.
+      const send = (name, args) => tool(name, {...args, ...target});
+      // Record identities before exposing a mutable detached tree, never trust a caller's .ref.
+      let elements;
+      function read() {
+        elements = undefined;
+        return snapshotDocument(target);
+      }
+      function remember(doc) {
+        elements = new WeakMap();
+        for (const node of doc.querySelectorAll('*')) elements.set(node, node.ref);
+        return doc;
+      }
+      function first(selector) {
+        checkSelector(selector);
+        return read().querySelector(selector);
+      }
+      function resolve(ref) {
+        if (typeof ref === 'string') {
+          checkSelector(ref);
+          const matches = read().querySelectorAll(ref);
+          if (matches.length !== 1) throw Error(`Expected exactly one match, got ${matches.length}`);
+          ref = matches[0].ref;
+        } else if (typeof ref === 'object' && ref !== null) {
+          if (!elements?.has(ref)) throw TypeError('Expected an Element from the latest document of this page');
+          ref = elements.get(ref);
+        }
+        if (!Number.isSafeInteger(ref) || ref <= 0) throw TypeError('Expected a positive integer ref');
+        return ref;
+      }
+      function action(name, args) {
+        elements = undefined;
+        return send(name, args);
+      }
+      return Object.freeze({
+        openingSnapshot,
+        async snapshot({format = 'text'} = {}) {
+          if (format !== 'text' && format !== 'dom') throw TypeError('Expected text or dom');
+          return send('browser_snapshot', {format});
+        },
+        async document() { return remember(read()); },
+        async text(selector) { return first(selector)?.textContent.trim() ?? null; },
+        async exists(selector) { return first(selector) !== null; },
+        async attribute(selector, name) {
+          if (typeof name !== 'string' || !name.trim()) throw TypeError('Expected an attribute name');
+          return first(selector)?.getAttribute(name) ?? null;
+        },
+        async links(selector = 'a[href]') {
+          checkSelector(selector);
+          const doc = read();
+          const roots = new Set(doc.querySelectorAll(selector));
+          const links = [];
+          for (const link of doc.querySelectorAll('a[href]')) {
+            for (let node = link; node; node = node.parentElement) {
+              if (!roots.has(node)) continue;
+              links.push({text: link.textContent.trim(), href: link.getAttribute('href'), ref: link.ref});
+              break;
+            }
+          }
+          return links;
+        },
+        async waitFor(selector, {timeoutMs = 5000} = {}) {
+          checkSelector(selector);
+          if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 10000)
+            throw RangeError('Expected timeoutMs from 0 to 10000');
+          const deadline = tick(0) + timeoutMs;
+          // One immediate read, then back off. Never retry a host error or perform an action.
+          for (let attempt = 0; attempt < 13; attempt++) {
+            const doc = read();
+            const match = doc.querySelector(selector);
+            if (match) {
+              remember(doc);
+              return match;
+            }
+            const remaining = deadline - tick(0);
+            const delay = Math.min(250 * 2 ** attempt, 1000, remaining);
+            if (delay <= 0 || tick(delay) >= deadline) break;
+          }
+          return null;
+        },
+        async close() { return action('browser_close'); },
+        async click(ref) { return action('browser_click', {ref: resolve(ref)}); },
+        async type(ref, text) { return action('browser_type', {ref: resolve(ref), text}); },
+        async press(key) { return action('browser_press', {key}); },
+        async select(ref, value) { return action('browser_select', {ref: resolve(ref), value}); },
+        async fillSecret({ref, credential, field = 'password'}) {
+          if (typeof credential !== 'string' || !credential) throw TypeError('Expected a credential ID or alias');
+          return action('browser_fill_secret', {ref: resolve(ref), secret: credential, field});
+        },
+      });
+    }
+    return {
+      async document(target = {}) { return snapshotDocument(target); },
+      page(options) { return page(bind(options)); },
+      async open(options) {
+        const target = bind(options);
+        const openingSnapshot = tool('browser_open', {...target, url: options.url});
+        return page(target, openingSnapshot);
+      },
+    };
+  })();
+  delete globalThis.browserTick;
   const tools = {
     async search(query = {}) { return invoke('tool_search', {search: query}); },
     async call(name, args = {}) { return invoke(name, {tool: {name, arguments: args}}); },

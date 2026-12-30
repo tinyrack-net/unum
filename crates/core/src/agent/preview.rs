@@ -32,6 +32,8 @@ pub(crate) async fn build(
         (b.search, "tools.search"),
         (b.call, "tools.call"),
         (b.document, "browser.document"),
+        (b.document, "browser.page"),
+        (b.document && caps.has("browser_open"), "browser.open"),
         (b.read, "files.read"),
         (b.read, "files.readText"),
         (b.write, "files.write"),

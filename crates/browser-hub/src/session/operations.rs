@@ -172,7 +172,7 @@ impl Remote {
 }
 const INSPECT: &str = concat!(include_str!("blockers.js"), "\n", include_str!("inspect.js"));
 impl Session {
-    pub(super) async fn secure_focus(&self, node: u64, script: &str) -> Result<Value> {
+    pub(super) async fn inspect_node(&self, node: u64, script: &str) -> Result<Value> {
         self.isolated(Some(node)).await?.invoke(script, Value::Null).await
     }
     async fn isolated(&self, node: Option<u64>) -> Result<Remote> {

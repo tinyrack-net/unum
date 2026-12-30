@@ -181,6 +181,62 @@ pub(crate) fn remove_worker_outputs(specs: &mut [ToolSpec]) {
     }
 }
 
+// Keep the runnable example next to the code argument, not in every system prompt.
+fn code_help(caps: &crate::composition::Capabilities) -> String {
+    let mut help = String::from(
+        "Async JS body only. Start with statements and return JSON, no outer function or Markdown. Example: return args.n*2. Host refusal ends the run, even inside try/catch; never retry.",
+    );
+    if !caps.has("browser_snapshot") {
+        return help;
+    }
+    if caps.has("browser_open") && caps.has("browser_close") {
+        help.push_str(" Browser example (calls: browser_open, browser_snapshot, browser_close): const page=await browser.open({profile:'ID',tab:'lookup',url:'https://example.org/'}); try {const doc=await page.document();return doc.querySelector('h1')?.textContent.trim()??null} finally {await page.close()} page.openingSnapshot is the initial text.");
+    } else {
+        help.push_str(" Existing tab example (calls: browser_snapshot): const page=browser.page({profile:'ID',tab:'lookup'}); return await page.text('h1');");
+    }
+    help.push_str(" Await page methods. Reads and CSS resolution use browser_snapshot: text(css), exists(css), attribute(css,name), links(css) -> [{text,href,ref}], document() -> detached DOM, snapshot({format:'text'}), waitFor(css,{timeoutMs:2000}) -> Element or null. Use .textContent.trim(), .getAttribute('href') (already absolute), .ref. No URL constructor. Re-read after actions. Targets: unique CSS, latest Element or numeric ref.");
+    for (name, method) in [
+        ("browser_click", "click(css)"),
+        ("browser_type", "type(css,text)"),
+        ("browser_press", "press('Enter')"),
+        ("browser_select", "select(css,visibleLabel) directly, no option nodes"),
+        ("browser_fill_secret", "fillSecret({ref:css,credential:'ID',field:'password'})"),
+    ] {
+        if caps.has(name) {
+            help.push_str(&format!(" Declare {name} for page.{method}."));
+        }
+    }
+    if caps.has("browser_click") {
+        help.push_str(" For first of many: const d=await page.document(); await page.click(d.querySelector('a.hit').ref);");
+    }
+    help
+}
+
+const CALLS_DESCRIPTION: &str =
+    "Exact tool names allowed in tools.call(name, args). Saved capsules use their manifest.";
+const PAGE_CALLS: &str = r#"For open/read/close declare ["browser_open","browser_snapshot","browser_close"]. All page reads including document, waitFor, links, text and every CSS action require browser_snapshot. The openingSnapshot property needs no extra read. Add the individual action tools used. Never invent tool names."#;
+
+#[test]
+fn page_examples_follow_the_effective_catalog() {
+    let mut tools = specs();
+    for (names, expected, absent) in [
+        (
+            vec!["runtime_run", "browser_open", "browser_close", "browser_snapshot", "browser_select"],
+            "page.select(",
+            "browser_click",
+        ),
+        (vec!["runtime_run", "browser_snapshot"], "browser.page(", "browser_open"),
+        (vec!["runtime_run"], "no outer function", "browser"),
+    ] {
+        compose_specs(&mut tools, &names.into_iter().collect());
+        let f = &tools.iter().find(|t| t.function.name == "runtime_run").unwrap().function;
+        let help = f.parameters["properties"]["code"]["description"].as_str().unwrap();
+        assert!(help.contains(expected) && !help.contains(absent), "{help}");
+        let calls = &f.parameters["properties"]["calls"]["description"];
+        assert_eq!(calls == PAGE_CALLS, expected == "page.select(");
+    }
+}
+
 pub(crate) fn compose_specs(specs: &mut [ToolSpec], caps: &crate::composition::Capabilities) {
     let call = caps.names().any(callable);
 
@@ -192,6 +248,19 @@ pub(crate) fn compose_specs(specs: &mut [ToolSpec], caps: &crate::composition::C
                 props.remove("save_to");
             }
             "runtime_run" | "dry_run" => {
+                if let Some(calls) = props.get_mut("calls") {
+                    calls["description"] = json!(if ["browser_open", "browser_snapshot", "browser_close"]
+                        .into_iter()
+                        .all(|n| caps.has(n))
+                    {
+                        PAGE_CALLS
+                    } else {
+                        CALLS_DESCRIPTION
+                    });
+                }
+                if let Some(code) = props.get_mut("code") {
+                    code["description"] = json!(code_help(caps));
+                }
                 for (key, capability) in [
                     ("read", "file_read"),
                     ("inputs", "file_read"),
@@ -263,7 +332,7 @@ pub fn specs() -> Vec<ToolSpec> {
     let names = json!({"type":"array","items":string});
     let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
-    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":"Exact tool names allowed in tools.call(name, args). Saved capsules use their manifest."});
+    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":CALLS_DESCRIPTION});
     run["tests"] = string.clone();
     run["tool"] = string.clone();
     run["capsule"] = string.clone();

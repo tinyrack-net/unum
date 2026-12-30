@@ -146,6 +146,35 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn host_denial_aborts_wait_before_js_can_resume() -> Result<()> {
+        // Exercise the child and IPC loop: a host Err is not a catchable JSON error reply.
+        struct Deny(Budget);
+        impl Host for Deny {
+            fn budget(&mut self) -> &mut Budget {
+                &mut self.0
+            }
+            fn call(&mut self, frame: Frame) -> BoxFuture<'_, Result<Reply>> {
+                let Frame::Tool { name, arguments } = frame else { panic!("expected tool") };
+                assert_eq!(name, "browser_snapshot");
+                assert_eq!(arguments, json!({"profile":"p","tab":"main","document":true}));
+                Box::pin(async { anyhow::bail!("snapshot denied by host") })
+            }
+        }
+
+        let req = serde_json::from_value(json!({"live":true,"code":r#"
+            const page = browser.page({profile:'p'});
+            try { await page.waitFor('input'); } catch (_) {}
+            await tools.call('after_denial', {});
+            return 'resumed';
+        "#}))?;
+        let mut host = Deny(Budget::default());
+        let error = live(&mut host, req).await.unwrap_err();
+        assert_eq!(error.to_string(), "snapshot denied by host");
+        assert_eq!(host.0.calls, 1, "no polling retry or follow-up call");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn every_host_gets_the_shared_limits() -> Result<()> {
         assert_limits(&mut Echo(Budget::default()), || Frame::Search(json!({}))).await;
         let mut host = Echo(Budget::default());

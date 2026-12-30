@@ -247,28 +247,22 @@ impl Browsers {
         Ok((session, replaced))
     }
     pub(crate) async fn outline(&self, turn: &Turn<'_>) -> Result<String> {
-        self.watch_dialog(turn, "browser_snapshot", self.outline_page(turn)).await
-    }
-    async fn outline_page(&self, turn: &Turn<'_>) -> Result<String> {
-        let conv = turn.conv;
-        let session = self.existing(conv.id).await?;
-        let page = session.target(None).await?;
-        self.access(turn, page.url()).await?;
-        let rows = session.document().await?;
-        session.validate_page(&page).await?;
-        blockers::snapshot(&session, &page, render_outline(&rows)?).await
+        self.watch_dialog(turn, "browser_snapshot", self.project_page(turn, true)).await
     }
     pub(crate) async fn document(&self, turn: &Turn<'_>) -> Result<String> {
-        self.watch_dialog(turn, "browser_snapshot", self.document_page(turn)).await
+        self.watch_dialog(turn, "browser_snapshot", self.project_page(turn, false)).await
     }
-    async fn document_page(&self, turn: &Turn<'_>) -> Result<String> {
-        let conv = turn.conv;
-        let session = self.existing(conv.id).await?;
+    async fn project_page(&self, turn: &Turn<'_>, outline: bool) -> Result<String> {
+        let session = self.existing(turn.conv.id).await?;
         let page = session.target(None).await?;
         self.access(turn, page.url()).await?;
         let rows = session.document().await?;
         session.validate_page(&page).await?;
-        Ok(rows.to_string())
+        if outline {
+            blockers::snapshot(&session, &page, render_outline(&rows)?).await
+        } else {
+            Ok(rows.to_string())
+        }
     }
     async fn help(&self, turn: &Turn<'_>) -> Result<String> {
         let conv = turn.conv;

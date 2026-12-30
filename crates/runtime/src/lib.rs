@@ -108,6 +108,17 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             ctx.eval(include_str!("../dom/projection.js"))
         }
         ctx.globals().set("loadProjection", Function::new(ctx.clone(), load_projection)?)?;
+        // QuickJS has no event loop. Sleep only this disposable worker, charged to its
+        // active budget. Elapsed time includes host calls, unlike the CPU watchdog.
+        ctx.globals().set(
+            "browserTick",
+            Function::new(ctx.clone(), move |delay_ms: u32| {
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms.min(1000).into()));
+                }
+                start.elapsed().as_millis() as u32
+            })?,
+        )?;
         if let Some(handle) = db.clone() {
             ctx.globals().set(
                 "podSql",
@@ -211,6 +222,170 @@ mod tests {
             assert_eq!(out.error, None);
             assert_eq!(out.result, json!([["call"], ["readText", "read"], "undefined", "undefined"]));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn browser_page_keeps_its_target_and_uses_individual_tools() -> Result<()> {
+        let req = json!({"live":true,"code":r#"
+            const opts = {profile:'p', tab:'t', url:'https://example.org'};
+            const page = await browser.open(opts);
+            opts.profile = opts.tab = 'other';
+            const button = (await page.document(opts)).querySelector('button');
+            await page.click.call(opts, button.ref);
+            await page.type(2, 'text');
+            await page.press('Enter');
+            await page.select(3, 'Blue');
+            await page.fillSecret({...opts, ref:4, credential:'login'});
+            return [page.openingSnapshot, await page.snapshot(),
+                    await page.snapshot({...opts, format:'dom'}), await page.close()];
+        "#});
+        let expected = [
+            ("browser_open", json!({"url":"https://example.org"})),
+            ("browser_snapshot", json!({"document":true})),
+            ("browser_click", json!({"ref":1})),
+            ("browser_type", json!({"ref":2,"text":"text"})),
+            ("browser_press", json!({"key":"Enter"})),
+            ("browser_select", json!({"ref":3,"value":"Blue"})),
+            ("browser_fill_secret", json!({"ref":4,"secret":"login","field":"password"})),
+            ("browser_snapshot", json!({"format":"text"})),
+            ("browser_snapshot", json!({"format":"dom"})),
+            ("browser_close", json!({})),
+        ]
+        .into_iter();
+        let expected = std::cell::RefCell::new(expected);
+        let out = run(serde_json::from_value(req)?, move |frame| {
+            let Frame::Tool { name, arguments } = frame else { panic!("expected tool") };
+            let (tool, mut args) = expected.borrow_mut().next().unwrap();
+            args["profile"] = json!("p");
+            args["tab"] = json!("t");
+            assert_eq!(name, tool);
+            assert_eq!(arguments, args);
+            let value = if arguments["document"] == true {
+                json!([[-1, "html", null, null], [0, "button", null, 1]])
+            } else {
+                json!(name)
+            };
+            Some(json!({"value":value}).to_string())
+        });
+        assert_eq!(out.error, None);
+        assert_eq!(
+            out.result,
+            json!(["browser_open", "browser_snapshot", "browser_snapshot", "browser_close"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn browser_page_reads_first_match_and_collects_links_in_document_order() -> Result<()> {
+        let rows = json!([
+            [-1,"html",null,1], [0,"nav",null,2], [1,"a",null,3,{"href":"https://a.test/"}],
+            [2,"#text"," A ",null], [1,"a",null,4], [0,"a",null,5,{"href":"https://b.test/"}]
+        ]);
+        let req = json!({"tool_results":{"browser_snapshot":vec![rows; 9]},"code":r#"
+            const p = browser.page({profile:'p'});
+            return [await p.text('a'), await p.text('aside'), await p.exists('a'),
+                    await p.exists('aside'), await p.attribute('a','href'), await p.attribute('a','id'),
+                    await p.links(), await p.links('nav, nav a'), await p.links('aside')];
+        "#});
+        let out = run(serde_json::from_value(req)?, |_| panic!("unexpected host call"));
+        assert_eq!(out.error, None);
+        let a = json!({"text":"A","href":"https://a.test/","ref":3});
+        let b = json!({"text":"","href":"https://b.test/","ref":5});
+        assert_eq!(out.result, json!(["A", null, true, false, "https://a.test/", null, [a, b], [a], []]));
+        assert_eq!(out.trace, vec!["tool browser_snapshot"; 9]);
+        Ok(())
+    }
+
+    #[test]
+    fn browser_page_resolves_only_unique_selectors_and_current_elements() -> Result<()> {
+        let req = json!({"live":true,"code":r#"
+            const p = browser.page({profile:'p'}), other = browser.page({profile:'p'});
+            async function reject(ref) {
+                try { await p.click(ref); } catch { return; }
+                throw Error('accepted invalid ref');
+            }
+            for (const bad of [0, -1, 1.5, Infinity, null, {}, '', 'missing', 'input']) await reject(bad);
+            const old = await p.waitFor('button');
+            const foreign = (await other.document()).querySelector('button');
+            await reject(foreign);
+            const doc = await p.document(), button = doc.querySelector('button');
+            for (const bad of [old, {ref:1,ownerDocument:doc}, Object.create(button)]) await reject(bad);
+            await p.click(button);
+            await reject(button);
+            await p.type('input.user', 'text');
+            await p.select(await p.waitFor('select'), 'Blue');
+            return await p.fillSecret({profile:'other',ref:'input.password',credential:'login'});
+        "#});
+        let out = run(serde_json::from_value(req)?, |frame| {
+            let Frame::Tool { name, mut arguments } = frame else { panic!("expected tool") };
+            assert_eq!(arguments["profile"], "p");
+            assert_eq!(arguments["tab"], "main");
+            let value = match name.as_str() {
+                "browser_snapshot" => {
+                    assert_eq!(arguments["document"], true);
+                    json!([[-1,"html",null,9],[0,"button",null,1],[0,"input",null,2,{"class":"user"}],
+                           [0,"select",null,3],[0,"input",null,4,{"class":"password"}]])
+                }
+                _ => arguments.take(),
+            };
+            Some(json!({"value":value}).to_string())
+        });
+        assert_eq!(out.error, None);
+        assert_eq!(
+            out.result,
+            json!({"profile":"p","tab":"main","ref":4,"secret":"login","field":"password"})
+        );
+        let mut expected = vec!["tool browser_snapshot"; 5];
+        expected.extend([
+            "tool browser_click",
+            "tool browser_snapshot",
+            "tool browser_type",
+            "tool browser_snapshot",
+            "tool browser_select",
+            "tool browser_snapshot",
+            "tool browser_fill_secret",
+        ]);
+        assert_eq!(out.trace, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn browser_wait_reads_fresh_documents_and_never_acts() -> Result<()> {
+        let empty = json!([[-1, "html", null, null]]);
+        let ready = json!([[-1, "html", null, null], [0, "button", null, 7]]);
+        let req = json!({"tool_results":{"browser_snapshot":[empty,ready,empty]},"code":r#"
+            const page = browser.page({profile:'p'});
+            const button = await page.waitFor('button');
+            const missing = await page.waitFor('button', {timeoutMs:0});
+            return [button.ref, missing];
+        "#});
+        let out = run(serde_json::from_value(req)?, |_| panic!("unexpected host call"));
+        assert_eq!(out.error, None);
+        assert_eq!(out.result, json!([7, null]));
+        assert_eq!(out.trace, vec!["tool browser_snapshot"; 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn browser_wait_rejects_invalid_timeouts_and_stops_on_denial() -> Result<()> {
+        let req = json!({"live":true,"code":r#"
+            const page = browser.page({profile:'p'});
+            for (const timeoutMs of [-1, 10001, NaN, Infinity, '1', 0.5]) {
+                try { await page.waitFor('input', {timeoutMs}); }
+                catch (e) { if (e instanceof RangeError) continue; throw e; }
+                throw Error('accepted invalid timeout');
+            }
+            return await page.waitFor('input');
+        "#});
+        let out = run(serde_json::from_value(req)?, |frame| {
+            let Frame::Tool { name, arguments } = frame else { panic!("expected tool") };
+            assert_eq!(name, "browser_snapshot");
+            assert_eq!(arguments, json!({"profile":"p","tab":"main","document":true}));
+            Some(json!({"error":"denied"}).to_string())
+        });
+        assert!(out.error.unwrap().contains("denied"));
+        assert_eq!(out.trace, vec!["tool browser_snapshot"]);
         Ok(())
     }
 
