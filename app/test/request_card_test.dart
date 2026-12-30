@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:unum_app/src/chat/chat_markdown.dart' show CopyIconButton;
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -503,6 +504,55 @@ void main() {
       expect(answers.dismissed, isEmpty);
     });
 
+    testWidgets('Enter commits composing Korean and advances exactly one step', (tester) async {
+      final answers = await pump(tester);
+      await tester.tap(find.text('News'));
+      await tester.showKeyboard(find.byType(EditableText));
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '소식',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange(start: 1, end: 2),
+        ),
+      );
+      await tester.pump();
+      final options = tester.widget<TRChatRequestOptions>(find.byType(TRChatRequestOptions));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('Deliver how?'), findsOneWidget);
+      expect(options.otherController!.value.composing, TextRange.empty);
+      expect(answers.sent, isEmpty);
+      await tester.tap(find.text('Email'));
+      await tester.pump();
+      await tester.tap(find.text('Next'));
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText), '끝');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(answers.sent.single.first.other, '소식');
+      expect(answers.sent.single.first.selected, [1]);
+      expect(answers.sent.single.last.other, '끝');
+    });
+
+    testWidgets('Done ignores whitespace and sends a single typed answer once', (tester) async {
+      final answers = await pump(
+        tester,
+        questions: const QuestionsRequest([
+          Question(question: 'Tea?', options: ['Tea'], other: true),
+        ]),
+      );
+      await tester.enterText(find.byType(EditableText), '  ');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(answers.sent, isEmpty);
+      await tester.enterText(find.byType(EditableText), ' Water ');
+      final options = tester.widget<TRChatRequestOptions>(find.byType(TRChatRequestOptions));
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      options.onOtherSubmitted!(' Water ');
+      await tester.pump();
+      expect(answers.sent.single.single.other, 'Water');
+    });
+
     testWidgets('skipped steps stay editable and Next never jumps past a saved draft', (tester) async {
       final answers = await pump(tester);
       Future<void> tap(String label) async {
@@ -515,7 +565,6 @@ void main() {
       await tap('Email');
       await tap('Next');
       await tester.enterText(find.byType(EditableText), 'No ads');
-      await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pump();
       expect(answers.sent, isEmpty);
       await tap('Previous');
