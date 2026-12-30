@@ -12,23 +12,43 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use unum_proto::skills::{PutSkill, SkillAccess, SkillFile, SkillSource, SkillSummary};
 
+// Only direct model reads have activation semantics. Keep raw reads for code and references.
+const LOADED: &str = "Skill loaded into active context:\n";
+
+fn main_document(args: &Value) -> bool {
+    args["file"].as_str().is_none_or(|path| normalize_path(path).is_ok_and(|p| p == "SKILL.md"))
+}
+
+pub(crate) fn model_read(args: &Value, output: String, unchanged: bool) -> String {
+    if !main_document(args) {
+        return output;
+    }
+    if unchanged {
+        return format!(
+            "Skill {} is already loaded and unchanged. Its instructions remain in context.",
+            args["name"]
+        );
+    }
+    format!("{LOADED}{output}")
+}
+
 // Use the actual model history, not the UI transcript or a session-wide cache.
 // Rendered SKILL.md includes the name, revision, capability projection and file list.
 // Reference documents are literal file reads, not activations.
 pub(crate) fn already_loaded(history: &[crate::llm::Message], args: &Value, output: &str) -> bool {
-    if args["file"].as_str().is_some_and(|path| path != "SKILL.md") {
+    if !main_document(args) {
         return false;
     }
     let mut calls = &[][..];
     for message in history {
         if message.role != "tool" {
             calls = message.tool_calls.as_slice();
-        } else if message.content.as_deref() == Some(output)
-            && calls.iter().any(|call| {
-                call.function.name == "skill_read"
-                    && message.tool_call_id.as_deref() == Some(call.id.as_str())
-            })
-        {
+        } else if message.content.as_deref().is_some_and(|text| {
+            // Accept existing histories without rewriting any cached prefix.
+            text == output || text.strip_prefix(LOADED) == Some(output)
+        }) && calls.iter().any(|call| {
+            call.function.name == "skill_read" && message.tool_call_id.as_deref() == Some(call.id.as_str())
+        }) {
             return true;
         }
     }
@@ -118,7 +138,12 @@ pub(crate) fn specs(read: bool, create: bool, update: bool) -> Vec<ToolSpec> {
     if read {
         add("skill_list", "List enabled skills and current revisions.", &[], &[]);
         add("skill_tree", "List relative paths and revision without reading contents.", &["name"], &["name"]);
-        add("skill_read", "Read SKILL.md or one relative file.", &["name", "file"], &["name"]);
+        add(
+            "skill_read",
+            "Load SKILL.md or read one relative file. Loaded skills remain available across turns while in context. Repeating an unchanged SKILL.md read returns status only, not the body.",
+            &["name", "file"],
+            &["name"],
+        );
     }
     if create || update {
         add(
@@ -363,6 +388,18 @@ mod tests {
         assert!(!already_loaded(&history, &args, "new revision"));
         assert!(!already_loaded(&history, &json!({"name":"guide","file":"ref.md"}), body));
         assert!(!already_loaded(&history[2..], &args, body));
+        let loaded = model_read(&args, body.into(), false);
+        history[1] = Message::tool("a", &loaded);
+        assert!(already_loaded(&history, &json!({"name":"guide","file":"./SKILL.md"}), body));
+        assert!(!already_loaded(&history, &args, "new revision"));
+        assert!(!already_loaded(&history[2..], &args, body));
+        let status = model_read(&args, body.into(), true);
+        assert!(status.contains("guide") && !status.contains("revision: 1"));
+        history[1] = Message::tool("a", status);
+        assert!(!already_loaded(&history, &args, body));
+        let reference = json!({"name":"guide","file":"references/example.md"});
+        assert_eq!(model_read(&reference, body.into(), false), body);
+        history[1] = Message::tool("a", body);
         history[0].tool_calls[0].function.name = "env_exec".into();
         assert!(!already_loaded(&history, &args, body));
     }
