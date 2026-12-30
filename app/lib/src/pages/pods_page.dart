@@ -640,11 +640,14 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                   ].join(' · '),
                 ),
                 onPressed: busy ? null : () => _manage(item, editInfo),
-                trailing: item.runAllowed
-                    ? TRButton(onPressed: busy ? null : () => openCapsule(item), child: Text(l.capsuleOpen))
-                    : null,
-                disclosure: !item.runAllowed,
               ),
+              if (item.runAllowed)
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.externalLink),
+                  label: Text(l.capsuleOpen),
+                  disclosure: false,
+                  onPressed: busy ? null : () => openCapsule(item),
+                ),
             ],
           ),
           Section.list(

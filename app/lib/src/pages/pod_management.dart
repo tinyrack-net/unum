@@ -614,7 +614,7 @@ class _AppearancePickerState extends State<_AppearancePicker> {
               : palette
               ? l.capsuleColorLabel(key)
               : l.capsuleIconLabel(key),
-          intent: palette ? TRIntent.neutral : style.intent,
+          intent: palette ? AppAction.swatch : style.intent,
           appearance: style.appearance,
           icon: key.isEmpty
               ? const Icon(LucideIcons.sparkles)
@@ -643,10 +643,10 @@ class _AppearancePickerState extends State<_AppearancePicker> {
     Widget grid(Iterable<String> values, {required bool palette}) => LayoutBuilder(
       builder: (context, box) {
         final entries = values.toList();
-        final capacity = box.maxWidth ~/ TRSpacing.twoExtraLarge;
+        final capacity = box.maxWidth ~/ ProductLayout.capsuleMark(large: false);
         final columns = capacity >= 8 ? 8 : 4;
         return Column(
-          spacing: TRSpacing.extraSmall,
+          spacing: TRLayoutGap.caption,
           children: [
             for (var i = 0; i < entries.length; i += columns)
               Row(

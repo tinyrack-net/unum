@@ -120,8 +120,8 @@ class AppEditor extends StatelessWidget {
             content: body,
             actions: Wrap(
               alignment: WrapAlignment.end,
-              spacing: TRSpacing.small,
-              runSpacing: TRSpacing.small,
+              spacing: TRLayoutGap.action,
+              runSpacing: TRLayoutGap.action,
               children: [
                 TRButton(
                   appearance: AppAction.cancel,

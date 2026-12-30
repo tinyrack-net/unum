@@ -3,6 +3,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 /// Visual policy only. The domain still decides availability, confirmation
 /// and side effects. Keep actual Tinyrack controls visible to slot checkers.
 abstract final class AppAction {
+  static const swatch = TRIntent.neutral;
   static const commit = TRIntent.primary;
   static const destructive = TRIntent.danger;
   static const auxiliary = TRAppearance.ghost;
