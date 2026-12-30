@@ -115,7 +115,6 @@ void main() {
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: ConnectPage(
-          initialUrl: 'https://example.test',
           onLocal: () async {
             starts++;
             await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -128,10 +127,11 @@ void main() {
     );
     await t.pumpAndSettle();
     final l = t.element(find.byType(ConnectPage)).l10n;
-    VoidCallback action(String name) =>
-        t.widget<TRButton>(find.ancestor(of: find.text(name), matching: find.byType(TRButton))).onPressed!;
+    VoidCallback action(String name) => t
+        .widget<TRNavigationRow>(find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow)))
+        .onPressed!;
     final local = action(l.desktopStart);
-    final remote = t.widgetList<TRButton>(find.byType(TRButton)).last.onPressed!;
+    final remote = action(l.connectExisting);
     local();
     local();
     remote();
@@ -139,6 +139,10 @@ void main() {
     await t.pumpAndSettle();
     expect((starts, connects), (1, 0));
     remote();
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), 'example.test');
+    await t.pumpAndSettle();
+    await t.tap(find.text(l.authConnect).last);
     await t.pumpAndSettle();
     expect(connects, 1);
   });
@@ -233,11 +237,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(EditableText), mode == 'mixed' ? findsNWidgets(3) : findsNothing);
+      expect(find.byType(EditableText), findsNothing);
       await tester.tap(find.text('Continue with Example ID'));
       expect(started, isTrue);
     });
   }
+  testWidgets('expired password session explains the return to login', (t) async {
+    final l = lookupAppLocalizations(const Locale('en'));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: LoginPage(config: config, status: status(true), oidcError: l.errorExpired, onSignedIn: (_) {}),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text(l.errorExpired), findsOneWidget);
+  });
   for (final width in [320.0, 1280.0]) {
     testWidgets('empty code feedback and help at $width', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 800));
