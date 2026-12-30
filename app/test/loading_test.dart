@@ -1,3 +1,5 @@
+import 'package:unum_app/src/pages/settings_page.dart' show SettingsCategory;
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -13,7 +15,7 @@ import 'package:unum_app/src/loading.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/pages/agent_permissions.dart';
 import 'package:unum_app/src/pages/permission_editor.dart';
-import 'package:unum_app/src/pages/archive_page.dart';
+import 'package:unum_app/src/pages/data_page.dart';
 import 'package:unum_app/src/pages/files_page.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
@@ -191,8 +193,7 @@ void main() {
       final view = switch (page) {
         'notes' => NotesPage(session: session),
         'schedules' => SchedulesPage(session: session),
-        'files' => FilesSettings(session: session),
-        _ => ArchiveSettings(session: session),
+        _ => DataSettings(session: session, category: SettingsCategory.parse(page)!),
       };
       await tester.pumpWidget(_app(view));
       final form = find.byType(TRSettingsForm);

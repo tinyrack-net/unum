@@ -1,5 +1,3 @@
-import 'package:flutter/services.dart';
-
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
 
@@ -71,7 +69,6 @@ class _AboutPageState extends State<AboutPage> {
   Widget build(BuildContext context) {
     final session = widget.session;
     final l = context.l10n;
-    final address = CoreConfig.normalize(session.config!.baseUrl);
     return SettingsPage(
       pattern: const Information(),
       leading: widget.leading,
@@ -83,6 +80,7 @@ class _AboutPageState extends State<AboutPage> {
             Widget group(TRNavigationRow? update) => ValueListenableBuilder<bool?>(
               valueListenable: session.isDemo ? _preview : automaticUpdates,
               builder: (context, enabled, _) => TRSettingsGroup(
+                key: SettingsTarget.anchor(context, 'version'),
                 children: [
                   TRNavigationRow(
                     leading: const Icon(LucideIcons.tag),
@@ -113,25 +111,6 @@ class _AboutPageState extends State<AboutPage> {
                         }
                       },
                     ),
-                  TRNavigationRow(
-                    leading: const Icon(LucideIcons.server),
-                    label: Text(l.authAddress),
-                    description: Text(address),
-                    trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
-                    disclosure: false,
-                    onPressed: () async {
-                      try {
-                        await Clipboard.setData(ClipboardData(text: address));
-                        if (context.mounted) {
-                          TRToast.show(context, message: l.addressCopied, variant: TRStatusVariant.success);
-                        }
-                      } on PlatformException {
-                        if (context.mounted) {
-                          TRToast.show(context, message: l.copyFailed, variant: TRStatusVariant.danger);
-                        }
-                      }
-                    },
-                  ),
                 ],
               ),
             );

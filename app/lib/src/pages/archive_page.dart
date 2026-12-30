@@ -15,7 +15,6 @@ import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
-import '../text_roles.dart';
 import 'settings_page.dart' show SettingsCategory, SettingsUp;
 
 class ArchiveSettings extends StatefulWidget {
@@ -145,30 +144,6 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
     });
   }
 
-  Future<void> changeDays(int? days) async {
-    final data = archive;
-    if (data == null || days == null || days == data.days) return;
-    final l = context.l10n;
-    var count = 0;
-    if (days > 0) {
-      int? preview;
-      await run(() async {
-        preview = await widget.session.api.archiveCount(days: days);
-      });
-      if (!mounted || preview == null) return;
-      count = preview!;
-      if (!await confirmSettingsDanger(
-        context,
-        title: l.archiveRetention,
-        description: l.archiveRetentionWarning(retentionPeriod(l, days), count),
-        action: l.commonApply,
-      )) {
-        return;
-      }
-    }
-    if (mounted) await _write(() => widget.session.api.setArchiveDays(days, count));
-  }
-
   Future<void> remove(ConversationSummary chat) async {
     final l = context.l10n;
     if (await confirmSettingsDanger(
@@ -233,31 +208,6 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
   Widget buildArchive(BuildContext context) {
     final l = context.l10n;
     final data = archive;
-    if (!widget.viewer) {
-      return SettingsPage(
-        pattern: Workspace([viewerSearchAction(context, l.archiveSearchTitle, SettingsCategory.archive)]),
-        leading: widget.leading,
-        heading: const SettingsHeading.category(SettingsCategory.archive),
-        error: error,
-        retry: retryRead,
-        children: [
-          TRSettingsForm(
-            children: [
-              retentionChoice(
-                context,
-                label: l.archiveRetention,
-                days: data?.days,
-                loading: data == null && busy,
-                enabled: data != null && !locked,
-                onChanged: changeDays,
-              ),
-            ],
-          ),
-          if ((data?.days ?? 0) > 0) AppText.support(l.archiveExpiryHint),
-          viewerLink(context, l.manageArchive, SettingsCategory.archive),
-        ],
-      );
-    }
     final date = DateFormat.yMd(l.localeName);
     final rows = data?.conversations ?? const <ArchivedConversation>[];
     final hasMore = data?.nextCursor != null;
@@ -266,7 +216,9 @@ class _ArchiveSettingsState extends State<ArchiveSettings>
     return SettingsPage(
       pattern: const Workspace([]),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(l.manageArchive),
+      heading: widget.viewer
+          ? SettingsHeading.secondary(l.manageArchive)
+          : const SettingsHeading.category(SettingsCategory.archive),
       error: error,
       retry: retryRead,
       tools: BrowseTools(

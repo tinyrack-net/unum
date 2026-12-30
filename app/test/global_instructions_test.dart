@@ -58,6 +58,17 @@ void main() {
     expect(_agent.withPermissions(const {}).inheritInstructions, isTrue);
   });
 
+  testWidgets('agents list opens global instructions above the individual agents', (t) async {
+    await _open(t, '/settings/agents', _profiles);
+    final summary = find.text('Shared by every agent set to use them.');
+    expect(t.getTopLeft(summary).dy, lessThan(t.getTopLeft(find.text('Original')).dy));
+    expect(find.text('shared text'), findsNothing);
+    await _tap(t, 'Global instructions');
+    expect(find.text('shared text'), findsOneWidget);
+    expect(find.text('Let Unum edit global instructions'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('global instructions are edited on their own page', (t) async {
     final session = await _open(t, '/settings/instructions', _profiles);
     TRIconButton save() =>
@@ -122,13 +133,15 @@ void main() {
   testWidgets('an older server keeps the previous editor', (t) async {
     await _open(
       t,
-      '/settings/agents/a',
+      '/settings/agents',
       const AgentProfiles(
         revision: 1,
         defaultId: 'a',
         agents: [AgentProfile(id: 'a', name: 'A', instructions: 'own text')],
       ),
     );
+    expect(find.text('Global instructions'), findsNothing);
+    await _tap(t, 'A');
     expect(find.byType(TRSelect<bool>), findsNothing);
     expect(find.text('own text'), findsOneWidget);
     expect(find.text('Let Unum edit instructions'), findsOneWidget);

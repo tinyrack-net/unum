@@ -233,6 +233,13 @@ abstract final class Routes {
     _ => detail(category, 'browse'),
   };
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
+  // Preserve public flat URLs while stacking child pages over their parent in settings.
+  static String settingsEntry(SettingsCategory c) => switch (c.parent) {
+    null => settingsCategory(c),
+    final parent => '${settingsCategory(parent)}/${_childPath(c)}',
+  };
+  static String _childPath(SettingsCategory c) =>
+      c == SettingsCategory.instructions ? 'instructions/global' : c.slug;
   static String detail(SettingsCategory category, String id) =>
       '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
   static String agentPreview(String id) => '${detail(SettingsCategory.agents, id)}/preview';
@@ -422,10 +429,24 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     pageBuilder: (context, state) => settingsPage(
       context,
       key: ValueKey(category),
-      child: SettingsCategoryPage(session: session, category: category),
+      child: state.uri.fragment.isEmpty
+          ? SettingsCategoryPage(session: session, category: category)
+          : SettingsTarget(
+              section: state.uri.fragment,
+              child: SettingsCategoryPage(session: session, category: category),
+            ),
     ),
     routes: switch (category) {
-      SettingsCategory.agents => [_agentEditor(session, '')],
+      SettingsCategory.agents => [
+        for (final child in SettingsCategory.destinations.where((c) => c.parent == category))
+          _detail(
+            session,
+            Routes._childPath(child),
+            (_) => SettingsCategoryPage(session: session, category: child),
+            draft: child == SettingsCategory.instructions ? SettingsDraft.instructions : null,
+          ),
+        _agentEditor(session, ''),
+      ],
       SettingsCategory.model => [
         _detail(
           session,
@@ -450,12 +471,16 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           draft: SettingsDraft.environment,
         ),
       ],
-      SettingsCategory.account => [
+      SettingsCategory.account || SettingsCategory.users => [
         _detail(
           session,
           ':id',
-          (s) =>
-              AccountSettingsPage(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
+          (s) => AccountSettingsPage(
+            session: session,
+            management: category == SettingsCategory.users,
+            id: s.pathParameters['id']!,
+            leading: const SettingsUp(),
+          ),
           draft: SettingsDraft.account,
         ),
       ],
@@ -552,7 +577,7 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           ],
         ),
       ],
-      SettingsCategory.files => [legacy('browse')],
+      SettingsCategory.files => [legacy('browse'), GoRoute(path: 'manage', redirect: (_, _) => Routes.files)],
       SettingsCategory.notes => [legacy('browse'), legacy('browse/:id'), legacy(':id')],
       SettingsCategory.scheduledTasks => [
         legacy('browse'),

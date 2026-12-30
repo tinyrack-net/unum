@@ -26,6 +26,8 @@ import 'home_shell.dart';
 import 'global_instructions_page.dart';
 import 'instructions_page.dart';
 import 'chat_settings_page.dart';
+import 'general_page.dart';
+import 'data_page.dart';
 import 'developer_page.dart';
 import 'about_page.dart';
 import 'mcp_page.dart';
@@ -34,9 +36,7 @@ import 'provider_dialog.dart';
 import 'provider_flow.dart';
 import 'provider_form.dart';
 import 'capsules_page.dart';
-import 'archive_page.dart';
 import 'account_editor.dart';
-import 'files_page.dart';
 import 'notes_page.dart';
 import 'schedules_page.dart';
 import 'skills_page.dart';
@@ -45,41 +45,52 @@ import 'browser_page.dart';
 import 'vault_page.dart';
 
 enum _SettingsGroup {
-  unum,
-  features,
-  workspace,
-  security,
+  experience,
+  agents,
+  connections,
+  automation,
+  identity,
+  admin,
   app;
 
   String label(AppLocalizations l) => switch (this) {
-    _SettingsGroup.unum => l.settingsUnum,
-    _SettingsGroup.features => l.settingsFeatures,
-    _SettingsGroup.workspace => l.settingsWorkspace,
-    _SettingsGroup.security => l.settingsSecurity,
-    _SettingsGroup.app => l.settingsApp,
+    experience => l.settingsExperience,
+    agents => l.profileAgents,
+    connections => l.settingsConnections,
+    automation => l.settingsAutomation,
+    admin => l.accountAdmin,
+    identity => l.settingsIdentity,
+    app => l.settingsApp,
   };
 }
 
 enum SettingsCategory {
-  model(_SettingsGroup.unum, LucideIcons.sparkles),
-  instructions(_SettingsGroup.unum, LucideIcons.scrollText),
-  agents(_SettingsGroup.unum, LucideIcons.bot),
-  chat(_SettingsGroup.unum, LucideIcons.messageSquare),
-  skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
-  notes(_SettingsGroup.features, LucideIcons.notebook),
-  scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
-  capsules(_SettingsGroup.features, LucideIcons.blocks),
-  environments(_SettingsGroup.workspace, LucideIcons.server),
-  mcp(_SettingsGroup.workspace, LucideIcons.plug),
-  files(_SettingsGroup.workspace, LucideIcons.folder),
-  archive(_SettingsGroup.workspace, LucideIcons.archive),
-  policy(_SettingsGroup.security, LucideIcons.shieldCheck),
-  vault(_SettingsGroup.security, LucideIcons.lockKeyhole),
-  browser(_SettingsGroup.security, LucideIcons.globe),
-  account(_SettingsGroup.security, LucideIcons.userRound),
-  thisDevice(_SettingsGroup.app, LucideIcons.smartphone),
+  general(_SettingsGroup.experience, LucideIcons.settings),
+  chat(_SettingsGroup.experience, LucideIcons.messageSquare),
+  model(_SettingsGroup.agents, LucideIcons.sparkles),
+  agents(_SettingsGroup.agents, LucideIcons.bot),
+  instructions(_SettingsGroup.agents, LucideIcons.scrollText),
+  skills(_SettingsGroup.agents, LucideIcons.bookOpenText),
+  environments(_SettingsGroup.connections, LucideIcons.server),
+  mcp(_SettingsGroup.connections, LucideIcons.plug),
+  browser(_SettingsGroup.connections, LucideIcons.globe),
+  thisDevice(_SettingsGroup.connections, LucideIcons.smartphone),
+  notes(_SettingsGroup.automation, LucideIcons.notebook),
+  scheduledTasks(_SettingsGroup.automation, LucideIcons.calendarClock),
+  files(_SettingsGroup.automation, LucideIcons.folder),
+  archive(_SettingsGroup.automation, LucideIcons.archive),
+  capsules(_SettingsGroup.automation, LucideIcons.blocks),
+  account(_SettingsGroup.identity, LucideIcons.userRound),
+  policy(_SettingsGroup.identity, LucideIcons.shieldCheck),
+  vault(_SettingsGroup.identity, LucideIcons.lockKeyhole),
+  users(_SettingsGroup.admin, LucideIcons.users),
   about(_SettingsGroup.app, LucideIcons.info),
   developer(_SettingsGroup.app, LucideIcons.code);
+
+  SettingsCategory? get parent => switch (this) {
+    instructions => agents,
+    _ => null,
+  };
 
   // Capsules retain their heading metadata, but live in the main library.
   static final destinations = values.where((c) => c != capsules);
@@ -89,7 +100,9 @@ enum SettingsCategory {
   final IconData icon;
   String label(AppLocalizations l) => switch (this) {
     SettingsCategory.instructions => l.instructionsGlobal,
-    SettingsCategory.agents => l.profileAgents,
+    SettingsCategory.general => l.settingsGeneral,
+    SettingsCategory.users => l.accountUsers,
+    SettingsCategory.agents => l.settingsAgents,
     SettingsCategory.chat => l.settingsChat,
     SettingsCategory.developer => l.developerOptions,
     SettingsCategory.model => l.settingsModel,
@@ -111,6 +124,8 @@ enum SettingsCategory {
 
   // Keep category descriptions for search only.
   String description(AppLocalizations l) => switch (this) {
+    SettingsCategory.general => l.settingsGeneralDescription,
+    SettingsCategory.users => l.settingsUsersDescription,
     SettingsCategory.model => l.settingsModelDescription,
     SettingsCategory.instructions => l.instructionsGlobalHint,
     SettingsCategory.agents => l.settingsInstructionsDescription,
@@ -162,7 +177,9 @@ class SettingsShell extends StatelessWidget {
       navigationPaneWidth: TRMeasurements.measureLg,
       navigationPane: _SettingsIndex(
         session: session,
-        selected: location == Routes.settings ? SettingsCategory.destinations.first : selected,
+        selected: location == Routes.settings
+            ? SettingsCategory.destinations.first
+            : selected?.parent ?? selected,
       ),
       contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
           ? child
@@ -171,10 +188,16 @@ class SettingsShell extends StatelessWidget {
   }
 }
 
-class _SettingsIndex extends StatelessWidget {
+class _SettingsIndex extends StatefulWidget {
   const _SettingsIndex({required this.session, this.selected});
   final AppSession session;
   final SettingsCategory? selected;
+  @override
+  State<_SettingsIndex> createState() => _SettingsIndexState();
+}
+
+class _SettingsIndexState extends State<_SettingsIndex> {
+  late final _account = Future<AccountInfo>.sync(widget.session.api.me);
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -200,10 +223,14 @@ class _SettingsIndex extends StatelessWidget {
           ),
         ],
       ),
-      body: SettingsCategoryList(
-        session: session,
-        compact: TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact,
-        selected: selected,
+      body: FutureBuilder<AccountInfo>(
+        future: _account,
+        builder: (context, snapshot) => SettingsCategoryList(
+          session: widget.session,
+          account: snapshot.data,
+          compact: TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact,
+          selected: widget.selected,
+        ),
       ),
     );
   }
@@ -267,35 +294,93 @@ class SettingsCategoryList extends StatelessWidget {
   });
   final String? query;
   final AccountInfo? account;
-  bool matches(SettingsCategory c, AppLocalizations l) {
-    if (c == SettingsCategory.capsules) return false;
-    if (c == SettingsCategory.developer && !session.developer) return false;
+  bool matches(SettingsCategory c, AppLocalizations l) => _results(c, l).isNotEmpty;
+
+  Iterable<({String title, String? section, String? target})> _results(
+    SettingsCategory c,
+    AppLocalizations l,
+  ) sync* {
+    if (c == SettingsCategory.capsules) return;
+    if (c == SettingsCategory.users && account?.role != AccountRole.admin) return;
+    if (c == SettingsCategory.developer && !session.developer) return;
     final term = query?.trim().toLowerCase() ?? '';
-    if (term.isEmpty) return true;
+    if (term.isEmpty) {
+      if (c.parent == null) yield (title: c.label(l), section: null, target: null);
+      return;
+    }
+    // Index localized UI strings only, never user data or credentials.
+    String normalize(String value) => value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    final needle = normalize(term);
+    bool hit(String value) => normalize(value).contains(needle);
+    final options = switch (c) {
+      SettingsCategory.general => {
+        'language': (null, [l.settingsLanguage]),
+        if (session.activity.alerts.supported)
+          'alerts': (l.alertSettings, [l.alertEnabled, l.alertShowTitle]),
+      },
+      SettingsCategory.chat => {
+        'display': (l.settingsChatDisplay, [l.chatPageTurns, l.chatGroupTools]),
+        'sending': (l.settingsChatSending, [l.chatDefaultSend, l.chatSteerHandling, l.chatQueueHandling]),
+      },
+      SettingsCategory.files => {
+        'retention': (null, [l.filesRetention]),
+      },
+      SettingsCategory.archive => {
+        'retention': (null, [l.archiveRetention]),
+      },
+      SettingsCategory.thisDevice => {
+        'address': (null, [l.authAddress]),
+        'computer': (null, [l.thisUseThisComputer]),
+      },
+      SettingsCategory.model => {
+        'providers': (null, [l.providerList]),
+        'default': (null, [l.providerDefault]),
+      },
+      SettingsCategory.about => {
+        'version': (null, [l.appVersionLabel]),
+      },
+      SettingsCategory.notes => {
+        'access': (null, [l.notesAccess]),
+      },
+      SettingsCategory.scheduledTasks => {
+        'tasks': (null, [l.schedulesEnable, l.schedulesAccess]),
+      },
+      SettingsCategory.account => {
+        'profile': (
+          null,
+          [
+            l.accountProfile,
+            l.authEmail,
+            l.accountMethods,
+            if (_canUsePassword(session, account)) l.settingsChangePassword,
+            l.settingsSignOut,
+          ],
+        ),
+        'devices': (null, [l.settingsDevices]),
+      },
+      _ => const <String, (String?, List<String>)>{},
+    };
+    var found = false;
+    for (final entry in options.entries) {
+      final (section, labels) = entry.value;
+      final hits = labels.where(hit);
+      if (hits.isEmpty && section != null && hit(section)) {
+        yield (title: section, section: null, target: entry.key);
+        found = true;
+      }
+      for (final title in hits) {
+        yield (title: title, section: section, target: entry.key);
+        found = true;
+      }
+    }
+    if (found && !hit(c.label(l))) return;
     final keywords = switch (c) {
-      SettingsCategory.account => [
-        l.accountProfile,
-        l.authEmail,
-        l.settingsDevices,
-        l.accountMethods,
-        if (account?.hasOidc == true) 'OIDC',
-        if (_canUsePassword(session, account)) l.settingsChangePassword,
-        if (account?.role == AccountRole.admin) ...[
-          l.accountUsers,
-          if (session.status?.oidcOnly == false) l.accountCreate,
-        ],
-        l.settingsSignOut,
-      ],
-      SettingsCategory.thisDevice => [
-        l.settingsLanguage,
-        l.chatPageTurns,
-        l.chatGroupTools,
-        if (session.activity.alerts.supported) ...[l.alertSettings, l.alertEnabled, l.alertShowTitle],
-      ],
-      SettingsCategory.model => [l.providerList, l.providerDefault, l.modelKey, l.modelProvider],
-      SettingsCategory.about => [l.authAddress, l.appVersionLabel],
-      SettingsCategory.files => [l.filesRetention],
-      SettingsCategory.archive => [l.archiveRetention, l.manageArchive],
+      SettingsCategory.account => [if (account?.hasOidc == true) 'OIDC'],
+      SettingsCategory.users => [if (session.status?.oidcOnly == false) l.accountCreate],
+      SettingsCategory.thisDevice => [l.mcpLocalLink],
+      SettingsCategory.general || SettingsCategory.files || SettingsCategory.about => <String>[],
+      SettingsCategory.model => [l.modelKey, l.modelProvider],
+      SettingsCategory.archive => [l.manageArchive],
       SettingsCategory.policy => [
         l.permTools,
         l.permSkills,
@@ -370,59 +455,57 @@ class SettingsCategoryList extends StatelessWidget {
         l.capsulePermissionTitle,
       ],
     };
-    // Match the words people see in page introductions, not only the product
-    // name for each feature. Do not index credentials or user content.
-    String normalize(String value) => value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-    final needle = normalize(term);
-    return [
-      c.label(l),
-      c._group.label(l),
-      c.description(l),
-      ...keywords,
-    ].any((s) => normalize(s).contains(needle));
+    if ([c.label(l), if (c.parent == null) c._group.label(l), c.description(l), ...keywords].any(hit)) {
+      yield (title: c.label(l), section: null, target: null);
+    }
   }
 
   final SettingsCategory? selected;
-
-  /// Phone rows push the category instead of switching the adjacent pane.
   final bool compact;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
     builder: (context, _) {
-      final groups = <Widget>[
-        if (!SettingsCategory.destinations.any((c) => matches(c, context.l10n)))
-          AppText.secondary(context.l10n.settingsNoMatch),
-        for (final group in _SettingsGroup.values)
-          if (SettingsCategory.destinations.any((c) => c._group == group && matches(c, context.l10n)))
-            TRSettingsSection(
-              title: group.label(context.l10n),
-              child: TRSettingsGroup(
-                children: [
-                  for (final c in SettingsCategory.destinations.where(
-                    (c) => c._group == group && matches(c, context.l10n),
-                  ))
-                    TRNavigationRow(
-                      leading: Icon(c.icon),
-                      label: Text(c.label(context.l10n)),
-                      description: query?.trim().isNotEmpty == true
-                          ? Text(c.description(context.l10n))
-                          : null,
-                      // A chevron promises a deeper page: true on phones, where the
-                      // category is pushed; beside the content it switches in place.
-                      disclosure: compact,
-                      selected: c == selected,
-                      // `go`, not `push`: /settings/<category> is a child route, so the
-                      // router stacks it over the list (with the push transition) and the
-                      // address bar and browser history follow.
-                      onPressed: () => context.go(Routes.settingsCategory(c)),
-                    ),
-                ],
+      final l = context.l10n;
+      final searching = query?.trim().isNotEmpty == true;
+      final groups = <Widget>[];
+      for (final group in _SettingsGroup.values) {
+        final rows = <TRNavigationRow>[
+          for (final c in SettingsCategory.destinations.where((c) => c._group == group))
+            for (final result in _results(c, l))
+              TRNavigationRow(
+                leading: Icon(c.icon),
+                label: Text(result.title),
+                description: !searching
+                    ? null
+                    : Text(
+                        [
+                          if (c.parent case final parent?) parent.label(l),
+                          if (result.target != null) c.label(l),
+                          ?result.section,
+                          if (result.target == null && c.parent == null) c.description(l),
+                        ].join(' › '),
+                      ),
+                disclosure: compact,
+                selected: c == selected,
+                onPressed: () =>
+                    context.go(Uri(path: Routes.settingsEntry(c), fragment: result.target).toString()),
               ),
-            ),
-      ];
-      if (query != null) return TRFlowColumn.pageGroups(children: groups);
+        ];
+        if (rows.isEmpty) continue;
+        groups.add(
+          TRSettingsSection(
+            title: group.label(l),
+            child: TRSettingsGroup(children: rows),
+          ),
+        );
+      }
+      if (query != null) {
+        return TRFlowColumn.pageGroups(
+          children: [...groups, if (groups.isEmpty) AppText.secondary(l.settingsNoMatch)],
+        );
+      }
       return TRNavigationPane(topInset: TRFloatingPane.topInsetOf(context), children: groups);
     },
   );
@@ -494,8 +577,14 @@ class SettingsCategoryPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
-    final leading = compact ? SettingsUp(label: context.l10n.settingsBackToSettings) : null;
+    final leading = category.parent != null
+        ? const SettingsUp()
+        : compact
+        ? SettingsUp(label: context.l10n.settingsBackToSettings)
+        : null;
     return switch (category) {
+      SettingsCategory.general => GeneralSettings(session: session, leading: leading),
+      SettingsCategory.users => UserManagementSettings(session: session, leading: leading),
       SettingsCategory.instructions => GlobalInstructionsPage(session: session, leading: leading),
       SettingsCategory.agents => InstructionsPage(session: session, leading: leading),
       SettingsCategory.chat => ChatSettingsPage(session: session, leading: leading),
@@ -507,8 +596,12 @@ class SettingsCategoryPage extends StatelessWidget {
         leading: leading,
       ),
       SettingsCategory.capsules => CapsulesSettings(session: session, leading: leading),
-      SettingsCategory.files => FilesSettings(session: session, leading: leading),
-      SettingsCategory.archive => ArchiveSettings(session: session, leading: leading),
+      SettingsCategory.files || SettingsCategory.archive => DataSettings(
+        key: ValueKey(category),
+        session: session,
+        category: category,
+        leading: leading,
+      ),
       SettingsCategory.scheduledTasks => SchedulesPage(session: session, leading: leading),
       SettingsCategory.notes => NotesPage(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
@@ -643,6 +736,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
   Widget _providers(LlmProviders? c) {
     final l = context.l10n;
     return TRSettingsSection(
+      key: SettingsTarget.anchor(context, 'providers'),
       title: l.providerList,
       child: c == null
           ? const LoadingRegion(
@@ -684,7 +778,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
         if (connections != null && connections.providers.isEmpty)
           create.empty(description: context.l10n.setupChatHint),
         if (connections != null && connections.providers.isNotEmpty) ...[
-          _defaultModel(connections),
+          KeyedSubtree(key: SettingsTarget.anchor(context, 'default'), child: _defaultModel(connections)),
           _providers(connections),
         ],
         if (connections == null && error == null) ...[
@@ -787,7 +881,6 @@ class AccountSettings extends StatefulWidget {
 class _AccountSettingsState extends State<AccountSettings> with CommandLane, LiveResources {
   late final CoreApi _api = widget.session.api;
   AccountInfo? _me;
-  List<AccountInfo>? _users;
   String? _accountError;
   List<SessionInfo>? _sessions;
   String? _sessionError;
@@ -797,7 +890,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
   @override
   void initState() {
     super.initState();
-    _loadAccounts();
+    _loadProfile();
     _sessions = widget.session.queries.peek(Queries.sessions);
     _showDevices(widget.session.queries.peek(Queries.devices) ?? []);
     watchResources(widget.session, {'sessions'}, () async {
@@ -923,43 +1016,22 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
   }
 
   int _generation = 0;
-  Future<void> _loadAccounts() async {
+  Future<void> _loadProfile() async {
     final generation = ++_generation;
-    AccountInfo? verified;
     setState(() {
       _accountError = null;
       _me = null;
-      _users = null;
     });
     await _guard(
       widget.session,
       (error) {
-        if (mounted && generation == _generation) {
-          setState(() {
-            _accountError = error;
-            _users = null;
-            _me = verified;
-          });
-        }
+        if (mounted && generation == _generation) setState(() => _accountError = error);
       },
       () async {
         final me = await _api.me();
-        if (!mounted || generation != _generation) return;
-        setState(() {
-          _me = verified = me;
-          if (me.role != AccountRole.admin) _users = null;
-        });
-        if (me.role != AccountRole.admin) return;
-        final users = await _api.users();
-        if (mounted && generation == _generation) {
-          setState(() => _users = users.where((user) => user.id != me.id).toList());
-        }
+        if (mounted && generation == _generation) setState(() => _me = me);
       },
     );
-  }
-
-  void _editAccount([AccountInfo? account]) {
-    context.go(Routes.detail(SettingsCategory.account, account?.id ?? 'new'));
   }
 
   bool _visible = true;
@@ -967,24 +1039,8 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
   void didChangeDependencies() {
     super.didChangeDependencies();
     final visible = ModalRoute.isCurrentOf(context) != false;
-    if (visible && !_visible) _loadAccounts();
+    if (visible && !_visible) _loadProfile();
     _visible = visible;
-  }
-
-  TRNavigationRow _userRow(AppLocalizations l, AccountInfo user) {
-    return TRNavigationRow(
-      leading: const Icon(LucideIcons.userRound),
-      label: Text(user.displayName.isEmpty ? user.email : user.displayName),
-      description: Text(
-        [
-          if (user.displayName.isNotEmpty) user.email,
-          roleLabel(l, user.role),
-          statusLabel(l, user.status),
-          if (user.hasPassword || user.hasOidc) _methods(l, user),
-        ].join(' · '),
-      ),
-      onPressed: () => _editAccount(user),
-    );
   }
 
   Future<void> _changePassword(BuildContext context) async {
@@ -1001,26 +1057,26 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
   Widget build(BuildContext context) {
     final l = context.l10n;
     final sessions = _sessions;
-    final canCreate = _me?.role == AccountRole.admin && widget.session.status?.oidcOnly == false;
     return SettingsPage(
-      pattern: Collection(create: canCreate ? CollectionCreate(l.accountCreate, _editAccount) : null),
+      pattern: const Preferences(),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.account),
       error: _sessionError ?? _onlineError ?? _accountError,
       retry: () {
         _load();
-        _loadAccounts();
+        _loadProfile();
       },
       children: [
         for (final error in _actionErrors.values) SettingsErrorState(error.message, title: error.name),
         TRSettingsGroup(
+          key: SettingsTarget.anchor(context, 'profile'),
           children: [
             if (_me case final me?)
               TRNavigationRow(
                 leading: const Icon(LucideIcons.userRound),
                 label: Text(l.accountProfile),
                 description: Text([if (me.displayName.isNotEmpty) me.displayName, me.email].join(' · ')),
-                onPressed: () => _editAccount(me),
+                onPressed: () => context.go(Routes.detail(SettingsCategory.account, me.id)),
               )
             else if (_accountError == null)
               const TRNavigationRow.staticContent(
@@ -1049,24 +1105,9 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ],
         ),
 
-        if (_me?.role == AccountRole.admin && (_users?.isNotEmpty ?? (_accountError == null)))
-          TRSettingsSection(
-            title: l.accountUsers,
-            child: TRSettingsGroup(
-              children: [
-                if (_users case final users?)
-                  for (final user in users) _userRow(l, user)
-                else if (_accountError == null)
-                  const TRNavigationRow.staticContent(
-                    leading: Icon(LucideIcons.userRound),
-                    label: LoadingLine(.35),
-                    description: LoadingLine(.6),
-                  ),
-              ],
-            ),
-          ),
         if (sessions != null || _sessionError == null)
           TRSettingsSection(
+            key: SettingsTarget.anchor(context, 'devices'),
             title: l.settingsDevices,
             child: sessions == null
                 ? const LoadingRegion(
@@ -1242,10 +1283,122 @@ class _PasswordDialogState extends State<_PasswordDialog> with CommandLane, Edit
   }
 }
 
+class UserManagementSettings extends StatefulWidget {
+  const UserManagementSettings({required this.session, this.leading, super.key});
+
+  final AppSession session;
+  final Widget? leading;
+
+  @override
+  State<UserManagementSettings> createState() => _UserManagementSettingsState();
+}
+
+class _UserManagementSettingsState extends State<UserManagementSettings> {
+  List<AccountInfo>? _users;
+  String? _error;
+  int _generation = 0;
+  bool _visible = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) != false;
+    if (_visible == visible) return;
+    _visible = visible;
+    if (visible) {
+      _load();
+    } else {
+      _generation++;
+    }
+  }
+
+  Future<void> _load() async {
+    final generation = ++_generation;
+    final session = widget.session;
+    setState(() {
+      _users = null;
+      _error = null;
+    });
+    await _guard(
+      session,
+      (error) {
+        if (mounted && generation == _generation) setState(() => _error = error);
+      },
+      () async {
+        final me = await session.api.me();
+        if (!mounted || generation != _generation) return;
+        if (me.role != AccountRole.admin) {
+          context.go(Routes.settingsCategory(SettingsCategory.account));
+          return;
+        }
+        final users = await session.api.users();
+        if (mounted && generation == _generation) {
+          setState(() => _users = users.where((user) => user.id != me.id).toList());
+        }
+      },
+    );
+  }
+
+  TRNavigationRow _userRow(AppLocalizations l, AccountInfo user) {
+    return TRNavigationRow(
+      leading: const Icon(LucideIcons.userRound),
+      label: Text(user.displayName.isEmpty ? user.email : user.displayName),
+      description: Text(
+        [
+          if (user.displayName.isNotEmpty) user.email,
+          roleLabel(l, user.role),
+          statusLabel(l, user.status),
+          if (user.hasPassword || user.hasOidc) _methods(l, user),
+        ].join(' · '),
+      ),
+      onPressed: () => context.go(Routes.detail(SettingsCategory.users, user.id)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final users = _users;
+    final create = users != null && widget.session.status?.oidcOnly == false
+        ? CollectionCreate(l.accountCreate, () => context.go(Routes.detail(SettingsCategory.users, 'new')))
+        : null;
+    return SettingsPage(
+      pattern: Collection(create: create),
+      leading: widget.leading,
+      heading: const SettingsHeading.category(SettingsCategory.users),
+      error: _error,
+      retry: _load,
+      children: [
+        if (users == null && _error == null)
+          const TRSettingsGroup(
+            children: [
+              TRNavigationRow.staticContent(
+                leading: Icon(LucideIcons.userRound),
+                label: LoadingLine(.35),
+                description: LoadingLine(.6),
+              ),
+            ],
+          )
+        else if (users != null && users.isEmpty)
+          create?.empty() ?? SettingsEmptyState(l.agentPreviewEmpty)
+        else if (users != null)
+          TRSettingsGroup(children: [for (final user in users) _userRow(l, user)]),
+      ],
+    );
+  }
+}
+
 class AccountSettingsPage extends StatefulWidget {
-  const AccountSettingsPage({required this.session, required this.id, this.leading, super.key});
+  const AccountSettingsPage({
+    required this.session,
+    required this.id,
+    this.management = false,
+    this.leading,
+    super.key,
+  });
   final AppSession session;
   final String id;
+  final bool management;
   final Widget? leading;
 
   @override
@@ -1253,6 +1406,7 @@ class AccountSettingsPage extends StatefulWidget {
 }
 
 class _AccountSettingsPageState extends State<AccountSettingsPage> {
+  int _generation = 0;
   AccountInfo? _target;
   bool _profile = false;
   bool _ready = false;
@@ -1264,26 +1418,45 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(AccountSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id ||
+        oldWidget.management != widget.management ||
+        oldWidget.session != widget.session) {
+      _load();
+    }
+  }
+
   Future<void> _load() async {
+    final generation = ++_generation;
     final session = widget.session;
     final id = widget.id;
-    setState(() => _error = null);
+    setState(() {
+      _error = null;
+      _ready = false;
+      _target = null;
+    });
     await _guard(
       session,
       (error) {
-        if (mounted) setState(() => _error = error);
+        if (mounted && generation == _generation) setState(() => _error = error);
       },
       () async {
         final me = await session.api.me();
-        if (!mounted) return;
+        if (!mounted || generation != _generation) return;
         final profile = id == me.id;
         AccountInfo? target;
+        if (widget.management && (profile || me.role != AccountRole.admin)) {
+          context.go(Routes.settingsCategory(SettingsCategory.account));
+          return;
+        }
         if (profile) {
           target = me;
         } else if (me.role == AccountRole.admin && id != 'new') {
           target = (await session.api.users()).where((user) => user.id == id).firstOrNull;
         }
-        if (!mounted) return;
+        if (!mounted || generation != _generation) return;
         final create = id == 'new' && me.role == AccountRole.admin && session.status?.oidcOnly == false;
         if (!create && target == null) {
           context.go(Routes.settingsCategory(SettingsCategory.account));
@@ -1307,12 +1480,15 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         account: _target,
         profile: _profile,
         canReset: _canUsePassword(widget.session, _target) && _target?.status == AccountStatus.active,
-        onSaved: () => context.go(Routes.settingsCategory(SettingsCategory.account)),
+        onSaved: () =>
+            context.go(Routes.settingsCategory(_profile ? SettingsCategory.account : SettingsCategory.users)),
       );
     }
     return SettingsPage(
       leading: widget.leading,
-      heading: const SettingsHeading.category(SettingsCategory.account),
+      heading: SettingsHeading.category(
+        widget.management ? SettingsCategory.users : SettingsCategory.account,
+      ),
       pattern: const Detail(),
       error: _error,
       retry: _load,

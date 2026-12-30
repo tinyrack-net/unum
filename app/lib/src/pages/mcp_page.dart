@@ -243,7 +243,8 @@ class _McpSettingsState extends State<McpSettings>
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(e.title),
-                if (badge case (final text, final variant)) TRBadge(variant: variant, child: Text(text)),
+                if (badge case (final text, final variant))
+                  TRBadge(variant: variant, uiSize: TRVisualSize.md, child: Text(text)),
               ],
             ),
       description: Text(description, maxLines: 1, overflow: TextOverflow.ellipsis),

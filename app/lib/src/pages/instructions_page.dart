@@ -347,6 +347,18 @@ class _InstructionsPageState extends State<InstructionsPage>
         error: error,
         retry: retryRead,
         children: [
+          if (data == null && error == null)
+            const LoadingRegion(child: LoadingRows(settings: true, description: true, widths: [.58]))
+          else if (data?.globalInstructions != null)
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: Text(l.instructionsGlobal),
+                  description: Text(l.instructionsGlobalHint),
+                  onPressed: () => context.go(Routes.settingsEntry(SettingsCategory.instructions)),
+                ),
+              ],
+            ),
           ...settingsCollection<AgentProfile>(
             items: data?.agents,
             error: error,

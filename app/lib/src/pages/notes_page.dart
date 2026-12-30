@@ -527,6 +527,7 @@ class _NotesPageState extends State<NotesPage>
         ] else if (!editing && !viewing) ...[
           if (initialized || busy) ...[
             TRSettingsForm(
+              key: SettingsTarget.anchor(context, 'access'),
               children: [
                 accessChoice(
                   context,

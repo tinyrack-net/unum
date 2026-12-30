@@ -58,9 +58,10 @@ class _Session extends AppSession {
           'id': 'member',
           'email': 'member@example.test',
           'display_name': 'Member',
-          'role': 'user',
+          'role': 'admin',
           'status': 'active',
         },
+        '/api/admin/users' => [],
         '/api/browser/profiles' => [
           {'id': 'default', 'name': 'default', 'description': '', 'logins': []},
         ],
@@ -980,16 +981,17 @@ void main() {
           final expected = switch (c) {
             SettingsCategory.instructions => Editing,
             SettingsCategory.agents => Collection,
-            SettingsCategory.archive => Workspace,
+            SettingsCategory.files || SettingsCategory.archive => Preferences,
             SettingsCategory.about => Information,
-            SettingsCategory.account => Collection,
+            SettingsCategory.users => Collection,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.chat ||
             SettingsCategory.policy ||
             SettingsCategory.notes ||
             SettingsCategory.scheduledTasks ||
-            SettingsCategory.files => Preferences,
+            SettingsCategory.general ||
+            SettingsCategory.account => Preferences,
             SettingsCategory.model ||
             SettingsCategory.skills ||
             SettingsCategory.environments ||

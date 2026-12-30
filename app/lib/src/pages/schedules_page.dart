@@ -644,6 +644,7 @@ class _SchedulesState extends State<_SchedulesView>
       children: [
         if (policy && (data != null || busy)) ...[
           TRSettingsForm(
+            key: SettingsTarget.anchor(context, 'tasks'),
             children: [
               TRNavigationRow.toggle(
                 label: Text(l.schedulesEnable),

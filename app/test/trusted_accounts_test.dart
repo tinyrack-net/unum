@@ -20,23 +20,29 @@ Future<GoRouter> _open(WidgetTester t, DemoSession session) async {
   final router = GoRouter(
     initialLocation: path,
     routes: [
-      GoRoute(
-        path: path,
-        builder: (_, _) => Scaffold(body: AccountSettings(session: session)),
-        routes: [
-          GoRoute(
-            path: ':id',
-            onExit: (_, _) => session.settingsExits.check(SettingsDraft.account),
-            builder: (_, state) => Scaffold(
-              body: AccountSettingsPage(
-                session: session,
-                id: state.pathParameters['id']!,
-                leading: const SettingsUp(),
+      for (final category in [SettingsCategory.account, SettingsCategory.users])
+        GoRoute(
+          path: Routes.settingsCategory(category),
+          builder: (_, _) => Scaffold(
+            body: category == SettingsCategory.users
+                ? UserManagementSettings(session: session)
+                : AccountSettings(session: session),
+          ),
+          routes: [
+            GoRoute(
+              path: ':id',
+              onExit: (_, _) => session.settingsExits.check(SettingsDraft.account),
+              builder: (_, state) => Scaffold(
+                body: AccountSettingsPage(
+                  session: session,
+                  management: category == SettingsCategory.users,
+                  id: state.pathParameters['id']!,
+                  leading: const SettingsUp(),
+                ),
               ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
     ],
   );
   addTearDown(router.dispose);
@@ -146,22 +152,28 @@ void main() {
       final me = await session.api.me();
       final users = await session.api.users();
       final l = lookupAppLocalizations(const Locale('en'));
-      bool matches(AccountInfo? account, String query) => SettingsCategoryList(
-        session: session,
-        account: account,
-        query: query,
-      ).matches(SettingsCategory.account, l);
+      bool matches(
+        AccountInfo? account,
+        String query, [
+        SettingsCategory category = SettingsCategory.account,
+      ]) => SettingsCategoryList(session: session, account: account, query: query).matches(category, l);
       expect(matches(null, l.settingsChangePassword), isFalse);
       expect(matches(me, l.settingsChangePassword), mode == 'mixed');
-      expect(matches(me, l.accountCreate), mode == 'mixed');
+      expect(matches(me, l.accountCreate), isFalse);
+      expect(matches(me, l.accountCreate, SettingsCategory.users), mode == 'mixed');
+      expect(matches(users.last, l.accountUsers, SettingsCategory.users), isFalse);
       expect(matches(users.last, l.settingsChangePassword), isFalse);
-      expect(matches(users.last, l.accountCreate), isFalse);
+      expect(matches(users.last, l.accountCreate, SettingsCategory.users), isFalse);
       expect(matches(users.last, 'OIDC'), isTrue);
       final router = await _open(t, session);
       expect(find.text('Change password'), findsNothing);
       await t.pumpAndSettle();
       expect(find.text('Password + OIDC'), findsOneWidget);
       expect(find.text('Change password'), mode == 'mixed' ? findsOneWidget : findsNothing);
+      expect(find.byIcon(LucideIcons.plus), findsNothing);
+      expect(find.text(target), findsNothing);
+      router.go(Routes.settingsCategory(SettingsCategory.users));
+      await t.pumpAndSettle();
       expect(find.widgetWithText(TRNavigationRow, 'Create user'), findsNothing);
       expect(find.byIcon(LucideIcons.plus), mode == 'mixed' ? findsOneWidget : findsNothing);
       final row = find.ancestor(of: find.text(target), matching: find.byType(TRNavigationRow));
@@ -174,12 +186,27 @@ void main() {
       if (mode != 'mixed') {
         router.go(Routes.settingsCategory(SettingsCategory.account));
         await t.pumpAndSettle();
-        router.go(Routes.detail(SettingsCategory.account, 'new'));
+        router.go(Routes.detail(SettingsCategory.users, 'new'));
         await t.pumpAndSettle();
         expect(find.byType(AccountSettingsPage), findsNothing);
       }
     });
   }
+  testWidgets('user creation rechecks admin access after opening management', (t) async {
+    final session = DemoSession('settings.account', '/settings/account', AppStage.ready);
+    addTearDown(session.dispose);
+    final router = await _open(t, session);
+    await t.pumpAndSettle();
+    router.go(Routes.settingsCategory(SettingsCategory.users));
+    await t.pumpAndSettle();
+    session.backend.resources['/api/me'] =
+        (session.backend.resources['/api/admin/users'] as List).last as Object;
+    await t.tap(find.byIcon(LucideIcons.plus));
+    await t.pumpAndSettle();
+    expect(find.byType(AccountSettings), findsOneWidget);
+    expect(find.byType(AccountSettingsPage), findsNothing);
+    expect(find.byType(UserManagementSettings), findsNothing);
+  });
   testWidgets('admin can edit profile and create a user; user does not see management', (t) async {
     for (final admin in [true, false]) {
       final session = DemoSession('settings.account', '/settings/account', AppStage.ready);
@@ -190,14 +217,22 @@ void main() {
       }
       final router = await _open(t, session);
       await t.pumpAndSettle();
-      expect(find.text('User management'), admin ? findsOneWidget : findsNothing);
-      expect(find.byIcon(LucideIcons.plus), admin ? findsOneWidget : findsNothing);
+      expect(find.text('User management'), findsNothing);
+      expect(find.byIcon(LucideIcons.plus), findsNothing);
       expect(find.text('Alex Kim'), findsNothing);
       if (!admin) {
         expect(find.text('OIDC'), findsOneWidget);
         expect(find.text('Change password'), findsNothing);
-        for (final id in ['new', (await session.api.users()).first.id]) {
-          router.go(Routes.detail(SettingsCategory.account, id));
+        final other = (await session.api.users()).first.id;
+        for (final route in [
+          Routes.settingsCategory(SettingsCategory.users),
+          Routes.detail(SettingsCategory.users, (await session.api.me()).id),
+          for (final category in [SettingsCategory.account, SettingsCategory.users]) ...[
+            Routes.detail(category, 'new'),
+            Routes.detail(category, other),
+          ],
+        ]) {
+          router.go(route);
           await t.pumpAndSettle();
           expect(find.byType(AccountSettingsPage), findsNothing);
           expect(find.byType(AccountSettings), findsOneWidget);
@@ -214,6 +249,13 @@ void main() {
       await t.tap(find.byIcon(LucideIcons.save));
       await t.pumpAndSettle();
       expect((await session.api.me()).displayName, 'Changed');
+      expect(find.byType(AccountSettings), findsOneWidget);
+      router.go(Routes.settingsCategory(SettingsCategory.users));
+      await t.pumpAndSettle();
+      expect(find.text('User management'), findsOneWidget);
+      expect(find.text('Changed'), findsNothing);
+      expect(find.text('Edit profile'), findsNothing);
+      expect(find.byIcon(LucideIcons.plus), findsOneWidget);
       final row = find.ancestor(of: find.text('Jules Lee'), matching: find.byType(TRNavigationRow));
       expect(find.descendant(of: row, matching: find.byType(TRMenu)), findsNothing);
       await t.ensureVisible(row);

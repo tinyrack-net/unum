@@ -24,7 +24,7 @@ to the server host, its databases, or other users' environment directories.
   and edit the email under Settings → Account. Update clients together with the
   server. Account IDs are stable across email changes. Previously unscoped
   local device permissions require fresh local consent.
-* Settings → Account → Users is available only to administrators. They can
+* Settings → Administrator → User management is available only to administrators. They can
   create local accounts (password or mixed mode), rename, change roles,
   disable or reactivate other accounts, sign out
   sessions, or issue a single-use password reset code (expires in 15 minutes).
