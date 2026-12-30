@@ -407,7 +407,14 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   account's browser sessions and clears site data while keeping login links. Runtime scripts have no direct CDP or page execution
   access. Code declaring `browser_snapshot` can use `await browser.document({profile})`
   (in agent-invoked capsules: `await ctx.browser.document({profile: alias})`) to explore a detached projection in
-  QuickJS. Only Browser Hub reads Chromium's DOM snapshot. It retains structural
+  QuickJS. `await browser.open({profile,tab,url})` and `browser.page({profile,tab})`
+  bind a tab for document(), snapshot(), waitFor(selector), click(), type(), press(),
+  select(), fillSecret() and close(). Calls retain their individual tool requirements;
+  the page is not an authority. Only Browser Hub reads Chromium's DOM snapshot.
+  For a missing layout parent with rendered descendants a fixed isolated-world
+  style predicate can confirm a public `display:contents` wrapper. No script or
+  markup is accepted from callers. The numbered outline and detached projection
+  use the same sanitized rows; accessibility keeps independent labels and shared refs. It retains structural
   attributes, sanitized HTTP(S) links and form controls, not field values
   (except the selected labels of a native `<select>`),
   subframes or private input. All projected elements share stable `.ref` numbers
@@ -1453,6 +1460,8 @@ Adding `--live` is **billable**: uses `opencode-go/deepseek-v4.1-flash` with
 `BIFROST_BASE_URL` and `BIFROST_DEV_API_KEY` or the LLM settings in `deploy/.env`.
 The disposable server receives synthetic records only. The report separates
 protocol checks from exact-string recall and obsolete-value mentions.
+
+Page reads: `await page.text(css)` (trimmed text or null), `page.exists(css)` (boolean), `page.attribute(css,name)` (string or null), `page.links(css)` (matching links and links inside matching containers, in order, as `{text,href,ref}`; duplicate URLs may represent distinct elements). Await each method. Each read takes a fresh snapshot. Actions accept a numeric ref, unique CSS selector (requires browser_snapshot), or Element from this page’s latest document or waitFor. Re-read after actions. For selects pass the visible label directly, not an option value. A host denial terminates the run, including cleanup; do not rely on JS catch/finally after refusal or retry.
 
 ## Tool availability contract
 

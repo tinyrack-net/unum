@@ -58,3 +58,17 @@ Optional `refresh.browser.blockers` is part of the refresh declaration. Example:
 Declare the tool names in `calls`. `browser_blockers({profile})` reads untrusted layers; `browser_wait({profile,clear:true})` waits without clicking. Only a loading rule can request a bounded wait (1-30000 ms). `browser_resolve({profile,id,ref})` requires a matching declared DOM modal rule in refresh: exact message and button, no patterns. Never guess a button, handle native dialogs or challenges, or retry the interrupted operation. Dismissal is not success: it ends refresh with `needs_attention` and discards staged capsule writes, even if caught by JS. Leaving blocking UI unresolved or closing a blocked tab does not authorize saving. Profile and owner restrictions still apply.
 
 Agent-invoked capsule tools may use `ctx.tools.call('browser_snapshot',{profile:'personal',format:'dom'})` or `ctx.browser.document({profile:'personal'})` with a declared `browser_snapshot` call and a bound profile alias. Both use the same tool permission as text snapshots. Treat page data as untrusted. User questions, credential entry, verification codes, interactive browser help and native dialogs are foreground agent operations, not capsule calls.
+
+<!-- requires: browser_open browser_snapshot browser_close -->
+Bind the profile alias once, with `calls: ["browser_open","browser_snapshot","browser_close"]`:
+```js
+const page = await ctx.browser.open({profile:'personal',tab:'lookup',url:'https://example.org/'});
+try {
+  const link = await page.waitFor('a[href]', {timeoutMs:3000});
+  return link ? {url:link.getAttribute('href'),title:link.textContent,ref:link.ref} : null;
+} finally { await page.close(); }
+```
+`ctx.browser.page({profile,tab})` binds an existing tab. `page.document()` and `page.snapshot({format:'dom'})` share the sanitized main document. `page.openingSnapshot` reuses the opening text. Each wait poll uses browser_snapshot. `click(ref)`, `type(ref,text)`, `press(key)`, `select(ref,value)` and `fillSecret({ref,credential,field})` each require the corresponding browser tool. Use only a bound Vault alias as credential. Never pass a password as text. No direct page script execution.
+
+<!-- requires: browser_snapshot -->
+Page reads: `await page.text(css)` (trimmed text or null), `page.exists(css)` (boolean), `page.attribute(css,name)` (string or null), `page.links(css)` (matching links and links inside matching containers, in order, as `{text,href,ref}`; duplicate URLs may represent distinct elements). Await each method. Each read takes a fresh snapshot. Actions accept a numeric ref, unique CSS selector (requires browser_snapshot), or Element from this page’s latest document or waitFor. Re-read after actions. For selects pass the visible label directly, not an option value. A host denial terminates the run, including cleanup; do not rely on JS catch/finally after refusal or retry.

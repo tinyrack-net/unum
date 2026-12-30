@@ -720,7 +720,7 @@ impl Session {
     }
     // Backend IDs stay bound to the original node even if the page replaces it.
     async fn locate(&self, r: u32) -> Result<(f64, f64)> {
-        let xy = self.secure_focus(self.node(r).await?, concat!(include_str!("session/blockers.js"),r#"
+        let xy = self.inspect_node(self.node(r).await?, concat!(include_str!("session/blockers.js"),r#"
             if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
                 this.closest('[inert],[aria-disabled=true]')) return null;
             this.scrollIntoView({block:'center',inline:'center'});
@@ -876,7 +876,7 @@ impl Session {
             json!(kind),
             json!(url)
         );
-        if self.secure_focus(node, &script).await? != true {
+        if self.inspect_node(node, &script).await? != true {
             bail!(
                 "invalid password or code field; check the target and use the appropriate secure input tool"
             )

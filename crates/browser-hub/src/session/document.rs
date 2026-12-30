@@ -1,6 +1,8 @@
 //! Project Chromium's columnar snapshot, never page JavaScript or serialized markup.
+mod privacy;
 use super::{ElementRegistry, Session};
 use anyhow::{Context, Result, ensure};
+use privacy::{attributes, public_attributes};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -20,106 +22,29 @@ impl Session {
         );
         let snapshot =
             self.shared.cdp.call("DOMSnapshot.captureSnapshot", json!({"computedStyles": STYLES})).await?;
+        let mut layout = classify(&snapshot)?;
+        // Only check box-less ancestors of rendered nodes. Never ask page code
+        // for markup, URLs, text, or fields. A stale/detached node stays excluded.
+        let nodes = &snapshot["documents"][0]["nodes"];
+        let verify = async {
+            for (i, kind) in layout.iter_mut().enumerate() {
+                if *kind == Layout::Candidate
+                    && let Some(id) = nodes["backendNodeId"][i].as_u64()
+                    && self.inspect_node(id, PUBLIC_CONTENTS).await.is_ok_and(|v| v == true)
+                {
+                    *kind = Layout::Contents;
+                }
+            }
+        };
+        // Do not silently return a different subset on a slow or changing page.
+        tokio::time::timeout(std::time::Duration::from_secs(5), verify)
+            .await
+            .context("document structure verification timed out")?;
         ensure!(self.frame_value("loaderId").await? == loader, "document changed during capture");
         let mut refs = self.refs.lock().unwrap();
         refs.document(loader);
-        project(&snapshot, &mut refs, |s| self.mask(s))
+        project_with_layout(&snapshot, &layout, &mut refs, |s| self.mask(s))
     }
-}
-
-// Attributes are data, never markup. Keep structural metadata but no field state,
-// event handlers, embedded documents, inline styles or opaque application state.
-fn attributes(
-    tag: &str,
-    attrs: &Value,
-    strings: &Value,
-    base: Option<&Url>,
-    mask: &impl Fn(&str) -> String,
-) -> Value {
-    let mut out = json!({});
-    for pair in attrs.as_array().unwrap().as_chunks::<2>().0 {
-        let key = string(strings, &pair[0]).unwrap().to_ascii_lowercase();
-        let value = attribute_value(strings, &pair[1]).unwrap();
-        match key.as_str() {
-            "id" | "class" | "role" | "title" | "alt" | "lang" | "dir" | "for" | "name" | "type"
-            | "placeholder" | "rel" | "target" | "disabled" | "required" | "readonly" | "multiple"
-            | "colspan" | "rowspan" | "scope" | "datetime" | "aria-label" | "aria-labelledby"
-            | "aria-describedby" | "aria-expanded" | "aria-disabled" | "aria-controls" | "data-testid"
-            | "data-test" | "data-id" => out[&key] = json!(mask(value)),
-            "href" | "src" if matches!(tag, "a" | "area" | "img" | "source" | "audio" | "video") => {
-                let Ok(mut url) = Url::options().base_url(base).parse(value) else { continue };
-                if !matches!(url.scheme(), "http" | "https") {
-                    continue;
-                }
-                let _ = url.set_username("");
-                let _ = url.set_password(None);
-                url.set_fragment(None);
-                // Drop credential-bearing parameters even when not issued by Vault.
-                let pairs: Vec<_> = url
-                    .query_pairs()
-                    .filter(|(key, _)| {
-                        let key = key.to_ascii_lowercase();
-                        ![
-                            "auth",
-                            "code",
-                            "token",
-                            "key",
-                            "pass",
-                            "credential",
-                            "session",
-                            "secret",
-                            "sig",
-                            "ticket",
-                            "jwt",
-                            "csrf",
-                            "nonce",
-                            "state",
-                        ]
-                        .iter()
-                        .any(|k| key.contains(k))
-                    })
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-                url.set_query(None);
-                if !pairs.is_empty() {
-                    url.query_pairs_mut().extend_pairs(pairs);
-                }
-                out[&key] = json!(mask(url.as_str()));
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn public_attributes(attrs: &Value, strings: &Value) -> bool {
-    let Some(attrs) = attrs.as_array() else { return false };
-    attrs.len() % 2 == 0
-        && attrs.as_chunks::<2>().0.iter().all(|pair| {
-            let (Some(key), Some(value)) = (string(strings, &pair[0]), attribute_value(strings, &pair[1]))
-            else {
-                return false;
-            };
-            match key.to_ascii_lowercase().as_str() {
-                "hidden" | "inert" | "contenteditable" | "data-unum-filled" | "data-unum-private"
-                | "data-private" => false,
-                "type" => !value.eq_ignore_ascii_case("hidden"),
-                "aria-hidden" => !value.trim().eq_ignore_ascii_case("true"),
-                "role" => !value.split_ascii_whitespace().any(|role| {
-                    matches!(
-                        role.to_ascii_lowercase().as_str(),
-                        "textbox" | "searchbox" | "spinbutton" | "combobox" | "listbox"
-                    )
-                }),
-                _ => true,
-            }
-        })
-}
-
-/// Chromium reports an empty value, as in `required` or a scoped-style marker,
-/// as index -1.
-fn attribute_value<'a>(strings: &'a Value, index: &Value) -> Option<&'a str> {
-    if index == -1 { Some("") } else { string(strings, index) }
 }
 
 fn string<'a>(strings: &'a Value, index: &Value) -> Option<&'a str> {
@@ -198,7 +123,81 @@ pub(super) fn selections(snapshot: &Value) -> BTreeMap<usize, Vec<String>> {
     out
 }
 
+// Fixed inspector in the host's isolated world. Only a boolean crosses this
+// boundary; all content and parent relations still come from the one snapshot.
+const PUBLIC_CONTENTS: &str = r#"
+    if (!this.isConnected || this.getRootNode() !== document) return false;
+    const s = getComputedStyle(this);
+    return s.display === 'contents' && s.visibility === 'visible' && Number(s.opacity) > 0
+        && ['visible','auto'].includes(s.contentVisibility) && s.webkitTextSecurity === 'none'
+        && s.webkitUserModify === 'read-only';
+"#;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layout {
+    Missing,
+    Excluded,
+    Box(usize),
+    Candidate,
+    Contents,
+}
+
+fn classify(snapshot: &Value) -> Result<Vec<Layout>> {
+    let strings = &snapshot["strings"];
+    let doc = &snapshot["documents"][0];
+    let nodes = &doc["nodes"];
+    let layout = &doc["layout"];
+    let parents = nodes["parentIndex"].as_array().context("missing document nodes")?;
+    let mut rendered = vec![Layout::Missing; parents.len()];
+    for (j, index) in layout["nodeIndex"].as_array().context("missing layout")?.iter().enumerate() {
+        let Some(slot) = index.as_u64().and_then(|i| rendered.get_mut(i as usize)) else { continue };
+        *slot = Layout::Excluded;
+        let styles = &layout["styles"][j];
+        let style = |k: usize| string(strings, &styles[k]);
+        if style(0) == Some("visible")
+            && style(1).and_then(|s| s.parse::<f64>().ok()).is_some_and(|v| v > 0.)
+            && matches!(style(2), Some("visible" | "auto"))
+            && style(3) == Some("none")
+            && style(4) == Some("read-only")
+        {
+            *slot = Layout::Box(j);
+        }
+    }
+    for key in ["shadowRootType", "pseudoType"] {
+        for index in nodes[key]["index"].as_array().context("missing node metadata")? {
+            if let Some(slot) = index.as_u64().and_then(|i| rendered.get_mut(i as usize)) {
+                *slot = Layout::Excluded;
+            }
+        }
+    }
+    // A rejected layout row must never become a candidate. Walk backwards
+    // once so arbitrary nesting of structural wrappers needs no recursion.
+    for i in (1..parents.len()).rev() {
+        if !matches!(rendered[i], Layout::Box(_) | Layout::Candidate) {
+            continue;
+        }
+        let Some(p) = parents[i].as_u64().map(|p| p as usize).filter(|p| *p < i) else { continue };
+        if rendered[p] == Layout::Missing
+            && nodes["nodeType"][p] == 1
+            && public_attributes(&nodes["attributes"][p], strings)
+        {
+            rendered[p] = Layout::Candidate;
+        }
+    }
+    Ok(rendered)
+}
+
+#[cfg(test)]
 fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> String) -> Result<Value> {
+    project_with_layout(snapshot, &classify(snapshot)?, refs, mask)
+}
+
+fn project_with_layout(
+    snapshot: &Value,
+    rendered: &[Layout],
+    refs: &mut ElementRegistry,
+    mask: impl Fn(&str) -> String,
+) -> Result<Value> {
     let strings = &snapshot["strings"];
     let doc = &snapshot["documents"][0]; // All further documents are subframes.
     let nodes = &doc["nodes"];
@@ -207,34 +206,15 @@ fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> 
     let base = string(strings, &doc["baseURL"]).and_then(|s| Url::parse(s).ok());
     let mut reference =
         |i: usize| refs.register(nodes["backendNodeId"][i].as_u64().context("missing backend node")?);
-    let mut rendered = vec![None; parents.len()];
-    for (j, index) in layout["nodeIndex"].as_array().context("missing layout")?.iter().enumerate() {
-        let styles = &layout["styles"][j];
-        let style = |k: usize| string(strings, &styles[k]);
-        if style(0) == Some("visible")
-            && style(1).and_then(|s| s.parse::<f64>().ok()).is_some_and(|v| v > 0.)
-            && matches!(style(2), Some("visible" | "auto"))
-            && style(3) == Some("none")
-            && style(4) == Some("read-only")
-            && let Some(slot) = index.as_u64().and_then(|i| rendered.get_mut(i as usize))
-        {
-            *slot = Some(j);
-        }
-    }
-    for key in ["shadowRootType", "pseudoType"] {
-        for index in nodes[key]["index"].as_array().context("missing node metadata")? {
-            if let Some(slot) = index.as_u64().and_then(|i| rendered.get_mut(i as usize)) {
-                *slot = None;
-            }
-        }
-    }
     // Only accepted parents enter this map; excluded subtrees cannot reappear.
     let mut output = vec![None; parents.len()];
     let mut rows = vec![json!([-1, "html", null, null]), json!([0, "body", null, null])];
     let mut root = None;
     let selected = selections(snapshot);
     for (i, parent) in parents.iter().enumerate() {
-        let Some(j) = rendered[i] else { continue };
+        if !matches!(rendered[i], Layout::Box(_) | Layout::Contents) {
+            continue;
+        }
         let Some(p) = parent.as_u64().map(|p| p as usize).filter(|p| *p < i) else { continue };
         let Some(name) = string(strings, &nodes["nodeName"][i]) else { continue };
         if !public_attributes(&nodes["attributes"][i], strings) {
@@ -256,6 +236,7 @@ fn project(snapshot: &Value, refs: &mut ElementRegistry, mask: impl Fn(&str) -> 
         }
         let Some(parent) = output[p] else { continue };
         if nodes["nodeType"][i] == 3 {
+            let Layout::Box(j) = rendered[i] else { continue };
             let bounds = &layout["bounds"][j];
             if !(2..=3usize).all(|k| bounds[k].as_f64().is_some_and(|v| v > 0.)) {
                 continue;
@@ -429,6 +410,30 @@ mod tests {
         }
         s["strings"][2] = json!("DIV");
         assert!(selections(&s).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn only_confirmed_contents_can_bridge_layout_gaps() -> Result<()> {
+        let mut s = fixture();
+        let layout = &mut s["documents"][0]["layout"];
+        for field in ["nodeIndex", "styles", "bounds", "text"] {
+            layout[field].as_array_mut().unwrap().remove(2);
+        }
+        let mut map = classify(&s)?;
+        assert_eq!(map[3], Layout::Candidate);
+        let read = |s: &Value, m: &[Layout]| {
+            project_with_layout(s, m, &mut ElementRegistry::default(), str::to_owned)
+        };
+        assert_eq!(read(&s, &map)?.as_array().unwrap().len(), 2);
+        map[3] = Layout::Contents;
+        assert_eq!(read(&s, &map)?[3][2], "hello");
+        s["strings"][8] = json!("data-private");
+        assert_eq!(classify(&s)?[3], Layout::Missing);
+        assert_eq!(read(&s, &map)?.as_array().unwrap().len(), 2);
+        let mut s = fixture();
+        s["documents"][0]["layout"]["styles"][2] = json!([]);
+        assert_eq!(classify(&s)?[3], Layout::Excluded);
         Ok(())
     }
 

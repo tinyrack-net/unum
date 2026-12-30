@@ -135,8 +135,16 @@ def handler(carrier):
             if url.path == '/search' and parse_qs(url.query) == {'q': ['mobile']}:
                 return self.answer('''<title>Mobile search</title><nav><a href="/help">Help</a></nav>
                     <main><h1>Mobile results</h1>
-                    <a class="result" href="/plans/basic">Basic plan</a>
-                    <a class="result" href="/plans/plus">Plus plan</a>
+                    <p>Compare monthly plans</p>
+                    <div style="display:contents"><span style="display:contents">
+                      <a class="result" href="/plans/basic"><strong>Basic plan</strong></a>
+                    </span></div>
+                    <div hidden><a class="result" href="/plans/hidden-decoy">Hidden decoy</a>
+                      <p>Hidden body</p></div>
+                    <div data-private><a class="result" href="/plans/private-decoy">Private decoy</a>
+                      <p>Private body</p></div>
+                    <a class="result" href="/plans/plus"
+                       onclick="document.querySelector('h1').textContent='Plus selected'; return false">Plus plan</a>
                     <a href="/search?q=mobile&amp;page=2">Next page</a></main>''')
             if url.path == '/login':
                 return self.answer(LOGIN)
@@ -633,25 +641,50 @@ async def chat(base, token, text):
         return events
 
 
-SEARCH = r"""export default async (_, {tools}) => {
-  const profile = 'search';
-  await tools.call('browser_open', {profile, url:'%s/search?q=mobile'});
-  const dom = await tools.call('browser_snapshot', {profile, format:'dom'});
-  const links = [];
-  for (const line of dom.split('\n')) {
-    const match = line.match(/^\[\d+\] a parent=\d+ (\{.*\})$/);
-    if (!match) continue;
-    const attrs = JSON.parse(match[1]);
-    if (attrs.class === 'result') links.push(attrs.href);
+SEARCH_URL = SITE + '/search?q=mobile'
+SEARCH = r"""export default async (_, ctx) => {
+  const profile = 'search', tab = 'results';
+  const page = await ctx.browser.open({profile, tab, url:'%s'});
+  try {
+    const dom = await ctx.tools.call('browser_snapshot', {profile, tab, format:'dom'});
+    const links = [];
+    for (const line of dom.split('\n')) {
+      const match = line.match(/^\[(\d+)\] a parent=\d+ (\{.*\})$/);
+      if (!match) continue;
+      const attrs = JSON.parse(match[2]);
+      if (attrs.class === 'result') links.push([attrs.href, Number(match[1])]);
+    }
+    const found = await page.waitFor('a.result', {timeoutMs: 1000});
+    const doc = await page.document();
+    const results = [...doc.querySelectorAll('a.result')];
+    const clean = text => text.includes('Compare monthly plans') && !/decoy|Hidden body|Private body/i.test(text);
+    const plus = 'a.result[href$="/plans/plus"]';
+    const selectors = {
+      text:await page.text('main h1'),
+      visible:await page.exists(plus),
+      decoy:await page.exists('a[href*="decoy"]'),
+      href:await page.attribute(plus, 'href'),
+      links:await page.links('a.result')
+    };
+    await page.click(plus);
+    selectors.afterClick = await page.text('main h1');
+    return {
+      links, domClean:clean(dom), selectors,
+      consistent:found?.ref === results[0]?.ref && results.every(a => page.openingSnapshot.includes(`[${a.ref}] link`)),
+      projected:results.map(a => [a.getAttribute('href'), a.ref]),
+      labels:results.map(a => a.textContent.trim()),
+      documentClean:clean(doc.body.textContent) && !doc.querySelector('a[href*="decoy"]')
+    };
+  } finally {
+    await page.close();
   }
-  return links;
-};""" % SITE
+};""" % SEARCH_URL
 
 
 async def dom_search(api, base, token):
     profile = api.post('/api/browser/profiles', json={'name': 'Search fixture'}).raise_for_status().json()
     lookup = dict(description='Collect result links', entry='search.js', inputSchema={'type': 'object'},
-                  calls=['browser_open', 'browser_snapshot'])
+                  calls=['browser_open', 'browser_snapshot', 'browser_click', 'browser_close'])
     manifest = dict(permissions={'profiles': ['search']}, tools={'lookup': lookup})
     files = {'capsule.json': json.dumps(manifest), 'search.js': SEARCH, 'server.js': 'export default {}'}
     source = dict(format='unum-capsule-v1', title='Search fixture', files=files)
@@ -669,7 +702,23 @@ async def dom_search(api, base, token):
         result = json.loads(answer)['result']
     except (ValueError, KeyError, TypeError) as error:
         raise AssertionError('Expected a JSON capsule result') from error
-    check(result == expected, 'saved capsule collects only result links from DOM')
+    links = result['links']
+    check([href for href, ref in links] == expected and result['domClean'],
+          'format dom keeps visible results and body but excludes hidden and private content')
+    check(result['consistent'], 'opening accessibility snapshot, selector wait and document agree on link refs')
+    check(result['labels'] == ['Basic plan', 'Plus plan'] and result['documentClean'],
+          'page.document() exposes only visible result labels and public body text')
+    check(len({ref for href, ref in links}) == len(expected) and result['projected'] == links,
+          'page.document() and format dom share distinct refs for the same links')
+    selectors = result['selectors']
+    check(selectors['visible'] is True and selectors['decoy'] is False,
+          'page.exists() finds visible results but not hidden or private links')
+    check(selectors['href'] == expected[1], 'page.attribute() returns the resolved Plus link')
+    check(selectors['links'] == [dict(text=label, href=href, ref=ref)
+                                 for label, (href, ref) in zip(result['labels'], links)],
+          'page.links() returns only matching visible links in DOM order with their snapshot refs')
+    check(selectors['text'] == 'Mobile results' and selectors['afterClick'] == 'Plus selected',
+          'page.text() reflects the fixture heading change after page.click(selector)')
 
 
 async def run(cleanup, work, out, built, *, search=False):
@@ -693,6 +742,11 @@ async def run(cleanup, work, out, built, *, search=False):
         policy = api.get('/api/settings/policy').raise_for_status().json()
         api.put('/api/settings/policy', json={**policy, 'mode': 'auto'}).raise_for_status()
         if search:
+            # Capture the synthetic site in a separate context, not the capsule's private tab.
+            preview = await remote.new_page(viewport={'width': 720, 'height': 360})
+            await preview.goto(SEARCH_URL)
+            await preview.screenshot(path=out / 'dom-search.png')
+            await preview.close()
             await dom_search(api, base, token)
             await remote.close()
             return
@@ -723,8 +777,7 @@ def main():
     search = '--dom-search' in sys.argv
     args = [a for a in sys.argv[1:] if a not in ('--no-build', '--dom-search')]
     out = Path(args[0] if args else ROOT / 'out/capsule-refresh-live').resolve()
-    if not search:
-        out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     os.chdir(ROOT)
     with tempfile.TemporaryDirectory(prefix='unum-refresh-', ignore_cleanup_errors=True) as tmp, ExitStack() as cleanup:
         work = Path(tmp).resolve()
@@ -736,8 +789,7 @@ def main():
             with lease('rust'), lease('flutter'), (out / 'prepare.log').open('wb') as log:
                 built = prepare(['ui-files'], work, environment(), log)
         asyncio.run(run(cleanup, work, out, built, search=search))
-    if not search:
-        print('Artifacts:', out)
+    print('Artifacts:', out)
 
 
 if __name__ == '__main__':
