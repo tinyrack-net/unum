@@ -161,7 +161,7 @@ pub fn is_tool(name: &str) -> bool {
 // Shared by discovery and declaration validation. A visible model tool may
 // require interaction or a separate runtime entry point.
 pub(crate) fn callable(name: &str) -> bool {
-    crate::host_features::required(name).from_code()
+    crate::host_features::required(name).is_callable_from_code()
 }
 
 const CALL_HINT: &str = " Inline: declare calls and use await tools.call(name,args).";
