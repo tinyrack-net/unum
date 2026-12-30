@@ -1148,7 +1148,7 @@ class _PreparingStep extends StatelessWidget {
           ? l.activityWritingAReply
           : progressLabel(activity, now, messages: l);
       return TRChatStatusRow.preparing(
-        label: age.isEmpty ? label : '$label ? $age',
+        label: age.isEmpty ? label : '$label $age',
         statusLabel: l.chatRunning,
         joinBefore: joinBefore,
       );
