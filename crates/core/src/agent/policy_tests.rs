@@ -364,21 +364,23 @@ async fn websearch_capsule_dom_snapshot_respects_tool_and_profile_access() -> Re
     let runner = Runner { turn: &turn, manifest: &manifest, system: "", worker: None };
     let mut host = CodeHost::new(&runner);
     host.enter("websearch").await?;
-    host.invoke("browser_open", json!({"profile":"search","url":"https://search.example/"})).await?;
+    // Keep the large browser dispatch futures off the test thread stack in debug builds.
+    Box::pin(host.invoke("browser_open", json!({"profile":"search","url":"https://search.example/"})))
+        .await?;
     let args = json!({"profile":"search","format":"dom"});
-    let outline = host.invoke("browser_snapshot", args.clone()).await?;
+    let outline = Box::pin(host.invoke("browser_snapshot", args.clone())).await?;
     assert!(outline.contains(r#"text="Search result""#), "{outline}");
     assert_eq!(captures.load(Ordering::SeqCst), 1);
     let raw = json!({"profile":profile,"format":"dom"});
-    let err = host.invoke("browser_snapshot", raw).await.unwrap_err();
+    let err = Box::pin(host.invoke("browser_snapshot", raw)).await.unwrap_err();
     assert!(err.to_string().contains("bound profile alias"), "{err}");
     grant.tools.insert("browser_snapshot".into(), "deny".into());
     access::save(app, "websearch", grant).await?;
-    let err = host.invoke("browser_snapshot", args.clone()).await.unwrap_err();
+    let err = Box::pin(host.invoke("browser_snapshot", args.clone())).await.unwrap_err();
     assert!(err.to_string().contains("access changed"), "{err}");
     let mut fresh = CodeHost::new(&runner);
     fresh.enter("websearch").await?;
-    let err = fresh.invoke("browser_snapshot", args).await.unwrap_err();
+    let err = Box::pin(fresh.invoke("browser_snapshot", args)).await.unwrap_err();
     assert!(err.to_string().contains("does not allow browser_snapshot"), "{err}");
     assert_eq!(captures.load(Ordering::SeqCst), 1);
     server.abort();
