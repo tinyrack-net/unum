@@ -49,7 +49,7 @@ abstract interface class RequestResponder {
 /// A request from the agent in the transcript: pending, it asks; resolved,
 /// it collapses to one line. Cards hold only the form: the agent explains in
 /// the chat what it needs and why.
-class RequestCard extends StatelessWidget {
+class RequestCard extends StatefulWidget {
   const RequestCard({
     required this.id,
     required this.request,
@@ -64,7 +64,24 @@ class RequestCard extends StatelessWidget {
   final RequestResponder responder;
 
   @override
+  State<RequestCard> createState() => _RequestCardState();
+}
+
+class _RequestCardState extends State<RequestCard> with AutomaticKeepAliveClientMixin {
+  // Keep unfinished input when the transcript recycles offscreen rows.
+  @override
+  bool get wantKeepAlive => widget.state is RequestPending;
+
+  @override
+  void didUpdateWidget(RequestCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.state is RequestPending) != wantKeepAlive) updateKeepAlive();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    super.build(context);
+    final RequestCard(:id, :request, :state, :responder) = widget;
     final pending = state is RequestPending;
     return switch (request) {
       final ApprovalRequest r => _ApprovalCard(id: id, request: r, state: state, responder: responder),

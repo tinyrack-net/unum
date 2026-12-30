@@ -42,6 +42,63 @@ void main() {
     responses.codes.clear();
   });
 
+  testWidgets('scrolling retains pending answers but releases resolved cards', (tester) async {
+    final scroll = ScrollController(initialScrollOffset: 3000);
+    addTearDown(scroll.dispose);
+    Future<void> showCard(RequestState state) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: ListView.builder(
+              controller: scroll,
+              itemCount: 31,
+              itemBuilder: (_, i) => i < 30
+                  ? const SizedBox(height: 100)
+                  : RequestCard(
+                      id: 'draft',
+                      request: const QuestionsRequest([
+                        Question(question: 'Choose a project', options: ['Demo', 'Sandbox']),
+                        Question(
+                          question: 'Select platforms',
+                          options: ['Desktop', 'Mobile'],
+                          multiple: true,
+                          other: true,
+                        ),
+                      ]),
+                      state: state,
+                      responder: responses,
+                    ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await showCard(const RequestPending());
+    await tester.tap(find.text('Demo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Desktop'));
+    await tester.enterText(find.byType(EditableText), 'Tablet');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(find.byType(RequestCard).hitTestable(), findsNothing);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('Tablet'), findsOneWidget);
+    expect(tester.widget<TRChatRequestOptions>(find.byType(TRChatRequestOptions)).selected, {0});
+    await showCard(const RequestAnswered());
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(find.byType(RequestCard, skipOffstage: false), findsNothing);
+  });
+
   testWidgets('browser help names only the site and cancel never returns control', (tester) async {
     final request = AgentRequest.fromJson({
       'kind': 'browser_help',
