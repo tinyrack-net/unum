@@ -266,6 +266,26 @@ impl Store {
         Ok(self.info(id).await?.expect("just inserted"))
     }
 
+    pub async fn listed(&self, id: Uuid) -> Result<Option<SecretInfo>> {
+        let row = sqlx::query(
+            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE id = $1 AND owner_id = $2 AND draft = 0 AND kind <> 'browser_state'",
+        ).bind(id.to_string()).bind(self.owner.to_string()).fetch_optional(&self.pool).await?;
+        row.as_ref().map(info_from).transpose()
+    }
+
+    /// Never open or re-seal a credential to change its display name.
+    pub async fn rename(&self, id: Uuid, name: &str) -> Result<Option<SecretInfo>> {
+        let row = sqlx::query(
+            "UPDATE secrets SET name = $3, updated_at = CASE WHEN updated_at >= $4 THEN updated_at + 1 ELSE $4 END
+             WHERE id = $1 AND owner_id = $2 AND draft = 0 AND kind <> 'browser_state'
+             RETURNING id, kind, name, origin, fields, created_at, updated_at, last_used_at",
+        ).bind(id.to_string()).bind(self.owner.to_string()).bind(name).bind(now() as i64).fetch_optional(&self.pool).await?;
+        if row.is_some() {
+            self.changed();
+        }
+        row.as_ref().map(info_from).transpose()
+    }
+
     pub async fn replace(
         &self,
         id: Uuid,
@@ -276,7 +296,7 @@ impl Store {
     ) -> Result<Option<SecretInfo>> {
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
         let n = sqlx::query(
-            "UPDATE secrets SET kind = $2, name = $3, origin = $4, fields = $5, sealed = $6, updated_at = $7 \
+            "UPDATE secrets SET kind = $2, name = $3, origin = $4, fields = $5, sealed = $6, updated_at = CASE WHEN updated_at >= $7 THEN updated_at + 1 ELSE $7 END \
              WHERE id = $1 AND owner_id = $8 AND kind <> 'browser_state'",
         )
         .bind(id.to_string())
@@ -317,7 +337,7 @@ impl Store {
         fields: &BTreeMap<String, String>,
     ) -> Result<()> {
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
-        let result = sqlx::query("UPDATE secrets SET fields = $2, sealed = $3, updated_at = $4 WHERE id = $1 AND owner_id = $5 AND kind = $6")
+        let result = sqlx::query("UPDATE secrets SET fields = $2, sealed = $3, updated_at = CASE WHEN updated_at >= $4 THEN updated_at + 1 ELSE $4 END WHERE id = $1 AND owner_id = $5 AND kind = $6")
             .bind(id.to_string())
             .bind(names)
             .bind(sealed)
@@ -511,6 +531,60 @@ mod accounts {
     use super::*;
     use crate::Vault;
     use unum_proto::browser::{BrowserState, FillRequest, SiteState};
+
+    #[tokio::test]
+    async fn credential_edits_are_scoped_and_serialized() -> Result<()> {
+        use axum::http::StatusCode;
+        use unum_proto::vault::PutSecret;
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let (vault, _) = Vault::open(dir.clone(), Some("sqlite::memory:".into()), None).await?;
+        let other = vault.scoped(Uuid::new_v4());
+        let req = PutSecret {
+            kind: SecretKind::ApiToken,
+            name: "Fixture".into(),
+            origin: "https://example.test".into(),
+            fields: BTreeMap::from([("token".into(), Uuid::new_v4().to_string())]),
+        };
+        let draft = vault.create_draft(&req).await?;
+        assert_eq!(vault.rename(draft, "hidden", 0).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(vault.delete_checked(draft, None).await.is_err());
+        assert!(vault.discard_draft(draft).await?);
+        let info = vault.create(&req).await?;
+        let (id, at) = (info.id, info.updated_at);
+        assert_eq!(other.rename(id, "other", at).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(other.replace_checked(id, &req, Some(at)).await.is_err());
+        assert!(other.delete_checked(id, Some(at)).await.is_err());
+        assert!(vault.rename(id, "   ", at).await.is_err());
+        let sealed = async || {
+            sqlx::query_scalar::<_, Vec<u8>>("SELECT sealed FROM secrets WHERE id = $1")
+                .bind(id.to_string())
+                .fetch_one(&vault.0.store.pool)
+                .await
+        };
+        let before = sealed().await?;
+        let (a, b) = tokio::join!(vault.rename(id, " A ", at), vault.rename(id, " B ", at));
+        let (Ok(saved), Err(conflict)) = (match (a, b) {
+            (a @ Ok(_), b) => (a, b),
+            (a, b) => (b, a),
+        }) else {
+            panic!("exactly one edit must succeed")
+        };
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert!(matches!(saved.name.as_str(), "A" | "B"));
+        assert!(saved.updated_at > at);
+        assert_eq!(before, sealed().await?);
+        assert_eq!(vault.replace_checked(id, &req, Some(at)).await.unwrap_err().0, StatusCode::CONFLICT);
+        let changed = vault.replace_checked(id, &req, Some(saved.updated_at)).await?;
+        assert!(changed.updated_at > saved.updated_at);
+        assert_eq!(
+            vault.delete_checked(id, Some(saved.updated_at)).await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        vault.delete_checked(id, Some(changed.updated_at)).await?;
+        assert!(vault.listed(id).await.is_err());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn scoped_sqlite() -> Result<()> {

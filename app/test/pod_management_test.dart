@@ -1,4 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
@@ -10,8 +14,11 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/capsules_page.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/settings_framework.dart';
+
+import 'capture_fonts.dart';
 
 class _Version implements PodVersion {
   _Version(this.revision);
@@ -57,6 +64,42 @@ const _access = <String, dynamic>{
 
 class _Api implements CoreApi {
   CapsuleAccess? saved;
+  @override
+  Future<List<SecretUsage>> secretUsage(String id) async => [];
+
+  @override
+  Future<SecretInfo> createSecret({
+    required String kind,
+    required String name,
+    required String origin,
+    required Map<String, String> fields,
+  }) async {
+    expect(kind, 'api_token');
+    expect(origin, 'https://reports.example.test:8443');
+    return SecretInfo.fromJson({
+      'id': 'created',
+      'name': name,
+      'kind': kind,
+      'origin': origin,
+      'fields': fields.keys.toList(),
+      'updated_at': 1,
+    });
+  }
+
+  bool replacement = false;
+  int runs = 0;
+  bool allowRun = false;
+  @override
+  Future<PodView> runPod(
+    String id, {
+    required int revision,
+    int? generation,
+    Map<String, String> fields = const {},
+  }) async {
+    if (!allowRun) fail('Unexpected execution');
+    return PodView(revision, ++runs, '<p>Account snapshot $runs</p>');
+  }
+
   int? sourceRevision = 2;
   int saveAttempts = 0;
   @override
@@ -75,12 +118,13 @@ class _Api implements CoreApi {
   Future<List<SecretInfo>> secrets() async => [
     for (final (id, kind, origin) in [
       (_tokenId, 'api_token', 'https://reports.example.test:8443'),
+      if (replacement) ('second', 'api_token', 'https://reports.example.test:8443'),
       ('wrong-port', 'api_token', 'https://reports.example.test'),
       ('wrong-kind', 'login', 'https://reports.example.test:8443'),
     ])
       SecretInfo.fromJson({
         'id': id,
-        'name': 'Reports API',
+        'name': id == 'second' ? 'Team account' : 'Reports API',
         'kind': kind,
         'origin': origin,
         'fields': [],
@@ -146,7 +190,7 @@ class _Api implements CoreApi {
     return item;
   }
 
-  // Unexpected calls, including runPod and podBundle, fail the test.
+  // Unexpected calls, including podBundle, fail the test.
   @override
   dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');
 }
@@ -180,17 +224,30 @@ class _FixtureFile implements XFile {
   dynamic noSuchMethod(Invocation invocation) => fail('Unexpected file operation: $invocation');
 }
 
-Future<_Api> _show(WidgetTester t, {String? file, XFile? picked}) async {
+Future<_Api> _show(
+  WidgetTester t, {
+  String? file,
+  XFile? picked,
+  bool running = false,
+  bool dark = false,
+  GlobalKey? boundary,
+}) async {
   final session = _Session();
+  session.api.allowRun = running;
   addTearDown(session.dispose);
   await t.pumpWidget(
-    MaterialApp(
-      localizationsDelegates: appDelegates,
-      theme: TinyrackTheme.light(),
-      home: Scaffold(
-        body: CapsulesSettings(
-          session: session,
-          pickSource: () async => picked ?? (file == null ? null : _FixtureFile(file)),
+    RepaintBoundary(
+      key: boundary,
+      child: MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
+        home: Scaffold(
+          body: CapsulesSettings(
+            session: session,
+            name: running ? 'counter' : null,
+            launch: running ? CapsuleLaunch('counter', 2) : null,
+            pickSource: () async => picked ?? (file == null ? null : _FixtureFile(file)),
+          ),
         ),
       ),
     ),
@@ -225,7 +282,83 @@ Future<void> _pick(WidgetTester t) async {
   await t.pumpAndSettle();
 }
 
+Future<void> _capture(WidgetTester t, GlobalKey key, String name) async {
+  final out = Platform.environment['CAPSULE_ACCOUNT_CAPTURES'];
+  if (out == null) return;
+  final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  await t.runAsync(() async {
+    final image = await boundary.toImage();
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    await File('$out/$name.png').writeAsBytes(data!.buffer.asUint8List());
+  });
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadCaptureFonts);
+  for (final (variant, size, dark) in [
+    ('desktop-light', const Size(1120, 820), false),
+    ('mobile-dark', const Size(390, 844), true),
+  ]) {
+    testWidgets('connected accounts stages a replacement without changing other scopes: $variant', (t) async {
+      await t.binding.setSurfaceSize(size);
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final key = GlobalKey();
+      final api = await _show(t, dark: dark, boundary: key)
+        ..replacement = true;
+      await _menu(t, _l.capsuleAccounts);
+      expect(find.byType(TRSelect<CapsuleDecision>), findsNothing);
+      expect(find.byType(TRSelect<String>), findsOneWidget);
+      expect(find.text(_l.capsuleAccountDetails), findsOneWidget);
+      final vault = t.widget<TRSelect<String>>(find.byType(TRSelect<String>));
+      expect(vault.items.map((i) => i.value), ['', _tokenId, 'second']);
+      vault.onValueChange!('second');
+      await t.pumpAndSettle();
+      expect(api.saveAttempts, 0);
+      expect(find.text('Team account'), findsOneWidget);
+      await _capture(t, key, 'capsule-accounts-$variant');
+      await _tap(t, _l.commonSave);
+      expect(api.saveAttempts, 1);
+      final expected = CapsuleAccess.fromJson(_access);
+      expected.credentials['reports']!.id = 'second';
+      expect(api.saved!.toJson(), expected.toJson());
+    });
+  }
+  testWidgets('permissions preselect a newly created account and postpone binding until save', (t) async {
+    await t.binding.setSurfaceSize(const Size(1120, 920));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final key = GlobalKey();
+    final api = await _show(t, boundary: key);
+    await _menu(t, _l.capsulePermissions);
+    await _tap(t, _l.capsuleAccountCreate);
+    await t.enterText(find.byType(EditableText).last, 'fixture');
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonSave);
+    expect(api.saveAttempts, 0);
+    expect(find.textContaining('created'), findsWidgets);
+    await _capture(t, key, 'capsule-permissions-created');
+    await _tap(t, _l.capsuleAccountDetails);
+    expect(find.text(_l.commonDelete), findsNothing);
+    await _tap(t, _l.windowClose);
+    expect(api.saveAttempts, 0);
+    await _tap(t, _l.commonSave);
+    expect(api.saved!.credentials['reports']!.id, 'created');
+  });
+  testWidgets('saving a disconnect closes the running view without executing again', (t) async {
+    final api = await _show(t, running: true);
+    expect(find.textContaining('Account snapshot 1'), findsOneWidget);
+    await _menu(t, _l.capsuleAccounts);
+    await _tap(t, _l.capsuleAccountDisconnect);
+    expect(find.text(_l.capsuleAccountDetails), findsNothing);
+    expect(api.saveAttempts, 0);
+    await _tap(t, _l.commonSave);
+    expect(api.saved!.credentials['reports']!.id, isNull);
+    expect(find.textContaining('Account snapshot 1'), findsNothing);
+    expect(api.runs, 1);
+    await _tap(t, _l.capsuleOpen);
+    expect(find.textContaining('Account snapshot 2'), findsOneWidget);
+  });
   test('capsule access round trips all scopes and explicit nulls', () async {
     final methods = <String>[];
     final api = CoreApi(

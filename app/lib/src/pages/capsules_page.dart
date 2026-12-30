@@ -34,6 +34,8 @@ import '../widgets.dart';
 import 'asset_documents.dart';
 import 'capsule_refresh.dart';
 import 'pod_browser.dart';
+import 'vault_editor.dart';
+import 'vault_page.dart';
 
 part 'capsule_grid.dart';
 part 'capsule_create.dart';
@@ -56,10 +58,11 @@ class _ToolCapsuleDetails extends StatefulWidget {
     this.leading,
     required this.name,
     required this.title,
+    required this.accountsAction,
     required this.permissionsAction,
     this.historyAction,
   });
-  final VoidCallback? permissionsAction, historyAction;
+  final VoidCallback? accountsAction, permissionsAction, historyAction;
   final String name, title;
   final AppSession session;
   final Widget? leading;
@@ -273,6 +276,11 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
             ),
           TRSettingsGroup(
             children: [
+              TRNavigationRow(
+                label: Text(l.capsuleAccounts),
+                leading: const Icon(LucideIcons.keyRound),
+                onPressed: widget.accountsAction,
+              ),
               TRNavigationRow(
                 label: Text(l.capsulePermissions),
                 leading: const Icon(LucideIcons.shield),

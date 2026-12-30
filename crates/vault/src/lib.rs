@@ -266,12 +266,52 @@ impl Vault {
         Ok(self.0.store.drafts().await?)
     }
     pub async fn replace(&self, id: Uuid, req: &PutSecret) -> Result<SecretInfo, ApiError> {
-        let origin = validate(req)?;
+        self.replace_checked(id, req, None).await
+    }
+
+    pub async fn listed(&self, id: Uuid) -> Result<SecretInfo, ApiError> {
+        self.0.store.listed(id).await?.ok_or_else(not_found)
+    }
+
+    // The single server shares the refresh lock across scoped Vault handles.
+    // Keep it from version check through write, including OAuth rotation.
+    async fn check_edit(&self, id: Uuid, expected: Option<u64>) -> Result<(), ApiError> {
+        let current = self.listed(id).await?;
+        if expected.is_some_and(|at| at != current.updated_at) {
+            return Err(ApiError(StatusCode::CONFLICT, "credential changed; reload before editing".into()));
+        }
+        Ok(())
+    }
+
+    pub async fn replace_checked(
+        &self,
+        id: Uuid,
+        req: &PutSecret,
+        expected: Option<u64>,
+    ) -> Result<SecretInfo, ApiError> {
         let _guard = self.guard_replace(id).await?;
+        self.check_edit(id, expected).await?;
+        let origin = validate(req)?;
         self.0.store.replace(id, req.kind, req.name.trim(), &origin, &req.fields).await?.ok_or_else(not_found)
     }
+
+    pub async fn rename(&self, id: Uuid, name: &str, expected: u64) -> Result<SecretInfo, ApiError> {
+        let _guard = self.0.refreshing.lock().await;
+        self.check_edit(id, Some(expected)).await?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "name is required".into()));
+        }
+        self.0.store.rename(id, name).await?.ok_or_else(not_found)
+    }
+
     pub async fn delete(&self, id: Uuid) -> Result<(), ApiError> {
-        self.info(id).await?;
+        self.delete_checked(id, None).await
+    }
+
+    pub async fn delete_checked(&self, id: Uuid, expected: Option<u64>) -> Result<(), ApiError> {
+        let _guard = self.0.refreshing.lock().await;
+        self.check_edit(id, expected).await?;
         if self.0.store.delete(id).await? { Ok(()) } else { Err(not_found()) }
     }
     pub async fn proxy_stream(

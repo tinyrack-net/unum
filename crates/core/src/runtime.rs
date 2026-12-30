@@ -952,6 +952,7 @@ impl Chat<'_, '_> {
                     )
                     .await?;
                 }
+                let _guard = access::credential_use(turn.server).await;
                 ensure!(
                     &turn.current_policy().await? == self.policy,
                     "Permissions changed; request the tool again"

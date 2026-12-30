@@ -10,7 +10,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import '../editor.dart';
+import '../action_roles.dart';
+import 'vault_editor.dart';
+
+import 'package:intl/intl.dart';
+
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../loading.dart';
@@ -32,7 +36,16 @@ class VaultSettings extends StatefulWidget {
 class _VaultSettingsState extends State<VaultSettings> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
-  late final CoreApi _api = widget.session.api;
+  final _search = TextEditingController();
+  bool _searching = false;
+  String _kind = 'all';
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   List<SecretInfo>? _secrets;
 
   @override
@@ -56,64 +69,73 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
     if (s.isNotEmpty) widget.session.onScenario(context, 'vault.delete', () => _delete(s.first));
   }
 
-  Future<void> _delete(SecretInfo s) async {
-    final ok = await confirmSettingsDanger(
-      context,
-      title: context.l10n.commonDeletePrompt(s.name.toString()),
-      action: context.l10n.commonDelete,
-      description: context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
-    );
-    if (ok != true) return;
-    await runThenRead(
-      () async {
-        await _api.deleteSecret(s.id);
-        if (!mounted) return;
-        _secrets = _secrets?.where((item) => item.id != s.id).toList();
-      },
-      () async {
-        await _read();
-        if (mounted) {
-          TRToast.show(
-            context,
-            message: context.l10n.vaultDeleted(s.name.toString()),
-            variant: TRStatusVariant.success,
-          );
-        }
-      },
-    );
+  Future<void> _delete(SecretInfo s) => run(() async {
+    if (await _remove(context, widget.session, s) && mounted) {
+      _secrets = _secrets?.where((item) => item.id != s.id).toList();
+      await _read();
+    }
+  });
+
+  Future<void> _edit({SecretInfo? existing}) async {
+    final saved = await showVaultEditor(context, widget.session, existing: existing);
+    if (!mounted || saved == null) return;
+    if (existing == null) {
+      _kind = 'all';
+      _search.clear();
+      _searching = false;
+    }
+    await _load();
   }
 
-  Future<void> _replace(SecretInfo s) async {
-    final changed = await showTREditor<bool>(
-      context: context,
-      builder: (_) => _ReplaceDialog(api: _api, secret: s),
-    );
-    if (changed == true) {
-      await _load();
-      if (mounted) {
-        TRToast.show(
-          context,
-          message: context.l10n.vaultUpdated(s.name.toString()),
-          variant: TRStatusVariant.success,
-        );
-      }
-    }
+  Future<void> _details(SecretInfo s) async {
+    await showVaultDetails(context, widget.session, s);
+    if (mounted) await _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    final secrets = _secrets;
+    final l = context.l10n;
+    final create = CollectionCreate(l.vaultAddCredential, busy ? null : () => _edit());
+    final query = _search.text.trim().toLowerCase();
+    final items = _secrets
+        ?.where(
+          (s) =>
+              (_kind == 'all' || s.kind == _kind) &&
+              (s.name.toLowerCase().contains(query) || s.origin.toLowerCase().contains(query)),
+        )
+        .toList();
     return SettingsPage(
-      pattern: const Collection(),
+      pattern: Collection(create: create),
+      tools: BrowseTools(
+        controller: _search,
+        placeholder: l.vaultSearchCredentials,
+        searching: _searching,
+        changed: (_) => setState(() {}),
+        toggle: () => setState(() => _searching = !_searching),
+        filter: BrowseTools.choices(
+          label: l.vaultKind,
+          items: {
+            'all': l.statusAll,
+            for (final kind in ['login', 'api_token', 'o_auth']) kind: _kindLabel(l, kind),
+          },
+          value: _kind,
+          change: (value) {
+            if (value != null) setState(() => _kind = value);
+          },
+        ),
+      ),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.vault),
       error: error,
       retry: retryRead,
       children: [
         ...settingsCollection(
-          items: secrets,
+          items: items,
           error: error,
-          section: (child) => TRSettingsSection(title: context.l10n.vaultStoredCredentials, child: child),
+          section: (child) => TRSettingsSection(
+            title: _kind == 'all' ? l.vaultStoredCredentials : _kindLabel(l, _kind),
+            child: child,
+          ),
           skeleton: const LoadingRows(
             settings: true,
             disclosure: false,
@@ -122,156 +144,175 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
             description: true,
             trailing: loadingMenu,
           ),
-          empty: SettingsEmptyState(
-            context.l10n.vaultNothingStoredYet,
-            leading: const Icon(LucideIcons.keyRound),
-            description: context.l10n.vaultSetupHint,
-          ),
+          empty: _secrets?.isEmpty == true
+              ? create.empty(description: l.vaultNothingStoredYet, leading: const Icon(LucideIcons.plus))
+              : SettingsEmptyState(l.vaultNoMatches),
           content: (secrets) => [
-            TRSettingsGroup(
-              children: [
-                for (final s in secrets)
-                  _secretRow(
-                    context,
-                    s,
-                    onReplace: busy ? null : () => _replace(s),
-                    onDelete: busy ? null : () => _delete(s),
-                  ),
-              ],
-            ),
+            TRSettingsGroup(children: [for (final s in secrets) _secretRow(l, s)]),
           ],
         ),
       ],
     );
   }
-}
 
-String _host(String origin) => origin.startsWith('tls://') ? origin : Uri.tryParse(origin)?.host ?? origin;
-
-TRNavigationRow _secretRow(
-  BuildContext context,
-  SecretInfo s, {
-  required VoidCallback? onReplace,
-  required VoidCallback? onDelete,
-}) {
-  final kind = switch (s.kind) {
-    'login' => context.l10n.mcpSignIn,
-    'api_token' => context.l10n.vaultAPIToken,
-    'o_auth' => context.l10n.vaultConnectedAccount,
-    _ => s.kind,
-  };
-  final used = s.lastUsedAt == null
-      ? context.l10n.vaultNeverUsed
-      : context.l10n.vaultUsedAt(context.l10n.relativeTime(s.lastUsedAt!));
-  return TRNavigationRow.staticContent(
-    label: Text(s.name),
-    description: Text('$kind · ${_host(s.origin)} · $used'),
-    leading: Icon(switch (s.kind) {
-      'login' => LucideIcons.keyRound,
-      'o_auth' => LucideIcons.link,
-      _ => LucideIcons.keySquare,
-    }),
-    trailing: TRMenu.icon(
-      icon: const Icon(LucideIcons.ellipsis),
-      label: context.l10n.commonOptions(s.name.toString()),
-      menuChildren: [
-        if (s.kind != 'o_auth')
+  TRNavigationRow _secretRow(AppLocalizations l, SecretInfo s) {
+    final used = s.lastUsedAt == null ? l.vaultNeverUsed : l.vaultUsedAt(l.relativeTime(s.lastUsedAt!));
+    return TRNavigationRow(
+      onPressed: busy ? null : () => _details(s),
+      disclosure: false,
+      alignToControl: true,
+      label: Text(s.name),
+      description: Text('${_kindLabel(l, s.kind)} · ${s.origin} · $used'),
+      leading: Icon(switch (s.kind) {
+        'login' => LucideIcons.keyRound,
+        'o_auth' => LucideIcons.link,
+        _ => LucideIcons.keySquare,
+      }),
+      trailing: TRMenu.icon(
+        icon: const Icon(LucideIcons.ellipsis),
+        label: l.commonOptions(s.name),
+        menuChildren: [
           TRMenuItem(
-            leadingIcon: const Icon(LucideIcons.refreshCw),
-            onPressed: onReplace,
-            child: Text(context.l10n.filesReplace),
+            leadingIcon: const Icon(LucideIcons.pencil),
+            onPressed: busy ? null : () => _edit(existing: s),
+            child: Text(l.commonEdit),
           ),
-        TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.trash2),
-          onPressed: onDelete,
-          child: Text(context.l10n.commonDelete),
-        ),
-      ],
-    ),
-  );
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.trash2),
+            onPressed: busy ? null : () => _delete(s),
+            child: Text(l.commonDelete),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-/// Enters new values for an existing secret. Fields start empty: the stored
-/// values are never sent to the app.
-class _ReplaceDialog extends StatefulWidget {
-  const _ReplaceDialog({required this.api, required this.secret});
+String _kindLabel(AppLocalizations l, String kind) => switch (kind) {
+  'login' => l.mcpSignIn,
+  'api_token' => l.vaultAPIToken,
+  'o_auth' => l.vaultConnectedAccount,
+  _ => kind,
+};
 
-  final CoreApi api;
-  final SecretInfo secret;
-
-  @override
-  State<_ReplaceDialog> createState() => _ReplaceDialogState();
-}
-
-class _ReplaceDialogState extends State<_ReplaceDialog> with CommandLane, EditorSubmission {
-  late final Map<String, TextEditingController> _fields = {
-    for (final f in widget.secret.fields)
-      if (f != 'totp' && f != 'totp_seed') f: TextEditingController(),
+String _usageLabel(AppLocalizations l, SecretUsage usage) {
+  final kind = switch (usage.kind) {
+    'capsule' => l.commonCapsule,
+    'provider' => l.modelProvider,
+    'mcp' => 'MCP',
+    _ => usage.kind,
   };
+  return '$kind · ${usage.name}';
+}
 
+Future<bool> _remove(BuildContext context, AppSession session, SecretInfo secret) async {
+  final usage = await session.api.secretUsage(secret.id);
+  if (!context.mounted) return false;
+  final l = context.l10n;
+  final approved = await confirmSettingsDanger(
+    context,
+    title: l.commonDeletePrompt(secret.name),
+    action: l.commonDelete,
+    description: [
+      l.vaultDeleteConsequences(secret.origin),
+      if (usage.isNotEmpty) ...['', l.vaultImpact, for (final entry in usage) _usageLabel(l, entry)],
+    ].join('\n'),
+  );
+  if (!approved || !context.mounted) return false;
+  await session.api.removeSecret(secret);
+  session.queries.invalidate([Queries.secrets]);
+  if (context.mounted) {
+    TRToast.show(context, message: l.vaultDeleted(secret.name), variant: TRStatusVariant.success);
+  }
+  return true;
+}
+
+/// Returns the saved metadata after editing, null on dismissal or deletion.
+Future<SecretInfo?> showVaultDetails(
+  BuildContext context,
+  AppSession session,
+  SecretInfo secret, {
+  bool allowDelete = true,
+}) => showTRDialog<SecretInfo>(context: context, builder: (_) => _VaultDetails(session, secret, allowDelete));
+
+class _VaultDetails extends StatefulWidget {
+  const _VaultDetails(this.session, this.secret, this.allowDelete);
+  final AppSession session;
+  final SecretInfo secret;
+  final bool allowDelete;
   @override
-  void dispose() {
-    for (final c in _fields.values) {
-      c.clear();
-      c.dispose();
-    }
-    super.dispose();
+  State<_VaultDetails> createState() => _VaultDetailsState();
+}
+
+class _VaultDetailsState extends State<_VaultDetails> with CommandLane, SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
+  List<SecretUsage>? _usage;
+  @override
+  void initState() {
+    super.initState();
+    runRead(() async {
+      _usage = await widget.session.api.secretUsage(widget.secret.id);
+    });
   }
 
-  String _label(String field) => switch (field) {
-    'username' => context.l10n.vaultUsernameOrEmail,
-    'password' => context.l10n.authPassword,
-    'token' => context.l10n.vaultAPIToken,
-    _ => field,
-  };
+  Future<void> _edit() async {
+    final saved = await showVaultEditor(context, widget.session, existing: widget.secret);
+    if (mounted && saved != null) Navigator.pop(context, saved);
+  }
 
-  static bool _masked(String field) => !const {'username', 'email', 'user'}.contains(field);
-
-  @override
-  String? validateSubmission() =>
-      _fields.values.every((c) => c.text.isEmpty) ? context.l10n.vaultEnterAtLeastOneValue : null;
-
-  @override
-  Future<void> writeSubmission() => widget.api.replaceSecret(widget.secret, {
-    for (final e in _fields.entries)
-      if (e.value.text.isNotEmpty) e.key: e.value.text,
+  Future<void> _delete() => run(() async {
+    if (await _remove(context, widget.session, widget.secret) && mounted) Navigator.pop(context);
   });
 
   @override
-  void afterSubmission() {
-    for (final field in _fields.values) {
-      field.clear();
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return AppEditor(
-      title: Text(context.l10n.vaultReplace(widget.secret.name.toString())),
+    final l = context.l10n;
+    final s = widget.secret;
+    final date = DateFormat.yMMMd(l.localeName).add_jm();
+    TRNavigationRow field(String label, String value) =>
+        TRNavigationRow.staticContent(label: Text(label), description: AppText.selectableDetail(value));
+    return TRDialog(
+      title: Text(s.name),
       content: TRFlowColumn.fields(
         children: [
-          AppText.support(context.l10n.vaultReplaceHint(_host(widget.secret.origin).toString())),
-          TRSettingsForm(
+          TRSettingsGroup(
             children: [
-              for (final (i, f) in _fields.keys.indexed)
-                TRTextField(
-                  label: _label(f),
-                  controller: _fields[f],
-                  textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
-                  obscureText: _masked(f),
-                  onSubmitted: i == _fields.length - 1 ? (_) => submit() : null,
-                  maxLines: 1,
-                  autofocus: i == 0,
-                ),
+              field(l.vaultKind, _kindLabel(l, s.kind)),
+              field(l.vaultOrigin, s.origin),
+              if (s.fields.isNotEmpty) field(l.vaultFieldNames, s.fields.join(', ')),
+              field(l.vaultCreatedOn, date.format(s.createdAt)),
+              field(l.vaultUpdatedOn, date.format(s.updatedAt)),
+              field(l.vaultLastUsedOn, s.lastUsedAt == null ? l.vaultNeverUsed : date.format(s.lastUsedAt!)),
+              field(l.vaultUsedBy, switch (_usage) {
+                null => error == null ? '…' : l.vaultUsageError,
+                [] => l.vaultNoLinks,
+                final entries => entries.map((entry) => _usageLabel(l, entry)).join('\n'),
+              }),
             ],
           ),
-          if (submissionError case final message?) ErrorAlert(message),
+          if (error case final message?) ErrorAlert(message),
         ],
       ),
-
-      busy: submitting,
-      fields: {for (final c in _fields.values) c: ''},
-      primaryAction: submitAction(context.l10n.filesReplace),
+      actions: TRActionGroup(
+        alignment: WrapAlignment.end,
+        children: [
+          if (widget.allowDelete)
+            TRButton(
+              intent: AppAction.destructive,
+              appearance: AppAction.editorRemoval,
+              onPressed: busy || _usage == null ? null : _delete,
+              child: Text(l.commonDelete),
+            ),
+          TRButton(
+            appearance: AppAction.cancel,
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.windowClose),
+          ),
+          if (retryRead case final retry?) TRButton(onPressed: retry, child: Text(l.commonTryAgain)),
+          TRButton(onPressed: busy ? null : _edit, child: Text(l.commonEdit)),
+        ],
+      ),
     );
   }
 }

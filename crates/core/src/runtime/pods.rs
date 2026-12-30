@@ -638,7 +638,7 @@ async fn replace(
     .bind(&source.id)
     .execute(&mut *conn)
     .await?;
-    let saved = summary(
+    let mut saved = summary(
         sqlx::query(
             "UPDATE capsule_projects SET title=$2,code=$3,files=$4,has_view=$6,description=COALESCE($8,description),icon=COALESCE($9,icon),color=COALESCE($10,color),internet=0,browser=$7,personal_data=0,refresh_digest='',revision=revision+1
         WHERE owner_id=$1 AND id=$5 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest",
@@ -653,7 +653,9 @@ async fn replace(
         .fetch_one(&mut *conn)
         .await?,
     )?;
-    super::access::prune(conn, owner, &saved.id).await?;
+    if super::access::prune(conn, owner, &saved.id).await? {
+        saved.generation += 1;
+    }
     Ok(saved)
 }
 
@@ -883,6 +885,7 @@ impl Resources {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
+                super::access::clear(&mut tx, &owner, id).await?;
                 self.db.clear_capsule_rules(&mut tx, id).await?;
                 // Cascades history. The durable reservation contains the ID alone.
                 sqlx::query("DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2")
