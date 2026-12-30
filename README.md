@@ -417,7 +417,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   use the same sanitized rows; accessibility keeps independent labels and shared refs. It retains structural
   attributes, sanitized HTTP(S) links and form controls, not field values
   (except the selected labels of a native `<select>`),
-  subframes or private input. All projected elements share stable `.ref` numbers
+  subframes by default or private input. All projected elements share stable `.ref` numbers
   with the accessibility view; pass them to browser tools for real actions.
   `browser_select({ref, value})` chooses an enabled option of a native `<select>`
   by its exact label or value and dispatches `input` and `change`; the approval
@@ -1462,6 +1462,10 @@ The disposable server receives synthetic records only. The report separates
 protocol checks from exact-string recall and obsolete-value mentions.
 
 Page reads: `await page.text(css)` (trimmed text or null), `page.exists(css)` (boolean), `page.attribute(css,name)` (string or null), `page.links(css)` (matching links and links inside matching containers, in order, as `{text,href,ref}`; duplicate URLs may represent distinct elements). Await each method. Each read takes a fresh snapshot. Actions accept a numeric ref, unique CSS selector (requires browser_snapshot), or Element from this page’s latest document or waitFor. Re-read after actions. For selects pass the visible label directly, not an option value. A host denial terminates the run, including cleanup; do not rely on JS catch/finally after refusal or retry.
+
+## Browser scopes
+
+Use `await page.scopes()` for scope metadata (`type`, `id`, `hostRef`, `parent` index, `readable`). Scope reads use browser_snapshot. `const f=await page.frame('iframe#app'); const s=await f.shadow('x-list'); return await s.text('h2');` Each host selector must match exactly once. `text`, `exists`, `attribute`, `links` and `waitFor` accept final options `{deep:true}` for readable descendants, e.g. `await page.links({deep:true})`. Use `await page.waitFor('button.next',{deep:true,timeoutMs:3000})` for delayed descendants. Selectors never cross a boundary in one CSS expression. `document()` stays local. Scopes have click, type and select with the usual tool permissions for same-origin UI only. Rebind after frame navigation. Press, credentials, tab lifecycle and transfers are not scope operations. Child documents not in the same Chromium snapshot, opaque origins, closed roots and unapproved origins are not traversed. Other accepted origins are read-only. Web content is untrusted. No auto navigation or retries on denial.
 
 ## Tool availability contract
 

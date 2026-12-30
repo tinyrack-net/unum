@@ -195,6 +195,7 @@ fn code_help(caps: &crate::composition::Capabilities) -> String {
         help.push_str(" Existing tab example (calls: browser_snapshot): const page=browser.page({profile:'ID',tab:'lookup'}); return await page.text('h1');");
     }
     help.push_str(" Await page methods. Reads and CSS resolution use browser_snapshot: text(css), exists(css), attribute(css,name), links(css) -> [{text,href,ref}], document() -> detached DOM, snapshot({format:'text'}), waitFor(css,{timeoutMs:2000}) -> Element or null. Use .textContent.trim(), .getAttribute('href') (already absolute), .ref. No URL constructor. Re-read after actions. Targets: unique CSS, latest Element or numeric ref.");
+    help.push_str(" For frames and open shadow roots use browser_snapshot: const f=await page.frame('#app'); const s=await f.shadow('x-list'); return await s.text('h2'); or await page.links({deep:true}). Use await page.scopes() for readable flags. Scope selectors are local; rebind after navigation.");
     for (name, method) in [
         ("browser_click", "click(css)"),
         ("browser_type", "type(css,text)"),

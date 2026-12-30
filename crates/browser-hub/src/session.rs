@@ -314,6 +314,7 @@ struct ElementRegistry {
     last: u32,
     by_node: HashMap<u64, u32>,
     by_ref: HashMap<u32, u64>,
+    frames: HashMap<u64, document::FrameBinding>,
 }
 impl ElementRegistry {
     fn document(&mut self, loader: String) {
@@ -321,6 +322,7 @@ impl ElementRegistry {
             self.loader = loader;
             self.by_ref.clear();
             self.by_node.clear();
+            self.frames.clear();
         }
     }
     fn register(&mut self, node: u64) -> Result<u32> {
@@ -586,14 +588,12 @@ impl Session {
                 self.settle().await;
             }
             Action::Type { r#ref, text, submit } => {
-                self.focus(self.node(r#ref).await?, "plain", None).await?;
-                cdp.call("Input.insertText", json!({"text": text})).await?;
-                if submit {
-                    self.key("Enter").await?;
-                }
+                let target = self.inspect_control(Some(r#ref), false, true, None).await?;
+                self.type_plain(r#ref, &target, &text, submit).await?;
                 self.settle().await;
             }
             Action::Press { key } => {
+                self.inspect_control(None, true, false, None).await?;
                 self.key(&key).await?;
                 self.settle().await;
             }
@@ -714,22 +714,26 @@ impl Session {
 
     async fn node(&self, r: u32) -> Result<u64> {
         let loader = self.frame_value("loaderId").await?;
-        let mut refs = self.refs.lock().unwrap();
-        refs.document(loader);
-        refs.by_ref.get(&r).copied().context("unknown or stale element; read the page again")
+        let (node, frame) = {
+            let mut refs = self.refs.lock().unwrap();
+            refs.document(loader);
+            let node =
+                refs.by_ref.get(&r).copied().context("unknown or stale element; read the page again")?;
+            (node, refs.frames.get(&node).cloned())
+        };
+        if let Some(binding) = frame {
+            self.validate_scope_frame(&binding).await?;
+        }
+        Ok(node)
     }
     // Backend IDs stay bound to the original node even if the page replaces it.
     async fn locate(&self, r: u32) -> Result<(f64, f64)> {
-        let xy = self.inspect_node(self.node(r).await?, concat!(include_str!("session/blockers.js"),r#"
-            if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
-                this.closest('[inert],[aria-disabled=true]')) return null;
-            this.scrollIntoView({block:'center',inline:'center'});
-            const b=this.getBoundingClientRect();
-            const x=b.left+b.width/2, y=b.top+b.height/2;
-            if (!b.width || !b.height || !this.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
-            const hit=this.getRootNode().elementFromPoint(x,y);
-            return hit && this.contains(hit) ? [x,y] : hit ? layers.blocked(this) : null;
-        "#)).await?;
+        let xy = self
+            .inspect_node(
+                self.node(r).await?,
+                concat!(include_str!("session/blockers.js"), "\nreturn layers.point(this);"),
+            )
+            .await?;
         if xy == "obscured" {
             return Err(Obscured.into());
         }
@@ -855,11 +859,12 @@ impl Session {
     }
 
     async fn focus(&self, node: u64, kind: &str, url: Option<&str>) -> Result<()> {
+        anyhow::ensure!(kind == "plain" || self.scope_frame(node).is_none(), "main document required");
         let script = format!(
             r#"
             const kind={}, url={};
-            const valid=()=>this.isConnected && this.ownerDocument===document && window===top &&
-              (!url || location.href===url) && !this.disabled && !this.readOnly && this.checkVisibility();
+            const valid=()=>this.isConnected && this.ownerDocument===document && (kind==='plain' || window===top) &&
+              (!url || top.location.href===url) && !this.disabled && !this.readOnly && this.checkVisibility();
             const password=this.matches('input[type=password]');
             const code=this.matches('[autocomplete~=one-time-code]') || /otp|one.time.code|verification.code|인증.?번호|認証コード/i.test([this.name,this.id,this.placeholder,this.getAttribute('aria-label')].join(' '));
             if(!valid() || !(this.isContentEditable || this.matches('textarea') ||
@@ -867,15 +872,17 @@ impl Session {
             if(kind==='plain' && (code || this.hasAttribute('data-unum-filled'))) return false;
             if(kind==='password' ? !password || code : password || (kind==='username' && code)) return false;
             if(kind==='check') return true;
+            if(kind==='plain' && !Array.isArray(layers.point(this))) return false;
             this.focus();
             if(this.isContentEditable) getSelection().selectAllChildren(this);
             else this.select();
             if(kind!=='plain') this.setAttribute('data-unum-filled','');
-            return valid() && this.getRootNode().activeElement===this && (kind!=='password'||this.type==='password');
+            return valid() && !!layers.scope(this,true) && (kind!=='password'||this.type==='password');
         "#,
             json!(kind),
             json!(url)
         );
+        let script = format!("{}\n{script}", include_str!("session/blockers.js"));
         if self.inspect_node(node, &script).await? != true {
             bail!(
                 "invalid password or code field; check the target and use the appropriate secure input tool"
@@ -888,6 +895,7 @@ impl Session {
         let _busy = self.agent_lock().await?;
         self.verification.lock().unwrap().take();
         let node = self.node(r).await?;
+        anyhow::ensure!(self.scope_frame(node).is_none(), "main document required");
         let url = self.frame_value("url").await?;
         let origin = origin_of(&url).context("open a website first")?;
         let _scope = self.scope([url.as_str()], None, false)?;

@@ -247,16 +247,27 @@ impl Browsers {
         Ok((session, replaced))
     }
     pub(crate) async fn outline(&self, turn: &Turn<'_>) -> Result<String> {
-        self.watch_dialog(turn, "browser_snapshot", self.project_page(turn, true)).await
+        self.watch_dialog(turn, "browser_snapshot", self.project_page(turn, true, false)).await
     }
-    pub(crate) async fn document(&self, turn: &Turn<'_>) -> Result<String> {
-        self.watch_dialog(turn, "browser_snapshot", self.project_page(turn, false)).await
+    pub(crate) async fn document(&self, turn: &Turn<'_>, scopes: bool) -> Result<String> {
+        self.watch_dialog(turn, "browser_snapshot", self.project_page(turn, false, scopes)).await
     }
-    async fn project_page(&self, turn: &Turn<'_>, outline: bool) -> Result<String> {
+    async fn project_page(&self, turn: &Turn<'_>, outline: bool, scopes: bool) -> Result<String> {
         let session = self.existing(turn.conv.id).await?;
         let page = session.target(None).await?;
         self.access(turn, page.url()).await?;
-        let rows = session.document().await?;
+        let rows = if scopes {
+            let policy = turn.current_policy().await?;
+            let tree =
+                session.scoped_documents(page.url(), |url| self.scope_access(turn, &policy, url)).await?;
+            anyhow::ensure!(
+                turn.current_policy().await? == policy,
+                "Permissions changed; read the page again"
+            );
+            tree
+        } else {
+            session.document().await?
+        };
         session.validate_page(&page).await?;
         if outline {
             blockers::snapshot(&session, &page, render_outline(&rows)?).await

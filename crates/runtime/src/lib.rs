@@ -350,6 +350,117 @@ mod tests {
         Ok(())
     }
 
+    fn scoped_snapshot() -> serde_json::Value {
+        json!([
+            {"type":"document","id":"top","hostRef":null,"parent":null,"readable":true,
+             "rows":[[-1,"html",null,1],[0,"iframe",null,2,{"id":"app"}],[0,"iframe",null,3],
+                     [0,"a",null,4,{"href":"outer"}]]},
+            {"type":"frame","id":"blocked","hostRef":3,"parent":0,"readable":false,
+             "rows":[[-1,"aside",null,5]]},
+            {"type":"frame","id":"app","hostRef":2,"parent":0,"readable":true,
+             "rows":[[-1,"html",null,6],[0,"x-panel",null,7]]},
+            {"type":"shadow","id":"panel","hostRef":7,"parent":2,"readable":true,
+             "rows":[[-1,"section",null,8],[0,"a",null,9,{"href":"inner"}],[1,"#text"," Go ",null],
+                     [0,"input",null,10],[0,"select",null,11],[0,"input",null,12]]}
+        ])
+    }
+
+    #[test]
+    fn browser_scopes_keep_documents_and_actions_separate() -> Result<()> {
+        let req = json!({"live":true,"code":r#"
+            const p = browser.page({profile:'p',tab:'t'}), deep = {deep:true};
+            const f = await p.frame('#app'), s = await f.shadow('x-panel');
+            const meta = await p.scopes(), nested = await f.scopes();
+            if (meta.some(x => 'rows' in x) || meta[1].readable || nested.length !== 2 ||
+                nested[0].parent !== null || nested[1].parent !== 0) throw Error('bad metadata');
+            for (const key of ['snapshot','press','fillSecret','close']) if (key in s) throw Error(key);
+            const result = [await f.exists('a'), await f.text('a',deep), await p.exists('aside',deep),
+                await f.attribute('a','href',deep), (await p.links(deep)).map(l => l.ref),
+                (await f.links('section',deep))[0].ref, await p.exists('iframe a',deep)];
+            const link = await f.waitFor('a', {...deep, timeoutMs:0});
+            const local = (await s.document()).querySelector('a');
+            for (const bad of [() => p.frame('iframe'), () => p.frame('iframe:last-of-type'),
+                () => s.click(link), () => s.click({ref:9}), () => s.click(0)]) {
+                try { await bad(); } catch { continue; }
+                throw Error('accepted invalid target');
+            }
+            await s.click(local);
+            for (const bad of [local, 4, 'input', 'missing']) {
+                try { await s.click(bad); } catch { continue; }
+                throw Error('accepted stale, foreign or ambiguous ref');
+            }
+            await s.type('input:first-of-type','abc');
+            await s.select(11,'Blue');
+            return result;
+        "#});
+        let out = run(serde_json::from_value(req)?, |frame| {
+            let Frame::Tool { name, arguments } = frame else { panic!("expected tool") };
+            assert_eq!(arguments["profile"], "p");
+            assert_eq!(arguments["tab"], "t");
+            if name == "browser_snapshot" {
+                assert_eq!(arguments, json!({"profile":"p","tab":"t","document":true,"scopes":true}));
+                return Some(json!({"value":scoped_snapshot()}).to_string());
+            }
+            match name.as_str() {
+                "browser_click" => assert_eq!(arguments["ref"], 9),
+                "browser_type" => assert_eq!(arguments["ref"], 10),
+                "browser_select" => assert_eq!(arguments["ref"], 11),
+                _ => panic!("unexpected action"),
+            }
+            Some(json!({"value":true}).to_string())
+        });
+        assert_eq!(out.error, None);
+        assert_eq!(out.result, json!([false, "Go", false, "inner", [4, 9], 9, false]));
+        assert_eq!(
+            out.trace
+                .iter()
+                .map(String::as_str)
+                .filter(|t| *t != "tool browser_snapshot")
+                .collect::<Vec<_>>(),
+            ["tool browser_click", "tool browser_type", "tool browser_select"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn browser_scope_rejects_replaced_document_even_with_same_refs() -> Result<()> {
+        let before = scoped_snapshot();
+        let mut after = before.clone();
+        after[2]["id"] = json!("replacement");
+        let req = json!({"tool_results":{"browser_snapshot":[before,before,after,after]},"code":r#"
+            const f = await browser.page({profile:'p'}).frame('#app');
+            const host = (await f.document()).querySelector('x-panel');
+            for (const op of [() => f.click(host), () => f.text('x-panel')]) {
+                try { await op(); } catch (e) { if (e.message.includes('stale')) continue; throw e; }
+                throw Error('accepted replacement');
+            }
+        "#});
+        let out = run(serde_json::from_value(req)?, |_| panic!("unexpected host call"));
+        assert_eq!(out.error, None);
+        assert_eq!(out.trace, vec!["tool browser_snapshot"; 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn browser_scope_propagates_action_denial_without_retry() -> Result<()> {
+        let req = json!({"live":true,"code":r#"
+            const f = await browser.page({profile:'p'}).frame('#app');
+            return await f.click('x-panel');
+        "#});
+        let out = run(serde_json::from_value(req)?, |frame| {
+            let Frame::Tool { name, arguments } = frame else { panic!("expected tool") };
+            if name == "browser_snapshot" {
+                return Some(json!({"value":scoped_snapshot()}).to_string());
+            }
+            assert_eq!(name, "browser_click");
+            assert_eq!(arguments, json!({"profile":"p","tab":"main","ref":7}));
+            Some(json!({"error":"denied"}).to_string())
+        });
+        assert!(out.error.unwrap().contains("denied"));
+        assert_eq!(out.trace, vec!["tool browser_snapshot", "tool browser_snapshot", "tool browser_click"]);
+        Ok(())
+    }
+
     #[test]
     fn browser_wait_reads_fresh_documents_and_never_acts() -> Result<()> {
         let empty = json!([[-1, "html", null, null]]);
