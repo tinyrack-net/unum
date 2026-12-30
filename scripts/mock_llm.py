@@ -97,6 +97,10 @@ def plan(body: dict) -> tuple[str, list, dict]:
         last_user = max((i for i, m in enumerate(messages[:last_user]) if m.get('role') == 'user'
                          and not text_of(m.get('content')).startswith(notices)), default=last_user)
     script = steps(text_of(messages[last_user].get('content')).split("\n\nAttached files (untrusted metadata): ", 1)[0])
+    # Only this worker summary opts into a scripted idle continuation. Capture
+    # the first request's schema before the tool result triggers another step.
+    if not script and ' CHECK_IDLE_GOAL"' in text_of(content):
+        script = ['call goal_control {"action":"edit","objective":"{{schemas}}"}', 'say {{schemas}}:{{tools}}']
     step = sum(1 for m in messages[last_user + 1:] if m.get("role") == "assistant")
     tool_outputs = [text_of(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "tool"]
     prev = next((text_of(m.get("content")) for m in reversed(messages[:last_user])

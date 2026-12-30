@@ -272,17 +272,12 @@ pub(crate) struct AgentManifest {
 
 // Availability and authorization must not depend on the cached model prefix.
 async fn registry(turn: &Turn<'_>) -> Result<AgentManifest> {
-    compose(turn, false).await
-}
-
-async fn compose(turn: &Turn<'_>, resume: bool) -> Result<AgentManifest> {
-    manifest(turn, resume, None).await
+    manifest(turn, None).await
 }
 
 pub(crate) mod preview;
 async fn manifest(
     turn: &Turn<'_>,
-    resume: bool,
     preview: Option<&unum_proto::agents::AgentProfiles>,
 ) -> Result<AgentManifest> {
     let policy = &turn.policy;
@@ -321,15 +316,8 @@ async fn manifest(
         unattended,
     });
     if !delegated && !unattended {
-        if !resume && (turn.session.is_some() || preview.is_some()) {
-            specs.extend(goal::user_specs(policy));
-        } else {
-            // Recovery and automatic report-only follow-ups cannot start or switch goals.
-            specs.push(goal::get_tool());
-            if turn.conv.goal_status() == Some(GoalStatus::Active) {
-                specs.push(goal::tool());
-            }
-        }
+        // The main agent keeps the same policy-filtered tools on report wakes and recovery.
+        specs.extend(goal::user_specs(policy));
         let saved;
         let profiles = match preview {
             Some(p) => p,
@@ -352,8 +340,8 @@ async fn manifest(
     Ok(AgentManifest { capabilities, skills, catalog, specs, mcp, features })
 }
 
-async fn prepare(turn: &Turn<'_>, resume: bool) -> Result<(String, AgentManifest)> {
-    let live = compose(turn, resume).await?;
+async fn prepare(turn: &Turn<'_>) -> Result<(String, AgentManifest)> {
+    let live = registry(turn).await?;
     let system = render_manifest(turn, &live, |_, _, _| {}).await?;
     Ok((system, live))
 }
@@ -389,13 +377,13 @@ async fn render_manifest(
 
 #[cfg(test)]
 pub(crate) async fn system_prompt(turn: &Turn<'_>) -> Result<String> {
-    Ok(prepare(turn, false).await?.0)
+    Ok(prepare(turn).await?.0)
 }
 
 /// Context usage of the conversation's next request: its system prompt and
 /// tools as this turn would build them, and its history.
 pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> {
-    let (system, prepared) = prepare(turn, false).await?;
+    let (system, prepared) = prepare(turn).await?;
     let manager = crate::context::Manager::for_chat(Some(turn.conv), turn.llm, &system, &prepared.specs)?;
     manager.with_images(&turn.server.attachments, true).estimate(turn.conv).await
 }
@@ -406,7 +394,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatComma
     let (system, manifest) = tokio::select! {
         biased;
         _ = stopped(&mut stop) => return Ok(true),
-        result = async { turn.mcp.rediscover(true).await; prepare(turn,resume).await } => result?,
+        result = async { turn.mcp.rediscover(true).await; prepare(turn).await } => result?,
     };
     let command = command.filter(|_| !resume);
     let runner = Runner { turn, manifest: &manifest, system: &system, worker: None };
@@ -451,7 +439,7 @@ pub(crate) async fn run_child(
     };
     crate::policy::delegate(&mut turn.policy, &target.profile.permissions);
     turn.policy = turn.current_policy().await?;
-    let (system, p) = prepare(&turn, false).await?;
+    let (system, p) = prepare(&turn).await?;
     let runner = Runner { turn: &turn, manifest: &p, system: &system, worker: Some(worker) };
     // Avoid embedding the full agent loop in every worker future in join_all.
     crate::turn_log::scope(parent.conv.id, worker.id(), "subagent", Box::pin(runner.execute(None, false)))
@@ -521,7 +509,7 @@ impl Runner<'_> {
                     _ = stopped(&mut stop) => return Ok(Outcome::Cancelled),
                     result = async {
                         live.mcp.rediscover(false).await;
-                        prepare(&live,resume).await
+                        prepare(&live).await
                     } => result?,
                 };
                 refreshed = Runner { turn: &live, manifest: &prepared.1, system: &prepared.0, worker };
@@ -742,7 +730,7 @@ impl Runner<'_> {
                             bail!("Already completed. Use the saved result; do not repeat this action.");
                         }
                         if name == "goal_control" {
-                            anyhow::ensure!(!resume && turn.session.is_some() && reply.tool_calls.len()==1, "Call goal_control alone in a user turn");
+                            anyhow::ensure!(reply.tool_calls.len()==1, "Call goal_control alone");
                             let current = turn.current_policy().await?;
                             let action = goal::validate_control(conv, &args, &current)?;
                             authorize(turn,mcp,name,&args,worker).await?;
@@ -756,7 +744,6 @@ impl Runner<'_> {
                             return Ok(serde_json::to_string(&conv.current_goal())?);
                         }
                         if name == "goal_create" {
-                            anyhow::ensure!(!resume && turn.session.is_some(), "Call goal_create in a user turn");
                             anyhow::ensure!(!goal_mode && matches!(conv.goal_status(), None | Some(GoalStatus::Completed)), "Unfinished goal: switch with goal_control action=edit, objective and resume=true");
                             anyhow::ensure!(goal::can_run(&turn.current_policy().await?), "Goal execution unavailable");
                             goal::create(conv, &args).await?;

@@ -48,7 +48,7 @@ fn handoff(summary: &str) -> Message {
 pub struct Manager<'a> {
     llm: &'a LlmClient,
     system: &'a str,
-    goal: Option<Message>,
+    goal: Option<(Message, usize)>,
     key: [u8; 32],
     history_key: [u8; 32],
     fixed: usize,
@@ -136,7 +136,8 @@ impl<'a> Manager<'a> {
         let tokenizer = tokenizer_for(&llm.model);
         // Keep the original objective outside the compactable history, but never
         // promote user-provided text into system instructions.
-        let snapshot = match conv.and_then(Conversation::current_goal) {
+        let anchored = conv.and_then(Conversation::anchored_goal);
+        let snapshot = match anchored.as_ref().map(|(goal, _)| goal) {
             Some(g) if g.status == GoalStatus::Active => {
                 fill(goal::OBJECTIVE, &[("objective", &g.objective)])
             }
@@ -161,9 +162,10 @@ impl<'a> Manager<'a> {
         let history_key: [u8; 32] =
             identity.chain_update(b"history-v2").chain_update(system).finalize().into();
         let key = Sha256::new().chain_update(history_key).chain_update(&snapshot).finalize().into();
-        let goal = (!snapshot.is_empty()).then(|| Message::user(snapshot));
+        let goal = anchored.filter(|_| !snapshot.is_empty()).map(|(_, at)| (Message::user(snapshot), at));
         let compute = || {
-            prefix_cost(tokenizer, system, &tools) + goal.as_ref().map_or(0, |m| message_cost(tokenizer, m))
+            prefix_cost(tokenizer, system, &tools)
+                + goal.as_ref().map_or(0, |(m, _)| message_cost(tokenizer, m))
         };
         let fixed = conv.map_or_else(compute, |c| c.fixed_cost(key, compute));
         let mut budget = history_budget(llm.window, fixed);
@@ -458,14 +460,12 @@ impl<'a> Manager<'a> {
         // Advance only after a valid replacement exists. A skipped checkpoint
         // must include both the prior handoff and every live tool exchange.
         let skip = checkpoint.as_ref().map_or(0, |c| c.covered_until - offset);
-        // Keep the summary and prior turns cacheable across goal changes. Pin the
-        // snapshot to the latest user boundary for the whole tool loop: moving it
-        // on every result would invalidate earlier calls or split a tool exchange.
+        // Compaction can consume the anchor. In that case project once just
+        // after the handoff, before the retained (tool-group aligned) suffix.
         let start = messages.len();
         messages.extend(history.into_iter().skip(skip));
-        if let Some(goal) = &self.goal {
-            let tail = &messages[start..];
-            let at = tail.iter().rposition(|m| m.role == "user").unwrap_or(tail.len());
+        if let Some((goal, anchor)) = &self.goal {
+            let at = anchor.saturating_sub(offset + skip).min(messages.len() - start);
             messages.insert(start + at, goal.clone());
         }
         let usage = self.usage(checkpoint.as_ref().map_or(before, |c| c.after), summary_tokens);

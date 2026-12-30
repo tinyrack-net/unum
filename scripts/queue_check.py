@@ -545,6 +545,30 @@ async def goals(token):
         print('ok:   goal_get and automatic pause/resume/clear without approval; invalid resume rejected')
 
     async with Socket(token) as chat:
+        from e2e import call, calls, script
+
+        await chat.open()
+        await start(chat, '@call goal_control {"action":"pause"} @say should-not-run')
+        paused = changes(await collect(chat))[-1]
+        assert paused['status'] == 'paused', paused
+        # Finish the foreground reply before the worker delivers its report.
+        task = '@slow 0.2 waiting*5 CHECK_IDLE_GOAL'
+        spawn = call('subagent_spawn', {'tasks': [{'title': 'Idle goal', 'task': task}]})
+        await chat.send('user_message', text=script(spawn, '@say {{schemas}}:{{tools}}'))
+        foreground = await collect(chat)
+        check_tools(foreground)
+        assert not changes(foreground)
+        resumed = await collect(chat)
+        assert any(e['type'] == 'subagent' and e['run']['status'] == 'completed' for e in resumed), resumed
+        assert not any(e['type'] == 'queue_applied' for e in resumed), resumed
+        assert calls(resumed) == ['goal_control'], resumed
+        assert [e['ok'] for e in resumed if e['type'] == 'tool_result'] == [True], resumed
+        assert [(g['id'], g['status'], g['objective']) for g in changes(resumed)] == [
+            (paused['id'], 'paused', schema)], resumed
+        check_tools(resumed)
+        print('ok:   idle worker completion preserves foreground goal schemas and edits the paused goal')
+
+    async with Socket(token) as chat:
         await chat.open()
         finish = '@call goal_update {"status":"completed","reason":"verified"} @say done'
         await start(chat, '@call goal_control {"action":"edit","objective":"Second"} '

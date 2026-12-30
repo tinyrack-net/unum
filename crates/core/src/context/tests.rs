@@ -526,6 +526,73 @@ async fn goal_switch_preserves_history_prefix_and_tool_tail() -> Result<()> {
 }
 
 #[tokio::test]
+async fn unchanged_goal_snapshot_survives_reports_turns_and_continuations() -> Result<()> {
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let llm = LlmClient::new(String::new(), None, "test".into());
+    let route = unum_proto::client::TurnModel {
+        agent_id: None,
+        provider: uuid::Uuid::nil(),
+        model: llm.model.clone(),
+        context_window: None,
+        effort: None,
+    };
+    crate::chat::prepare_turn(&conv, "start".into(), None, route, false, vec![]).await?;
+    let tools = [ToolSpec {
+        kind: "function",
+        function: crate::llm::FunctionSpec {
+            name: "goal_get".into(),
+            description: String::new(),
+            parameters: json!({}),
+        },
+    }];
+    let project = || Manager::for_chat(Some(&conv), &llm, "system", &tools);
+    conv.create_goal("active-marker").await?;
+    for status in [GoalStatus::Active, GoalStatus::Paused, GoalStatus::Blocked, GoalStatus::Completed] {
+        match status {
+            GoalStatus::Active => (),
+            GoalStatus::Paused => conv.pause_goal("paused").await?,
+            _ => {
+                conv.resume_goal(&conv.current_goal().unwrap()).await?;
+                conv.resolve_goal(status, "reason".into()).await?;
+            }
+        }
+        let (mut prev, usage, _) = project()?.prepare(&conv, None, false).await?;
+        let expected = match status {
+            GoalStatus::Active => "active-marker",
+            GoalStatus::Paused => "Saved goal status: paused.",
+            GoalStatus::Blocked => "Saved goal status: blocked.",
+            GoalStatus::Completed => "Saved goal status: completed.",
+        };
+        for role in ["subagent_report", "user", "subagent_report", "user"] {
+            conv.commit_reply(&Message::assistant("working")).await?;
+            let mut incoming = Message::user("follow up");
+            incoming.role = role.into();
+            conv.commit_reply(&incoming).await?;
+            if status == GoalStatus::Active {
+                assert!(conv.advance_goal().await?);
+            }
+            let (next, current, _) = project()?.prepare(&conv, None, false).await?;
+            assert_eq!(current.fixed, usage.fixed);
+            assert_eq!(json!(next[..prev.len()]), json!(prev));
+            assert_eq!(next.len(), prev.len() + 2);
+            assert_eq!(next.last().unwrap().role, "user");
+            assert_eq!(
+                next.iter().filter(|m| m.content.as_deref().unwrap_or_default().contains(expected)).count(),
+                1
+            );
+            if status != GoalStatus::Active {
+                assert!(!json!(next).to_string().contains("active-marker"));
+            }
+            prev = next;
+        }
+    }
+    conv.control_goal(true).await?;
+    let (cleared, ..) = project()?.prepare(&conv, None, false).await?;
+    assert!(!json!(cleared).to_string().contains("Saved goal status"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
     use unum_proto::client::TurnModel;
     let (llm, _) = scripted_model(|_| Ok("lossy handoff".into())).await?;
