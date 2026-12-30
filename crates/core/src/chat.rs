@@ -268,6 +268,8 @@ struct State {
     queue: queue::Queue,
     // Ephemeral (message, socket) reservation, never a persisted pause.
     queue_edit: Option<(Uuid, Uuid)>,
+    // Absolute history position of the current goal projection, never part of the transcript.
+    goal_anchor: Option<usize>,
     fixed_cost: Option<([u8; 32], usize)>,
     costs: Costs,
     stream: StreamCost,
@@ -966,6 +968,7 @@ impl Conversation {
                 capsule_edits: Default::default(),
                 queue: Default::default(),
                 queue_edit: None,
+                goal_anchor: None,
                 fixed_cost: None,
                 costs: Costs::default(),
                 stream: StreamCost::default(),

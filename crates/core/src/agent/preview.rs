@@ -11,7 +11,7 @@ pub(crate) async fn build(
     agent: &AgentProfile,
 ) -> Result<AgentPreview> {
     let app = turn.server;
-    let live = manifest(turn, false, Some(profiles)).await?;
+    let live = manifest(turn, Some(profiles)).await?;
     let caps = &live.capabilities;
     let mut blocks = vec![];
     let mut excluded = vec![];

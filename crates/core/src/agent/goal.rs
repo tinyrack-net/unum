@@ -4,7 +4,7 @@ use super::{Conversation, Result, ToolSpec, Value, json, spec};
 use anyhow::{Context, ensure};
 use unum_proto::client::GoalStatus;
 
-/// User turns share one schema across all saved goal states.
+/// Main-agent turns share one schema across all saved goal states.
 pub(super) fn specs() -> [ToolSpec; 4] {
     [get_tool(), control_tool(), create_tool(), tool()]
 }

@@ -73,6 +73,23 @@ impl Conversation {
         self.with(|st| st.stored.goal.clone())
     }
 
+    /// The first projection chooses a safe boundary. Later users, steering and
+    /// worker reports must not move an unchanged snapshot through cached history.
+    pub(crate) fn anchored_goal(&self) -> Option<(Goal, usize)> {
+        self.with(|st| {
+            let goal = st.stored.goal.clone()?;
+            let at = *st.goal_anchor.get_or_insert_with(|| {
+                let history = &st.stored.history;
+                st.persisted.history_base
+                    + history
+                        .iter()
+                        .rposition(|m| matches!(m.role.as_str(), "user" | "subagent_report"))
+                        .unwrap_or(0)
+            });
+            Some((goal, at))
+        })
+    }
+
     // Resume in the requesting turn, never spawn a competing foreground task.
     pub(crate) async fn resume_goal(&self, expected: &Goal) -> Result<()> {
         let guard = self.save.lock().await;
@@ -162,6 +179,12 @@ impl Conversation {
                 }
                 _ => ("edit", "objective_changed"),
             };
+            // Continuation counts and reasons do not change the projected text.
+            if st.stored.goal.as_ref().map(|g| (g.status, &g.objective))
+                != goal.as_ref().map(|g| (g.status, &g.objective))
+            {
+                st.goal_anchor = None;
+            }
             st.stored.goal = goal.clone();
             crate::turn_log::goal(self.id, action, reason);
             self.emit_locked(st, CoreToClient::GoalChanged { goal });
