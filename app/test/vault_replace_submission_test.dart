@@ -35,6 +35,9 @@ class _Api extends Fake implements CoreApi {
   Future<List<SecretInfo>> secrets() async => [entry];
 
   @override
+  Future<List<SecretUsage>> secretUsage(String id) async => const [];
+
+  @override
   Future<SecretInfo> updateSecret(SecretInfo secret, {required String name, Map<String, String>? fields}) {
     expect(secret.id, entry.id);
     calls.add(Map.of(fields!));
@@ -54,10 +57,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    final l = t.element(find.byType(VaultSettings)).l10n;
-    await t.tap(find.byIcon(LucideIcons.ellipsis));
-    await t.pumpAndSettle();
-    await t.tap(find.text(l.commonEdit));
+    await t.tap(find.text(session.api.entry.name));
     await t.pumpAndSettle();
 
     await t.tap(find.byType(TRSwitch));
@@ -68,7 +68,7 @@ void main() {
     await t.enterText(fields.last, 'example-password');
     await t.pump();
     expect(t.widget<EditableText>(fields.last).textInputAction, TextInputAction.done);
-    final replace = find.ancestor(of: find.text(l.commonSave), matching: find.byType(TRButton));
+    final replace = find.ancestor(of: find.byIcon(LucideIcons.save), matching: find.byType(TRButton));
     final press = t.widget<TRButton>(replace).onPressed!;
     expect(session.api.calls, isEmpty);
     await t.testTextInput.receiveAction(TextInputAction.done);

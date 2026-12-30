@@ -1,3 +1,4 @@
+import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -5,47 +6,60 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../action_roles.dart';
 import '../command_lane.dart';
 import '../core_client.dart';
-import '../editor.dart';
 import '../l10n/localization.dart';
+import '../queries.dart';
+import '../router.dart';
 import '../session.dart';
+import '../settings_framework.dart';
 import '../text_roles.dart';
-import '../widgets.dart';
+import 'settings_page.dart' show SettingsCategory, SettingsUp;
+import 'vault_page.dart' show VaultUsageSection, removeVaultSecret;
 
-/// Only metadata enters or leaves this dialog. Capsule creation never changes a binding.
+/// Only metadata leaves this page. Capsule creation never changes a binding.
 Future<SecretInfo?> showVaultEditor(
   BuildContext context,
   AppSession session, {
   SecretInfo? existing,
   CapsuleCredential? credential,
+  bool allowDelete = true,
 }) async {
   if (existing != null && credential != null) throw ArgumentError('Conflicting Vault editor modes');
-  SecretInfo? saved;
-  final accepted = await showTREditor<bool>(
-    context: context,
-    builder: (_) => _VaultEditor(
-      api: session.api,
-      existing: existing,
-      credential: credential,
-      onSaved: (info) => saved = info,
+  return Navigator.of(context).push<SecretInfo>(
+    MaterialPageRoute(
+      builder: (_) => TRSurface.page(
+        child: SafeArea(
+          child: VaultEditorPage(
+            session: session,
+            existing: existing,
+            credential: credential,
+            allowDelete: allowDelete,
+            leading: const SettingsUp(),
+          ),
+        ),
+      ),
     ),
   );
-  return accepted == true ? saved : null;
 }
 
-class _VaultEditor extends StatefulWidget {
-  const _VaultEditor({
-    required this.api,
-    required this.existing,
-    required this.credential,
-    required this.onSaved,
-  });
-  final CoreApi api;
+class VaultEditorPage extends StatefulWidget {
+  const VaultEditorPage({
+    required this.session,
+    this.existing,
+    this.credential,
+    this.leading,
+    this.allowDelete = true,
+    this.onSaved,
+    super.key,
+  }) : assert(existing == null || credential == null);
+  final AppSession session;
   final SecretInfo? existing;
   final CapsuleCredential? credential;
-  final ValueChanged<SecretInfo> onSaved;
+  final Widget? leading;
+  final bool allowDelete;
+  final ValueChanged<SecretInfo>? onSaved;
 
   @override
-  State<_VaultEditor> createState() => _VaultEditorState();
+  State<VaultEditorPage> createState() => _VaultEditorState();
 }
 
 // Validate the whole authority before Uri can normalize paths, escapes or empty ports.
@@ -68,8 +82,7 @@ bool _validOrigin(String input) {
 }
 
 class _Field {
-  _Field(this.initial) : name = TextEditingController(text: initial);
-  final String initial;
+  _Field(String initial) : name = TextEditingController(text: initial);
   final TextEditingController name;
   final value = TextEditingController();
   String get key => name.text.trim();
@@ -80,12 +93,37 @@ class _Field {
   }
 }
 
-class _VaultEditorState extends State<_VaultEditor> with CommandLane, EditorSubmission {
+class _VaultEditorState extends State<VaultEditorPage> with CommandLane, SettingsEditorController {
+  String? _error;
+  bool _finished = false;
+  bool _deleting = false;
+  bool get _routed => widget.onSaved != null;
+  @override
+  bool get saving => commandBusy;
+  @override
+  bool get dirty {
+    if (_finished) return false;
+    if (_name.text != _initialName) return true;
+    if (widget.existing != null) return _replace;
+    if (_origin.text != (_fixedOrigin ?? '') || _kind != _initialKind) return true;
+    if (!_login && (_fields.length != 1 || _fields.single.name.text != 'token')) return true;
+    return _fields.any((field) => field.value.text.isNotEmpty);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_routed) protect(widget.session, SettingsDraft.vault);
+  }
+
+  void _changed(String _) => setState(() => _error = null);
+
   String get _initialName => widget.existing?.name ?? widget.credential?.title ?? '';
   String? get _fixedOrigin => widget.existing?.origin ?? widget.credential?.origin;
   late final _name = TextEditingController(text: _initialName);
   late final _origin = TextEditingController(text: _fixedOrigin);
-  late String _kind = widget.existing?.kind ?? widget.credential?.kind ?? 'login';
+  String get _initialKind => widget.existing?.kind ?? widget.credential?.kind ?? 'login';
+  late String _kind = _initialKind;
   bool get _login => _kind == 'login';
   late bool _replace = widget.existing == null;
   late List<_Field> _fields = _newFields();
@@ -111,8 +149,7 @@ class _VaultEditorState extends State<_VaultEditor> with CommandLane, EditorSubm
     super.dispose();
   }
 
-  @override
-  String? validateSubmission() {
+  String? _validate() {
     final l = context.l10n;
     if (_name.text.trim().isEmpty) return l.vaultEditorIncomplete;
     if (_fixedOrigin == null && !_validOrigin(_origin.text.trim())) return l.vaultEditorInvalidOrigin;
@@ -128,159 +165,229 @@ class _VaultEditorState extends State<_VaultEditor> with CommandLane, EditorSubm
     return null;
   }
 
-  @override
-  Future<void> writeSubmission() async {
-    final name = _name.text.trim();
-    final values = _replace ? {for (final f in _fields) f.key: f.value.text} : null;
-    final existing = widget.existing;
-    final result = existing == null
-        ? await widget.api.createSecret(
-            kind: _kind,
-            name: name,
-            origin: _fixedOrigin ?? _origin.text.trim(),
-            fields: values!,
-          )
-        : await widget.api.updateSecret(existing, name: name, fields: values);
-    widget.onSaved(result);
+  void _save() {
+    if (!dirty || saving || ModalRoute.isCurrentOf(context) == false) return;
+    final issue = _validate();
+    if (issue != null) {
+      setState(() => _error = issue);
+      return;
+    }
+    _write(() async {
+      final name = _name.text.trim();
+      final values = _replace ? {for (final f in _fields) f.key: f.value.text} : null;
+      final existing = widget.existing;
+      final session = widget.session;
+      final result = existing == null
+          ? await session.api.createSecret(
+              kind: _kind,
+              name: name,
+              origin: _fixedOrigin ?? _origin.text.trim(),
+              fields: values!,
+            )
+          : await session.api.updateSecret(existing, name: name, fields: values);
+      session.queries.invalidate([Queries.secrets]);
+      return result;
+    });
   }
 
-  @override
-  void afterSubmission() {
-    for (final f in _fields) {
-      f.value.clear();
-    }
+  void _delete() {
+    if (!widget.allowDelete || _finished || saving || ModalRoute.isCurrentOf(context) == false) return;
+    final existing = widget.existing!;
+    _write(() async {
+      if (!await removeVaultSecret(context, widget.session, existing)) return null;
+      return existing;
+    }, deleting: true);
+  }
+
+  // Share one command lane across Save, keyboard submission and deletion.
+  Future<void> _write(Future<SecretInfo?> Function() action, {bool deleting = false}) async {
+    await runCommand(
+      () async {
+        SecretInfo? result;
+        try {
+          result = await action();
+        } on ApiException catch (e) {
+          _error = e.message;
+        } on Exception {
+          if (mounted) _error = context.l10n.errorResponse;
+        } finally {
+          if (mounted && !deleting) {
+            for (final f in _fields) {
+              f.value.clear();
+            }
+          }
+        }
+        if (result == null || !mounted) return;
+        _finished = true;
+        releaseDraft();
+        if (!_routed) {
+          Navigator.pop(context, deleting ? null : result);
+        } else if (deleting) {
+          context.go(Routes.settingsCategory(SettingsCategory.vault));
+        } else {
+          widget.onSaved!(result);
+        }
+      },
+      onStart: () {
+        _error = null;
+        _deleting = deleting;
+      },
+      onFinish: () => _deleting = false,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final existing = widget.existing;
-    return AppEditor(
-      title: Text(existing == null ? l.vaultEditorAdd : l.vaultEditorEdit),
-      busy: submitting,
-      changed: (_fixedOrigin == null && !_login) || (existing != null && _replace),
-      fields: {
-        _name: _initialName,
-        _origin: _fixedOrigin ?? '',
-        if (_replace)
-          for (final f in _fields) ...{f.value: '', f.name: f.initial},
-      },
-      primaryAction: submitAction(l.commonSave),
-      content: TRFlowColumn.fields(
-        children: [
-          if (_fixedOrigin case final origin?)
-            AppText.support(
-              '${_kind == 'o_auth'
-                  ? l.vaultConnectedAccount
-                  : _login
-                  ? l.mcpSignIn
-                  : l.vaultAPIToken} · $origin',
+    final page = SettingsPage(
+      leading: widget.leading,
+      heading: SettingsHeading.secondary(existing?.name ?? l.vaultEditorAdd, readingColumn: true),
+      pattern: Editing(
+        label: l.commonSave,
+        busy: saving,
+        showSaveProgress: !_deleting,
+        save: dirty ? _save : null,
+      ),
+      error: _error,
+      children: [
+        if (_fixedOrigin case final origin?)
+          AppText.support(
+            '${_kind == 'o_auth'
+                ? l.vaultConnectedAccount
+                : _login
+                ? l.mcpSignIn
+                : l.vaultAPIToken} · $origin',
+          ),
+        if (widget.credential != null) AppText.support(l.requestVaultTlsNotice),
+        TRSettingsForm(
+          children: [
+            TRTextField(
+              label: l.commonName,
+              inlineValue: true,
+              onChanged: _changed,
+              controller: _name,
+              autofocus: existing == null && _fixedOrigin == null,
             ),
-          if (widget.credential != null) AppText.support(l.requestVaultTlsNotice),
-          TRSettingsForm(
-            children: [
+            if (_fixedOrigin == null) ...[
               TRTextField(
-                label: l.commonName,
-                controller: _name,
-                autofocus: existing == null && _fixedOrigin == null,
+                label: l.vaultEditorOrigin,
+                onChanged: _changed,
+                controller: _origin,
+                placeholder: 'https://example.com',
+                helperText: 'https://example.com:8443 · tls://mail.example.com:993',
+                keyboardType: TextInputType.url,
               ),
-              if (_fixedOrigin == null) ...[
-                TRTextField(
-                  label: l.vaultEditorOrigin,
-                  controller: _origin,
-                  placeholder: 'https://example.com',
-                  helperText: 'https://example.com:8443 · tls://mail.example.com:993',
-                  keyboardType: TextInputType.url,
-                ),
-                TRSelect<String>.controlled(
-                  label: l.environmentType,
-                  inlineValue: true,
-                  presentation: TRSelectPresentation.adaptive(context),
-                  value: _kind,
-                  items: [
-                    TRSelectItem(value: 'login', label: l.mcpSignIn),
-                    TRSelectItem(value: 'api_token', label: l.vaultAPIToken),
-                  ],
-                  onValueChange: (kind) {
-                    if (kind == null || kind == _kind || !mounted || submitting) return;
-                    setState(() {
+              TRSelect<String>.controlled(
+                label: l.vaultKind,
+                inlineValue: true,
+                presentation: TRSelectPresentation.adaptive(context),
+                value: _kind,
+                items: [
+                  TRSelectItem(value: 'login', label: l.mcpSignIn),
+                  TRSelectItem(value: 'api_token', label: l.vaultAPIToken),
+                ],
+                onValueChange: (kind) {
+                  if (kind == null || kind == _kind || !mounted || saving) return;
+                  setState(() {
+                    for (final f in _fields) {
+                      f.dispose();
+                    }
+                    _kind = kind;
+                    _fields = _newFields();
+                    _error = null;
+                  });
+                },
+              ),
+            ],
+            if (existing != null && (_login || _kind == 'api_token'))
+              TRNavigationRow.staticContent(
+                label: Text(l.vaultEditorReplace),
+                trailing: TRSwitch(
+                  checked: _replace,
+                  semanticLabel: l.vaultEditorReplace,
+                  onCheckedChange: (on) => setState(() {
+                    _replace = on;
+                    if (!on) {
                       for (final f in _fields) {
                         f.dispose();
                       }
-                      _kind = kind;
                       _fields = _newFields();
-                      clearSubmissionError();
-                    });
-                  },
+                    }
+                    _error = null;
+                  }),
                 ),
-              ],
-              if (existing != null && (_login || _kind == 'api_token'))
-                TRNavigationRow.staticContent(
-                  label: Text(l.vaultEditorReplace),
-                  trailing: TRSwitch(
-                    checked: _replace,
-                    semanticLabel: l.vaultEditorReplace,
-                    onCheckedChange: (on) => setState(() {
-                      _replace = on;
-                      if (!on) {
-                        for (final f in _fields) {
-                          f.dispose();
-                        }
-                        _fields = _newFields();
-                      }
-                      clearSubmissionError();
-                    }),
-                  ),
-                ),
-            ],
-          ),
-          if (_replace) ...[
-            if (existing != null) AppText.support(l.vaultReplaceHint(existing.origin)),
-            TRSettingsForm(
-              children: [
-                for (final f in _fields) ...[
-                  if (!_login)
-                    TRTextField(
-                      key: ObjectKey(f.name),
-                      label: l.vaultEditorField,
-                      controller: f.name,
-                      trailingAction: _fields.length == 1
-                          ? null
-                          : TRFieldAction(
-                              icon: LucideIcons.x,
-                              label: l.commonRemove,
-                              onPressed: () => setState(() {
-                                _fields.remove(f);
-                                f.dispose();
-                                clearSubmissionError();
-                              }),
-                            ),
-                    ),
-                  TRTextField(
-                    key: ObjectKey(f.value),
-                    label: !_login
-                        ? l.mcpValue
-                        : f.key == 'password'
-                        ? l.authPassword
-                        : l.vaultUsernameOrEmail,
-                    controller: f.value,
-                    obscureText: !_login || f.key == 'password',
-                    textInputAction: f == _fields.last ? TextInputAction.done : TextInputAction.next,
-                    onSubmitted: f == _fields.last ? (_) => submit() : null,
-                  ),
-                ],
-              ],
-            ),
-            if (!_login)
-              TRButton(
-                appearance: AppAction.auxiliary,
-                onPressed: () => setState(() => _fields.add(_Field(''))),
-                child: Text(l.vaultEditorAddField),
               ),
           ],
-          if (submissionError case final message?) ErrorAlert(message),
+        ),
+        if (_replace) ...[
+          if (existing != null) AppText.support(l.vaultReplaceHint(existing.origin)),
+          TRSettingsForm(
+            children: [
+              for (final f in _fields) ...[
+                if (!_login)
+                  TRTextField(
+                    key: ObjectKey(f.name),
+                    label: l.vaultEditorField,
+                    onChanged: _changed,
+                    controller: f.name,
+                    trailingAction: _fields.length == 1
+                        ? null
+                        : TRFieldAction(
+                            icon: LucideIcons.x,
+                            label: l.commonRemove,
+                            onPressed: () => setState(() {
+                              _fields.remove(f);
+                              f.dispose();
+                              _error = null;
+                            }),
+                          ),
+                  ),
+                TRTextField(
+                  key: ObjectKey(f.value),
+                  label: !_login
+                      ? l.mcpValue
+                      : f.key == 'password'
+                      ? l.authPassword
+                      : l.vaultUsernameOrEmail,
+                  onChanged: _changed,
+                  controller: f.value,
+                  obscureText: !_login || f.key == 'password',
+                  textInputAction: f == _fields.last ? TextInputAction.done : TextInputAction.next,
+                  onSubmitted: f == _fields.last ? (_) => _save() : null,
+                ),
+              ],
+            ],
+          ),
+          if (!_login)
+            TRButton(
+              appearance: AppAction.auxiliary,
+              onPressed: () => setState(() {
+                _fields.add(_Field(''));
+                _error = null;
+              }),
+              child: Text(l.vaultEditorAddField),
+            ),
         ],
-      ),
+        if (existing != null)
+          VaultUsageSection(
+            session: widget.session,
+            secret: existing,
+            allowDelete: widget.allowDelete,
+            onDelete: saving || _finished ? null : _delete,
+          ),
+      ],
+    );
+    if (_routed) return page;
+    return PopScope<SecretInfo>(
+      canPop: !saving && !dirty,
+      onPopInvokedWithResult: (popped, _) async {
+        if (popped || saving) return;
+        if (await confirmExit() && context.mounted && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context);
+        }
+      },
+      child: page,
     );
   }
 }

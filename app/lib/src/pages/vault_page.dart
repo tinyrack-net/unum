@@ -1,8 +1,11 @@
+import 'package:go_router/go_router.dart';
+
+import '../router.dart';
 import '../command_lane.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
-import 'settings_page.dart' show SettingsCategory;
+import 'settings_page.dart' show SettingsCategory, SettingsUp;
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -19,7 +22,6 @@ import '../session.dart';
 import '../demo/demo_session.dart';
 import '../loading.dart';
 import '../text_roles.dart';
-import '../widgets.dart';
 
 /// Settings → Vault. Lists stored credentials by name and site only. A value
 /// can be replaced or deleted, never shown.
@@ -70,16 +72,25 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
   }
 
   Future<void> _delete(SecretInfo s) => run(() async {
-    if (await _remove(context, widget.session, s) && mounted) {
+    if (await removeVaultSecret(context, widget.session, s) && mounted) {
       _secrets = _secrets?.where((item) => item.id != s.id).toList();
       await _read();
     }
   });
 
   Future<void> _edit({SecretInfo? existing}) async {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      _creating = existing == null;
+      router.go(Routes.detail(SettingsCategory.vault, existing?.id ?? 'new'));
+      return;
+    }
     final saved = await showVaultEditor(context, widget.session, existing: existing);
-    if (!mounted || saved == null) return;
-    if (existing == null) {
+    if (mounted && (saved != null || existing != null)) await _refresh(existing == null);
+  }
+
+  Future<void> _refresh(bool created) async {
+    if (created) {
       _kind = 'all';
       _search.clear();
       _searching = false;
@@ -87,9 +98,16 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
     await _load();
   }
 
-  Future<void> _details(SecretInfo s) async {
-    await showVaultDetails(context, widget.session, s);
-    if (mounted) await _load();
+  bool _visible = true;
+  bool _creating = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) != false;
+    if (visible && !_visible && widget.session.queries.peek(Queries.secrets) == null) {
+      _refresh(_creating);
+    }
+    _visible = visible;
   }
 
   @override
@@ -136,15 +154,7 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
             title: _kind == 'all' ? l.vaultStoredCredentials : _kindLabel(l, _kind),
             child: child,
           ),
-          skeleton: const LoadingRows(
-            settings: true,
-            disclosure: false,
-            alignToControl: true,
-            leading: Icon(LucideIcons.keyRound),
-            description: true,
-            wrapMetadata: true,
-            trailing: loadingMenu,
-          ),
+          skeleton: const LoadingRows(settings: true, leading: Icon(LucideIcons.keyRound), description: true),
           empty: _secrets?.isEmpty == true
               ? create.empty(description: l.vaultNothingStoredYet, leading: const Icon(LucideIcons.plus))
               : SettingsEmptyState(l.vaultNoMatches),
@@ -157,34 +167,67 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
   }
 
   TRNavigationRow _secretRow(AppLocalizations l, SecretInfo s) {
-    final used = s.lastUsedAt == null ? l.vaultNeverUsed : l.vaultUsedAt(l.relativeTime(s.lastUsedAt!));
+    final uri = Uri.tryParse(s.origin);
+    final target = uri != null && uri.scheme == 'https' && uri.hasAuthority ? uri.authority : s.origin;
     return TRNavigationRow(
-      onPressed: busy ? null : () => _details(s),
-      disclosure: false,
-      alignToControl: true,
+      onPressed: busy ? null : () => _edit(existing: s),
       label: Text(s.name),
-      description: Text('${_kindLabel(l, s.kind)} · ${s.origin} · $used'),
+      description: Text('$target · ${_kindLabel(l, s.kind)}'),
       leading: Icon(switch (s.kind) {
         'login' => LucideIcons.keyRound,
         'o_auth' => LucideIcons.link,
         _ => LucideIcons.keySquare,
       }),
-      trailing: TRMenu.icon(
-        icon: const Icon(LucideIcons.ellipsis),
-        label: l.commonOptions(s.name),
-        menuChildren: [
-          TRMenuItem(
-            leadingIcon: const Icon(LucideIcons.pencil),
-            onPressed: busy ? null : () => _edit(existing: s),
-            child: Text(l.commonEdit),
-          ),
-          TRMenuItem(
-            leadingIcon: const Icon(LucideIcons.trash2),
-            onPressed: busy ? null : () => _delete(s),
-            child: Text(l.commonDelete),
-          ),
-        ],
-      ),
+    );
+  }
+}
+
+/// Resolve bookmarks by ID only. A missing credential must never open a creation form.
+class VaultDetailPage extends StatefulWidget {
+  const VaultDetailPage({required this.session, required this.id, super.key});
+  final AppSession session;
+  final String id;
+  @override
+  State<VaultDetailPage> createState() => _VaultDetailPageState();
+}
+
+class _VaultDetailPageState extends State<VaultDetailPage> with CommandLane, SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
+  SecretInfo? _existing;
+  bool get _creating => widget.id == 'new';
+  @override
+  void initState() {
+    super.initState();
+    if (_creating) return;
+    final queries = widget.session.queries;
+    _existing = queries.peek(Queries.secrets)?.where((s) => s.id == widget.id).firstOrNull;
+    if (_existing == null) {
+      runRead(() async {
+        final items = await queries.fetch(Queries.secrets);
+        _existing = items.where((s) => s.id == widget.id).firstOrNull;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    if (!_creating && _existing == null) {
+      return SettingsPage(
+        leading: const SettingsUp(),
+        heading: SettingsHeading.secondary(l.vaultEditorEdit, readingColumn: true),
+        pattern: const Detail(),
+        error: error ?? (busy ? null : l.vaultMissing),
+        retry: retryRead,
+        children: [if (busy) const LoadingRows(settings: true, disclosure: false, description: true)],
+      );
+    }
+    return VaultEditorPage(
+      session: widget.session,
+      existing: _existing,
+      leading: const SettingsUp(),
+      onSaved: (_) => context.go(Routes.settingsCategory(SettingsCategory.vault)),
     );
   }
 }
@@ -206,7 +249,7 @@ String _usageLabel(AppLocalizations l, SecretUsage usage) {
   return '$kind · ${usage.name}';
 }
 
-Future<bool> _remove(BuildContext context, AppSession session, SecretInfo secret) async {
+Future<bool> removeVaultSecret(BuildContext context, AppSession session, SecretInfo secret) async {
   final usage = await session.api.secretUsage(secret.id);
   if (!context.mounted) return false;
   final l = context.l10n;
@@ -234,37 +277,87 @@ Future<SecretInfo?> showVaultDetails(
   AppSession session,
   SecretInfo secret, {
   bool allowDelete = true,
-}) => showTRDialog<SecretInfo>(context: context, builder: (_) => _VaultDetails(session, secret, allowDelete));
+}) => showVaultEditor(context, session, existing: secret, allowDelete: allowDelete);
 
-class _VaultDetails extends StatefulWidget {
-  const _VaultDetails(this.session, this.secret, this.allowDelete);
+class VaultUsageSection extends StatefulWidget {
+  const VaultUsageSection({
+    required this.session,
+    required this.secret,
+    required this.allowDelete,
+    required this.onDelete,
+    super.key,
+  });
+  final VoidCallback? onDelete;
   final AppSession session;
   final SecretInfo secret;
   final bool allowDelete;
   @override
-  State<_VaultDetails> createState() => _VaultDetailsState();
+  State<VaultUsageSection> createState() => _VaultUsageSectionState();
 }
 
-class _VaultDetailsState extends State<_VaultDetails> with CommandLane, SettingsAsyncAction {
+class _VaultUsageSectionState extends State<VaultUsageSection> with CommandLane, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
   List<SecretUsage>? _usage;
+  List<McpServerInfo> _servers = const [];
+
+  // Usage includes display names, not service IDs. Never guess among duplicates.
+  McpServerInfo? _service(SecretUsage usage) {
+    if (usage.kind != 'mcp') return null;
+    final matches = _servers.where((s) => (s.title.isEmpty ? s.name : s.title) == usage.name);
+    return matches.length == 1 ? matches.first : null;
+  }
+
+  Future<void> _resolveServices() async {
+    try {
+      final servers = await widget.session.queries.fetch(Queries.mcpServers);
+      if (mounted) setState(() => _servers = servers);
+    } on Exception {
+      // The usage list and deletion must remain available if MCP is offline.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     runRead(() async {
       _usage = await widget.session.api.secretUsage(widget.secret.id);
+      if (mounted &&
+          widget.allowDelete &&
+          _usage!.any((u) => u.kind == 'mcp') &&
+          GoRouter.maybeOf(context) != null) {
+        _resolveServices();
+      }
     });
   }
 
-  Future<void> _edit() async {
-    final saved = await showVaultEditor(context, widget.session, existing: widget.secret);
-    if (mounted && saved != null) Navigator.pop(context, saved);
+  String? _destination(SecretUsage usage) {
+    if (!widget.allowDelete || GoRouter.maybeOf(context) == null) return null;
+    return switch (usage.kind) {
+      'capsule' => Routes.capsuleManage(usage.name),
+      'provider' => Routes.settingsCategory(SettingsCategory.model),
+      'mcp' => switch (_service(usage)) {
+        final service? => Routes.detail(SettingsCategory.mcp, service.id),
+        null => Routes.settingsCategory(SettingsCategory.mcp),
+      },
+      _ => null,
+    };
   }
 
-  Future<void> _delete() => run(() async {
-    if (await _remove(context, widget.session, widget.secret) && mounted) Navigator.pop(context);
-  });
+  TRNavigationRow _link(SecretUsage usage) {
+    final target = _destination(usage);
+    final l = context.l10n;
+    final label = Text(_usageLabel(l, usage));
+    final description = switch (_service(usage)?.connection) {
+      'connected' => Text(l.requestConnected),
+      'needs_auth' => Text(l.mcpSignInNeeded),
+      'error' => Text(l.environmentsDisconnected),
+      _ => null,
+    };
+    return target == null
+        ? TRNavigationRow.staticContent(label: label)
+        : TRNavigationRow(label: label, description: description, onPressed: () => context.go(target));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -273,47 +366,44 @@ class _VaultDetailsState extends State<_VaultDetails> with CommandLane, Settings
     final date = DateFormat.yMMMd(l.localeName).add_jm();
     TRNavigationRow field(String label, String value) =>
         TRNavigationRow.staticContent(label: Text(label), description: AppText.selectableDetail(value));
-    return TRDialog(
-      title: Text(s.name),
-      content: TRFlowColumn.fields(
-        children: [
-          TRSettingsGroup(
+    return TRFlowColumn.fields(
+      children: [
+        TRSettingsSection(
+          title: l.vaultUsedBy,
+          child: TRSettingsGroup(
             children: [
-              field(l.vaultKind, _kindLabel(l, s.kind)),
-              field(l.vaultOrigin, s.origin),
-              if (s.fields.isNotEmpty) field(l.vaultFieldNames, s.fields.join(', ')),
-              field(l.vaultCreatedOn, date.format(s.createdAt)),
-              field(l.vaultUpdatedOn, date.format(s.updatedAt)),
-              field(l.vaultLastUsedOn, s.lastUsedAt == null ? l.vaultNeverUsed : date.format(s.lastUsedAt!)),
-              field(l.vaultUsedBy, switch (_usage) {
-                null => error == null ? '…' : l.vaultUsageError,
-                [] => l.vaultNoLinks,
-                final entries => entries.map((entry) => _usageLabel(l, entry)).join('\n'),
-              }),
+              if (_usage == null)
+                TRNavigationRow.staticContent(
+                  label: error == null ? const LoadingLine(.4) : Text(l.vaultUsageError),
+                  trailing: retryRead == null
+                      ? null
+                      : TRButton(onPressed: retryRead, child: Text(l.commonTryAgain)),
+                )
+              else if (_usage!.isEmpty)
+                TRNavigationRow.staticContent(label: Text(l.vaultNoLinks))
+              else
+                for (final usage in _usage!) _link(usage),
             ],
           ),
-          if (error case final message?) ErrorAlert(message),
-        ],
-      ),
-      actions: TRActionGroup(
-        alignment: WrapAlignment.end,
-        children: [
-          if (widget.allowDelete)
-            TRButton(
-              intent: AppAction.destructive,
-              appearance: AppAction.editorRemoval,
-              onPressed: busy || _usage == null ? null : _delete,
-              child: Text(l.commonDelete),
-            ),
-          TRButton(
-            appearance: AppAction.cancel,
-            onPressed: () => Navigator.pop(context),
-            child: Text(l.windowClose),
+        ),
+        TRSettingsSection(
+          title: l.vaultActivity,
+          child: TRSettingsGroup(
+            children: [
+              field(l.vaultLastUsedOn, s.lastUsedAt == null ? l.vaultNeverUsed : date.format(s.lastUsedAt!)),
+              field(l.vaultCreatedOn, date.format(s.createdAt)),
+              field(l.vaultUpdatedOn, date.format(s.updatedAt)),
+            ],
           ),
-          if (retryRead case final retry?) TRButton(onPressed: retry, child: Text(l.commonTryAgain)),
-          TRButton(onPressed: busy ? null : _edit, child: Text(l.commonEdit)),
-        ],
-      ),
+        ),
+        if (widget.allowDelete)
+          TRButton(
+            intent: AppAction.destructive,
+            appearance: AppAction.editorRemoval,
+            onPressed: _usage == null ? null : widget.onDelete,
+            child: Text(l.commonDelete),
+          ),
+      ],
     );
   }
 }

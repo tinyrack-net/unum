@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
@@ -29,12 +30,14 @@ SecretInfo _info({
   'updated_at': 0,
 });
 
-// No read methods: an attempted fetch fails the test.
+// Only usage metadata may be fetched; never read credential values.
 class _Api extends Fake implements CoreApi {
   int writes = 0;
   bool fail = false;
   Map<String, String>? values;
   SecretInfo? updated;
+  @override
+  Future<List<SecretUsage>> secretUsage(String id) async => const [];
   @override
   Future<SecretInfo> createSecret({
     required String kind,
@@ -89,13 +92,13 @@ Future<void> _enter(WidgetTester t, int index, String text) async {
 }
 
 Future<void> _tap(WidgetTester t, Finder target) async {
-  await t.ensureVisible(target);
+  await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
   await t.pumpAndSettle();
   await t.tap(target);
   await t.pumpAndSettle();
 }
 
-Future<void> _save(WidgetTester t) => _tap(t, find.text('Save'));
+Future<void> _save(WidgetTester t) => _tap(t, find.byIcon(LucideIcons.save));
 
 void main() {
   setUpAll(loadCaptureFonts);

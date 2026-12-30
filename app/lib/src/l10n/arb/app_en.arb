@@ -2817,5 +2817,7 @@
   "vaultUsedBy": "Used by",
   "vaultNoLinks": "No linked services.",
   "vaultImpact": "These connections will lose access:",
+  "vaultMissing": "This credential no longer exists.",
+  "vaultActivity": "Activity",
   "vaultUsageError": "Could not check where this credential is used."
 }

@@ -23,6 +23,7 @@ import 'pages/schedules_page.dart';
 import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
 import 'pages/mcp_page.dart';
+import 'pages/vault_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
 import 'pages/agent_preview.dart';
@@ -424,6 +425,14 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     ),
     routes: switch (category) {
       SettingsCategory.agents => [_agentEditor(session, '')],
+      SettingsCategory.vault => [
+        _detail(
+          session,
+          ':id',
+          (s) => VaultDetailPage(session: session, id: s.pathParameters['id']!),
+          draft: SettingsDraft.vault,
+        ),
+      ],
       SettingsCategory.developer => [
         _detail(
           session,

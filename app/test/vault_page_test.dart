@@ -3,8 +3,10 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/vault_page.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 
 class _Session extends AppSession {
@@ -36,13 +38,13 @@ class _Api extends Fake implements CoreApi {
     _entry('api_token', 'Reports', 'https://reports.example.test'),
     _entry('o_auth', 'Calendar', 'https://calendar.example.test'),
   ];
-  int checks = 0;
+  final checks = <String>[];
   bool offline = false;
   @override
   Future<List<SecretInfo>> secrets() async => List.of(entries);
   @override
   Future<List<SecretUsage>> secretUsage(String id) async {
-    checks++;
+    checks.add(id);
     if (offline) throw const ApiException(503, 'Offline');
     return const [SecretUsage('capsule', 'Daily digest'), SecretUsage('mcp', 'Inbox')];
   }
@@ -56,7 +58,7 @@ class _Api extends Fake implements CoreApi {
     Map<String, String>? fields,
   }) async {
     expect(fields, isNull);
-    return _entry(secret.kind, name, secret.origin);
+    return entries[entries.indexOf(secret)] = _entry(secret.kind, name, secret.origin);
   }
 }
 
@@ -72,6 +74,13 @@ Future<_Session> _open(WidgetTester t) async {
   );
   await t.pumpAndSettle();
   return session;
+}
+
+Future<void> _tap(WidgetTester t, Finder target) async {
+  await t.ensureVisible(target);
+  await t.pumpAndSettle();
+  await t.tap(target);
+  await t.pumpAndSettle();
 }
 
 void main() {
@@ -93,14 +102,80 @@ void main() {
     expect(find.text('Reports'), findsOneWidget);
     expect(find.text('Work mail'), findsNothing);
   });
+  testWidgets('Vault opens routed settings and creation, Back returns to the list', (t) async {
+    const path = '/settings/vault';
+    final session = DemoSession('settings.vault', path, AppStage.ready);
+    addTearDown(session.dispose);
+    final router = buildRouter(session);
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        routerConfig: router,
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+      ),
+    );
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(VaultSettings)).l10n;
+    final entry = session.backend.fixtures.secrets.first;
+    final row = find.text(entry['name'] as String);
+    await _tap(t, row);
+    expect(router.routeInformationProvider.value.uri.path, '$path/${entry['id']}');
+    expect(find.text(l.vaultUsedBy), findsOneWidget);
+    expect(find.text(l.commonDelete), findsOneWidget);
+    await t.enterText(find.byType(EditableText).first, 'Draft name');
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text(l.discardChanges), findsOneWidget);
+    await _tap(t, find.text(l.commonDiscard));
+    await t.pumpAndSettle();
+    expect(router.routeInformationProvider.value.uri.path, path);
+    expect(row, findsOneWidget);
+    await _tap(t, find.descendant(of: find.byType(VaultSettings), matching: find.byIcon(LucideIcons.plus)));
+    expect(router.routeInformationProvider.value.uri.path, '$path/new');
+    expect(find.text(l.vaultUsedBy), findsNothing);
+    expect(find.text(l.commonDelete), findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(router.routeInformationProvider.value.uri.path, path);
+    expect(row, findsOneWidget);
+  });
   testWidgets('Vault + opens creation', (t) async {
-    await _open(t);
+    final session = await _open(t);
     final l = t.element(find.byType(VaultSettings)).l10n;
     await t.tap(find.byIcon(LucideIcons.plus));
     await t.pumpAndSettle();
     expect(find.text(l.vaultEditorAdd), findsOneWidget);
+    expect(find.text(l.vaultUsedBy), findsNothing);
+    expect(find.text(l.commonDelete), findsNothing);
+    expect(session.api.checks, isEmpty);
   });
-  testWidgets('Details retry usage, recheck before deletion and respect cancellation', (t) async {
+  testWidgets('Vault rows open editable settings directly, with usage and deletion below the form', (
+    t,
+  ) async {
+    final session = await _open(t);
+    final l = t.element(find.byType(VaultSettings)).l10n;
+    expect(find.byIcon(LucideIcons.ellipsis), findsNothing);
+    expect(find.descendant(of: find.byType(TRNavigationRow), matching: find.byType(TRMenu)), findsNothing);
+    expect(session.api.checks, isEmpty);
+    await _tap(t, find.text('Reports'));
+    expect(find.byType(TRDialog), findsNothing);
+    final name = find.byType(EditableText);
+    expect(t.widget<EditableText>(name).controller.text, 'Reports');
+    expect(session.api.checks, ['api_token']);
+    final usage = find.text(l.vaultUsedBy);
+    expect(t.getTopLeft(usage).dy, greaterThan(t.getBottomLeft(find.byType(TRSwitch)).dy));
+    expect(t.getTopLeft(find.text(l.commonDelete)).dy, greaterThan(t.getBottomLeft(usage).dy));
+    expect(find.textContaining('Daily digest'), findsOneWidget);
+    await t.enterText(name, 'Team reports');
+    await t.pumpAndSettle();
+    await _tap(t, find.byIcon(LucideIcons.save));
+    expect(find.text('Team reports'), findsOneWidget);
+    expect(find.text('Reports'), findsNothing);
+    expect(find.text('Work mail'), findsOneWidget);
+  });
+  testWidgets('Settings retry usage, recheck before deletion and respect cancellation', (t) async {
     final session = await _open(t);
     final l = t.element(find.byType(VaultSettings)).l10n;
     session.api.offline = true;
@@ -108,34 +183,31 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text(l.vaultUsageError), findsOneWidget);
     session.api.offline = false;
-    await t.tap(find.text(l.commonTryAgain));
-    await t.pumpAndSettle();
-    expect(find.text(l.vaultFieldNames), findsOneWidget);
+    await _tap(t, find.text(l.commonTryAgain));
+    expect(find.text(l.vaultActivity), findsOneWidget);
     for (final action in [l.commonCancel, l.commonDelete]) {
-      await t.tap(find.text(l.commonDelete));
-      await t.pumpAndSettle();
+      await _tap(t, find.text(l.commonDelete));
       expect(find.textContaining(l.vaultImpact), findsOneWidget);
       expect(find.textContaining('Daily digest'), findsWidgets);
       expect(session.api.entries, hasLength(3));
       await t.tap(find.text(action).last);
       await t.pumpAndSettle();
     }
-    expect(session.api.checks, 4);
+    expect(session.api.checks, List.filled(4, 'login'));
     expect(find.text('Work mail'), findsNothing);
     expect(session.api.entries, hasLength(2));
   });
-  testWidgets('Capsule details forbid deletion and return renamed metadata', (t) async {
+  testWidgets('Capsule settings forbid deletion and return renamed metadata', (t) async {
     final session = await _open(t);
     final context = t.element(find.byType(VaultSettings));
     final result = showVaultDetails(context, session, session.api.entries.first, allowDelete: false);
     await t.pumpAndSettle();
     expect(find.text(context.l10n.commonDelete), findsNothing);
-    await t.tap(find.text(context.l10n.commonEdit));
-    await t.pumpAndSettle();
+    expect(find.text(context.l10n.vaultUsedBy), findsOneWidget);
     await t.enterText(find.byType(EditableText), 'Team mail');
     await t.pumpAndSettle();
-    await t.tap(find.text(context.l10n.commonSave));
-    await t.pumpAndSettle();
+    await _tap(t, find.byIcon(LucideIcons.save));
+    expect(find.byType(VaultSettings), findsOneWidget);
     expect((await result)?.name, 'Team mail');
   });
 }

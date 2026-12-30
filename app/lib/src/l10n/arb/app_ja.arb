@@ -1996,5 +1996,7 @@
   "vaultUsedBy": "使用先",
   "vaultNoLinks": "連携中のサービスはありません。",
   "vaultImpact": "次の接続ではこの認証情報を使用できなくなります。",
+  "vaultMissing": "この認証情報はもう存在しません。",
+  "vaultActivity": "利用状況",
   "vaultUsageError": "認証情報の使用先を確認できませんでした。"
 }

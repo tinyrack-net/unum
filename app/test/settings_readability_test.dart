@@ -134,7 +134,7 @@ void main() {
                 suffix.last.bottom <= title.height + 0.5,
             'hidden suffix',
           );
-          targets.add(page == 'agents' ? label : find.byWidget(item.trailing!));
+          targets.add(page == 'agents' || page == 'vault' ? label : find.byWidget(item.trailing!));
         }
         rows.sort((a, b) => a.top.compareTo(b.top));
         for (var i = 1; i < rows.length; i++) {
@@ -149,7 +149,7 @@ void main() {
           // A menu or button can put the tap action on a child semantics
           // node, not the static row that owns the trailing slot.
           final actionLabel = switch (page) {
-            'agents' => names[i],
+            'agents' || 'vault' => names[i],
             'mcp' => 'Use ${names[i]}',
             'account' when t.widget(target) is TRButton => 'Revoke',
             _ => 'Options for ${names[i]}',
@@ -177,7 +177,8 @@ void main() {
           case 'account':
             expect(find.text('This device will need to sign in again.'), findsOneWidget);
           case 'vault':
-            expect(find.text('Delete'), findsOneWidget);
+            expect(router.routeInformationProvider.value.uri.path, '$path/${fixtures.secrets.last['id']}');
+            expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, names.last);
           case 'mcp':
             expect(fixtures.servers.last['enabled'], isTrue);
         }
