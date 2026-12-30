@@ -24,7 +24,14 @@ REQUIRED = {
 def only_mac_unassigned(run, get):
     page = get(f'actions/runs/{run["id"]}/jobs?filter=latest&per_page=100')
     jobs = page['jobs']
-    if len(jobs) != page['total_count'] or any(j['status'] != 'completed' for j in jobs):
+    # A finished run can retain a stale in_progress status on a successful
+    # job. Require both the final success conclusion and the completion time.
+    def finished(job):
+        return job['status'] == 'completed' or (
+            job['status'] == 'in_progress' and job['conclusion'] == 'success' and job.get('completed_at')
+        )
+
+    if len(jobs) != page['total_count'] or not all(finished(j) for j in jobs):
         return False
     mac = [j for j in jobs if j['name'] == MAC]
     if len(mac) != 1 or not REQUIRED.issubset(j['name'] for j in jobs if j['conclusion'] == 'success'):

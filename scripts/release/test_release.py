@@ -87,6 +87,11 @@ class ReleaseTests(unittest.TestCase):
         for conclusion in ['failure', 'skipped', 'cancelled']:
             page['jobs'][1] = required[0] | dict(conclusion=conclusion)
             self.assertFalse(eligible(run, self.repo, responses.__getitem__))
+        page['jobs'][1] = required[0] | dict(status='in_progress')
+        self.assertFalse(eligible(run, self.repo, responses.__getitem__))
+        page['jobs'][1]['completed_at'] = '2026-12-30T12:25:49Z'
+        self.assertTrue(eligible(run, self.repo, responses.__getitem__))
+        self.assertFalse(eligible(run | dict(status='in_progress'), self.repo, responses.__getitem__))
         page['jobs'][1] = required[0]
         page['total_count'] += 1
         self.assertFalse(eligible(run, self.repo, responses.__getitem__))
