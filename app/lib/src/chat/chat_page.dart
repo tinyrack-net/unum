@@ -31,6 +31,8 @@ import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core_client.dart';
+import '../code_highlighter.dart';
+import '../files/preview.dart' show languages;
 import '../widgets.dart';
 import '../connection_monitor.dart';
 import '../pages/home_shell.dart';
@@ -75,6 +77,7 @@ import 'chat_setup.dart';
 import 'queue_panel.dart';
 
 part 'step_panel.dart';
+part 'file_step.dart';
 part 'subagent_inspector.dart';
 part 'transcript_items.dart';
 part 'lazy_tools.dart';

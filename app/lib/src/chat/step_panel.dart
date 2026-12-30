@@ -75,7 +75,8 @@ class _StepPanelTitle extends StatelessWidget {
 }
 
 class _StepPanelBody extends StatefulWidget {
-  const _StepPanelBody(this.panel);
+  const _StepPanelBody(this.panel, this.details);
+  final Widget Function(BuildContext, _Item) details;
   final _StepPanel panel;
   @override
   State<_StepPanelBody> createState() => _StepPanelBodyState();
@@ -104,11 +105,8 @@ class _StepPanelBodyState extends State<_StepPanelBody> {
 
   @override
   Widget build(BuildContext context) =>
-      SelectionArea(key: ValueKey(_id), child: _stepDetails(widget.panel.item));
+      SelectionArea(key: ValueKey(_id), child: widget.details(context, widget.panel.item));
 }
-
-Widget _inlineStep(BuildContext context, _Item item) =>
-    SelectionArea(key: ValueKey(_stepId(item)), child: _stepDetails(item));
 
 Widget _stepDetails(_Item item) => switch (item) {
   _ToolItem() => ActionDetails(tool: item.name, arguments: item.arguments, output: item.output),

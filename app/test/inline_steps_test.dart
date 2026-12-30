@@ -52,6 +52,42 @@ Future<void> _tap(WidgetTester t, Finder row) async {
 }
 
 void main() {
+  for (final width in [390.0, 1024.0]) {
+    testWidgets('file step shows selection before raw arguments at $width', (t) async {
+      await _mount(t, width, const [
+        UserItem('Read', attachments: [ChatAttachment('doc', 'theme.css', 'text/css', 100, null, null)]),
+        ToolItem(
+          'read',
+          'file_read',
+          {
+            'id': 'doc',
+            'text': {'start_line': 42},
+          },
+          ok: true,
+          output: '42: .button {}',
+        ),
+      ]);
+      await _tap(t, find.byType(TRChatToolDisclosure));
+      expect(_detail('42: .button {}'), findsOneWidget);
+      expect(_detail('start_line'), findsNothing);
+      await _tap(t, find.text('Raw data'));
+      expect(_detail('start_line'), findsOneWidget);
+    });
+  }
+  testWidgets('HTML preview reports dimensions but never recreates a screenshot', (t) async {
+    await _mount(t, 1024, const [
+      ToolItem(
+        'preview',
+        'file_preview',
+        {'id': 'doc'},
+        ok: true,
+        output: '{"id":"doc","width":390,"height":844,"layout":{}}',
+      ),
+    ]);
+    await _tap(t, find.byType(TRChatToolDisclosure));
+    expect(_detail('390 × 844 px'), findsOneWidget);
+    expect(_detail('The preview screenshot was not saved.'), findsOneWidget);
+  });
   for (final width in [767.0, 768.0]) {
     for (final (name, label, detail) in [
       ('grouped thought', 'Thought process', 'First reasoning'),

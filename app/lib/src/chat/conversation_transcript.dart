@@ -254,6 +254,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     Widget buildRow(_Item step) => _StepRow(
       key: step is _SummaryItem ? ObjectKey(source) : ValueKey<String>(_stepId(step)!),
       item: step,
+      details: _details,
       open: step is _SummaryItem ? _openThoughts[source] == true : _openTools.contains(_stepId(step)),
       onOpenChange: (open) {
         _inspectActivity(group.first, open);
@@ -311,7 +312,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       context: context,
       size: TRDialogSize.large,
       title: _StepPanelTitle(panel),
-      contentBuilder: (_) => _StepPanelBody(panel),
+      contentBuilder: (_) => _StepPanelBody(panel, _details),
       // Sheets already have a close button in the header.
       actionsBuilder: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
           ? null
@@ -1395,7 +1396,9 @@ class _RenderHistoryWindow extends RenderBox with RenderObjectWithChildMixin<Ren
 
 /// Agents keep their workspace inspector. Other steps expand on wide screens.
 class _StepRow extends StatelessWidget {
+  final Widget Function(BuildContext, _Item) details;
   const _StepRow({
+    required this.details,
     super.key,
     required this.item,
     required this.onPressed,
@@ -1461,7 +1464,9 @@ class _StepRow extends StatelessWidget {
         statusLabel: statusLabel,
         open: open,
         onOpenChange: onOpenChange,
-        details: Builder(builder: (context) => _inlineStep(context, item)),
+        details: Builder(
+          builder: (context) => SelectionArea(key: ValueKey(_stepId(item)), child: details(context, item)),
+        ),
       );
     }
     return TRChatToolDisclosure.action(
