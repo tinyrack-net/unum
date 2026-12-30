@@ -122,7 +122,7 @@ FilePayload? windowsFilePayload() =>
 // Only the trusted shell can reach the native readiness channel. On web the
 // shell is itself sandboxed, with frame-src limiting its child's navigation.
 String interactiveFileShell(String source, {required bool dark, required bool native, FilePayload? payload}) {
-  const prelude = """<!doctype html><meta charset="utf-8">
+  const prelude = """<!doctype html><meta charset="utf-8"><base href="about:srcdoc">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">
 <script>
@@ -171,7 +171,7 @@ String _fileShell(
   }
   return '''<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; form-action 'none'; base-uri about:">
 <style>html{color-scheme:${dark ? 'dark' : 'light'};background:Canvas}body{margin:0}iframe{display:block;width:100vw;height:100vh;border:none}</style></head>
 <body><script>
 function mount(encoded) {

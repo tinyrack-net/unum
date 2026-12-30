@@ -297,9 +297,9 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
   late final rows = tableRows(source, p.file.extension);
   late final blocks = htmlBlocks(source);
   late final prepared = _prepare();
-  ({String document, bool executable})? _prepare() {
+  String? _prepare() {
     try {
-      return prepareHtml(source);
+      return staticHtml(source);
     } on FormatException {
       return null;
     }
@@ -453,12 +453,12 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
         return code(formatted ?? source);
       case FileKind.html:
         if (confirming) return consent(context);
-        if (prepared == null) return code(source);
+        if (run == null && prepared == null) return code(source);
         return StaticHtmlSurface(
           key: ValueKey(run ?? Theme.of(context).brightness),
           interactive: run != null,
           dark: Theme.of(context).brightness == Brightness.dark,
-          document: run == null ? prepared!.document : source,
+          document: run == null ? prepared! : source,
           fallback: run != null
               ? Center(child: Text(l.viewerJsFailed))
               : Builder(
@@ -503,13 +503,12 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
     // Preview and source switch through one toggle command, so the rail
     // has the same shape for every document. Dimensions shrink first; the
     // page readout keeps its width.
-    final scriptControls = p.kind == FileKind.html && prepared?.executable == true;
     final canRun = !confirming && !raw && finding == null;
     final leading = <Widget>[
-      if (scriptControls) ...[
+      if (p.kind == FileKind.html) ...[
         TRIconButton(
           appearance: AppAction.auxiliary,
-          label: run == null ? l.viewerJsRun : l.viewerJsStop,
+          label: run == null ? l.viewerHtmlRun : l.viewerJsStop,
           icon: Icon(run == null ? LucideIcons.play : LucideIcons.square),
           onPressed: !canRun
               ? null
