@@ -5,7 +5,9 @@ import '../l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../core_client.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+
+import '../text_roles.dart';
 import '../widgets.dart';
 
 /// First screen of the native apps: where is your Unum server?
@@ -25,6 +27,7 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
   late final _url = TextEditingController(text: widget.initialUrl ?? '');
 
   late String? _error = widget.error;
+  late bool _remote = widget.initialUrl?.trim().isNotEmpty ?? false;
   int _revision = 0;
 
   @override
@@ -35,12 +38,16 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
 
   Future<void> _submit() async {
     if (commandBusy) return;
-    final url = _url.text.trim();
-    final uri = Uri.tryParse(CoreConfig.normalize(url));
-    if (url.isEmpty ||
+    final input = _url.text.trim();
+    final url = input.contains('://') ? input : 'https://$input';
+    final uri = Uri.tryParse(url);
+    if (input.isEmpty ||
         uri == null ||
         !['http', 'https'].contains(uri.scheme) ||
         uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        input.contains('\\') ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
         uri.hasFragment ||
@@ -63,15 +70,60 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final local = widget.onLocal;
+    if (local != null && !_remote) {
+      return AuthScaffold(
+        title: l.desktopChoice,
+        allowLanguageChange: true,
+        fields: [
+          if (widget.error case final message?) ErrorAlert(message),
+          TRListCard(
+            children: [
+              TRNavigationRow(
+                leading: const Icon(LucideIcons.monitor),
+                label: AppText.paneTitle(l.desktopStart),
+                description: AppText.support(l.onboardLocal),
+                enabled: !commandBusy,
+                onPressed: () => runCommand(local),
+              ),
+              TRNavigationRow(
+                leading: const Icon(LucideIcons.link),
+                label: AppText.paneTitle(l.connectExisting),
+                description: AppText.support(l.onboardRemote),
+                enabled: !commandBusy,
+                onPressed: () {
+                  if (commandBusy) return;
+                  setState(() {
+                    _remote = true;
+                    _error = null;
+                  });
+                },
+              ),
+            ],
+          ),
+        ],
+        actions: const [],
+      );
+    }
+    void back() {
+      if (commandBusy) return;
+      setState(() {
+        _remote = false;
+        _revision++;
+      });
+    }
+
     final address = TRTextField(
+      help: local == null
+          ? TRDisclosureButton(label: Text(l.onboardHelp), content: AppText.detail(l.onboardHint))
+          : null,
       label: l.authAddress,
       placeholder: 'https://unum.example.com',
       controller: _url,
       keyboardType: TextInputType.url,
-      autofocus: widget.onLocal == null,
+      autofocus: true,
       onChanged: (_) {
         _revision++;
-        if (_error != null) setState(() => _error = null);
+        setState(() => _error = null);
       },
       errorText: _error,
       onEditingComplete: _url.clearComposing,
@@ -80,35 +132,29 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
     final connect = TRButton(
       intent: AppAction.commit,
       loading: commandBusy,
-      onPressed: commandBusy ? null : _submit,
-      child: Text(local == null ? l.commonContinue : l.authConnect),
+      onPressed: commandBusy || _url.text.trim().isEmpty ? null : _submit,
+      child: Text(l.authConnect),
     );
-    return AuthScaffold(
-      title: l.authConnect,
-      description: local == null ? l.authAddressHint : l.desktopChoice,
-      fields: [
-        if (local == null)
-          address
-        else ...[
-          TRButton(
-            intent: AppAction.commit,
-            onPressed: commandBusy ? null : () => runCommand(local),
-            child: Text(l.desktopStart),
-          ),
-          TRCollapsible(
-            trigger: Text(l.connectExisting),
-            defaultOpen: (widget.initialUrl?.trim().isNotEmpty ?? false) || widget.error != null,
-            disabled: commandBusy,
-            content: TRFlowColumn.fields(
-              children: [
-                address,
-                TextFieldTapRegion(child: connect),
-              ],
+    return PopScope(
+      canPop: local == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && local != null) back();
+      },
+      child: AuthScaffold(
+        title: l.authConnect,
+        description: l.authAddressHint,
+        allowLanguageChange: local == null,
+        fields: [address],
+        actions: [
+          if (local != null)
+            TRButton(
+              appearance: AppAction.cancel,
+              onPressed: commandBusy ? null : back,
+              child: Text(l.commonBack),
             ),
-          ),
+          connect,
         ],
-      ],
-      actions: [if (local == null) connect],
+      ),
     );
   }
 }

@@ -239,6 +239,7 @@ void main() {
       'router': 'Dialog',
       'pages/home_shell': 'Editor Editor Danger Danger Menu Menu',
       'pages/project_dialog': 'Select Menu',
+      'widgets': 'Menu', // Language selection on the first auth screen.
       'pages/setup_page': '',
       'pages/connect_page': '',
       'pages/login_page': '',

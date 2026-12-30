@@ -113,7 +113,7 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
             if (mounted && code == _code.text) setState(() => _step = _steps[1]);
           } on ApiException catch (e) {
             if (mounted && code == _code.text) {
-              setState(() => _error = e.status == 403 ? context.l10n.setupBadCode : e.message);
+              setState(() => _error = e.status == 403 && !_oidc ? context.l10n.setupBadCode : e.message);
             }
           }
         });
@@ -173,6 +173,7 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
       child: AuthScaffold(
         // Each step starts at the top with its own focus.
         key: ValueKey((_step, connecting ? (_flow.stage, _flow.form) : null)),
+        allowLanguageChange: widget.onChangeServer == null && _step == _steps.first && !connecting,
         step: (_steps.indexOf(_step), _steps.length),
         title: connecting ? connectionTitle(l, _flow) : _titles[_step],
         description: connecting ? null : _descriptions[_step],

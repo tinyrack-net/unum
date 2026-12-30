@@ -59,6 +59,7 @@ class AuthScaffold extends StatelessWidget {
     this.loading = false,
     required this.fields,
     required this.actions,
+    this.allowLanguageChange = false,
     this.step,
     this.maxWidth = 500,
     super.key,
@@ -66,6 +67,7 @@ class AuthScaffold extends StatelessWidget {
 
   final String title;
   final String? description;
+  final bool allowLanguageChange;
   final bool loading;
   final List<Widget> fields;
   final List<Widget> actions;
@@ -77,33 +79,50 @@ class AuthScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final step = this.step;
+    final locale = allowLanguageChange
+        ? context.dependOnInheritedWidgetOfExactType<LocaleScope>()?.notifier
+        : null;
     return TRSurface.page(
       child: SafeArea(
         child: LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(
-              horizontal: TRLayoutGap.pageInset,
-              vertical: ProductLayout.authInset,
-            ),
-            child: Align(
-              alignment: Alignment.topCenter,
+          builder: (context, constraints) => Align(
+            alignment: step != null || constraints.maxWidth < TRBreakpoints.compact
+                ? Alignment.topCenter
+                : Alignment.center,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(
+                horizontal: TRLayoutGap.pageInset,
+                vertical: ProductLayout.authInset,
+              ),
               child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxWidth),
+                constraints: BoxConstraints(
+                  maxWidth: step == null ? TRMeasurements.inlinePanelWidth : maxWidth,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: TRLayoutGap.inline,
-                      runSpacing: TRLayoutGap.inline,
+                    Row(
                       children: [
-                        Brand(),
-                        SizedBox(
-                          width: TRMeasurements.compactPickerWidth,
-                          child: LanguagePicker(compact: true),
-                        ),
+                        const Expanded(child: Brand()),
+                        if (locale != null)
+                          TRMenu.icon(
+                            label: context.l10n.settingsLanguage,
+                            icon: const Icon(LucideIcons.globe),
+                            menuChildren: [
+                              for (final item in {
+                                'system': context.l10n.authSystemLanguage,
+                                ...LanguagePicker.names,
+                              }.entries)
+                                TRMenuItem(
+                                  leadingIcon: (locale.value?.toLanguageTag() ?? 'system') == item.key
+                                      ? const Icon(LucideIcons.check)
+                                      : null,
+                                  onPressed: () => locale.select(item.key),
+                                  child: Text(item.value),
+                                ),
+                            ],
+                          ),
                       ],
                     ),
                     const SizedBox(height: ProductLayout.authInset),
@@ -132,7 +151,7 @@ class AuthScaffold extends StatelessWidget {
                     if (actions.isNotEmpty) ...[
                       const SizedBox(height: TRLayoutGap.feature),
                       TextFieldTapRegion(
-                        child: constraints.maxWidth < TRBreakpoints.compact
+                        child: step == null || constraints.maxWidth < TRBreakpoints.compact
                             ? TRFlowColumn.related(children: actions.reversed.toList())
                             : TRActionGroup(alignment: WrapAlignment.end, children: actions),
                       ),
