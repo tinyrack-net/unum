@@ -36,6 +36,7 @@ mod subagents;
 #[cfg(test)]
 mod test_app;
 mod tools;
+mod turn_log;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 

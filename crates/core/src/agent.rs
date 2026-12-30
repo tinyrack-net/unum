@@ -457,7 +457,18 @@ pub(crate) async fn run_child(
     let (system, p) = prepare(&turn, false).await?;
     let runner = Runner { turn: &turn, manifest: &p, system: &system, worker: Some(worker) };
     // Avoid embedding the full agent loop in every worker future in join_all.
-    Box::pin(runner.execute(None, false)).await
+    crate::turn_log::scope(parent.conv.id, worker.id(), "subagent", Box::pin(runner.execute(None, false)))
+        .await
+}
+
+async fn external_input(conv: &Conversation) -> Result<Option<&'static str>> {
+    Ok(if conv.apply_steering().await? {
+        Some("steering")
+    } else if conv.apply_reports().await? {
+        Some("subagent")
+    } else {
+        None
+    })
 }
 
 pub(crate) struct Runner<'a> {
@@ -490,7 +501,7 @@ impl Runner<'_> {
         // Provider limits may depend on the current batch. Never change the model catalog.
         let mut image_edge = None;
         let mut rejected_images = false;
-        let mut steered = false;
+        let mut steered = None;
         let mut llm = turn.llm.for_run();
         let mut goal = goal::Run::default();
         let mut goal_mode = worker.is_none() && command.is_none() && conv.active_goal().is_some();
@@ -544,16 +555,21 @@ impl Runner<'_> {
             } else {
                 false
             };
-            if steered
-                || worker_input
-                || worker.is_none()
-                    && command.is_none()
-                    && (conv.apply_steering().await? || conv.apply_reports().await?)
-            {
+            if steered.is_none() {
+                if worker_input {
+                    steered = Some("steering");
+                } else if worker.is_none() && command.is_none() {
+                    steered = external_input(conv).await?;
+                }
+            }
+            if steered.is_some() {
                 goal.reset();
                 llm.next_message();
             }
-            steered = false;
+            let source = steered
+                .take()
+                .or_else(|| if goal.continuing { Some("goal") } else { (step > 1).then_some("tool") });
+            crate::turn_log::step(step, source);
             let mut manager = crate::context::Manager::for_chat(Some(conv), &llm, system, specs)?;
             let mut resized = false;
             let reply = loop {
@@ -671,8 +687,10 @@ impl Runner<'_> {
                     continue;
                 }
                 // A steer submitted during streaming extends this run, not the next one.
-                if worker.is_none() && (conv.apply_steering().await? || conv.apply_reports().await?) {
-                    steered = true;
+                if worker.is_none()
+                    && let Some(source) = external_input(conv).await?
+                {
+                    steered = Some(source);
                     continue;
                 }
                 if goal_mode && goal.after_answer(conv).await? {
@@ -824,7 +842,10 @@ impl Runner<'_> {
                 } else {
                     result
                 };
+                // Never log unrecognized model-provided names or tool arguments.
+                let logged_name = if problem.is_none() { name } else { "unknown" };
                 let Some(result) = result else {
+                    crate::turn_log::tool(logged_name, false);
                     if worker.is_none() && name == "browser_request_help" && *stop.borrow() {
                         turn.browsers.close(conv.id).await;
                     }
@@ -848,6 +869,7 @@ impl Runner<'_> {
                     Err(e) if e.is::<crate::browser::Interrupted>() => (false, e.to_string()),
                     Err(e) => (false, format!("error: {e:#}")),
                 };
+                crate::turn_log::tool(logged_name, ok);
                 if let Some(w) = worker {
                     w.output(ok, &output);
                 }

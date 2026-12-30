@@ -288,6 +288,7 @@ struct State {
     displayed: usize,
     reasoning_since: Option<std::time::Instant>,
     deleted: bool,
+    turn_trigger: &'static str,
     unattended: bool,
     attention: bool,
 }
@@ -985,6 +986,7 @@ impl Conversation {
                 displayed: 0,
                 reasoning_since: None,
                 deleted: false,
+                turn_trigger: "user",
                 unattended: false,
                 attention: false,
             }),
@@ -2411,6 +2413,17 @@ async fn prepare_locked(
             st.persisted.replacing,
         );
         st.begin();
+        use unum_proto::client::ChatCommand;
+        st.turn_trigger = match command {
+            Some(ChatCommand::Resume | ChatCommand::GoalResume) => "resume",
+            Some(ChatCommand::Goal { .. }) => "goal_start",
+            Some(_) => "command",
+            None if scheduled => "scheduled",
+            None if promotion.is_some() => "queue",
+            None if inbox.is_some() => "subagent",
+            None if st.persisted.replacing => "regenerate",
+            None => "user",
+        };
         st.unattended = scheduled;
         st.attention = false;
         st.stored.scheduled = scheduled;
@@ -2475,6 +2488,25 @@ pub async fn execute_turn(
     capsule: Option<(String, Option<String>, serde_json::Value, String)>,
 ) -> Result<bool> {
     anyhow::ensure!(conv.db.owner == deps.server.owner, "Conversation unavailable");
+    let (id, trigger) = conv.with(|s| (s.status.turn_id, s.turn_trigger));
+    crate::turn_log::scope(conv.id, id.unwrap_or_else(Uuid::new_v4), trigger, async move {
+        crate::turn_log::start();
+        let outcome = execute_logged(conv, deps, command, capsule).await;
+        crate::turn_log::end(match outcome {
+            Ok(true) => "cancelled",
+            Ok(false) => "completed",
+            Err(_) => "failed",
+        });
+        outcome
+    })
+    .await
+}
+async fn execute_logged(
+    conv: Arc<Conversation>,
+    deps: TurnDeps,
+    command: Option<unum_proto::client::ChatCommand>,
+    capsule: Option<(String, Option<String>, serde_json::Value, String)>,
+) -> Result<bool> {
     let turn = deps.turn(&conv);
 
     let mut active = deps.server.active.subscribe();
@@ -2496,7 +2528,6 @@ pub async fn execute_turn(
     // Also covers a stop between retries, outside the streaming select.
     conv.commit_partial().await;
     if let Err(e) = &outcome {
-        warn!(id=%conv.id,"turn failed: {e:#}");
         conv.error(format!("{e:#}")).await;
     }
     // A stop may win even before the first projection, e.g. during MCP

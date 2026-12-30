@@ -70,7 +70,13 @@ impl ProviderUsage {
         let uncached = measured.map(|(total, hits)| total - hits);
         let ratio = measured.filter(|(n, _)| *n > 0).map(|(n, hits)| hits as f64 / n as f64);
         // Option fields omit unavailable measurements but retain explicit zeroes.
+        let turn = crate::turn_log::current();
         tracing::info!(
+            event = turn.as_ref().map(|_| "llm.usage"),
+            conversation_id = turn.as_ref().map(|ctx| tracing::field::display(ctx.conversation_id)),
+            turn_id = turn.as_ref().map(|ctx| tracing::field::display(ctx.turn_id)),
+            step = turn.as_ref().map(|ctx| ctx.step),
+            trigger = turn.as_ref().map(|ctx| ctx.trigger),
             protocol = ?client.protocol,
             provider_id = %client.provider_id,
             model = %client.model,

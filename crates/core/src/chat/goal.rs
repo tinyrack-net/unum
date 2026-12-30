@@ -146,7 +146,24 @@ impl Conversation {
 
     pub(super) fn publish_goal(&self, st: &mut State, goal: Option<Goal>) {
         if st.stored.goal != goal {
+            let (action, reason) = match (&st.stored.goal, &goal) {
+                (_, None) => ("clear", "removed"),
+                (None, Some(_)) => ("create", "new_goal"),
+                (Some(prev), Some(next)) if prev.id != next.id => ("replace", "new_goal"),
+                (Some(prev), Some(next)) if prev.status != next.status => match next.status {
+                    GoalStatus::Active if prev.objective != next.objective => ("resume", "edited"),
+                    GoalStatus::Active => ("resume", "reactivated"),
+                    GoalStatus::Paused => ("pause", "paused"),
+                    GoalStatus::Blocked => ("resolve", "blocked"),
+                    GoalStatus::Completed => ("resolve", "completed"),
+                },
+                (Some(prev), Some(next)) if prev.continuations != next.continuations => {
+                    ("advance", "continuation")
+                }
+                _ => ("edit", "objective_changed"),
+            };
             st.stored.goal = goal.clone();
+            crate::turn_log::goal(self.id, action, reason);
             self.emit_locked(st, CoreToClient::GoalChanged { goal });
         }
     }
