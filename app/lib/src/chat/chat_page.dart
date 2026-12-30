@@ -2595,7 +2595,7 @@ class TranscriptLoading extends StatelessWidget {
               child: Column(
                 children: [
                   _userBubble(FractionallySizedBox(widthFactor: width, child: const LoadingLine(1))),
-                  const ReplyActions(child: null),
+                  SizedBox(height: TRControlMetrics.heightOf(UnumSize.secondary(context))),
                 ],
               ),
             ),

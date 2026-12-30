@@ -4,34 +4,28 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../control_sizes.dart';
-
 import 'chat_markdown.dart';
 import 'reply_fade.dart';
 import 'reply_selection.dart';
 
-/// Keep the action rail mounted while the live turn finishes. Restored turns
-/// start opaque; a pending turn reserves space without mounting any controls.
 class ReplyActions extends StatelessWidget {
   const ReplyActions({required this.child, this.fresh = false, super.key});
 
-  final Widget? child;
+  final Widget child;
   final bool fresh;
 
   @override
   Widget build(BuildContext context) {
-    final content = child ?? SizedBox(height: TRControlMetrics.heightOf(UnumSize.secondary(context)));
-    if (MediaQuery.disableAnimationsOf(context)) return content;
-    final target = child == null ? 0.0 : 1.0;
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
-      tween: Tween(begin: fresh ? 0.0 : target, end: target),
+      tween: Tween(begin: fresh ? 0.0 : 1.0, end: 1.0),
       duration: TRMotion.slow,
       curve: TRMotion.easeOut,
       builder: (_, value, child) => IgnorePointer(
         ignoring: value == 0,
         child: Opacity(opacity: value, child: child),
       ),
-      child: content,
+      child: child,
     );
   }
 }
@@ -46,14 +40,12 @@ class StreamingReply extends StatefulWidget {
     required this.complete,
     this.actions,
     this.fresh = false,
-    this.reserveActions = true,
     super.key,
   });
 
   final String text;
   final bool latest;
   final bool streaming;
-  final bool reserveActions;
   final bool fresh;
   final bool complete;
   final Widget? actions;
@@ -150,9 +142,7 @@ class _StreamingReplyState extends State<StreamingReply> {
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
       body: body,
-      footer: widget.complete || widget.streaming && widget.reserveActions
-          ? ReplyActions(fresh: _finishing, child: actions)
-          : null,
+      footer: actions != null ? ReplyActions(fresh: _finishing, child: actions) : null,
     );
   }
 }

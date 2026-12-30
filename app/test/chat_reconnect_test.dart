@@ -872,7 +872,7 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
 
-    testWidgets('action rows retain their height while running at $width', (t) async {
+    testWidgets('only completed turns show action rows at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.resetPhysicalSize);
@@ -889,7 +889,8 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       final next = find.byType(TRChatUserBubble);
       final reply = find.byType(ReplyActions).first;
-      final before = t.getRect(next);
+      final before = t.getSize(next);
+      expect(find.byType(ReplyActions), findsOneWidget);
       final height = t.getSize(reply).height;
       expect(height, greaterThan(0));
       expect(action('Copy message'), findsOneWidget);
@@ -902,7 +903,8 @@ void main() {
       expect(action('Branch from here'), findsWidgets);
       expect(action('Regenerate answer'), findsWidgets);
       expect(t.getSize(reply).height, height);
-      expect(t.getRect(next), before);
+      expect(t.getSize(next), before);
+      expect(find.byType(ReplyActions), findsNWidgets(2));
       await t.pumpWidget(const SizedBox());
     });
   }
@@ -2395,7 +2397,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('tool-only ending reveals actions without shifting the group', (tester) async {
+  testWidgets('tool-only ending adds actions only when visible and follows the bottom', (tester) async {
     final socket = (await _mount(tester)).sockets.single;
     socket.snapshot([
       for (var i = 0; i < 10; i++) ...[UserItem('question $i'), AssistantItem('previous $i')],
@@ -2418,6 +2420,7 @@ void main() {
     final group = find.byType(TRChatToolDisclosure);
     final rect = tester.getRect(group);
     expect(progress, findsOneWidget);
+    expect(find.byKey(const ValueKey(10)), findsNothing);
     final fade = find.descendant(of: find.byType(ReplyActions).last, matching: find.byType(Opacity)).first;
     socket.frames.add(const TurnDone());
     await tester.pump();
@@ -2425,9 +2428,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(progress, findsNothing);
     expect(tester.widget<Opacity>(fade).opacity, 1);
-    expect(scroll.position.maxScrollExtent, extent);
+    expect(scroll.position.maxScrollExtent, greaterThan(extent));
     expect(scroll.position.extentAfter, 0);
-    expect(tester.getRect(group), rect);
+    expect(tester.getRect(group).bottom, lessThan(rect.bottom));
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
