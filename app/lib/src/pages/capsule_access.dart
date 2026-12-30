@@ -98,7 +98,7 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor> {
       changed: changed,
       content: TRSettingsForm(
         children: [
-          Text('${widget.item.title} · ${l.capsuleVersion} ${access.revision}'),
+          Text('${widget.item.title} · ${l.capsuleVersion} ${widget.item.revision}'),
           if (controls.isEmpty) Text(l.capsuleAccessEmpty),
           ...controls,
         ],

@@ -66,7 +66,7 @@ fn origin(s: &str) -> bool {
         && vault::credential_origin(SecretKind::Login, s).as_deref() == Some(s)
 }
 
-fn discover(revision: i64, files: &str) -> Result<CapsuleAccess> {
+fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleAccess> {
     let files: BTreeMap<String, String> = serde_json::from_str(files)?;
     let manifest: Manifest =
         files.get("capsule.json").map(|raw| serde_json::from_str(raw)).transpose()?.unwrap_or_default();
@@ -88,7 +88,7 @@ fn discover(revision: i64, files: &str) -> Result<CapsuleAccess> {
             req.network.push(url.origin().ascii_serialization());
         }
     }
-    let mut access = CapsuleAccess { revision, ..Default::default() };
+    let mut access = CapsuleAccess { revision, source_revision, ..Default::default() };
     for (alias, Credential { title, kind: k, origin }) in req.credentials {
         ensure!(
             name(&alias)
@@ -157,8 +157,15 @@ pub(crate) fn key(id: &str) -> String {
     format!("capsule_access:{id}")
 }
 
+struct AccessSnapshot {
+    revision: i64,
+    source_revision: i64,
+    files: String,
+    saved: Option<String>,
+}
+
 // One snapshot for the source and grants, including across delete/recreate.
-async fn read(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<(i64, String, Option<String>)> {
+async fn read(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<AccessSnapshot> {
     let (epoch, source, files, raw): (String, i64, String, Option<String>) = sqlx::query_as(
         "SELECT p.epoch,p.revision,p.files,s.value FROM capsule_projects p
         LEFT JOIN settings s ON s.owner_id=p.owner_id AND s.key=$3 WHERE p.owner_id=$1 AND p.id=$2",
@@ -171,13 +178,19 @@ async fn read(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<(i64, S
     // Opaque CAS token, exactly representable in JavaScript. The persisted
     // revision is the policy counter at the last owner write, never client input.
     let digest = super::script_digest(&serde_json::json!([epoch, source, raw]));
-    Ok((i64::from_str_radix(&digest[..13], 16)?, files, raw))
+    Ok(AccessSnapshot {
+        revision: i64::from_str_radix(&digest[..13], 16)?,
+        source_revision: source,
+        files,
+        saved: raw,
+    })
 }
 
 pub(crate) async fn load_db(db: &Db, id: &str) -> Result<CapsuleAccess> {
     let mut conn = db.pool.acquire().await?;
-    let (revision, files, saved) = read(&mut conn, &db.owner.to_string(), id).await?;
-    let requests = discover(revision, &files)?;
+    let AccessSnapshot { revision, source_revision, files, saved } =
+        read(&mut conn, &db.owner.to_string(), id).await?;
+    let requests = discover(revision, source_revision, &files)?;
     match saved {
         Some(raw) => Ok(apply(requests, &serde_json::from_str(&raw)?)),
         None => Ok(requests),
@@ -189,13 +202,16 @@ pub(crate) async fn load(app: &UserScope, id: &str) -> Result<CapsuleAccess> {
 }
 
 async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &CapsuleAccess) -> Result<()> {
+    // Only the wire needs the source version. Older readers reject unknown fields.
+    let mut policy = serde_json::to_value(access)?;
+    policy.as_object_mut().expect("CapsuleAccess is an object").remove("source_revision");
     sqlx::query(
         "INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3)
         ON CONFLICT(owner_id,key) DO UPDATE SET value=excluded.value",
     )
     .bind(owner)
     .bind(key(id))
-    .bind(serde_json::to_string(access)?)
+    .bind(serde_json::to_string(&policy)?)
     .execute(conn)
     .await?;
     Ok(())
@@ -204,10 +220,14 @@ async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &Capsule
 /// Called under the capsule write lock. Removed requests must not regain consent
 /// when restored later. A broken manifest can still be saved for repair.
 pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<()> {
-    let (_, files, saved) = read(conn, owner, id).await?;
+    let AccessSnapshot { source_revision, files, saved, .. } = read(conn, owner, id).await?;
     if let Some(raw) = saved {
         let old: CapsuleAccess = serde_json::from_str(&raw)?;
-        let requests = discover(old.revision, &files).unwrap_or_default();
+        let requests = discover(old.revision, source_revision, &files).unwrap_or_else(|_| CapsuleAccess {
+            revision: old.revision,
+            source_revision,
+            ..Default::default()
+        });
         let access = apply(requests, &old);
         write(conn, owner, id, &access).await?;
     }
@@ -254,13 +274,13 @@ pub(crate) async fn save(app: &UserScope, id: &str, mut change: CapsuleAccess) -
         .execute(&mut *tx)
         .await?;
     ensure!(lock.rows_affected() == 1, Changed);
-    let (revision, files, _) = read(&mut tx, &owner, id).await?;
-    ensure!(revision == change.revision, Changed);
-    let requests = discover(revision, &files)?;
+    let AccessSnapshot { revision, source_revision, files, .. } = read(&mut tx, &owner, id).await?;
+    ensure!(revision == change.revision && source_revision == change.source_revision, Changed);
+    let requests = discover(revision, source_revision, &files)?;
     ensure!(apply(requests, &change) == change, "invalid capsule access");
     change.revision = db.bump_policy(&mut tx).await?.try_into()?;
     write(&mut tx, &owner, id, &change).await?;
-    change.revision = read(&mut tx, &owner, id).await?.0;
+    change.revision = read(&mut tx, &owner, id).await?.revision;
     tx.commit().await?;
     db.changed("policy");
     app.runtime.changed();
@@ -275,7 +295,7 @@ mod tests {
     #[test]
     fn only_manifest_requests_and_canonical_scopes() -> Result<()> {
         let parse = |manifest: serde_json::Value| {
-            discover(1, &json!({"capsule.json":manifest.to_string()}).to_string())
+            discover(1, 1, &json!({"capsule.json":manifest.to_string()}).to_string())
         };
         let a = parse(json!({"permissions":{"tools":["env_exec"],"network":["tcp://mail.example:25"],
             "credentials":{"mail":{"title":"Mail","kind":"login","origin":"tls://mail.example:993"}},
@@ -294,6 +314,84 @@ mod tests {
             assert!(parse(json!({"permissions":{"network":[bad]}})).is_err());
         }
         assert!(parse(json!({"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origin":"https://mail.example","id":null}}}})).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn access_http_round_trip_checks_source_and_token_independently() -> Result<()> {
+        let fixture = crate::test_app::TestApp::new().await?;
+        let app = &fixture.app;
+        app.runtime.create_automation("demo", "first").await?;
+        let (_, token) = fixture.root.store.create_session("test", None).await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/api/capsules/demo/access", listener.local_addr()?);
+        let router = crate::api::router(fixture.root.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::builder().no_proxy().build()?;
+        let get = async || {
+            http.get(&url)
+                .bearer_auth(&token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<serde_json::Value>()
+                .await
+        };
+        let put = |body: &serde_json::Value| http.put(&url).bearer_auth(&token).json(body).send();
+        let original = get().await?;
+        assert_eq!(original["source_revision"], 1);
+        let saved: serde_json::Value = put(&original).await?.error_for_status()?.json().await?;
+        assert_eq!(saved["source_revision"], 1);
+        assert_ne!(saved["revision"], original["revision"]);
+        assert_eq!(saved, get().await?);
+        assert_eq!(put(&original).await?.status(), 409);
+
+        app.runtime
+            .manage("capsule_write", &json!({"capsule":"demo","path":"note.txt","content":"new"}))
+            .await?;
+        let current = get().await?;
+        assert_eq!(current["source_revision"], 2);
+        assert_ne!(current["revision"], saved["revision"]);
+        let mut stale = current.clone();
+        stale["source_revision"] = saved["source_revision"].clone();
+        assert_eq!(put(&stale).await?.status(), 409);
+        stale.as_object_mut().unwrap().remove("source_revision");
+        assert_eq!(put(&stale).await?.status(), 409);
+        assert_eq!(current, get().await?);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_policy_keeps_grants_and_counter_on_source_edit() -> Result<()> {
+        let fixture = crate::test_app::TestApp::new().await?;
+        let app = &fixture.app;
+        let db = &app.store.db;
+        app.runtime.create_automation("demo", "first").await?;
+        let manifest = json!({"tools":{},"permissions":{"tools":["env_list"]}});
+        let edit = json!({"capsule":"demo","path":"capsule.json","content":manifest.to_string()});
+        app.runtime.manage("capsule_write", &edit).await?;
+        let legacy = json!({"revision":41,"tools":{"env_list":"allow"},"network":{},"credentials":{},"environments":{},"profiles":{}});
+        sqlx::query("INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3)")
+            .bind(db.owner.to_string())
+            .bind(key("demo"))
+            .bind(legacy.to_string())
+            .execute(&db.pool)
+            .await?;
+        let access = load(app, "demo").await?;
+        assert_eq!(access.source_revision, 2);
+        assert_eq!(access.tools["env_list"], "allow");
+        app.runtime
+            .manage("capsule_write", &json!({"capsule":"demo","path":"note.txt","content":"new"}))
+            .await?;
+        let raw: String = sqlx::query_scalar("SELECT value FROM settings WHERE owner_id=$1 AND key=$2")
+            .bind(db.owner.to_string())
+            .bind(key("demo"))
+            .fetch_one(&db.pool)
+            .await?;
+        let stored: serde_json::Value = serde_json::from_str(&raw)?;
+        assert_eq!(stored, legacy);
+        assert_eq!(load(app, "demo").await?.source_revision, 3);
         Ok(())
     }
 

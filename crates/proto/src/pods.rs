@@ -6,7 +6,11 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapsuleAccess {
+    /// Opaque compare-and-swap token on the wire, not the source version.
     pub revision: i64,
+    /// Older stored policies omit this; reads derive it from the project row.
+    #[serde(default)]
+    pub source_revision: i64,
     pub tools: BTreeMap<String, String>,
     pub network: BTreeMap<String, String>,
     pub credentials: BTreeMap<String, CapsuleCredentialAccess>,

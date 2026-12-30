@@ -639,6 +639,7 @@
   "capsulesCreateHint": "Unum にカプセルの作成とテストを依頼してください。",
   "settingsModel": "言語モデル",
   "capsuleUnavailable": "このカプセルは利用できなくなりました。",
+  "capsuleAccessUpdateRequired": "カプセルの権限を設定するには、Unum サーバーを更新してください。",
   "capsuleChanged": "カプセルが変更されました。再読み込みしてから続けてください。",
   "capsuleGrant": "リスクを理解して許可",
   "capsuleBrowserWarning": "このバージョンの画面だけを許可します。 JavaScript を実行し、インターネットに接続して保存済みのデータを外部に送信できます。",
