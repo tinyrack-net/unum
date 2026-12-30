@@ -421,6 +421,13 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (!isDemo) await (await SharedPreferences.getInstance()).setBool(_pageTurnsKey, value);
   }
 
+  bool capsuleListView = false;
+  static const _capsuleListKey = 'capsules.listView';
+  Future<void> setCapsuleListView(bool value) async {
+    capsuleListView = value;
+    if (!isDemo) await (await SharedPreferences.getInstance()).setBool(_capsuleListKey, value);
+  }
+
   final groupTools = ValueNotifier(true);
   static const _groupKey = 'chat.groupTools';
   Future<void> setGroupTools(bool value) async {
@@ -438,6 +445,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       final preferences = await SharedPreferences.getInstance().timeout(_initLimit);
       if (attempt != _attempt) return;
       pageTurns.value = preferences.getBool(_pageTurnsKey) ?? true;
+      capsuleListView = preferences.getBool(_capsuleListKey) ?? false;
       groupTools.value = preferences.getBool(_groupKey) ?? true;
       final stored = await _store.load().timeout(_initLimit);
       if (attempt != _attempt) return;
