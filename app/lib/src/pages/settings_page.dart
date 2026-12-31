@@ -198,6 +198,13 @@ class _SettingsIndex extends StatefulWidget {
 
 class _SettingsIndexState extends State<_SettingsIndex> {
   late final _account = Future<AccountInfo>.sync(widget.session.api.me);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.session.queries.warmSettings();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -642,11 +649,14 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
       await _load();
       if (error != null) throw const RetryResource();
     });
-    _load();
+    _load(initial: true);
   }
 
-  Future<void> _load() => runRead(() async {
-    final connections = await widget.session.queries.fetch(Queries.providers);
+  Future<void> _load({bool initial = false}) => runRead(() async {
+    final connections = await widget.session.queries.fetch(
+      Queries.providers,
+      staleTime: initial ? SessionQueries.settingsFreshness : Duration.zero,
+    );
     if (!mounted) return;
     _connections = connections;
     _demo(connections);

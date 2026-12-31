@@ -29,16 +29,20 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
   @override
   void initState() {
     super.initState();
+    settings = widget.session.queries.peek(Queries.chatSettings);
     watchResources(widget.session, {'chat_settings'}, () async {
       if (busy) throw const RetryResource();
       await runRead(load);
       if (error != null) throw const RetryResource();
     });
-    runRead(load);
+    runRead(() => load(initial: true));
   }
 
-  Future<void> load() async {
-    settings = await widget.session.queries.fetch(Queries.chatSettings);
+  Future<void> load({bool initial = false}) async {
+    settings = await widget.session.queries.fetch(
+      Queries.chatSettings,
+      staleTime: initial ? SessionQueries.settingsFreshness : Duration.zero,
+    );
   }
 
   Widget picker(ChatSetting field, String? value, String label) {

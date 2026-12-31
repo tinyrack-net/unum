@@ -110,6 +110,16 @@ class SessionQueries {
     return entry.data as T?;
   }
 
+  // Only navigation may reuse a recent result. Live updates, retries and
+  // reconnects still use the normal network read, even within this window.
+  static const settingsFreshness = Duration(minutes: 1);
+
+  void warmSettings() {
+    if (_closed) return;
+    fetch(Queries.providers, staleTime: settingsFreshness).ignore();
+    fetch(Queries.chatSettings, staleTime: settingsFreshness).ignore();
+  }
+
   Future<T> fetch<T>(Query<T> key, {Duration staleTime = Duration.zero}) {
     if (_closed) throw StateError('Session ended');
     final entry = _entries[key];
