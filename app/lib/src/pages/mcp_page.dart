@@ -205,7 +205,7 @@ class _McpSettingsState extends State<McpSettings>
     });
   });
 
-  void _add() => context.go(Routes.detail(SettingsCategory.mcp, 'new'));
+  void _add() => Routes.openChild(context, 'new');
 
   bool _matches(McpEntry e) {
     final keep = switch (_filter) {
@@ -249,7 +249,7 @@ class _McpSettingsState extends State<McpSettings>
             ),
       description: Text(description, maxLines: 1, overflow: TextOverflow.ellipsis),
       disclosure: false,
-      onPressed: () => context.go(Routes.detail(SettingsCategory.mcp, e.id)),
+      onPressed: () => Routes.openChild(context, Uri.encodeComponent(e.id)),
       trailing: TRSwitch(
         checked: e.enabled,
         disabled: !e.manageable || commandActive(e.id),
@@ -471,7 +471,7 @@ class _McpDetailState extends State<McpDetail>
     });
     if (removed && mounted && widget.id == e.id && !readFailed) {
       releaseDraft();
-      context.go(Routes.settingsCategory(SettingsCategory.mcp));
+      context.pop();
     }
   }
 
@@ -628,7 +628,7 @@ class _McpDetailState extends State<McpDetail>
     TRToast.show(context, message: l.instructionsSaved, variant: TRStatusVariant.success);
     if (name != e.name) {
       releaseDraft();
-      context.go(Routes.detail(SettingsCategory.mcp, McpEntry.localId(e.env!.name, name!)));
+      Routes.replaceLeaf(context, Uri.encodeComponent(McpEntry.localId(e.env!.name, name!)));
     }
   }
 
@@ -829,7 +829,7 @@ class _McpDetailState extends State<McpDetail>
                   TRNavigationRow(
                     label: Text(l.mcpToolsLabel),
                     description: Text(l.mcpToolCount(e.toolNames.length)),
-                    onPressed: () => context.go('${GoRouterState.of(context).matchedLocation}/tools'),
+                    onPressed: () => Routes.openChild(context, 'tools'),
                   )
                 else if (e.state == McpState.connected)
                   TRNavigationRow.staticContent(

@@ -1,4 +1,3 @@
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -81,7 +80,7 @@ class _PromptsPageState extends State<PromptsPage>
                       TRNavigationRow(
                         label: Text(l.promptSystem),
                         description: Text(l.promptSystemHint),
-                        onPressed: () => context.go(Routes.systemPrompts),
+                        onPressed: () => Routes.openChild(context, 'system'),
                       ),
                     ],
                   ),
@@ -99,7 +98,7 @@ class _PromptsPageState extends State<PromptsPage>
                         TRNavigationRow(
                           label: Text(l.promptReferenceGroup(g.id)),
                           description: Text(l.promptReferenceGroupHint(g.id)),
-                          onPressed: () => context.go(Routes.promptGroup(g.id)),
+                          onPressed: () => Routes.openChild(context, Uri.encodeComponent(g.id)),
                         ),
                     ],
                   ),
@@ -158,7 +157,7 @@ class _PromptGroupPageState extends State<PromptGroupPage>
                   TRNavigationRow(
                     label: Text(_name(l, widget.id, p.id)),
                     description: Text(l.promptReferenceUse('${widget.id}_${p.id}')),
-                    onPressed: () => context.go(Routes.promptReference(widget.id, p.id)),
+                    onPressed: () => Routes.openChild(context, Uri.encodeComponent(p.id)),
                   ),
               ],
             ),

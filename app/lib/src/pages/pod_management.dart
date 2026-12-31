@@ -270,7 +270,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     if (ok && mounted) {
       await mutate((api) async {
         await api.managePod(item, 'delete');
-        if (mounted && widget.name != null) context.go(Routes.capsules);
+        if (mounted && widget.name != null) context.pop();
       });
     }
   });

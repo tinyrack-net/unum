@@ -80,10 +80,9 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
   });
 
   Future<void> _edit({SecretInfo? existing}) async {
-    final router = GoRouter.maybeOf(context);
-    if (router != null) {
+    if (GoRouter.maybeOf(context) != null) {
       _creating = existing == null;
-      router.go(Routes.detail(SettingsCategory.vault, existing?.id ?? 'new'));
+      Routes.openChild(context, Uri.encodeComponent(existing?.id ?? 'new'));
       return;
     }
     final saved = await showVaultEditor(context, widget.session, existing: existing);
@@ -231,7 +230,7 @@ class _VaultDetailPageState extends State<VaultDetailPage> with CommandLane, Set
       session: widget.session,
       existing: _existing,
       leading: const SettingsUp(),
-      onSaved: (_) => context.go(Routes.settingsCategory(SettingsCategory.vault)),
+      onSaved: (_) => context.pop(),
     );
   }
 }
@@ -342,11 +341,11 @@ class _VaultUsageSectionState extends State<VaultUsageSection> with CommandLane,
   String? _destination(SecretUsage usage) {
     if (!widget.allowDelete || GoRouter.maybeOf(context) == null) return null;
     return switch (usage.kind) {
-      'capsule' => Routes.capsuleManage(usage.name),
-      'provider' => Routes.settingsCategory(SettingsCategory.model),
+      'capsule' => 'usage${Routes.capsuleManage(usage.name)}',
+      'provider' => 'usage/model',
       'mcp' => switch (_service(usage)) {
-        final service? => Routes.detail(SettingsCategory.mcp, service.id),
-        null => Routes.settingsCategory(SettingsCategory.mcp),
+        final service? => 'usage/service/${Uri.encodeComponent(service.id)}',
+        null => 'usage/mcp',
       },
       _ => null,
     };
@@ -364,7 +363,11 @@ class _VaultUsageSectionState extends State<VaultUsageSection> with CommandLane,
     };
     return target == null
         ? TRNavigationRow.staticContent(label: label)
-        : TRNavigationRow(label: label, description: description, onPressed: () => context.go(target));
+        : TRNavigationRow(
+            label: label,
+            description: description,
+            onPressed: widget.busy ? null : () => Routes.openChild(context, target),
+          );
   }
 
   @override

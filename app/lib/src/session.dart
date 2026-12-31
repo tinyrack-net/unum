@@ -42,6 +42,7 @@ enum SettingsDraft {
   vault,
   provider,
   environment,
+  parentEnvironment,
   account,
 }
 

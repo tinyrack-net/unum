@@ -8,11 +8,10 @@ import '../command_lane.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../queries.dart';
-import '../router.dart';
 import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
-import 'settings_page.dart' show SettingsCategory, SettingsUp;
+import 'settings_page.dart' show SettingsUp;
 import 'vault_page.dart' show VaultUsageSection, removeVaultSecret;
 
 /// Only metadata leaves this page. Capsule creation never changes a binding.
@@ -231,7 +230,7 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
         if (!_routed) {
           Navigator.pop(context, deleting ? null : result);
         } else if (deleting) {
-          context.go(Routes.settingsCategory(SettingsCategory.vault));
+          context.pop();
         } else {
           widget.onSaved!(result);
         }

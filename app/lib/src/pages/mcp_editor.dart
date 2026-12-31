@@ -21,7 +21,6 @@ import '../session.dart';
 import '../settings_framework.dart';
 import '../text_roles.dart';
 import '../widgets.dart' show Section;
-import 'settings_page.dart' show SettingsCategory;
 
 const _remote = 'remote';
 
@@ -443,9 +442,11 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     _initial = _snapshot;
     releaseDraft();
     if (message != null) TRToast.show(context, message: message, variant: TRStatusVariant.success);
-    context.go(
-      id == null ? Routes.settingsCategory(SettingsCategory.mcp) : Routes.detail(SettingsCategory.mcp, id),
-    );
+    if (id == null) {
+      context.pop();
+    } else {
+      Routes.replaceLeaf(context, Uri.encodeComponent(id));
+    }
   }
 
   Widget _locationSection() {

@@ -22,8 +22,6 @@ import '../text_roles.dart';
 import '../widgets.dart';
 import '../router.dart';
 
-import 'package:go_router/go_router.dart';
-
 /// Settings → This device: what this app offers, drawn from the platform's
 /// feature registry.
 class ThisDeviceSettings extends StatefulWidget {
@@ -147,7 +145,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
                     TRNavigationRow(
                       leading: const Icon(LucideIcons.plug),
                       label: Text(context.l10n.mcpLocalLink),
-                      onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.mcp)),
+                      onPressed: () => Routes.openChild(context, SettingsCategory.mcp.slug),
                     ),
                   ],
                 ),

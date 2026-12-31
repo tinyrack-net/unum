@@ -233,7 +233,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
             onCheckedChange: (v) =>
                 _apply([for (final x in blocks!) x.id == b.id ? x.change(enabled: v) : x]),
           ),
-          onPressed: () => context.go(Routes.systemPrompt(b.id)),
+          onPressed: () => Routes.openChild(context, Uri.encodeComponent(b.id)),
         ),
       ],
     );
@@ -262,7 +262,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
     final full = (rows ?? const []).where((b) => b.custom).length >= PromptBlock.customLimit;
     final create = CollectionCreate(
       l.promptAdd,
-      rows == null || full ? null : () => context.go(Routes.systemPrompt('new')),
+      rows == null || full ? null : () => Routes.openChild(context, 'new'),
     );
     // A failed refresh belongs above the rows, not in the footer below them.
     final failure = rows == null ? error : null;
@@ -483,7 +483,7 @@ class _PromptEditorState extends State<PromptEditor>
     if (remove || creating) {
       releaseDraft();
       if (ModalRoute.isCurrentOf(context) == true) {
-        context.go(Routes.systemPrompts);
+        context.pop();
       }
     } else {
       TRToast.show(context, message: context.l10n.instructionsSaved, variant: TRStatusVariant.success);
