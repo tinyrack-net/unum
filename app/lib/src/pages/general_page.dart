@@ -7,26 +7,45 @@ import '../session.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
 
-class GeneralSettings extends StatelessWidget {
+class GeneralSettings extends StatefulWidget {
   const GeneralSettings({required this.session, this.leading, super.key});
 
   final AppSession session;
   final Widget? leading;
 
   @override
+  State<GeneralSettings> createState() => _GeneralSettingsState();
+}
+
+class _GeneralSettingsState extends State<GeneralSettings> {
+  AppSession get session => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    if (session.mobileNotifications) session.linkNotifications.value?.refresh();
+  }
+
+  @override
   Widget build(BuildContext context) => SettingsPage(
     pattern: const Preferences(),
-    leading: leading,
+    leading: widget.leading,
     heading: const SettingsHeading.category(SettingsCategory.general),
     children: [
       if (LanguagePicker.choice(context) case final language?)
         TRSettingsForm(key: SettingsTarget.anchor(context, 'language'), children: [language]),
-      if (session.activity.alerts.supported)
-        AlertSettingsSection(
-          key: SettingsTarget.anchor(context, 'alerts'),
-          preferences: session.activity.preferences,
-          requestPermission: session.activity.alerts.requestPermission,
-        ),
+      ValueListenableBuilder(
+        valueListenable: session.linkNotifications,
+        builder: (context, push, _) {
+          if (push == null && !session.activity.alerts.supported) return const SizedBox.shrink();
+          return AlertSettingsSection(
+            key: SettingsTarget.anchor(context, 'alerts'),
+            push: push,
+            preferences: session.activity.preferences,
+            requestPermission: session.activity.alerts.requestPermission,
+          );
+        },
+      ),
     ],
   );
 }

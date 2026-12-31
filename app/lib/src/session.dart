@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
+import 'connect/mobile_push.dart';
 import 'local_scope.dart';
 import 'chat/drafts.dart';
 import 'activity.dart';
@@ -24,6 +25,7 @@ import 'device/local_server.dart';
 import 'settings.dart';
 
 /// Where the boot flow stands. The router redirects on it.
+
 enum AppStage { loading, connect, unreachable, setup, login, ready }
 
 /// One guard per nested settings editor, not one shared flag across routes.
@@ -99,7 +101,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   final mobilePreview = ValueNotifier(false);
   String? _accountId;
   String? get accountId => _accountId;
-  String get preferenceScope => localScope(config!, accountId: _accountId);
+  bool get isConnect => config?.connectClient != null;
+  bool get hasSession => config?.token != null || isConnect;
+  String? _connectScope;
+  String get preferenceScope => _connectScope ?? localScope(config!, accountId: _accountId);
   String get _developerKey => 'developer.$preferenceScope';
 
   static const _initLimit = Duration(seconds: 10);
@@ -117,7 +122,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   bool _disablingDeveloper = false;
-  bool get developerActive => developer && !_disablingDeveloper;
+  bool get developerActive => !isConnect && developer && !_disablingDeveloper;
   Future<void>? _restoringDiagnostics;
 
   /// A server restart clears its in-memory diagnostics grant, not the login.
@@ -148,6 +153,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   Future<void> setDeveloper(bool enabled) async {
+    if (isConnect) throw StateError('Diagnostics unavailable over Connect');
     _disablingDeveloper = !enabled;
     try {
       await _updateDeveloper(enabled);
@@ -195,9 +201,29 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   CoreConfig? get config => _config;
   set config(CoreConfig? value) {
     if (identical(value, _config)) return;
-    if (_config?.token != null) {
+    if (value != null) _requireDirect(value);
+    cancelConnect();
+    _replaceConfig(value);
+  }
+
+  void _replaceConfig(CoreConfig? value) {
+    final prior = _config;
+    final sameDirectLogin =
+        prior?.token != null &&
+        prior!.token == value?.token &&
+        prior.baseUrl == value?.baseUrl &&
+        prior.local == value?.local;
+    final cleanup = _detachPush(revoke: !sameDirectLogin);
+    if (!sameDirectLogin && cleanup == null && mobileNotifications && prior?.token?.isNotEmpty == true) {
+      unawaited(MobilePush.clearStored(prior!, account: accountId));
+    }
+    unawaited(cleanup);
+    final previous = _config?.connectClient;
+    if (previous != null) _stopConnectRoutes();
+    _connectScope = null;
+    if (hasSession) {
       unawaited(clearOpenCopies());
-      final logout = value != null && value.token == null;
+      final logout = previous == null && value != null && value.token == null;
       if (logout) {
         unawaited(drafts.close(clear: true));
       } else {
@@ -214,6 +240,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (_api case final api?) evictAttachmentThumbnails(api);
     _api = null;
     activity.connect(null);
+    previous?.close();
     _archiving.clear();
     _removed.clear();
     _windows.clear();
@@ -251,13 +278,20 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   @override
   void dispose() {
+    _disposed = true;
+    unawaited(_detachPush(revoke: false));
+    _stopConnectRoutes();
+    cancelConnect();
     unawaited(_drafts?.close());
     _attempt++;
     device.link.onOffline = null;
     if (_api case final api?) evictAttachmentThumbnails(api);
+    _config?.connectClient?.close();
     _config = null;
+    _accountId = _connectScope = null;
     _loadingMore.clear();
     _folded.clear();
+    linkNotifications.dispose();
     recovery.dispose();
     activity.dispose();
     mobilePreview.dispose();
@@ -399,7 +433,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
 
   void checkConnection() {
-    if (stage == AppStage.ready && config?.token != null) recovery.start();
+    if (stage == AppStage.ready && hasSession) recovery.start();
   }
 
   CoreApi? _api;
@@ -444,6 +478,9 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
+  Future<bool> Function()? restoreProtectedSession;
+  Future<void> Function()? clearProtectedSession;
+
   Future<void> boot() async {
     final attempt = ++_attempt;
     try {
@@ -460,7 +497,15 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       error = null;
       final origin = webOrigin();
       final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
-      if (c == null) return _set(AppStage.connect);
+      if (c == null) {
+        final restore = restoreProtectedSession;
+        if (restore != null && !signedOut) {
+          final restored = await restore();
+          if (restored || _disposed || hasSession) return;
+          if (stage != AppStage.loading && attempt != _attempt) return;
+        }
+        return _set(AppStage.connect);
+      }
       if (c.local) {
         config = c;
         return await startLocal();
@@ -533,7 +578,225 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     await open(c);
   }
 
+  /// One route owner per Connect login, retained across transport handoffs.
+  VoidCallback? onConnectDispose;
+  // Enabled by the iOS/Android entry point only. No additional transport,
+  // saved login or route is created to deliver notifications.
+  bool mobileNotifications = false;
+  void _attachPush({BrokerBinding? binding}) {
+    final account = accountId;
+    if (!mobileNotifications || isDemo || config?.local == true || !hasSession) return;
+    final existing = linkNotifications.value;
+    if (existing != null && existing.accountId == account) {
+      unawaited(existing.refresh());
+      return;
+    }
+    unawaited(_detachPush(revoke: true));
+    late final MobilePush owner;
+    owner = MobilePush(
+      preferences: activity.preferences,
+      accountId: account,
+      expected: binding,
+      currentApi: () =>
+          !_disposed &&
+              identical(linkNotifications.value, owner) &&
+              stage == AppStage.ready &&
+              accountId == account &&
+              hasSession
+          ? api
+          : null,
+      open: (id) => activity.open?.call(id),
+    );
+    linkNotifications.value = owner;
+    unawaited(owner.start());
+  }
+
+  Future<void>? _detachPush({required bool revoke}) {
+    final owner = linkNotifications.value;
+    if (owner == null) return null;
+    final cleanup = revoke ? owner.logout() : null;
+    linkNotifications.value = null;
+    owner.dispose();
+    return cleanup;
+  }
+
+  final linkNotifications = ValueNotifier<MobilePush?>(null);
+
+  void _stopConnectRoutes() {
+    final stop = onConnectDispose;
+    onConnectDispose = null;
+    if (stop == null) return;
+    try {
+      stop();
+    } catch (_) {
+      // A failed route cleanup must not prevent local sign-out.
+    }
+  }
+
+  bool _disposed = false;
+  CoreConfig? _pendingConnect;
+
+  void cancelConnect() {
+    final pending = _pendingConnect;
+    _pendingConnect = null;
+    pending?.connectClient?.close();
+  }
+
+  static void _requireDirect(CoreConfig c) {
+    final host = Uri.tryParse(CoreConfig.normalize(c.baseUrl))?.host;
+    if (c.connectClient != null || host?.replaceFirst(RegExp(r'\.$'), '') == CoreConfig.connectOrigin.host) {
+      throw ArgumentError('Connect requires a protected session');
+    }
+  }
+
+  /// Takes ownership of a fresh protected client. Never expose a candidate to
+  /// listeners, local storage or device services before authenticated /me.
+  Future<bool> openConnect(
+    CoreConfig candidate, {
+    bool Function()? current,
+    String? expectedAccount,
+    Future<bool> Function()? beforeCommit,
+    BrokerBinding? pushBinding,
+  }) async {
+    final client = candidate.connectClient;
+    if (client == null) throw ArgumentError('Expected CoreConfig.connect');
+    if (identical(client, config?.connectClient) || identical(client, _pendingConnect?.connectClient)) {
+      throw StateError('Client already in use');
+    }
+    if (_disposed || hasSession || config?.local == true) {
+      client.close();
+      return false;
+    }
+    cancelConnect();
+    final attempt = ++_attempt;
+    final login = _pendingConnect = CoreConfig.connect(client, chatObserver: this);
+    bool valid() => attempt == _attempt && identical(login, _pendingConnect) && (current?.call() ?? true);
+    try {
+      if (!valid()) return false;
+      final me = await CoreApi(login).me().timeout(_initLimit);
+      if (!valid() ||
+          me.status != AccountStatus.active ||
+          me.id.trim().isEmpty ||
+          (expectedAccount != null && me.id != expectedAccount)) {
+        return false;
+      }
+      if (beforeCommit != null && (!await beforeCommit() || !valid())) return false;
+      final random = Random.secure();
+      final scope = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
+      recovery.reset();
+      _pendingConnect = null;
+      _replaceConfig(login);
+      // No durable server identity is available. Do not share picker state
+      // across servers that happen to return the same account ID.
+      _connectScope = scope;
+      _accountId = me.id;
+      status = null;
+      confirmation = setupTicket = error = null;
+      signedOut = false;
+      mobilePreview.value = false;
+      device.link.onOffline = null;
+      _set(AppStage.ready);
+      if (!identical(config, login)) return false;
+      _attachPush(binding: pushBinding);
+      unawaited(_connectStatus(login));
+      unawaited(refreshConversations());
+      return true;
+    } catch (_) {
+      if (identical(config, login)) await _endSession(login, expired: false);
+      return false;
+    } finally {
+      if (identical(_pendingConnect, login)) cancelConnect();
+    }
+  }
+
+  /// Verify a fresh transport without disturbing the mounted Connect session.
+  Future<bool> replaceConnect(
+    CoreConfig candidate, {
+    required CoreConfig previous,
+    required String expectedAccount,
+    required bool Function() current,
+  }) async {
+    final client = candidate.connectClient;
+    if (client == null) throw ArgumentError('Expected CoreConfig.connect');
+    if (identical(client, config?.connectClient) || identical(client, _pendingConnect?.connectClient)) {
+      throw StateError('Client already in use');
+    }
+    final attempt = _attempt;
+    final next = CoreConfig.connect(client, chatObserver: this);
+    bool valid() =>
+        current() &&
+        !_disposed &&
+        attempt == _attempt &&
+        stage == AppStage.ready &&
+        previous.connectClient != null &&
+        identical(config, previous) &&
+        expectedAccount.trim().isNotEmpty &&
+        accountId == expectedAccount;
+    var verified = false;
+    try {
+      if (!valid()) return false;
+      cancelConnect();
+      _pendingConnect = next;
+      final me = await CoreApi(next).me().timeout(_initLimit);
+      if (me.status != AccountStatus.active ||
+          me.id != expectedAccount ||
+          !valid() ||
+          !identical(_pendingConnect, next)) {
+        return false;
+      }
+      verified = true;
+    } catch (_) {
+      return false;
+    } finally {
+      if (identical(_pendingConnect, next)) _pendingConnect = null;
+      if (!verified) client.close();
+    }
+
+    // Invalidate old completions, not account-scoped drafts, navigation or
+    // picker state. Only resume live reads; never replay the failed operation.
+    _attempt++;
+    _config = next;
+    if (_api case final api?) evictAttachmentThumbnails(api);
+    _api = null;
+    _queries?.dispose();
+    _queries = null;
+    _refreshing = null;
+    _refreshAgain = false;
+    _retriedSidebar = false;
+    _loadingMore.clear();
+    _projectPageToken = null;
+    _archiving.clear();
+    error = conversationError = null;
+    activity.connect(api);
+    previous.connectClient!.close();
+    recovery.reset();
+    if (!identical(config, next)) return false;
+    activity.networkChange.value++;
+    if (!identical(config, next)) return false;
+    unawaited(linkNotifications.value?.refresh());
+    unawaited(_connectStatus(next));
+    unawaited(refreshConversations());
+    notifyListeners();
+    return identical(config, next);
+  }
+
+  // Informational only. A metadata outage is neither a rejected login nor a
+  // reason to abandon a newly verified route. Ignore a superseded transport.
+  Future<void> _connectStatus(CoreConfig current) async {
+    try {
+      final info = await CoreApi(current).status();
+      if (!_disposed && identical(config, current) && stage == AppStage.ready) {
+        status = info;
+        notifyListeners();
+      }
+    } on Exception {
+      // Another verified connection will fetch fresh metadata.
+    }
+  }
+
   Future<void> open(CoreConfig c, {ServerStatus? verified}) async {
+    _requireDirect(c);
+    cancelConnect();
     if (c.local && device.server?.running != true) return _serverStopped();
     final retrying = stage == AppStage.unreachable && identical(config, c);
     if (!retrying) recovery.reset();
@@ -632,11 +895,21 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     // Never replay the failed operation or recreate the mounted chat.
     final probe = api;
     try {
-      final server = await probe.status();
-      if (attempt != _attempt || !identical(c, config)) return true;
-      await probe.projectPage();
-      if (attempt != _attempt || !identical(c, config)) return true;
-      status = server;
+      if (c.connectClient != null) {
+        final me = await probe.me().timeout(_initLimit);
+        if (attempt != _attempt || !identical(c, config)) return true;
+        if (me.status != AccountStatus.active || me.id != accountId) {
+          await _endSession(c, expired: true);
+          return true;
+        }
+      } else {
+        final server = await probe.status();
+        if (attempt != _attempt || !identical(c, config)) return true;
+        await probe.projectPage();
+        if (attempt != _attempt || !identical(c, config)) return true;
+        status = server;
+        if (recovery.showNotice) unawaited(linkNotifications.value?.refresh());
+      }
       error = null;
       // A failed sidebar retry must not recursively start a new probe, or
       // keep a recovered chat blocked while pages finish loading.
@@ -647,7 +920,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       return true;
     } on ApiException catch (e) {
       if (attempt != _attempt || !identical(c, config)) return true;
-      if (e.expired) {
+      if (e.expired || (c.connectClient != null && e.unauthorized)) {
         await _endSession(c, expired: true);
         return true;
       }
@@ -669,6 +942,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   Future<void> signInOidc({Map<String, String>? proof}) async {
+    if (isConnect) return;
     final attempt = ++_attempt;
     final client = api;
     final retry = error != null;
@@ -747,6 +1021,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   void cancelOidc() {
+    if (isConnect) return;
     _attempt++;
     confirmation = null;
     signedOut = true;
@@ -755,6 +1030,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   Future<void> connect(String url, bool Function() current) async {
     final address = CoreConfig.normalize(url);
+    _requireDirect(CoreConfig(baseUrl: address));
+    cancelConnect();
     final attempt = ++_attempt;
     bool valid() => attempt == _attempt && current();
     final saved = await _store.load().timeout(_initLimit);
@@ -774,12 +1051,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   // order even if an earlier caller timed out or signed out mid-save.
   Future<void> _writes = Future.value();
   Future<void> _persist(CoreConfig? next) {
+    if (next != null) _requireDirect(next);
     final write = _writes.then((_) => next == null ? _store.clear() : _store.save(next));
     _writes = write.catchError((Object _) {});
     return write.timeout(_initLimit);
   }
 
   Future<void> signedIn(String token) async {
+    if (isConnect) return;
     final attempt = ++_attempt;
     recovery.reset();
     confirmation = null;
@@ -806,11 +1085,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     };
     device.computer?.signedIn(c, accountId: accountId);
     _set(AppStage.ready);
+    if (identical(config, c)) _attachPush();
   }
 
   Future<void> signOut() async {
+    cancelConnect();
     final c = config;
-    if (c == null || c.token == null) return;
+    if (c == null || !hasSession) return;
+    if (isConnect) return _endSession(c, expired: false);
     if (!c.local || device.server?.running == true) unawaited(_revoke(c));
     await _endSession(c, expired: false);
   }
@@ -831,6 +1113,34 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (!identical(config, c)) return;
     final ending = ++_attempt;
     signedOut = !expired;
+    if (c.connectClient != null) {
+      final cleanup = _detachPush(revoke: true);
+      if (cleanup != null) {
+        _set(AppStage.loading);
+        await cleanup;
+        if (_disposed || ending != _attempt || !identical(config, c)) return;
+      }
+      final clear = clearProtectedSession;
+      clearProtectedSession = null;
+      recovery.reset();
+      config = null;
+      if (clear != null) {
+        try {
+          await clear();
+        } catch (_) {
+          if (ending == _attempt && !_disposed) {
+            error = currentMessages.connectFailure;
+            _set(AppStage.connect);
+          }
+          return;
+        }
+        if (ending != _attempt || _disposed) return;
+      }
+      status = null;
+      error = expired ? currentMessages.errorExpired : null;
+      _set(AppStage.connect);
+      return;
+    }
     _set(AppStage.loading);
     recovery.reset();
     device.link.onOffline = null;
@@ -861,6 +1171,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   Future<void> changeServer() async {
+    if (isConnect || _pendingConnect != null) return signOut();
     final changing = ++_attempt;
     recovery.reset();
     try {
@@ -924,7 +1235,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   @override
   void conversationsChanged() {
-    if (config?.token == null) return;
+    if (!hasSession) return;
     _checkingConversations = true;
     queries.invalidate([Queries.projects, Queries.conversations]);
     unawaited(refreshConversations());
@@ -935,7 +1246,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   int _localChanges = 0;
   int _conversationRevision = 0;
   Future<bool> _syncResources(bool foldersChanged, bool chatsChanged, bool Function() current) async {
-    if (_refreshing != null || config?.token == null) return false;
+    if (_refreshing != null || !hasSession) return false;
     final q = queries;
     final before = _localChanges;
     final revision = _conversationRevision;
@@ -1284,7 +1595,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   Future<void> _refreshOnce() async {
     final current = config;
-    if (current?.token == null) return;
+    if (!hasSession) return;
     _conversationRevision++;
     conversationError = null;
     notifyListeners();
@@ -1453,7 +1764,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     stage = s;
     // The device connection follows the signed-in session.
     activity.connect(!isDemo && s == AppStage.ready ? api : null);
-    final signedIn = !isDemo && s == AppStage.ready ? config : null;
+    final signedIn = !isDemo && !isConnect && s == AppStage.ready ? config : null;
     device.link.connectTo(
       signedIn,
       accountId: accountId,

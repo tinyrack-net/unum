@@ -19,6 +19,7 @@ use crate::db::Db;
 
 mod agents;
 mod capsule_rules;
+pub(crate) mod connect;
 pub(crate) use agents::{AgentRevisionConflict, named_agent};
 mod prompts;
 pub(crate) use prompts::PromptRevisionConflict;

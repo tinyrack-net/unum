@@ -124,7 +124,7 @@ async def snapshots(token, large, small):
             url = '/api/agents'
             original = (await api.get(url)).raise_for_status().json()
             profiles = [
-                {**agent, 'enabled': True, 'instructions': ' extra' * 400}
+                {**agent, 'enabled': True, 'inherit_instructions': False, 'instructions': ' extra' * 400}
                 if agent['id'] == original['default_id'] else agent
                 for agent in original['agents']
             ]

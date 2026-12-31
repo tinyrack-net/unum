@@ -234,6 +234,8 @@ void main() {
       'vault_page': 'Danger',
       'vault_editor': 'Select',
       '../editor': 'Dialog Drawer Danger AlertDialog',
+      '../connect/settings': 'Danger Editor',
+      '../connect/login_invite': 'Editor',
       '../settings_framework': 'Menu Danger Danger Select Select',
       '../device/updates': 'AlertDialog AlertDialog',
       '../files/viewer': 'Viewer Menu',
@@ -266,7 +268,7 @@ void main() {
       'chat/request_forms': 'Select',
       'chat/subagent_inspector': 'Select',
       'demo/controls': 'Select Select',
-      'notifications/settings_section': 'Select',
+      'notifications/settings_section': 'Danger Select',
     };
     final actual = <String, String>{};
     final other = <String, String>{};

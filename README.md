@@ -1748,8 +1748,11 @@ use a personal distribution. Run other native suites on their own hosts;
 no source push, remote device or automatic host switching is required.
 
 For `android`, start exactly one dedicated `unum_test` AVD (arm64 or x86_64)
-on the build host with Android SDK platform-tools and emulator access. The
-adapter installs the debug APK in its primary test profile only. Prepare
+on the build host with Android SDK platform-tools and emulator access.
+For requested emulator tests the agent may start the existing AVD if it is
+not running or booting, then wait for readiness before invoking the adapter.
+Reuse an existing instance; never reset the AVD or use another device.
+The adapter installs the debug APK in its primary test profile only. Prepare
 location, precise app permission and a docked keyboard with handwriting off
 manually. A missing prerequisite or system dialog stops the test; the runner
 never grants permissions, accepts dialogs, clears logcat, changes OS settings

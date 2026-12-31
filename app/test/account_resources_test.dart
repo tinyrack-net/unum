@@ -25,13 +25,37 @@ class _Api extends Fake implements CoreApi {
     'status': 'active',
   });
   @override
-  Future<List<SessionInfo>> sessions() => signedIn.future;
+  Future<List<SessionInfo>> sessions() async => [
+    for (final item in await signedIn.future)
+      if (item.id != revoked) renamed == null ? item : _device(current: item.current, name: renamed!),
+  ];
+
+  String? revoked;
+  String? renamed;
+  final writes = <(String, String)>[];
+  bool fail = false;
+
+  @override
+  Future<void> renameSession(String id, String name) async {
+    writes.add((id, name));
+    if (fail) throw const ApiException(503, 'Unavailable');
+    renamed = name;
+  }
+
+  @override
+  Future<void> revokeSession(String id) async {
+    revoked = id;
+  }
 
   @override
   Future<List<OnlineDevice>> devices() => online.future;
 }
 
 class _Session extends Fake implements AppSession {
+  @override
+  bool get isConnect => false;
+  @override
+  final settingsExits = SettingsExits();
   @override
   final activity = ActivityStore();
   @override
@@ -65,7 +89,80 @@ Future<_Api> _mount(WidgetTester tester) async {
   return session.api;
 }
 
+SessionInfo _device({required bool current, String name = 'Phone'}) => SessionInfo.fromJson({
+  'id': 'phone',
+  'name': name,
+  'created_at': 1700000000,
+  'last_seen': 1710000000,
+  'current': current,
+});
+
+Future<_Api> _detail(WidgetTester tester, {bool current = false}) async {
+  final api = await _mount(tester);
+  api.online.complete([]);
+  api.signedIn.complete([_device(current: current)]);
+  await tester.pumpAndSettle();
+  final row = find.byKey(const ValueKey('session-phone'));
+  await tester.tap(find.textContaining('Phone'));
+  await tester.pumpAndSettle();
+  expect(row, findsNothing);
+  expect(find.text('Last connected'), findsOneWidget);
+  expect(find.text('First sign-in'), findsOneWidget);
+  expect(find.text('Password'), findsNothing);
+  return api;
+}
+
 void main() {
+  testWidgets('rename validates, keeps failed drafts and refreshes the current device', (tester) async {
+    final api = await _detail(tester, current: true);
+    expect(find.textContaining('This device'), findsOneWidget);
+    expect(find.text('Sign out'), findsNothing);
+    Editing edit() => tester.widget<SettingsPage>(find.byType(SettingsPage)).pattern as Editing;
+    expect(edit().onSave, isNull);
+    for (final invalid in ['  ', 'a' * 81, 'unsafe\u202e']) {
+      await tester.enterText(find.byType(EditableText), invalid);
+      await tester.pump();
+      expect(edit().onSave, isNull);
+      expect(find.textContaining('Enter a device name'), findsOneWidget);
+    }
+    expect(api.writes, isEmpty);
+    await tester.enterText(find.byType(EditableText), '  Travel  ');
+    await tester.pump();
+    api.fail = true;
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Unavailable'), findsOneWidget);
+    expect(tester.widget<EditableText>(find.byType(EditableText)).controller.text, '  Travel  ');
+    api.fail = false;
+    final save = edit().onSave!;
+    save();
+    save();
+    await tester.pumpAndSettle();
+    expect(api.writes, [('phone', 'Travel'), ('phone', 'Travel')]);
+    expect(find.text('Travel · This device'), findsOneWidget);
+  });
+
+  testWidgets('sign-out in detail respects dirty drafts and the existing named confirmation', (tester) async {
+    final api = await _detail(tester);
+    await tester.enterText(find.byType(EditableText), 'Travel');
+    await tester.pump();
+    final danger = find.ancestor(of: find.text('Sign out'), matching: find.byType(TRNavigationRow));
+    expect(tester.widget<TRNavigationRow>(danger).onPressed, isNull);
+    await tester.enterText(find.byType(EditableText), 'Phone');
+    await tester.pumpAndSettle();
+    for (final action in ['Cancel', 'Sign out']) {
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sign out Phone?'), findsOneWidget);
+      expect(api.revoked, isNull);
+      await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text(action)));
+      await tester.pumpAndSettle();
+    }
+    expect(api.revoked, 'phone');
+    expect(find.text('Phone'), findsNothing);
+    expect(find.byType(EditableText), findsNothing);
+  });
+
   testWidgets('online failure keeps pending sessions visible until they arrive', (tester) async {
     final api = await _mount(tester);
     api.online.completeError(const ApiException(503, 'Online unavailable'));

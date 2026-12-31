@@ -18,6 +18,7 @@ import 'src/device/mac_menu.dart';
 import 'src/device/window_frame.dart';
 import 'src/device/window_menu.dart';
 import 'src/device/mobile_preview.dart';
+import 'src/connect/mobile_entry_stub.dart' if (dart.library.io) 'src/connect/mobile_entry_io.dart';
 import 'src/router.dart';
 import 'src/session.dart';
 import 'src/widgets.dart' show AppDensity;
@@ -75,6 +76,7 @@ class _DemoHostState extends State<DemoHost> {
   @override
   void initState() {
     super.initState();
+    installSessionRestore(widget.session);
     widget.session.toggleDemo = enter;
     final device = widget.session.device;
     if (device.menu != null) {
@@ -184,7 +186,7 @@ class UnumApp extends StatefulWidget {
 }
 
 class _UnumAppState extends State<UnumApp> {
-  late final GoRouter _router = buildRouter(widget.session);
+  late final GoRouter _router = buildRouter(widget.session, pairFlow: mobileEntry(widget.session));
   final _updates = UpdateMonitor();
   final _windowMenu = WindowMenuController();
 

@@ -170,6 +170,34 @@ async fn authorize(app: &AppState, session: Session, admin: bool) -> Result<Acco
     Ok(a)
 }
 
+pub(super) async fn authorize_direct(
+    app: &AppState,
+    session: Session,
+    admin: bool,
+) -> Result<(), StatusCode> {
+    if session.owner != app.owner {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    // Check the session and its binding in one snapshot. Revocation deletes
+    // both rows; absence of a binding by itself is never proof of direct login.
+    let allowed: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(CASE WHEN a.status='active' AND (CAST($3 AS BIGINT)=0 OR a.role='admin') AND d.session_id IS NULL
+         THEN 1 ELSE 0 END AS BIGINT) FROM sessions s JOIN accounts a ON a.id=s.owner_id
+         LEFT JOIN connect_devices d ON d.session_id=s.id WHERE s.owner_id=$1 AND s.id=$2",
+    )
+    .bind(app.owner.to_string())
+    .bind(session.id.to_string())
+    .bind(i64::from(admin))
+    .fetch_optional(&app.store.db.pool)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    match allowed {
+        Some(1) => Ok(()),
+        Some(_) => Err(StatusCode::FORBIDDEN),
+        None => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
 async fn me(Extension(app): Extension<AppState>, Authed(s): Authed) -> ApiResult<Account> {
     authorize(&app, s, false).await.map(Json)
 }

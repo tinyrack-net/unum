@@ -117,7 +117,9 @@ class ActivityStore extends ChangeNotifier {
     _close();
     WebSocketChannel? channel;
     try {
-      final socket = WebSocketChannel.connect(api.config.activityStream());
+      final socket =
+          api.config.connectClient?.openSocket('/api/events?sparse=true') ??
+          WebSocketChannel.connect(api.config.activityStream());
       _socket = channel = socket;
       await socket.ready.timeout(const Duration(seconds: 10));
       if (socket != _socket) return;

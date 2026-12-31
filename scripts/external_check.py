@@ -88,10 +88,31 @@ def environment(source):
     return env
 
 
+def wait_for_release(path):
+    # Windows can signal process exit before releasing inherited file handles.
+    # Probe exclusively without deleting or changing the file. Keep cleanup strict.
+    import _winapi
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(.03)
+        else:
+            _winapi.CloseHandle(handle)
+            return
+
+
 def fixture(cleanup, tmp, env, name, *args):
     # A regular file can be reopened while the child writes it on Windows.
     port = tmp / (name + '.port')
-    with port.open('wb') as out, (tmp / (name + '.log')).open('wb') as err:
+    log = tmp / (name + '.log')
+    with port.open('wb') as out, log.open('wb') as err:
+        if sys.platform == 'win32':
+            cleanup.callback(wait_for_release, port)
+            cleanup.callback(wait_for_release, log)
         process = subprocess.Popen([sys.executable, *args], cwd=ROOT, env=env,
                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err)
         cleanup.callback(_stop, process)
@@ -220,6 +241,13 @@ class API:
         return self.request('POST', path, json=body)
 
 
+def require_main(rows, owner, expected):
+    require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+            and rows[0].get('is_main') is True and rows[0].get('title') == 'Unum'
+            and rows[0].get('project') is None and rows[0].get('id')
+            and f"{owner}|{rows[0]['id']}" == expected, 'Expected only the account main conversation')
+
+
 def accounts(admin, member):
     for i in range(10):
         name = f'growth{i}' if i < 9 else 'member'
@@ -229,7 +257,12 @@ def accounts(admin, member):
         member.token = None
         member.token = member.post('auth/login', **creds, device_name=device).json()['token']
         require(member.get('me')['id'] == owner, 'Incorrect account')
-        for endpoint in ('envs', 'vault/secrets', 'conversations'):
+        # Migration 0052 creates exactly one global main per owner. Check the
+        # actual owner mapping, not just the title or distinct IDs across logins.
+        expected = member.stack.pg(f"""SELECT c.owner_id, c.id FROM conversations c
+            JOIN accounts a ON a.id=c.owner_id WHERE a.email='{name}@example.test' AND c.is_main=1""")
+        require_main(member.get('conversations'), owner, expected)
+        for endpoint in ('envs', 'vault/secrets'):
             require(member.get(endpoint) == [], f'Nonempty new account: {endpoint}')
     require(len(member.token) == 64 and '.' not in member.token, 'Expected opaque token')
     require(member.get('settings/providers')['providers'] == [], 'Shared provider')
@@ -239,6 +272,105 @@ def accounts(admin, member):
     obj = member.request('POST', 'attachments?name=probe.txt', content=b'member').json()['id']
     admin.request('GET', 'attachments/' + obj, status=404)
     return obj
+
+
+# Only in the disposable member account. Neither marker is a usable credential
+# digest. Exercise management and persistence without enabling a pairing listener.
+KEEP_DEVICE = '00000000-0000-4000-8000-000000000054'
+DROP_DEVICE = '00000000-0000-4000-8000-000000000055'
+
+
+CONNECT_SERVER = '00000000-0000-4000-8000-000000000056'
+
+
+def connect_targets(ident):
+    # Separate central identities, not the local session ID.
+    return '1' + ident[1:], '2' + ident[1:]
+
+
+def connect_seed():
+    # Opaque synthetic bytes only. This test covers dump/restore, not key access.
+    yield f"""UPDATE connect_identity SET state='ready',sealed=decode('{'cd' * 64}','hex')
+        WHERE slot=1 AND state='fresh' AND length(sealed)=0"""
+    yield f"""UPDATE connect_registration SET generation='00000000-0000-4000-8000-000000000058',
+        sealed=decode('{'ef' * 60}','hex') WHERE slot=1 AND generation='' AND length(sealed)=0"""
+    # Keep this isolated restore scenario explicitly disabled, even after restart.
+    yield """UPDATE connect_settings SET enabled=0,origin='https://relay.invalid',policy=1,revision=2
+        WHERE slot=1 AND enabled=0 AND remote_access_enabled=0 AND mobile_notifications_enabled=0 AND policy=0 AND revision=0 AND origin IS NULL"""
+    # A direct login remains an ordinary session, with no connect_devices row.
+    yield f"""INSERT INTO push_targets(owner_id,server_id,device_id,delete_after)
+        SELECT owner_id,'{CONNECT_SERVER}','00000000-0000-4000-8000-000000000062',0
+        FROM sessions WHERE name='member'"""
+    yield f"""INSERT INTO push_subscriptions(owner_id,session_id,server_id,device_id,expires_at,pending,sealed)
+        SELECT owner_id,id,'{CONNECT_SERVER}','00000000-0000-4000-8000-000000000062',4102444800,0,
+        decode('{'a5' * 96}','hex') FROM sessions WHERE name='member'"""
+    for ident, char in ((KEEP_DEVICE, 'A'), (DROP_DEVICE, 'B')):
+        yield f"""INSERT INTO sessions(id,owner_id,name,token_hash,created_at,last_seen)
+            SELECT '{ident}',owner_id,'fixture-{char}','invalid-{char}',created_at,last_seen
+            FROM sessions WHERE name='member'"""
+        yield f"""INSERT INTO connect_devices(owner_id,session_id,fingerprint,push,remote,platform)
+            SELECT owner_id,id,'{char * 43}',1,1,'android' FROM sessions WHERE id='{ident}'"""
+        push, remote = connect_targets(ident)
+        for table, device in (('connect_delivery_targets', push), ('connect_remote_targets', remote)):
+            yield f"""INSERT INTO {table}(server_id,device_id,owner_id)
+                SELECT '{CONNECT_SERVER}','{device}',owner_id FROM sessions WHERE id='{ident}'"""
+        # Inert fixture, not a real key. Only the sealed bytes are persisted.
+        yield f"""INSERT INTO connect_deliveries(owner_id,session_id,fingerprint,server_id,device_id,sealed)
+            SELECT owner_id,session_id,fingerprint,'{CONNECT_SERVER}','{push}',decode('{'ab' * 61}','hex')
+            FROM connect_devices WHERE session_id='{ident}'"""
+        yield f"""INSERT INTO connect_remotes(owner_id,session_id,fingerprint,server_id,device_id)
+            SELECT owner_id,session_id,fingerprint,'{CONNECT_SERVER}','{remote}'
+            FROM connect_devices WHERE session_id='{ident}'"""
+        yield f"""INSERT INTO connect_invites(id,owner_id,approver_id,secret_hash,expires_at,push,remote)
+            SELECT '{ident}',owner_id,id,'invalid',4102444800,0,1 FROM sessions WHERE id='{ident}'"""
+
+
+def connect_state(pg, keep, drop=False):
+    identity = pg(f"""SELECT count(*) FROM connect_identity WHERE slot=1 AND state='ready'
+        AND sealed=decode('{'cd' * 64}','hex')""")
+    require(identity == '1', 'Incorrect restored Connect identity')
+    registration = pg(f"""SELECT count(*) FROM connect_registration WHERE slot=1
+        AND generation='00000000-0000-4000-8000-000000000058' AND sealed=decode('{'ef' * 60}','hex')""")
+    require(registration == '1', 'Incorrect restored Connect registration')
+    settings = pg("""SELECT count(*) FROM connect_settings WHERE slot=1 AND enabled=0 AND remote_access_enabled=0 AND mobile_notifications_enabled=0
+        AND origin='https://relay.invalid' AND policy=1 AND revision=2""")
+    require(settings == '1', 'Incorrect restored Connect consent')
+    direct = pg(f"""SELECT count(*) FROM push_subscriptions p JOIN sessions s
+        ON s.owner_id=p.owner_id AND s.id=p.session_id
+        LEFT JOIN connect_devices d ON d.session_id=s.id
+        WHERE d.session_id IS NULL AND s.name='member' AND p.server_id='{CONNECT_SERVER}'
+        AND p.device_id='00000000-0000-4000-8000-000000000062' AND p.pending=0
+        AND p.expires_at=4102444800 AND p.sealed=decode('{'a5' * 96}','hex')""")
+    require(direct == '1', 'Lost direct notification subscription or unexpected remote enrollment')
+    # Count children independently: a join alone hides orphans after revocation.
+    for ident, active in ((KEEP_DEVICE, keep), (DROP_DEVICE, drop)):
+        counts = pg(f"""SELECT
+            (SELECT count(*) FROM sessions WHERE id='{ident}'),
+            (SELECT count(*) FROM connect_devices WHERE session_id='{ident}'),
+            (SELECT count(*) FROM connect_invites WHERE approver_id='{ident}')""")
+        require(counts == ('1|1|1' if active else '0|0|0'), 'Incorrect Connect session cascade')
+        push, remote = connect_targets(ident)
+        # Target-only rows survive revoke and restart for asynchronous deletion.
+        targets = pg(f"""SELECT
+            (SELECT count(*) FROM connect_delivery_targets WHERE server_id='{CONNECT_SERVER}' AND device_id='{push}'),
+            (SELECT count(*) FROM connect_remote_targets WHERE server_id='{CONNECT_SERVER}' AND device_id='{remote}')""")
+        require(targets == '1|1', 'Lost Connect cleanup target')
+        mappings = pg(f"""SELECT
+            (SELECT count(*) FROM connect_deliveries WHERE session_id='{ident}'),
+            (SELECT count(*) FROM connect_remotes WHERE session_id='{ident}'),
+            (SELECT count(*) FROM active_connect_remotes WHERE session_id='{ident}' AND device_id='{remote}'),
+            (SELECT count(*) FROM connect_deliveries WHERE session_id='{ident}' AND device_id='{push}'
+             AND sealed=decode('{'ab' * 61}','hex'))""")
+        require(mappings == ('1|1|1|1' if active else '0|0|0|0'), 'Incorrect Connect delivery or remote mapping')
+    if keep:
+        require(pg(f"""SELECT count(*) FROM sessions s
+            JOIN connect_devices d ON d.owner_id=s.owner_id AND d.session_id=s.id
+            JOIN connect_invites i ON i.owner_id=s.owner_id AND i.approver_id=s.id
+            WHERE s.id='{KEEP_DEVICE}' AND d.fingerprint='{'A' * 43}' AND d.push=1 AND d.remote=1
+            AND d.platform='android' AND d.push_blocked=0 AND d.push_epoch=''
+            AND i.id='{KEEP_DEVICE}' AND i.push=0 AND i.remote=1 AND i.approved=0
+            AND i.expires_at=4102444800 AND i.name IS NULL AND i.fingerprint IS NULL""") == '1',
+                'Incorrect persisted Connect grants or pending invite')
 
 
 def seed(stack, admin):
@@ -285,6 +417,12 @@ def verify_restore(stack, admin, member, obj, probe, ident):
     def sql(query):
         return stack.pg(query, 'restored_unum')
 
+    connect_state(sql, True)
+    require([d['id'] for d in member.get('connect/devices')] == [KEEP_DEVICE],
+            'Incorrect restored Connect devices')
+    member.request('DELETE', 'connect/devices/' + KEEP_DEVICE, status=204)
+    connect_state(sql, False)
+
     # Counting replies alone wouldn't detect duplicates within a report batch.
     history = sql("""SELECT payload::jsonb->>'content' FROM conversation_entries
         WHERE stream='history' AND payload::jsonb->>'role'='subagent_report'""")
@@ -326,6 +464,14 @@ def scenario(stack, client, mock_port):
     obj = accounts(admin, member)
     require(stack.resources() == baseline, 'Schemas changed after account growth')
     require(stack.pg('SELECT count(*) FROM accounts') == '11', 'Expected 11 accounts')
+    for sql in connect_seed():
+        stack.pg(sql)
+    connect_state(stack.pg, True, drop=True)
+    require(admin.get('connect/devices') == [], 'Shared Connect devices')
+    require({d['id'] for d in member.get('connect/devices')} == {KEEP_DEVICE, DROP_DEVICE},
+            'Missing Connect fixtures')
+    member.request('DELETE', 'connect/devices/' + DROP_DEVICE, status=204)
+    connect_state(stack.pg, True)
     probe, ident = seed(stack, admin)
     stack.recovery(admin.token, 'before')
     require(stack.call('ps', '-q', 'core').decode().strip() == victim, 'Core replaced before kill')
@@ -349,7 +495,7 @@ def check(env):
         mock_port = fixture(cleanup, tmp, env, 'mock', 'scripts/mock_llm.py', '--port', '0', '--host', '0.0.0.0')
         env['AWS_ENDPOINT'] = f'http://host.docker.internal:{port}'
         client = cleanup.enter_context(httpx.Client(timeout=20, trust_env=False))
-        client.put(f'http://127.0.0.1:{port}/test', timeout=3).raise_for_status()
+        client.put(f'http://127.0.0.1:{port}/test', timeout=20).raise_for_status()
         stack = Stack(tmp, env)
         cleanup.callback(stack.call, 'down', '-t', '1', '-v', timeout=45)
         scenario(stack, client, mock_port)

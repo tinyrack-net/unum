@@ -116,8 +116,11 @@ protecting outputs in the same tree.
   run, reset shared services, reuse mutable image tags or remove unrelated
   artifacts. Run Windows desktop tests directly on Windows. Keep optional
   WSL guest checks off unless explicitly requested on a dedicated test guest.
-  Use only the running unum_test Android emulator; never change settings or
-  accept OS prompts on the user's behalf. Debug builds include
+  For Android tests, use only the dedicated unum_test AVD. When emulator
+  testing is requested, start it if stopped or reuse the running instance.
+  Check for a pending boot first; never launch a duplicate, reset or wipe
+  the AVD, or fall back to a physical device. Never change system settings
+  or accept OS prompts on the user's behalf. Debug builds include
   Marionette; release builds do not.
 
 ## Visual feedback, not deployment

@@ -3580,6 +3580,7 @@ dependencies = [
  "time",
  "x509-parser",
  "yasna",
+ "zeroize",
 ]
 
 [[package]]
@@ -5316,6 +5317,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "unum-core"
 version = "0.1.47"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "argon2",
  "axum",
@@ -5335,7 +5337,12 @@ dependencies = [
  "openidconnect",
  "pdfium-wasm",
  "rand 0.8.8",
+ "rcgen",
  "reqwest 0.13.5",
+ "ring",
+ "rsa",
+ "rustls",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5345,6 +5352,7 @@ dependencies = [
  "tempfile",
  "tiktoken-rs",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tower-http",
  "tracing",
@@ -5353,6 +5361,8 @@ dependencies = [
  "unum-runtime",
  "uuid",
  "vault",
+ "windows-sys 0.61.2",
+ "zeroize",
  "zip",
 ]
 

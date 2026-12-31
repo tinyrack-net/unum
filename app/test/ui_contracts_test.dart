@@ -16,6 +16,7 @@ const patterns = <SettingsCategory, Type>{
   SettingsCategory.model: Collection,
   SettingsCategory.instructions: Editing,
   SettingsCategory.agents: Collection,
+  SettingsCategory.connect: Preferences,
   SettingsCategory.chat: Preferences,
   SettingsCategory.skills: Collection,
   SettingsCategory.notes: Preferences,

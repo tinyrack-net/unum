@@ -4,6 +4,9 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Build capability only. Neither distribution includes Firebase by default.
+val unumFcm = providers.gradleProperty("unumFcm").orNull == "true"
+
 android {
     namespace = "net.tinyrack.unum"
     compileSdk = flutter.compileSdkVersion
@@ -34,6 +37,14 @@ android {
         create("play") { dimension = "distribution" }
     }
 
+    if (unumFcm) {
+        // -PunumFcm=true: githubFcm / playFcm select src/fcm, including its manifest.
+        flavorDimensions += "messaging"
+        productFlavors.create("fcm") { dimension = "messaging" }
+    } else {
+        sourceSets.getByName("main").kotlin.srcDir("src/noPush/kotlin")
+    }
+
     // CI signs the aligned APK separately; never ship the development key.
     buildTypes {
         release {
@@ -53,5 +64,12 @@ flutter {
 }
 
 dependencies {
+    if (unumFcm) {
+        add("fcmImplementation", "com.google.firebase:firebase-messaging:24.1.2")
+        add("fcmImplementation", "com.nimbusds:nimbus-jose-jwt:10.6")
+        // Match Nimbus 10.6's optional dependency for R8 resolution. The
+        // notification verifier still accepts only dir + A256GCM.
+        add("fcmImplementation", "com.google.crypto.tink:tink-android:1.16.0")
+    }
     implementation("androidx.webkit:webkit:1.14.0")
 }

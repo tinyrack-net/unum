@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -8,6 +9,8 @@ import 'package:unum_app/src/pages/chat_settings_page.dart';
 import 'package:unum_app/src/pages/general_page.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/widgets.dart' show Section;
+
+import 'connect_mobile_push_test.dart' show BrokerFixture, channel;
 
 class _Session extends AppSession {
   _Session() : super.demo() {
@@ -55,6 +58,44 @@ void main() {
       session.activity.alerts.supported ? findsOneWidget : findsNothing,
     );
     expect(find.text(l.chatPageTurns), findsNothing);
+  });
+
+  testWidgets('mobile alerts follow availability; retry only checks status', (t) async {
+    SharedPreferences.setMockInitialValues({'alerts.enabled': true});
+    final session = _Session();
+    final fixture = BrokerFixture(preferences: session.activity.preferences)..available = false;
+    final push = fixture.push;
+    session.linkNotifications.value = push;
+    addTearDown(() {
+      fixture.messenger.setMockMethodCallHandler(channel, null);
+      session.dispose();
+    });
+    await t.pumpWidget(_app(GeneralSettings(session: session)));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(GeneralSettings)).l10n;
+    expect(find.text(l.alertSettings), findsNothing);
+    await t.runAsync(push.start);
+    await t.pumpAndSettle();
+    expect(find.text(l.alertSettings), findsNothing);
+    fixture.available = true;
+    fixture.pending = true;
+    await t.runAsync(push.refresh);
+    await t.pumpAndSettle();
+    expect(find.text(l.connectPushPending), findsOneWidget);
+    expect(find.text(l.alertEnabled), findsOneWidget);
+    expect(find.text(l.alertWaiting), findsNothing);
+    await t.tap(find.text(l.alertEnabled));
+    await t.pumpAndSettle();
+    fixture.pending = false;
+    await t.tap(find.text(l.commonTryAgain));
+    for (var i = 0; i < 5 && push.registration.name == 'pending'; i++) {
+      await t.pump();
+      await t.runAsync(() async => Future<void>.delayed(Duration.zero));
+    }
+    await t.pumpAndSettle();
+    expect(find.text(l.connectPushPending), findsNothing);
+    expect(find.text(l.alertShowTitle), findsNothing);
+    expect(fixture.actions, ['brokerAvailable', 'GET', 'brokerAvailable', 'GET', 'brokerAvailable', 'GET']);
   });
 
   testWidgets('Chat separates local display toggles from account sending controls', (t) async {
