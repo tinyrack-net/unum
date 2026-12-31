@@ -15,8 +15,8 @@ n=0
 for name in \
     chat::entries::tests::postgres_entries_upgrade \
     store::providers::tests::accounts_migrate_together_or_not_at_all_postgres \
-    store::drafts_postgres \
-    store::accounts::scoped_postgres; do
+    domain::store::drafts_postgres \
+    domain::store::accounts::scoped_postgres; do
     n=$((n + 1))
     docker exec "$pg" psql -qU postgres -c "CREATE DATABASE test$n"
     UNUM_TEST_POSTGRES_URL="postgres://postgres:$POSTGRES_PASSWORD@$port/test$n" \
