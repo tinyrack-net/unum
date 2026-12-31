@@ -445,7 +445,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
             profiles.update(httpx.put(AGENTS, headers=h, json=draft).raise_for_status().json())
             return {'type': 'dismiss'}
 
-        _, updated = await chat(token, script(call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
+        _, updated = await chat(token, script(call('ask_user', {'questions': [{'type': 'single', 'question': 'Continue?', 'options': ['Yes', 'No']}]}),
                                               '@say {{system}}'), cid, on_request=change_instructions)
         check('UPDATED-WHILE-WAITING' not in answer(updated), 'a turn keeps its custom instructions after a tool')
         _, nxt = await chat(token, '@say {{system}}', cid)
@@ -611,7 +611,7 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
     def answer_req(ev):
         r = ev["request"]
         if r["kind"] == "questions":
-            check(all(q["other"] for q in r["questions"]), "a plain question also takes a typed answer")
+            check(all(q["other"] for q in r["questions"]), "a text question takes a typed answer")
             return {"type": "answers", "answers": [{"other": "Water"}]}
         if r["kind"] == "credential":
             return {"type": "credential", "fields": {f["name"]: (secret_value if f["secret"] else "e2e-user")
@@ -619,7 +619,7 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
         return {"type": "dismiss"}
 
     cid, ev = await chat(token, script(
-        call("ask_user", {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]}),
+        call("ask_user", {"questions": [{"type": "text", "question": "What would you like to drink?"}]}),
         call("request_credential", {"name": "Example", "origin": "https://api.example.com",
                                     "kind": "api_token"}),
         "@say {{out:0}} / {{out:1}}"), on_request=answer_req)
@@ -645,7 +645,7 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
     async with Chat(token) as ch:
         await ch.open()
         await ch.ws.send(json.dumps({"type": "user_message", "text":
-                                     call("ask_user", {"question": "Red or blue?", "options": ["Red", "Blue"]})}))
+                                     call("ask_user", {"questions": [{"type": "single", "question": "Red or blue?", "options": ["Red", "Blue"]}]})}))
         while True:
             e = await ch.recv()
             if e["type"] == "request":
@@ -666,7 +666,7 @@ async def deny_list_checks(c: httpx.AsyncClient, token: str, h: dict):
                           json={**pol, "rules": {**pol["rules"], "env_list": "deny"}}).raise_for_status()
         return {'type': 'answers', 'answers': [{'selected': [0]}]}
     saved = None
-    _, during = await chat(token, script(call('ask_user', {'question':'Continue?', 'options':['Yes','No']}),
+    _, during = await chat(token, script(call('ask_user', {'questions': [{'type': 'single', 'question':'Continue?', 'options':['Yes','No']}]}),
                                          call('env_list'), '@say {{tools}}'), on_request=revoke)
     check('env_list' not in answer(during).split(',') and 'does not allow' in outputs(during),
           'revocation removes a previously advertised tool from the next model request')
@@ -1633,7 +1633,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     # asks nothing on its own; the agent reads, asks and clicks.
     seen.clear()
     approved.clear()
-    question = {"question": "How do you want to verify?", "options": ["Acme Guard 앱", "Approve on your Watch"]}
+    question = {"questions": [{"type": "single", "question": "How do you want to verify?", "options": ["Acme Guard 앱", "Approve on your Watch"]}]}
     _, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/choose"}),
         *credentials, call("browser_click", {"ref": 5}), call("ask_user", question),
@@ -1645,7 +1645,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     listed = methods.split("\nText:")[0]
     check("Acme Guard 앱" in listed and "Approve on your Watch" in listed and "Carrier pigeon" not in listed,
           "every available way to verify reaches the agent as an element, whatever its name")
-    check([r["kind"] for r in seen] == ["questions", "verification"] and seen[0]["questions"][0]["options"] == question["options"],
+    check([r["kind"] for r in seen] == ["questions", "verification"] and seen[0]["questions"][0]["options"] == question["questions"][0]["options"],
           f"only the agent's question and the code card ({[r['kind'] for r in seen]})")
     check("Signed in as ••••" in done, "signed in through the method the user chose")
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
@@ -2564,7 +2564,7 @@ async def schedule_checks(c, token, h):
           'scheduled conversation hidden until follow-up')
     check((await c.get(url, headers=h)).json()['tasks'][0]['next_at'] == task['next_at'], 'manual runs keep schedule')
     check((await change('pause')).is_success and not (await change('resume')).is_success, 'stale edit rejected')
-    definition['action']['prompt'] = '@call ask_user {"question":"Proceed?","options":["yes","no"]}'
+    definition['action']['prompt'] = '@call ask_user {"questions": [{"type": "single", "question":"Proceed?","options":["yes","no"]}]}'
     check((await change('edit', 2, definition=definition)).is_success, 'update paused schedule')
     await change('run', 3)
     check((await result(3))['state'] == 'needs_attention', 'unattended request never waits for approval')

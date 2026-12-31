@@ -125,7 +125,7 @@ async def main():
         check(await wait(page, lambda: sem(page).get_by_text('Counted',exact=True).or_(sem(page).get_by_label('Counted',exact=True)).count(), 5), 'nested call completes in chat')
 
         # Choice.
-        await send(page, 'Ask me @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
+        await send(page, 'Ask me @call ask_user {"questions": [{"type": "single", "question": "Tea or coffee?", "options": ["Tea", "Coffee"]}]} @say {{last}}')
         coffee = sem(page).get_by_role("radio", name=re.compile("^[Cc]offee"))
         check(await wait(page, lambda: coffee.count()), "choice card shows the options")
         short = await shots(page, "02-choice", coffee.first)
@@ -135,9 +135,10 @@ async def main():
               "chosen card shows the answer")
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
 
-        # The agent only gave options; the user can still type an answer.
-        await send(page, 'Ask again @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
-        check(await wait(page, lambda: coffee.count()), "second choice card shows the options")
+        # One question with multiple choices still accepts a typed answer.
+        await send(page, 'Ask again @call ask_user {"questions": [{"type": "multiple", "question": "Which drinks?", "options": ["Tea", "Coffee"]}]} @say {{last}}')
+        drinks = sem(page).get_by_role("checkbox", name=re.compile("^(Tea|Coffee)"))
+        check(await wait(page, lambda: drinks.count()), "one multiple question shows checkboxes")
         await sem(page).get_by_role("textbox").first.click(timeout=3000)
         await page.wait_for_timeout(200)
         await page.keyboard.insert_text("Sparkling water")
@@ -150,7 +151,7 @@ async def main():
         # Long, otherwise identical decisions must remain distinguishable on phones.
         prefix = "Include the external cua-driver skill pack and its nine documents in the Unum library for "
         options = [prefix + "this project only", prefix + "all projects"]
-        question = {"question": "Where should the external skill pack be copied?", "options": options}
+        question = {"questions": [{"type": "single", "question": "Where should the external skill pack be copied?", "options": options}]}
         await send(page, f"Choose @call ask_user {json.dumps(question)} @say {{{{last}}}}")
         choice = sem(page).get_by_role("radio", name=options[1], exact=True)
         check(await wait(page, lambda: choice.count(), 5), "long choices expose their full labels")
