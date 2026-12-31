@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/transcript_scroll.dart';
 import 'package:unum_app/src/core_client.dart';
 
 import 'support/chat_navigation.dart';
@@ -57,10 +58,32 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('the transcript shows through to the bottom of the pane', (t) async {
+  testWidgets('tablet history scrolls through both fades after sending a turn', (t) async {
     await show(t, [
       for (var i = 0; i < 30; i++) ...[UserItem('Question $i'), AssistantItem('Answer $i')],
-    ]);
+    ], width: 720);
+    t.widget<TRChatComposer>(find.byType(TRChatComposer)).onSend('Next');
+    for (var i = 0; i < 12; i++) {
+      await t.pump(const Duration(milliseconds: 80));
+    }
+    final viewport = find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController);
+    final scroll = t.widget<Scrollable>(viewport).controller! as TranscriptController;
+    expect(scroll.page, isNotNull);
+    await t.drag(viewport, const Offset(0, 400));
+    await t.pump();
+    expect(scroll.position.extentAfter, greaterThan(300));
+    final mask = find.ancestor(of: viewport, matching: find.byType(ShaderMask));
+    expect(t.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
+    final bounds = t.getRect(viewport);
+    expect(bounds.top, t.getRect(mask).top);
+    expect(bounds.bottom, t.getRect(mask).bottom);
+    final clips = find.ancestor(of: viewport, matching: find.byType(ClipRect));
+    for (final element in clips.evaluate()) {
+      final clip = (element.widget as ClipRect).clipper;
+      final box = element.renderObject! as RenderBox;
+      final top = clip?.getClip(box.size).top ?? 0;
+      expect(box.localToGlobal(Offset(0, top)).dy, lessThanOrEqualTo(bounds.top));
+    }
     final fade = find.byKey(const ValueKey('dock-fade'));
     final composer = t.getRect(find.byType(TRChatComposer));
     expect(t.getRect(fade).bottom, greaterThan(composer.bottom));
