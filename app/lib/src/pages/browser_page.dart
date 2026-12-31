@@ -236,12 +236,12 @@ class _BrowserSettingsState extends State<BrowserSettings>
   }
 
   Widget _loginRow(BuildContext context, BrowserProfile profile, ProfileLogin login) {
-    final named = login.name != login.origin;
+    final sites = login.details;
     final label = context.l10n.browserUnlink;
     final disconnect = busy || dirty ? null : () => _unlink(profile, login);
     return TRNavigationRow.staticContent(
       label: Text(login.name),
-      description: named ? Text(login.origin) : null,
+      description: sites.isEmpty ? null : Text(sites),
       trailing: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
           ? TRSettingsAction.icon(
               label: label,
@@ -256,7 +256,8 @@ class _BrowserSettingsState extends State<BrowserSettings>
   Future<void> _unlink(BrowserProfile profile, ProfileLogin login) async {
     final l = context.l10n;
     final details = l.browserUnlinkDetails(login.name, profile.name);
-    final target = login.name == login.origin ? details : '$details\n${login.origin}';
+    final sites = login.details;
+    final target = sites.isEmpty ? details : '$details\n$sites';
     if (await confirmSettingsDanger(
           context,
           title: l.browserUnlinkTitle,

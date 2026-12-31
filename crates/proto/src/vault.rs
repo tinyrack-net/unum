@@ -1,4 +1,4 @@
-//! Vault metadata and origin-bound operations.
+//! Opaque credentials, display metadata and private connector requests.
 //!
 //! The vault holds sealed secrets. Callers receive opaque ids and metadata;
 //! plaintext never crosses this API. A secret is only ever opened inside the
@@ -32,9 +32,9 @@ pub struct SecretInfo {
     pub kind: SecretKind,
     /// Human name, e.g. "GitHub".
     pub name: String,
-    /// Origin the secret is bound to, e.g. `https://github.com`. The vault
-    /// only uses the secret for requests or pages on this origin.
-    pub origin: String,
+    /// Ordered suggestions only. Empty is valid and does not deny use.
+    #[serde(default)]
+    pub origins: Vec<String>,
     /// Field names stored (not their values), e.g. `["username", "password"]`.
     pub fields: Vec<String>,
     pub created_at: u64,
@@ -66,10 +66,13 @@ pub enum SecretUsage {
 /// `POST /secrets`: store a new secret. `PUT /secrets/{id}` replaces the
 /// values of an existing one (same body).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PutSecret {
     pub kind: SecretKind,
     pub name: String,
-    pub origin: String,
+    /// Ordered suggestions only. Empty is valid and does not deny use.
+    #[serde(default)]
+    pub origins: Vec<String>,
     /// Field name -> value. Sealed on arrival.
     pub fields: BTreeMap<String, String>,
 }

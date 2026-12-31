@@ -1119,7 +1119,9 @@ impl Resources {
     ) -> Result<PodHttpOutput> {
         self.check_scope(app)?;
         check_id(id)?;
-        if matches!(access, Access::Browser) && input.request.path.starts_with("https://") {
+        if matches!(access, Access::Browser)
+            && (input.request.path.starts_with("https://") || input.request.path.starts_with("http://"))
+        {
             let PodHttpInput { revision, generation, request } = input;
             let generation = generation.context("generation required")?;
             ensure!(
@@ -1130,10 +1132,10 @@ impl Resources {
             let origin = reqwest::Url::parse(&request.path)?.origin().ascii_serialization();
             let access = super::access::load(app, id).await?;
             ensure!(access.network.get(&origin).is_some_and(|d| d == "allow"), "network not permitted");
-            let response = https::frontend(&request.path).await.unwrap_or_else(|_| PodResponse {
+            let response = https::frontend(&request.path).await.unwrap_or_else(|error| PodResponse {
                 status: 502,
                 content_type: "text/plain".into(),
-                body: "Capsule resource unavailable".into(),
+                body: error.to_string(),
             });
             self.check_internet(id, revision, generation).await?;
             ensure!(super::access::load(app, id).await?.revision == access.revision, Changed);

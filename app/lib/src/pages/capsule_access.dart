@@ -99,7 +99,7 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
     if (!mounted || result == null) return;
     setState(() {
       secrets[result.id] = result;
-      if (credential.matches(result)) credential.id = result.id;
+      if (credential.matches(result)) credential.bind(result.id);
     });
   }
 
@@ -156,7 +156,8 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
     }) {
       final details = [
         if (credential != null) ...[
-          '${credential.kind} · ${credential.origin}',
+          [credential.kind, ...credential.fields, ...credential.origins].join(' · '),
+          if (id != null) l.capsuleBoundOrigins,
           if (choices.isEmpty) l.capsuleAccessNoMatch,
         ],
         ?id,
@@ -180,7 +181,7 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
     }
 
     Widget accountPicker(String alias, CapsuleCredential credential) {
-      final matches = {for (final secret in secrets.values.where(credential.matches)) secret.id: secret};
+      final matches = {for (final secret in credential.choices(secrets.values)) secret.id: secret};
       final selected = matches[credential.id];
       return Section(
         title: credential.title == alias ? alias : '${credential.title} · $alias',
@@ -197,7 +198,7 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
             if (credential.id != null)
               TRMenuItem(
                 onPressed: () {
-                  if (editable) setState(() => credential.id = null);
+                  if (editable) setState(() => credential.bind(null));
                 },
                 child: Text(l.capsuleAccountDisconnect),
               ),
@@ -210,9 +211,26 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
               alias,
               credential.id,
               {for (final secret in matches.values) secret.id: secret.name},
-              (id) => credential.id = id,
+              credential.bind,
               credential: credential,
             ),
+            if (selected != null)
+              for (final origin in access.network.keys)
+                if (origin.startsWith('https://') || origin.startsWith('tls://'))
+                  TRNavigationRow.staticContent(
+                    label: Text(origin),
+                    trailing: TRSwitch(
+                      checked: credential.boundOrigins.contains(origin),
+                      semanticLabel: origin,
+                      onCheckedChange: (enabled) {
+                        if (!editable) return;
+                        setState(() {
+                          credential.boundOrigins.remove(origin);
+                          if (enabled) credential.boundOrigins.add(origin);
+                        });
+                      },
+                    ),
+                  ),
           ],
         ),
       );

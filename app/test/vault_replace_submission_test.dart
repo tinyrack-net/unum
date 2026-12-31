@@ -24,7 +24,7 @@ class _Api extends Fake implements CoreApi {
     'id': 'login-1',
     'name': 'Example',
     'kind': 'login',
-    'origin': 'https://example.test',
+    'origins': ['https://example.test'],
     'fields': ['username', 'password', 'totp_seed'],
     'updated_at': 0,
   });
@@ -38,7 +38,12 @@ class _Api extends Fake implements CoreApi {
   Future<List<SecretUsage>> secretUsage(String id) async => const [];
 
   @override
-  Future<SecretInfo> updateSecret(SecretInfo secret, {required String name, Map<String, String>? fields}) {
+  Future<SecretInfo> updateSecret(
+    SecretInfo secret, {
+    required String name,
+    List<String>? origins,
+    Map<String, String>? fields,
+  }) {
     expect(secret.id, entry.id);
     calls.add(Map.of(fields!));
     return response.future;
@@ -63,8 +68,8 @@ void main() {
     await t.tap(find.byType(TRSwitch));
     await t.pumpAndSettle();
     final fields = find.byType(EditableText);
-    expect(fields, findsNWidgets(3));
-    await t.enterText(fields.at(1), 'alice');
+    expect(fields, findsNWidgets(4));
+    await t.enterText(fields.at(2), 'alice');
     await t.enterText(fields.last, 'example-password');
     await t.pump();
     expect(t.widget<EditableText>(fields.last).textInputAction, TextInputAction.done);
@@ -83,7 +88,12 @@ void main() {
     session.api.response.completeError(const ApiException(400, 'Replacement failed'));
     await t.pumpAndSettle();
     expect(find.text('Replacement failed'), findsOneWidget);
-    expect(t.widgetList<EditableText>(fields).map((field) => field.controller.text), ['Example', '', '']);
+    expect(t.widgetList<EditableText>(fields).map((field) => field.controller.text), [
+      'Example',
+      'https://example.test',
+      '',
+      '',
+    ]);
     expect(t.widget<TRButton>(replace).onPressed, isNull);
   });
 }

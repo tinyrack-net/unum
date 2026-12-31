@@ -6,6 +6,74 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('credential metadata requires origins arrays, even for a single site', () {
+    const item = {
+      'id': 'one',
+      'name': 'Service',
+      'title': 'Service',
+      'kind': 'login',
+      'origin': 'https://a.test',
+      'fields': [],
+      'updated_at': 7,
+    };
+    expect(() => SecretInfo.fromJson(item), throwsFormatException);
+    expect(() => CapsuleCredential.fromJson(item), throwsFormatException);
+    expect(
+      () => BrowserProfile.fromJson({
+        ...item,
+        'description': '',
+        'logins': [item],
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => AgentRequest.fromJson({...item, 'kind': 'credential', 'secret_kind': 'login', 'sign_in': true}),
+      throwsFormatException,
+    );
+  });
+  test('Vault hint order, empty hints and metadata-only PUT', () async {
+    const singleSite = {
+      'id': 'old',
+      'kind': 'api_token',
+      'name': 'Service',
+      'origins': ['https://a.test'],
+      'fields': ['token'],
+      'updated_at': 7,
+    };
+    final old = SecretInfo.fromJson(singleSite);
+    final generic = SecretInfo.fromJson({...singleSite, 'id': 'empty', 'origins': [], 'last_used_at': 9});
+    final multi = SecretInfo.fromJson({
+      ...singleSite,
+      'id': 'multi',
+      'origins': ['https://b.test', 'https://c.test'],
+    });
+    expect(old.origins, ['https://a.test']);
+    expect(generic.origins, isEmpty);
+    expect(vaultChoices([old, generic, multi], origins: ['https://c.test']), [multi, generic, old]);
+    final slot = CapsuleCredential.fromJson({
+      'kind': 'api_token',
+      'title': 'Application',
+      'fields': ['key'],
+      'origins': ['https://a.test'],
+    });
+    expect(slot.choices([old, multi]), isEmpty);
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((request) async {
+        expect(request.method, 'PUT');
+        expect(request.url.path, '/api/vault/secrets/old');
+        expect(request.url.queryParameters['expected_updated_at'], '7');
+        expect(jsonDecode(request.body), {
+          'kind': 'api_token',
+          'name': 'Service',
+          'origins': multi.origins,
+          'fields': {},
+        });
+        return http.Response(jsonEncode({...singleSite, 'origins': multi.origins}), 200);
+      }),
+    );
+    expect((await api.updateSecret(old, name: old.name, origins: multi.origins)).origins, multi.origins);
+  });
   test('coded 401 cannot expire a login or signal successful transport recovery', () async {
     var successes = 0;
     final failures = <ApiException>[];
@@ -50,7 +118,7 @@ void main() {
         if (request.method == 'GET') {
           return http.Response(
             '[{"kind":"browser_state"},'
-            '{"kind":"login","id":"a","origin":"https://example.test","name":"Work","fields":[],"updated_at":1}]',
+            '{"kind":"login","id":"a","origins":["https://example.test"],"name":"Work","fields":[],"updated_at":1}]',
             200,
           );
         }

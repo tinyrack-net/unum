@@ -255,7 +255,7 @@ crates/
   proto/     wire types shared by every component
   core/      unum-server: client gateway, agent loop and module wiring
   runtime/   JavaScript worker (one QuickJS process per run)
-  vault/     sealed credentials and origin-bound requests
+  vault/     private sealed domain and trusted connector implementations
   env-hub/   envd pairing and operation relay
   browser-hub/ private CDP sessions on a dedicated service or desktop CEF host
   envd/      user-installed or desktop-bundled environment daemon
@@ -444,8 +444,46 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
 * Each envd connects out to the server. Its pairing token is not a user session.
   Anything accessible to its OS account can be read or changed by the agent.
 * Vault seals credentials with AES-256-GCM. The agent gets metadata and can
-  request origin-bound operations, not raw credentials. Only the browser module
+  request authorized operations, not raw credentials. Only the browser module
   receives the capability to fill a sign-in and save site state.
+
+### Vault suggestions and destination permissions
+
+`origins` is an ordered, optional list of related addresses for discovery only.
+Creating, reordering or clearing suggestions does not grant or withdraw consent.
+Existing entries are backfilled from the old address, excluding browser state.
+Metadata-only updates keep sealed fields, credential IDs and account bindings intact.
+Protocol registration keys are private; they are never copied from suggestion edits.
+
+Capsules may declare credential aliases with `kind`, `title`, optional `fields` and
+`origins`. A network grant does not confer credential access. Only the owner binds
+a Vault ID and authorizes destinations separately in `bound_origins`. Editing source suggestions
+never expands the binding. Browser sign-ins retain site-specific consent, OAuth
+retains issuer and resource checks, and TLS sockets require explicit approval.
+An MCP token connection can reference an existing API token by ID; disconnecting
+or rotating the connection does not delete or replace that shared Vault entry.
+
+### Fetch authorization and migration
+
+Fetch scopes and Vault permissions are separate. `runtime_run` declares `fetch` URL
+scopes plus `credentials` mapping aliases to Vault IDs. Declaring either does not
+attach any secret. The old singular `origin` and fetch `credential` options are rejected, not
+translated. Update scripts and clients before use. Capsule aliases come from the owner's
+bindings. Never trust remote responses to keep the transmitted value private.
+
+```js
+const key = vault.ref("service", "token");
+const headers = new Headers();
+headers.set("Authorization", vault.compose`Bearer ${key}`);
+const r = await fetch(new Request("https://example.org/api/feed", {headers}));
+return {status: r.status, text: await r.text()};
+```
+
+The worker handles references, not decrypted fields. The transport resolves only
+explicit references at send time, after approval and HTTPS origin/resource checks.
+Use `vault.json` or `vault.form` for structured secret bodies. Ordinary string
+interpolation is not a secret operation. Redirects default to manual; `follow`
+rechecks same-origin GET/HEAD destinations within the grant (maximum ten hops).
 
 ### Fresh installations
 
@@ -1069,11 +1107,14 @@ bound credential's origin. The server can relay those bytes. See the [socket API
 
 A local-only view needs no manifest.
 
-* **Public requests**: `server.js` can use `await (await fetch(url)).json()` for public
-  HTTPS GETs to approved origins. Only JSON responses up to 32 KiB on port 443;
-  no custom headers, cookies, proxy, redirects or retries. The host pins a
-  validated public IPv4 address. URLs can transmit previously saved data.
-  Browser views also support public HTTPS
+* **Network requests**: Approved HTTP(S) origins may use any reachable host and port.
+  Fetch runs from the server network, including loopback and internal services.
+  Operators must isolate the server and configure egress and service authentication
+  accordingly; perimeter firewalls alone do not restrict same-host services.
+  Vault credentials still require HTTPS and independent authorization. Redirects are manual by default.
+  Plain `server.js` GETs accept any or missing Content-Type (32 KiB); use `.text()`,
+  `.json()` or `{binary:true}` and `.bytes()`. Check status even for non-2xx responses.
+  URLs can transmit previously saved data. Browser views support approved HTTP(S)
   GET in `app.js` and static classic scripts and stylesheet links in `app.html`:
   `<script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js"></script>`.
   Use exact versions and direct URLs. Standalone UTF-8 JS/CSS, text and JSON
@@ -1100,7 +1141,7 @@ data; a POST must name the exact current one.
 
 The host owns isolation, access prompts, and launch or security failures. The capsule owns loading, cached data, errors, offline behavior, refresh controls and recovery. There is no host refresh button or data-age banner. Existing `refresh` declarations still run on open, but are optional.
 
-- `unum.call('lookup', {id:42})` invokes an explicitly exposed tool (`"view":true` on its own manifest definition). Only the mounted project and revision can be used. The reserved `/api/__unum/` namespace never proxies arbitrary host tools. Calls use the same authenticated POST, generation guard, worker limits, SQL/KV and applicable view permissions. Only the JSON result returns, never worker diagnostics. A missing exposure, invalid arguments or failed execution rejects with `.code`. Do not retry uncertain writes. File grants, nested capsules, browser tools and Vault credentials are not available through this API. Declared public HTTPS GET requests remain origin/path scoped, are limited to 1 MiB, and require an approved network origin.
+- `unum.call('lookup', {id:42})` invokes an explicitly exposed tool (`"view":true` on its own manifest definition). Only the mounted project and revision can be used. The reserved `/api/__unum/` namespace never proxies arbitrary host tools. Calls use the same authenticated POST, generation guard, worker limits, SQL/KV and applicable view permissions. Only the JSON result returns, never worker diagnostics. A missing exposure, invalid arguments or failed execution rejects with `.code`. Do not retry uncertain writes. File grants, nested capsules, browser tools and Vault credentials are not available through this API. Declared HTTP(S) GET requests remain origin/path scoped, are limited to 1 MiB, and require an approved network origin.
 - `unum.on('refresh', callback)` subscribes and returns an unsubscribe function. Existing `unum:refresh` events remain supported. `unum.refresh()` can request a run; the response may still be running. A lost POST response triggers status reads only. Render errors and retries in the capsule, not in the host.
 - When the declared browser refresh reports `login_required`, a trusted button can request `unum.browser.signIn()`. No account, profile or URL comes from the page. The host confirms the current profile and origins, revalidates the run and opens a private viewer. A remounted page receives an idle event with `signIn.ok`: the viewer closed, not necessarily a successful login. The capsule decides what happens next. No forced retry.
 

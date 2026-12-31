@@ -75,6 +75,9 @@ pub struct PutMcpServer {
     /// For `token`: the token itself. Goes to the vault; never stored here.
     #[serde(default)]
     pub token: Option<String>,
+    /// User-selected shared token; never owned by the server connection.
+    #[serde(default)]
+    pub secret_id: Option<Uuid>,
     #[serde(default = "yes")]
     pub enabled: bool,
 }

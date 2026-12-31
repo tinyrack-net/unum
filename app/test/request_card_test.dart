@@ -394,7 +394,7 @@ void main() {
     final request = AgentRequest.fromJson({
       'kind': 'credential',
       'name': 'Google',
-      'origin': 'https://accounts.google.com',
+      'origins': ['https://accounts.google.com'],
       'secret_kind': 'login',
       'sign_in': true,
       'fields': [

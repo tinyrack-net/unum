@@ -620,7 +620,7 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     cid, ev = await chat(token, script(
         call("ask_user", {"questions": [{"type": "text", "question": "What would you like to drink?"}]}),
-        call("request_credential", {"name": "Example", "origin": "https://api.example.com",
+        call("request_credential", {"name": "Example", "origins": ["https://api.example.com"],
                                     "kind": "api_token"}),
         "@say {{out:0}} / {{out:1}}"), on_request=answer_req)
     kinds = [e["request"]["kind"] for e in ev if e["type"] == "request"]
@@ -633,7 +633,7 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
         sid = stored[0]["state"]["secret"]
         check(sid in answer(ev), "the agent received only the secret id")
         secrets = (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json()
-        check(any(s["id"] == sid and s["origin"] == "https://api.example.com" for s in secrets),
+        check(any(s["id"] == sid and s["origins"] == ["https://api.example.com"] for s in secrets),
               "the vault lists the stored credential")
         await c.delete(f"{BASE}/api/vault/secrets/{sid}", headers=h)
     async with Chat(token) as ch:
@@ -1558,7 +1558,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
             return {'type':'approve'}
         seen.append(r)
         if r["kind"] == "credential":
-            check(r["origin"] == origin and "purpose" not in r, f"the card names only the page's origin ({r['origin']})")
+            check(r["origins"] == [origin] and "purpose" not in r, "credential card names the sign-in site")
             check([f["name"] for f in r["fields"]] == ["username", "password"], "no seed requested")
             return {"type": "credential", "fields": {"username": "ada", "password": password}}
         if r["kind"] == "verification":
@@ -2115,7 +2115,7 @@ for line in sys.stdin:
 
 async def vault_checks(c: httpx.AsyncClient, h: dict):
     secret_value = "s3cr3t-e2e-value-zz9"
-    body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com", "fields": {"token": secret_value}}
+    body = {"kind": "api_token", "name": "Echo", "origins": ["https://postman-echo.com"], "fields": {"token": secret_value}}
     r = await c.post(f"{BASE}/api/vault/secrets", headers=h, json=body)
     check(r.status_code == 200, f"secret stored ({r.status_code} {r.text[:120]})")
     info = r.json()
@@ -2123,7 +2123,7 @@ async def vault_checks(c: httpx.AsyncClient, h: dict):
     listed = await c.get(f"{BASE}/api/vault/secrets", headers=h)
     check(secret_value not in listed.text and any(s["id"] == info["id"] for s in listed.json()), "list holds metadata only")
     check((await c.get(f"{BASE}/api/vault/secrets")).status_code == 401, "vault API requires a session")
-    bad = dict(body, origin="file:///etc/passwd")
+    bad = dict(body, origins=["file:///etc/passwd"])
     check((await c.post(f"{BASE}/api/vault/secrets", headers=h, json=bad)).status_code == 400, "non-http origins rejected")
     r = await c.put(f"{BASE}/api/vault/secrets/{info['id']}", headers=h, json=dict(body, fields={"token": "rotated-value"}))
     check(r.status_code == 200 and "rotated-value" not in r.text, "replacing values returns metadata only")

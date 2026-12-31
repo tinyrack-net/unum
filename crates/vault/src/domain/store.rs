@@ -16,23 +16,24 @@ use unum_proto::vault::{SecretInfo, SecretKind};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::seal::Sealer;
+use super::seal::Sealer;
 
 const PRIMARY: Uuid = uuid::uuid!("00000000-0000-4000-8000-000000000001");
 type Notify = Box<dyn Fn(Uuid) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Store {
-    pub(super) owner: Uuid,
-    pub(super) on_change: Arc<OnceLock<Notify>>,
-    pool: AnyPool,
+    pub(crate) owner: Uuid,
+    pub(crate) on_change: Arc<OnceLock<Notify>>,
+    pub(crate) pool: AnyPool,
     sealer: Arc<Sealer>,
 }
 
 /// An opened secret. Values are wiped from memory on drop.
 pub struct Opened {
     pub kind: SecretKind,
-    pub origin: String,
+    /// Internal protocol registration, never an editable suggestion.
+    pub registration: String,
     pub fields: BTreeMap<String, String>,
 }
 
@@ -74,7 +75,7 @@ fn info_from(row: &AnyRow) -> Result<SecretInfo> {
         id: row.get::<String, _>("id").parse()?,
         kind: kind_from(&row.get::<String, _>("kind"))?,
         name: row.get("name"),
-        origin: row.get("origin"),
+        origins: Vec::new(),
         fields: serde_json::from_str(&row.get::<String, _>("fields"))?,
         created_at: row.get::<i64, _>("created_at") as u64,
         updated_at: row.get::<i64, _>("updated_at") as u64,
@@ -82,8 +83,51 @@ fn info_from(row: &AnyRow) -> Result<SecretInfo> {
     })
 }
 
+// A single statement reads metadata and suggestions from the same snapshot.
+const METADATA: &str = "SELECT s.id, s.kind, s.name, s.fields, s.created_at,
+    s.updated_at, s.last_used_at, o.origin AS suggestion FROM secrets s
+    LEFT JOIN secret_origins o ON o.secret_id = s.id WHERE s.owner_id = $1
+    AND (CAST($2 AS TEXT) IS NULL OR s.id = $2)
+    AND (CAST($3 AS BIGINT) = 0 OR (s.kind <> 'browser_state' AND s.draft = 0))
+    ORDER BY s.name, s.id, o.ordinal";
+
+fn metadata(rows: Vec<AnyRow>) -> Result<Vec<SecretInfo>> {
+    let mut infos: Vec<SecretInfo> = Vec::new();
+    for row in rows {
+        let id: Uuid = row.try_get::<String, _>("id")?.parse()?;
+        if infos.last().is_none_or(|info| info.id != id) {
+            infos.push(info_from(&row)?);
+        }
+        if let Some(origin) = row.try_get::<Option<String>, _>("suggestion")? {
+            infos.last_mut().unwrap().origins.push(origin);
+        }
+    }
+    Ok(infos)
+}
+
+async fn register(conn: &mut sqlx::AnyConnection, id: Uuid, key: &str) -> Result<()> {
+    sqlx::query("INSERT INTO connector_registrations(secret_id,registration) VALUES ($1,$2) ON CONFLICT(secret_id) DO UPDATE SET registration=excluded.registration").bind(id.to_string()).bind(key).execute(conn).await?;
+    Ok(())
+}
+
+async fn write_origins(conn: &mut sqlx::AnyConnection, id: Uuid, origins: &[String]) -> Result<()> {
+    sqlx::query("DELETE FROM secret_origins WHERE secret_id = $1")
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    for (ordinal, origin) in origins.iter().enumerate() {
+        sqlx::query("INSERT INTO secret_origins (secret_id, ordinal, origin) VALUES ($1, $2, $3)")
+            .bind(id.to_string())
+            .bind(ordinal as i64)
+            .bind(origin)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 impl Store {
-    pub(super) fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(notify) = self.on_change.get() {
             notify(self.owner);
         }
@@ -118,26 +162,38 @@ impl Store {
         Ok(Self { owner: PRIMARY, pool, sealer: Arc::new(sealer), on_change: Default::default() })
     }
 
-    pub(super) fn scoped(&self, owner: Uuid) -> Self {
+    pub(crate) fn scoped(&self, owner: Uuid) -> Self {
         Self { owner, ..self.clone() }
     }
 
     pub async fn list(&self) -> Result<Vec<SecretInfo>> {
-        let rows = sqlx::query(
-            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE owner_id = $1 AND kind <> 'browser_state' AND draft = 0 ORDER BY name",
+        metadata(
+            sqlx::query(METADATA)
+                .bind(self.owner.to_string())
+                .bind(None::<String>)
+                .bind(1_i64)
+                .fetch_all(&self.pool)
+                .await?,
         )
-            .bind(self.owner.to_string())
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter().map(info_from).collect()
     }
 
-    /// The newest secret of `kind` bound to `origin`.
-    pub async fn find(&self, kind: SecretKind, origin: &str) -> Result<Option<Uuid>> {
+    /// Read only the owner's protocol key, without loading sealed values or suggestions.
+    pub async fn registration(&self, id: Uuid) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT registration FROM secrets JOIN connector_registrations ON secret_id=id WHERE id=$1 AND owner_id=$2",
+        )
+        .bind(id.to_string())
+        .bind(self.owner.to_string())
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The newest secret of `kind` bound to `registration`.
+    pub async fn find(&self, kind: SecretKind, registration: &str) -> Result<Option<Uuid>> {
         let row =
-            sqlx::query("SELECT id FROM secrets WHERE kind = $1 AND origin = $2 AND owner_id = $3 ORDER BY updated_at DESC LIMIT 1")
+            sqlx::query("SELECT id FROM secrets JOIN connector_registrations ON secret_id=id WHERE kind = $1 AND registration = $2 AND owner_id = $3 ORDER BY updated_at DESC LIMIT 1")
                 .bind(kind_str(kind))
-                .bind(origin)
+                .bind(registration)
                 .bind(self.owner.to_string())
                 .fetch_optional(&self.pool)
                 .await?;
@@ -145,14 +201,22 @@ impl Store {
     }
 
     pub async fn info(&self, id: Uuid) -> Result<Option<SecretInfo>> {
-        let row = sqlx::query(
-            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE id = $1 AND owner_id = $2",
-        )
-            .bind(id.to_string())
+        self.read_info(&mut *self.pool.acquire().await?, id, false).await
+    }
+
+    async fn read_info(
+        &self,
+        conn: &mut sqlx::AnyConnection,
+        id: Uuid,
+        listed: bool,
+    ) -> Result<Option<SecretInfo>> {
+        let rows = sqlx::query(METADATA)
             .bind(self.owner.to_string())
-            .fetch_optional(&self.pool)
+            .bind(id.to_string())
+            .bind(i64::from(listed))
+            .fetch_all(conn)
             .await?;
-        row.as_ref().map(info_from).transpose()
+        Ok(metadata(rows)?.pop())
     }
 
     fn seal_fields(
@@ -170,10 +234,11 @@ impl Store {
         &self,
         kind: SecretKind,
         name: &str,
-        origin: &str,
+        registration: Option<&str>,
+        origins: &[String],
         fields: &BTreeMap<String, String>,
     ) -> Result<SecretInfo> {
-        self.insert(kind, name, origin, fields, false).await
+        self.insert(kind, name, registration, origins, fields, false).await
     }
 
     /// Stored like any other secret, but unlisted until [`Self::promote`].
@@ -181,10 +246,11 @@ impl Store {
         &self,
         kind: SecretKind,
         name: &str,
-        origin: &str,
+        registration: Option<&str>,
+        origins: &[String],
         fields: &BTreeMap<String, String>,
     ) -> Result<Uuid> {
-        Ok(self.insert(kind, name, origin, fields, true).await?.id)
+        Ok(self.insert(kind, name, registration, origins, fields, true).await?.id)
     }
 
     /// Turns a draft into a regular secret. False when `id` is not a draft.
@@ -238,84 +304,131 @@ impl Store {
         &self,
         kind: SecretKind,
         name: &str,
-        origin: &str,
+        registration: Option<&str>,
+        origins: &[String],
         fields: &BTreeMap<String, String>,
         draft: bool,
     ) -> Result<SecretInfo> {
         let id = Uuid::new_v4();
+        let mut tx = self.pool.begin().await?;
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
         let now = now() as i64;
         sqlx::query(
-            "INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at, owner_id, draft) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
+            "INSERT INTO secrets (id, kind, name, fields, sealed, created_at, updated_at, owner_id, draft) \
+             VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8)",
         )
         .bind(id.to_string())
         .bind(kind_str(kind))
         .bind(name)
-        .bind(origin)
         .bind(names)
         .bind(sealed)
         .bind(now)
         .bind(self.owner.to_string())
         .bind(i64::from(draft))
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if let Some(key) = registration {
+            register(&mut tx, id, key).await?;
+        }
+        write_origins(&mut tx, id, origins).await?;
+        let info = self.read_info(&mut tx, id, false).await?.context("missing inserted secret")?;
+        tx.commit().await?;
         if kind != SecretKind::BrowserState && !draft {
             self.changed();
         }
-        Ok(self.info(id).await?.expect("just inserted"))
+        Ok(info)
     }
 
     pub async fn listed(&self, id: Uuid) -> Result<Option<SecretInfo>> {
-        let row = sqlx::query(
-            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE id = $1 AND owner_id = $2 AND draft = 0 AND kind <> 'browser_state'",
-        ).bind(id.to_string()).bind(self.owner.to_string()).fetch_optional(&self.pool).await?;
-        row.as_ref().map(info_from).transpose()
+        self.read_info(&mut *self.pool.acquire().await?, id, true).await
+    }
+
+    async fn finish_edit(
+        &self,
+        mut tx: sqlx::Transaction<'_, sqlx::Any>,
+        id: Uuid,
+        changed: u64,
+        origins: Option<&[String]>,
+    ) -> Result<Option<SecretInfo>> {
+        if changed == 0 {
+            return Ok(None);
+        }
+        if let Some(origins) = origins {
+            write_origins(&mut tx, id, origins).await?;
+        }
+        let info = self.read_info(&mut tx, id, false).await?;
+        tx.commit().await?;
+        self.changed();
+        Ok(info)
+    }
+
+    #[cfg(test)]
+    async fn update_origins(
+        &self,
+        id: Uuid,
+        origins: &[String],
+        expected: Option<u64>,
+    ) -> Result<Option<SecretInfo>> {
+        self.update_metadata(id, origins, expected, None).await
+    }
+
+    pub async fn update_metadata(
+        &self,
+        id: Uuid,
+        origins: &[String],
+        expected: Option<u64>,
+        name: Option<&str>,
+    ) -> Result<Option<SecretInfo>> {
+        let mut tx = self.pool.begin().await?;
+        let n = sqlx::query(
+            "UPDATE secrets SET name=COALESCE($5,name), updated_at = CASE WHEN updated_at >= $3 THEN updated_at + 1 ELSE $3 END
+            WHERE id = $1 AND owner_id = $2 AND draft = 0 AND kind <> 'browser_state'
+            AND updated_at = COALESCE($4, updated_at)",
+        )
+        .bind(id.to_string())
+        .bind(self.owner.to_string())
+        .bind(now() as i64)
+        .bind(expected.map(|v| v as i64))
+        .bind(name)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        self.finish_edit(tx, id, n, Some(origins)).await
     }
 
     /// Never open or re-seal a credential to change its display name.
     pub async fn rename(&self, id: Uuid, name: &str) -> Result<Option<SecretInfo>> {
-        let row = sqlx::query(
+        let mut tx = self.pool.begin().await?;
+        let n = sqlx::query(
             "UPDATE secrets SET name = $3, updated_at = CASE WHEN updated_at >= $4 THEN updated_at + 1 ELSE $4 END
-             WHERE id = $1 AND owner_id = $2 AND draft = 0 AND kind <> 'browser_state'
-             RETURNING id, kind, name, origin, fields, created_at, updated_at, last_used_at",
-        ).bind(id.to_string()).bind(self.owner.to_string()).bind(name).bind(now() as i64).fetch_optional(&self.pool).await?;
-        if row.is_some() {
-            self.changed();
-        }
-        row.as_ref().map(info_from).transpose()
+             WHERE id = $1 AND owner_id = $2 AND draft = 0 AND kind <> 'browser_state'",
+        ).bind(id.to_string()).bind(self.owner.to_string()).bind(name).bind(now() as i64).execute(&mut *tx).await?.rows_affected();
+        self.finish_edit(tx, id, n, None).await
     }
 
+    /// Without a new registration, only same-kind edits retain the old protocol key.
     pub async fn replace(
         &self,
         id: Uuid,
         kind: SecretKind,
         name: &str,
-        origin: &str,
+        registration: Option<&str>,
+        origins: &[String],
         fields: &BTreeMap<String, String>,
     ) -> Result<Option<SecretInfo>> {
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
-        let n = sqlx::query(
-            "UPDATE secrets SET kind = $2, name = $3, origin = $4, fields = $5, sealed = $6, updated_at = CASE WHEN updated_at >= $7 THEN updated_at + 1 ELSE $7 END \
-             WHERE id = $1 AND owner_id = $8 AND kind <> 'browser_state'",
-        )
-        .bind(id.to_string())
-        .bind(kind_str(kind))
-        .bind(name)
-        .bind(origin)
-        .bind(names)
-        .bind(sealed)
-        .bind(now() as i64)
-        .bind(self.owner.to_string())
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        if n == 0 {
-            Ok(None)
-        } else {
-            self.changed();
-            self.info(id).await
+        let mut tx = self.pool.begin().await?;
+        // Changing kind invalidates any prior connector registration. Both
+        // changes roll back together if the replacement cannot be committed.
+        sqlx::query("DELETE FROM connector_registrations WHERE secret_id=$1 AND EXISTS (SELECT 1 FROM secrets WHERE id=$1 AND owner_id=$2 AND kind<>$3 AND kind<>'browser_state')").bind(id.to_string()).bind(self.owner.to_string()).bind(kind_str(kind)).execute(&mut *tx).await?;
+        let n=sqlx::query("UPDATE secrets SET kind=$2,name=$3,fields=$4,sealed=$5,updated_at=CASE WHEN updated_at >= $6 THEN updated_at+1 ELSE $6 END WHERE id=$1 AND owner_id=$7 AND kind<>'browser_state'")
+        .bind(id.to_string()).bind(kind_str(kind)).bind(name).bind(names).bind(sealed).bind(now() as i64).bind(self.owner.to_string()).execute(&mut *tx).await?.rows_affected();
+        if n == 1
+            && let Some(key) = registration
+        {
+            register(&mut tx, id, key).await?;
         }
+        self.finish_edit(tx, id, n, Some(origins)).await
     }
 
     /// Re-seals new values (e.g. refreshed tokens) without touching metadata.
@@ -329,7 +442,7 @@ impl Store {
         self.write_fields(&mut conn, id, kind, fields).await
     }
 
-    async fn write_fields(
+    pub(crate) async fn write_fields(
         &self,
         conn: &mut sqlx::AnyConnection,
         id: Uuid,
@@ -347,57 +460,6 @@ impl Store {
             .execute(conn)
             .await?;
         anyhow::ensure!(result.rows_affected() == 1, "secret not found");
-        Ok(())
-    }
-
-    // The namespace is metadata, not part of the sealed row's AAD. Move it from
-    // names to IDs together with the encrypted index, never opening site data.
-    pub(super) async fn identify_profiles(
-        &self,
-        index: Uuid,
-        fields: &BTreeMap<String, String>,
-        ids: &[(String, Uuid)],
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        for (name, id) in ids {
-            sqlx::query("UPDATE secrets SET origin = $3 || substr(origin, length($2) + 1) WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
-                .bind(self.owner.to_string()).bind(format!("profile:{name}:")).bind(format!("profile:{id}:")).execute(&mut *tx).await?;
-        }
-        self.write_fields(&mut tx, index, SecretKind::BrowserState, fields).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    pub(super) async fn has_site_data(&self, profile: &str) -> Result<bool> {
-        let row = sqlx::query("SELECT id FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2 LIMIT 1")
-            .bind(self.owner.to_string()).bind(format!("profile:{profile}:")).fetch_optional(&self.pool).await?;
-        Ok(row.is_some())
-    }
-
-    pub(super) async fn purge_profile(
-        &self,
-        profile: Uuid,
-        index: Option<(Uuid, BTreeMap<String, String>)>,
-    ) -> Result<()> {
-        let prefix = format!("profile:{profile}:");
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND substr(origin, 1, length($2)) = $2")
-            .bind(self.owner.to_string()).bind(prefix).execute(&mut *tx).await?;
-        if let Some((id, fields)) = index {
-            self.write_fields(&mut tx, id, SecretKind::BrowserState, &fields).await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-    pub(super) async fn reset_browser(&self) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM secret_uses WHERE owner_id = $1 AND secret_id IN (SELECT id FROM secrets WHERE owner_id = $1 AND kind = 'browser_state')")
-            .bind(self.owner.to_string()).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM secrets WHERE owner_id = $1 AND kind = 'browser_state' AND origin <> 'browser:profiles'")
-            .bind(self.owner.to_string())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -424,7 +486,7 @@ impl Store {
     /// Opens a secret for use inside the vault. Never returned over the API.
     pub async fn open(&self, id: Uuid) -> Result<Option<Opened>> {
         let Some(row) =
-            sqlx::query("SELECT kind, origin, sealed FROM secrets WHERE id = $1 AND owner_id = $2")
+            sqlx::query("SELECT kind, COALESCE(registration,'') AS registration, sealed FROM secrets LEFT JOIN connector_registrations ON secret_id=id WHERE id = $1 AND owner_id = $2")
                 .bind(id.to_string())
                 .bind(self.owner.to_string())
                 .fetch_optional(&self.pool)
@@ -434,7 +496,11 @@ impl Store {
         };
         let kind = kind_from(&row.get::<String, _>("kind"))?;
         let plain = self.sealer.open(&row.get::<Vec<u8>, _>("sealed"), &aad(self.owner, id, kind))?;
-        Ok(Some(Opened { kind, origin: row.get("origin"), fields: serde_json::from_slice(&plain)? }))
+        Ok(Some(Opened {
+            kind,
+            registration: row.get("registration"),
+            fields: serde_json::from_slice(&plain)?,
+        }))
     }
 
     pub async fn record_use(&self, id: Uuid, purpose: &str, target: &str) -> Result<()> {
@@ -468,13 +534,13 @@ async fn notify_only_committed_secret_changes() -> Result<()> {
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     assert!(store.on_change.set(Box::new(move |owner| tx.send(owner).unwrap())).is_ok());
     let fields = BTreeMap::new();
-    let info = store.create(SecretKind::ApiToken, "test", "https://example.org", &fields).await?;
+    let info = store.create(SecretKind::ApiToken, "test", None, &[], &fields).await?;
     assert_eq!(events.try_recv()?, PRIMARY);
     store.info(info.id).await?;
     store.list().await?;
     store.record_use(info.id, "test", "https://example.org").await?;
     assert!(events.is_empty());
-    store.replace(info.id, info.kind, "new", &info.origin, &fields).await?;
+    store.replace(info.id, info.kind, "new", None, &info.origins, &fields).await?;
     assert_eq!(events.try_recv()?, PRIMARY);
     assert!(store.delete(info.id).await?);
     assert_eq!(events.try_recv()?, PRIMARY);
@@ -502,10 +568,10 @@ async fn exercise_drafts(url: &str) -> Result<()> {
     let member = store.scoped(Uuid::new_v4());
     let fields = BTreeMap::from([("token".to_owned(), "fixture".to_owned())]);
     let origin = "https://example.org";
-    let saved = store.create(SecretKind::ApiToken, "saved", origin, &fields).await?.id;
+    let saved = store.create(SecretKind::ApiToken, "saved", Some(origin), &[], &fields).await?.id;
     assert_eq!(events.try_recv()?, PRIMARY);
-    let draft = store.create_draft(SecretKind::ApiToken, "draft", origin, &fields).await?;
-    let other = member.create_draft(SecretKind::ApiToken, "draft", origin, &fields).await?;
+    let draft = store.create_draft(SecretKind::ApiToken, "draft", Some(origin), &[], &fields).await?;
+    let other = member.create_draft(SecretKind::ApiToken, "draft", Some(origin), &[], &fields).await?;
     assert!(events.is_empty());
     assert_eq!(store.list().await?.iter().map(|s| s.id).collect::<Vec<_>>(), [saved]);
     assert_eq!(store.open(draft).await?.unwrap().fields, fields);
@@ -542,10 +608,10 @@ mod accounts {
         let req = PutSecret {
             kind: SecretKind::ApiToken,
             name: "Fixture".into(),
-            origin: "https://example.test".into(),
+            origins: vec!["https://example.test".into()],
             fields: BTreeMap::from([("token".into(), Uuid::new_v4().to_string())]),
         };
-        let draft = vault.create_draft(&req).await?;
+        let draft = vault.proxy_client().create_connection_draft(&req, "https://example.test").await?;
         assert_eq!(vault.rename(draft, "hidden", 0).await.unwrap_err().0, StatusCode::NOT_FOUND);
         assert!(vault.delete_checked(draft, None).await.is_err());
         assert!(vault.discard_draft(draft).await?);
@@ -597,6 +663,62 @@ mod accounts {
         exercise(Some(std::env::var("UNUM_TEST_POSTGRES_URL")?)).await
     }
 
+    async fn exercise_origins(store: &Store) -> Result<()> {
+        let fields = BTreeMap::from([("username".into(), "fixture".into())]);
+        let kind = SecretKind::Login;
+        let mut origins = vec!["https://z.test".to_string(), "https://a.test".to_string()];
+        let created = store.create(kind, "generic", None, &origins, &fields).await?;
+        let id = created.id;
+        assert_eq!(store.registration(id).await?, None);
+        assert_eq!(created.origins, origins);
+        assert_eq!(store.list().await?[0].origins, origins);
+        assert!(store.find(kind, &origins[0]).await?.is_none());
+        let sealed = async || {
+            sqlx::query_scalar::<_, Vec<u8>>("SELECT sealed FROM secrets WHERE id = $1")
+                .bind(id.to_string())
+                .fetch_one(&store.pool)
+                .await
+        };
+        let before = sealed().await?;
+        let other = store.scoped(Uuid::new_v4());
+        assert!(other.update_origins(id, &[], None).await?.is_none());
+        origins.reverse();
+        let expected = Some(created.updated_at);
+        let edited = store.update_origins(id, &origins, expected).await?.unwrap();
+        assert!(edited.updated_at > created.updated_at);
+        assert!(store.update_origins(id, &[], expected).await?.is_none());
+        assert!(store.update_origins(id, &[String::new()], None).await.is_err());
+        let listed = store.listed(id).await?.unwrap();
+        assert_eq!(listed.updated_at, edited.updated_at);
+        assert_eq!(listed.origins, origins);
+        assert_eq!(store.rename(id, "changed").await?.unwrap().origins, origins);
+        assert_eq!(before, sealed().await?);
+        let replaced = store.replace(id, kind, "changed", None, &origins[..1], &fields).await?.unwrap();
+        assert_eq!(replaced.origins, origins[..1]);
+        assert!(store.open(id).await?.unwrap().registration.is_empty());
+        assert!(store.delete(id).await?);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secret_origins WHERE secret_id = $1")
+            .bind(id.to_string())
+            .fetch_one(&store.pool)
+            .await?;
+        assert_eq!(count, 0);
+        let draft = store.create_draft(kind, "draft", None, &origins[..1], &fields).await?;
+        assert!(store.update_origins(draft, &[], None).await?.is_none());
+        assert!(store.discard_draft(draft).await?);
+        let state =
+            store.create(SecretKind::BrowserState, "state", Some("browser:profiles"), &[], &fields).await?;
+        assert!(state.origins.is_empty());
+        assert!(store.update_origins(state.id, &origins, None).await?.is_none());
+        let oauth = store.create(SecretKind::OAuth, "oauth", Some(&origins[0]), &[], &fields).await?;
+        store.update_origins(oauth.id, &origins[1..], None).await?.unwrap();
+        assert_eq!(other.registration(oauth.id).await?, None);
+        store.replace(oauth.id, oauth.kind, "edited", None, &[], &fields).await?.unwrap();
+        assert_eq!(store.open(oauth.id).await?.unwrap().registration, origins[0]);
+        store.replace(oauth.id, kind, "login", None, &origins, &fields).await?.unwrap();
+        assert_eq!(store.registration(oauth.id).await?, None);
+        Ok(())
+    }
+
     async fn exercise(postgres: Option<String>) -> Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let key = dir.join("master.key");
@@ -622,9 +744,25 @@ mod accounts {
             .bind(origin)
             .execute(&pool)
             .await?;
+        // A pre-profile browser key must be namespaced before registration is separated.
+        let state_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at) VALUES ($1,'browser_state','old',$2,'[]',$3,1,1)")
+            .bind(state_id.to_string()).bind(origin).bind(vec![0_u8]).execute(&pool).await?;
         pool.close().await;
 
         let (vault, browser) = Vault::open(dir.clone(), postgres, None).await?;
+        let primary = &vault.0.store;
+        assert_eq!(
+            primary.registration(state_id).await?.as_deref(),
+            Some("profile:default:https://example.org")
+        );
+        assert!(primary.info(state_id).await?.unwrap().origins.is_empty());
+        assert!(primary.delete(state_id).await?);
+        assert_eq!(primary.info(id).await?.unwrap().origins, [origin]);
+        let edited = primary.update_origins(id, &[], Some(1)).await?.unwrap();
+        assert!(edited.origins.is_empty());
+        assert_eq!(primary.registration(id).await?.as_deref(), Some(origin));
+        exercise_origins(&primary.scoped(Uuid::new_v4())).await?;
         let owner = Uuid::new_v4();
         let member = vault.scoped(owner);
         let other = browser.scoped(owner);
@@ -638,7 +776,7 @@ mod accounts {
         assert!(other.fill(fill.clone()).await.is_err());
         assert!(db.record_use(id, "test", origin).await.is_err());
         assert!(db.update_fields(id, SecretKind::Login, &BTreeMap::new()).await.is_err());
-        assert!(db.replace(id, SecretKind::OAuth, "x", origin, &BTreeMap::new()).await?.is_none());
+        assert!(db.replace(id, SecretKind::OAuth, "x", Some(origin), &[], &BTreeMap::new()).await?.is_none());
         assert!(!db.delete(id).await?);
         assert!(vault.info(id).await?.last_used_at.is_none());
         let owners: Vec<String> = sqlx::query_scalar("SELECT owner_id FROM secret_uses WHERE secret_id = $1")
@@ -648,7 +786,7 @@ mod accounts {
         assert_eq!(owners, [PRIMARY.to_string()]);
         assert_eq!(browser.fill(fill).await?.username.as_deref(), Some("original"));
         assert!(events.is_empty());
-        let info = db.create(SecretKind::OAuth, "member", origin, &BTreeMap::new()).await?;
+        let info = db.create(SecretKind::OAuth, "member", Some(origin), &[], &BTreeMap::new()).await?;
         assert_eq!(events.try_recv()?, owner);
         assert!(vault.0.store.open(info.id).await?.is_none());
         assert_eq!(vault.scoped(owner).list().await?[0].id, info.id);
@@ -670,16 +808,24 @@ mod accounts {
         let fields = |key: &str, value: String| BTreeMap::from([(key.to_owned(), value)]);
         for (db, n) in [(&vault.0.store, 1), (db, 3)] {
             let saved = fields("state", serde_json::to_string(&state(n).state)?);
-            db.create(SecretKind::BrowserState, site, "https://example.org", &saved).await?;
+            db.create(
+                SecretKind::BrowserState,
+                site,
+                Some("profile:default:https://example.org"),
+                &[],
+                &saved,
+            )
+            .await?;
         }
         let saved = fields("state", serde_json::to_string(&state(2).state)?);
         let old = "profile:업무_1:https://example.org";
-        vault.0.store.create(SecretKind::BrowserState, site, old, &saved).await?;
+        vault.0.store.create(SecretKind::BrowserState, site, Some(old), &[], &saved).await?;
         let named = serde_json::json!({"default": [id], "업무_1": [], "업무A1": [id]}).to_string();
         let index = "browser:profiles";
-        vault.0.store.create(SecretKind::BrowserState, "Profiles", index, &fields("profiles", named)).await?;
-        sqlx::raw_sql(include_str!("../migrations/sqlite/0004_browser_profiles.sql"))
-            .execute(&db.pool)
+        vault
+            .0
+            .store
+            .create(SecretKind::BrowserState, "Profiles", Some(index), &[], &fields("profiles", named))
             .await?;
         let mut map = browser.profiles().await?;
         assert_eq!(browser.profiles().await?, map, "IDs are assigned once");
@@ -694,7 +840,7 @@ mod accounts {
         }
         assert!(browser.profile(empty).get_state(site).await?.cookies.is_empty());
         let leftover: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM secrets WHERE origin LIKE 'profile:default:%' OR origin LIKE 'profile:업무%'",
+            "SELECT COUNT(*) FROM connector_registrations WHERE registration LIKE 'profile:default:%' OR registration LIKE 'profile:업무%'",
         )
         .fetch_one(&db.pool)
         .await?;

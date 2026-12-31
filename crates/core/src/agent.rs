@@ -80,16 +80,16 @@ fn user_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "request_credential",
-            "Ask the user for credentials in a secure form. The values are stored in Vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token; AWS SigV4: access_key_id, secret_access_key and optional session_token, all secret).",
+            "Ask the user for credentials in a secure form. The values are stored in Vault, with optional ordered origin hints (not permission to use the credential); you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token; AWS SigV4: access_key_id, secret_access_key and optional session_token, all secret).",
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
-                "origin": {"type": "string", "description": "Web origin (https://host) or explicit TLS socket origin (tls://hostname:port). These scopes are separate, even on port 443."},
+                "origins": {"type": "array", "items": {"type": "string"}, "description": "Preferred origins in order, e.g. https://host or tls://hostname:port. Hints do not register browser sign-ins."},
                 "kind": {"type": "string", "enum": ["login", "api_token"]},
                 "fields": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string"}, "label": {"type": "string"},
                     "secret": {"type": "boolean"}, "optional": {"type": "boolean"}
                 }, "required": ["name", "label"]}, "description": "Custom API token fields only. Never request one-time codes or setup keys."}
-            }, "required": ["name", "origin", "kind"]}),
+            }, "required": ["name", "kind"]}),
         ),
     ]
 }
@@ -1378,18 +1378,46 @@ async fn ask_user(turn: &Turn<'_>, args: &Value) -> Result<String> {
 #[test]
 fn credential_form_checks_scope_before_asking() {
     let request = |kind: &str, origin: &str| {
-        credential_request(&json!({"kind": kind, "name": "Mail", "origin": origin}))
+        credential_request(&json!({"kind": kind, "name": "Mail", "origins": [origin]}))
     };
     for kind in ["login", "api_token"] {
         let (_, form) = request(kind, "tls://Mail.Example:993").unwrap();
         assert!(
-            matches!(form, RequestKind::Credential { origin, sign_in: false, .. } if origin == "tls://mail.example:993")
+            matches!(form, RequestKind::Credential { origins, sign_in: false, .. } if origins == ["tls://mail.example:993"])
         );
         assert!(request(kind, "tls://mail.example").is_err());
     }
     for kind in ["oauth", "browser_state"] {
         assert!(request(kind, "tls://mail.example:993").is_err());
     }
+}
+
+#[test]
+fn credential_hints_are_optional_ordered_and_validated() {
+    let spec = user_tools().into_iter().find(|t| t.function.name == "request_credential").unwrap();
+    assert_eq!(spec.function.parameters["required"], json!(["name", "kind"]));
+    let mut args = json!({"kind":"api_token", "name":"Mail"});
+    let form = |args: &Value| {
+        let (_, RequestKind::Credential { origins, .. }) = credential_request(args).unwrap() else {
+            unreachable!()
+        };
+        origins
+    };
+    assert!(spec.function.parameters["properties"].get("origin").is_none());
+    assert!(form(&args).is_empty());
+    args["origin"] = json!("https://old.example");
+    assert!(credential_request(&args).is_err());
+    args["origins"] = json!(["https://mail.example"]);
+    assert!(credential_request(&args).is_err());
+    args["origin"] = Value::Null;
+    assert!(credential_request(&args).is_err());
+    args.as_object_mut().unwrap().remove("origin");
+    args["origins"] = json!([]);
+    assert!(form(&args).is_empty());
+    args["origins"] = json!(["https://Mail.Example/path", "tls://Mail.Example:993", "https://mail.example"]);
+    assert_eq!(form(&args), ["https://mail.example", "tls://mail.example:993"]);
+    args["origins"] = json!(["https://mail.example", "tls://mail.example"]);
+    assert!(credential_request(&args).is_err());
 }
 
 fn credential_request(args: &Value) -> Result<(String, RequestKind)> {
@@ -1405,17 +1433,27 @@ fn credential_request(args: &Value) -> Result<(String, RequestKind)> {
     #[derive(Deserialize)]
     struct A {
         name: String,
-        origin: String,
+        #[serde(default)]
+        origins: Vec<String>,
         kind: SecretKind,
         #[serde(default)]
         fields: Vec<F>,
+    }
+    if args.get("origin").is_some() {
+        bail!("origin is not supported; use origins instead");
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
     if !matches!(a.kind, SecretKind::Login | SecretKind::ApiToken) {
         bail!("only login and api_token credentials can be requested");
     }
-    let origin = vault::credential_origin(a.kind, &a.origin)
-        .context("expected an http(s) URL or explicit tls://hostname:port")?;
+    let mut origins = Vec::new();
+    for hint in a.origins {
+        let canonical = vault::credential_origin(a.kind, &hint)
+            .context("expected an http(s) URL or explicit tls://hostname:port")?;
+        if !origins.contains(&canonical) {
+            origins.push(canonical);
+        }
+    }
     let field = |name: &str, label: &str, secret: bool, optional: bool| CredentialField {
         name: name.into(),
         label: label.into(),
@@ -1440,8 +1478,13 @@ fn credential_request(args: &Value) -> Result<(String, RequestKind)> {
             })
             .collect()
     };
-    let request =
-        RequestKind::Credential { name: a.name.clone(), origin, fields, sign_in: false, secret_kind: a.kind };
+    let request = RequestKind::Credential {
+        name: a.name.clone(),
+        origins,
+        fields,
+        sign_in: false,
+        secret_kind: a.kind,
+    };
     Ok((a.name, request))
 }
 

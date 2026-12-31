@@ -20,12 +20,17 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
     let (vault, _) = Vault::open(dir.path().into(), None, None).await.unwrap();
     let transport = if authenticated {
         let key = vault
-            .create(&PutSecret {
-                kind: SecretKind::ApiToken,
-                name: "test".into(),
-                origin: origin.clone(),
-                fields: [("token".into(), "fixture".into())].into(),
-            })
+            .proxy_client()
+            .create_connection_draft(
+                &PutSecret {
+                    origins: vec![origin.clone()],
+                    kind: SecretKind::ApiToken,
+                    name: "test".into(),
+
+                    fields: [("token".into(), "fixture".into())].into(),
+                },
+                &origin,
+            )
             .await
             .unwrap();
         let config = crate::store::Config::Preset { preset: "bifrost".into(), base_url: Some(origin) };
@@ -37,7 +42,7 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
             model_input_overrides: Default::default(),
             model_output_overrides: Default::default(),
             model_efforts: Default::default(),
-            credential: Some(key.id),
+            credential: Some(key),
             bearer: true,
             header_names: vec![],
             codex_version: None,

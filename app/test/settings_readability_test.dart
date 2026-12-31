@@ -178,7 +178,7 @@ void main() {
             expect(find.text('This device will need to sign in again.'), findsOneWidget);
           case 'vault':
             expect(router.routeInformationProvider.value.uri.path, '$path/${fixtures.secrets.last['id']}');
-            expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, names.last);
+            expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, names.last);
           case 'mcp':
             expect(fixtures.servers.last['enabled'], isTrue);
         }

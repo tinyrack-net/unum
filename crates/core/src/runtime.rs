@@ -23,6 +23,7 @@ mod net;
 pub(crate) mod pods;
 mod project;
 pub(crate) mod refresh;
+mod transport;
 mod worker;
 pub(crate) use exchange::Budget;
 use exchange::{Host, Reply};
@@ -267,6 +268,7 @@ pub(crate) fn compose_specs(specs: &mut [ToolSpec], caps: &crate::composition::C
                     ("inputs", "file_read"),
                     ("write", "file_send"),
                     ("fetch", "fetch"),
+                    ("credentials", "fetch"),
                     ("responses", "fetch"),
                 ] {
                     if !caps.has(capability) {
@@ -313,6 +315,7 @@ fn code_specs_hide_unavailable_grants_and_fixtures() {
         assert!(props(name)["read"].is_object());
         assert!(props(name)["calls"].is_object());
         assert!(props(name).get("fetch").is_none());
+        assert!(props(name).get("credentials").is_none());
         assert!(props(name).get("write").is_none());
     }
     assert!(props("fetch").get("save_to").is_none());
@@ -331,8 +334,10 @@ fn code_specs_hide_unavailable_grants_and_fixtures() {
 pub fn specs() -> Vec<ToolSpec> {
     let string = json!({"type":"string"});
     let names = json!({"type":"array","items":string});
-    let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
-    let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
+    let credentials = json!({"type":"object","additionalProperties":{"type":"string","format":"uuid"},"description":"Vault alias to UUID permissions. Only explicitly referenced aliases are used; HTTPS and matching credential scope required."});
+    let request =
+        json!({"type":"object","properties":{"url":string},"required":["url"],"additionalProperties":false});
+    let mut run = json!({"code":string,"credentials":credentials,"read":names,"write":names,"fetch":{"type":"array","items":request,"description":"HTTP or HTTPS URL scopes, including IP addresses and ports. Vault credentials require HTTPS."},"args":{"type":"object"}});
     run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":CALLS_DESCRIPTION});
     run["tests"] = string.clone();
     run["tool"] = string.clone();
@@ -363,8 +368,11 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         (
-            "HTTPS request with optional Vault UUID (Bearer, OAuth or regional AWS SigV4). Unum handles approvals according to settings.",
-            json!({"url":string,"credential":string,"save_to":string,"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"body":string,"headers":{"type":"object","additionalProperties":string},"binary":{"type":"boolean"}}),
+            "HTTP or HTTPS request, including IP addresses and ports. HTTPS required for explicit Vault expressions and AWS SigV4 signing. Unum handles approvals according to settings.",
+            json!({"url":string,"credentials":credentials,
+                "secret_headers":{"type":"object","additionalProperties":{},"description":"Header names to Vault expressions using {ref:alias,field:name}."},
+                "secret_body":{"description":"Vault expression instead of body, with {ref:alias,field:name} references."},
+                "sign":{"type":"string","description":"AWS SigV4 credential alias"},"redirect":{"type":"string","enum":["manual","follow","error"]},"timeout_ms":{"type":"integer","minimum":1},"save_to":string,"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"body":string,"headers":{"type":"object","additionalProperties":string},"binary":{"type":"boolean"}}),
             vec!["url"],
         ),
         ("Run JavaScript code mode or a saved capsule.", run, vec![]),
@@ -406,7 +414,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
+            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: HTTP(S) GET via fetch (any response MIME; text(), json() or binary:true with bytes()); frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -468,6 +476,8 @@ struct Script {
     read: Vec<String>,
     write: Vec<String>,
     fetch: Vec<Grant>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    credentials: BTreeMap<String, uuid::Uuid>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     calls: Vec<String>,
     args: Value,
@@ -623,10 +633,11 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
-                "Read: {} · Write: {} · HTTPS scopes: {} · Tools: {}. GET/HEAD may run within scope. Other methods may require separate approval. Installed tools can also send data over public sockets within their approved destinations.",
+                "Read: {} · Write: {} · HTTP/HTTPS scopes: {} · Vault aliases: {} · Tools: {}. GET/HEAD may run within scope. Other methods may require separate approval. Installed tools can also send data over public sockets within their approved destinations.",
                 s["read"],
                 s["write"],
                 s["fetch"],
+                s.get("credentials").unwrap_or(&json!({})),
                 s.get("calls").unwrap_or(&json!([]))
             )
         }
@@ -638,7 +649,14 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
             "Send {} to {}{}",
             arguments["method"].as_str().unwrap_or("GET"),
             arguments["url"].as_str().unwrap_or_default(),
-            if arguments["credential"].is_string() { " with Vault authentication" } else { "" }
+            if ["credentials", "secret_headers", "secret_body", "sign"]
+                .iter()
+                .any(|k| !arguments[*k].is_null())
+            {
+                " with Vault authentication"
+            } else {
+                ""
+            }
         ),
 
         _ => format!("{name}: review this one-time request and its data access"),
@@ -908,16 +926,17 @@ pub(crate) async fn call(
             let mut data = args.clone();
             let save = data.as_object_mut().context("request")?.remove("save_to");
             let req: Fetch = serde_json::from_value(data)?;
+            validate_direct_fetch(&req)?;
             if let Some(save) = save {
                 let dest = save.as_str().context("filename")?;
                 key("files", dest)?;
-                let response = turn.vault.download(&req).await?;
-                let bytes = axum::body::to_bytes(response, unum_proto::client::MAX_FILE_BYTES).await?;
-                let file = turn.server.attachments.stage(dest, bytes.to_vec()).await?;
+                let response = transport::download(&turn.vault, &req).await?;
+                let bytes = download_bytes(response, unum_proto::client::MAX_FILE_BYTES).await?;
+                let file = turn.server.attachments.stage(dest, bytes).await?;
                 turn.conv.show_attachments(std::slice::from_ref(&file)).await?;
                 json!(file)
             } else {
-                json!(turn.vault.fetch(&req).await?)
+                json!(transport::fetch(&turn.vault, &req, |_| true).await?)
             }
         }
         n if n.starts_with("capsule_") => r.manage(n, args).await?,
@@ -930,9 +949,58 @@ pub(crate) async fn call(
     }
     Ok(out.to_string())
 }
+async fn download_bytes(body: axum::body::Body, limit: usize) -> Result<Vec<u8>> {
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.try_next().await? {
+        limits::check("fetch save_to bytes", bytes.len().saturating_add(chunk.len()), limit)?;
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn validate_fetch_url(url: &reqwest::Url, credential: bool) -> Result<()> {
+    ensure!(
+        matches!(url.scheme(), "http" | "https") && url.has_host(),
+        "fetch requires an HTTP or HTTPS URL"
+    );
+    ensure!(!credential || url.scheme() == "https", "Vault credentials require HTTPS");
+    ensure!(
+        url.username().is_empty() && url.password().is_none() && url.fragment().is_none(),
+        "fetch URLs cannot include user information or fragments"
+    );
+    Ok(())
+}
+
+fn validate_direct_fetch(f: &Fetch) -> Result<()> {
+    validate_fetch_url(&reqwest::Url::parse(&f.url)?, f.uses_secrets())?;
+    ensure!(f.aliases().iter().all(|alias| f.credentials.contains_key(alias)), "missing credential alias");
+    Ok(())
+}
+
+fn authorize_script_fetch<'a>(script: &'a Script, f: &mut Fetch) -> Result<&'a Grant> {
+    ensure!(f.credentials.is_empty(), "guest credential bindings forbidden");
+    let url = reqwest::Url::parse(&f.url)?;
+    validate_fetch_url(&url, f.uses_secrets())?;
+    let grant = script
+        .fetch
+        .iter()
+        .find(|g| in_scope(g, &url) && (g.methods.is_empty() || g.methods.contains(&f.method)))
+        .context("outside approved URL scope")?;
+    f.credentials = f
+        .aliases()
+        .into_iter()
+        .map(|alias| {
+            let id = *script.credentials.get(&alias).context("unapproved credential alias")?;
+            Ok((alias, id))
+        })
+        .collect::<Result<_>>()?;
+    Ok(grant)
+}
+
 fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
     let Ok(base) = reqwest::Url::parse(&grant.url) else { return false };
-    base.scheme() == "https"
+    matches!(base.scheme(), "http" | "https")
         && base.origin() == url.origin()
         && base.username().is_empty()
         && base.password().is_none()
@@ -1016,17 +1084,10 @@ impl Chat<'_, '_> {
                 let id = self.host.capsule_stack().last().context("not a capsule")?;
                 Reply::Tool(net::status(&access::load(turn.server, id).await?).to_string())
             }
-            frame @ (Frame::Fetch(_) | Frame::CapsuleFetch { .. })
-                if !self.host.capsule_stack().is_empty() =>
-            {
-                let (mut request, alias) = match frame {
-                    Frame::Fetch(f) => (f, None),
-                    Frame::CapsuleFetch { request, alias } => (request, Some(alias)),
-                    _ => unreachable!(),
-                };
+            Frame::Fetch(mut request) if !self.host.capsule_stack().is_empty() => {
                 let id = self.host.capsule_stack().last().context("not a capsule")?;
                 let a = access::load(turn.server, id).await?;
-                if net::authorize_fetch(&a, &mut request, alias.as_deref())? {
+                if net::authorize_fetch(&a, &mut request)? {
                     ensure!(
                         !turn.conv.unattended() && turn.refresh.is_none(),
                         "interactive approval required"
@@ -1034,7 +1095,7 @@ impl Chat<'_, '_> {
                     approve(
                         turn,
                         "fetch",
-                        json!({"capsule":id,"url":request.url,"method":request.method,"credential":alias}),
+                        json!({"capsule":id,"url":request.url,"method":request.method,"credentials":request.uses_secrets().then(||request.aliases()),"sign":request.sign,"secret_headers":(!request.secret_headers.is_empty()).then(||request.secret_headers.keys().collect::<Vec<_>>()),"secret_body":request.secret_body.as_ref().map(|_| true)}),
                     )
                     .await?;
                 }
@@ -1044,23 +1105,15 @@ impl Chat<'_, '_> {
                     "Permissions changed; request the tool again"
                 );
                 self.sensitive = true;
-                Reply::Data(json!(turn.vault.fetch(&request).await?))
+                Reply::Data(json!(transport::fetch(&turn.vault, &request, |_| true).await?))
             }
-            Frame::CapsuleFetch { .. } => bail!("capsule credentials require an installed capsule"),
             Frame::Fetch(mut f) => {
                 let decision = allowed(turn, "fetch").await?;
-                let url = reqwest::Url::parse(&f.url)?;
-                let mut grants = s.fetch.iter().filter(|g| {
-                    in_scope(g, &url)
-                        && (g.methods.is_empty() || g.methods.contains(&f.method))
-                        && (f.credential.is_none() || g.credential == f.credential)
-                });
-                let grant = grants.next().context("outside approved URL scope")?;
-                ensure!(grants.all(|g| g.credential == grant.credential), "ambiguous credential scope");
-                f.credential = grant.credential;
+                let grant = authorize_script_fetch(s, &mut f)?;
                 if decision == Decision::Ask
                     && (self.sensitive
                         || !matches!(f.method.as_str(), "GET" | "HEAD")
+                        || f.uses_secrets()
                         || f.body.is_some()
                         || !f.headers.is_empty())
                 {
@@ -1070,16 +1123,82 @@ impl Chat<'_, '_> {
                         "Permissions changed; request the tool again"
                     );
                 }
-                self.sensitive |= f.credential.is_some();
-                Reply::Data(json!(turn.vault.fetch(&f).await?))
+                self.sensitive |= f.uses_secrets();
+                Reply::Data(json!(transport::fetch(&turn.vault, &f, |url| in_scope(grant, url)).await?))
             }
         })
     }
 }
 
+#[tokio::test]
+async fn save_to_preserves_stream_errors_and_enforces_size() -> Result<()> {
+    use axum::body::Body;
+    let body = Body::from_stream(futures::stream::iter([
+        Ok(vec![1u8]),
+        Err(std::io::Error::other("response rejected")),
+    ]));
+    assert_eq!(download_bytes(body, 2).await.unwrap_err().to_string(), "response rejected");
+    assert_eq!(download_bytes(Body::from("ab"), 2).await?, b"ab");
+    assert!(download_bytes(Body::from("abc"), 2).await.unwrap_err().to_string().contains("save_to"));
+    Ok(())
+}
+
+#[test]
+fn explicit_fetch_permissions() -> Result<()> {
+    let id = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    let url = "https://example.org/api/data";
+    let script: Script = serde_json::from_value(json!({
+        "fetch":[{"url":"https://example.org/api/","methods":["GET"]}],
+        "credentials":{"header":id,"aws":other,"unused":id}
+    }))?;
+    assert_eq!(json!(script)["credentials"]["header"], json!(id));
+    let mut f: Fetch = serde_json::from_value(json!({"url":url}))?;
+    authorize_script_fetch(&script, &mut f)?;
+    assert!(!f.uses_secrets());
+    assert!(serde_json::from_value::<Fetch>(json!({"url":url,"credential":id})).is_err());
+    assert!(serde_json::from_value::<Grant>(json!({"url":url,"credential":id})).is_err());
+    f.method = "POST".into();
+    assert!(authorize_script_fetch(&script, &mut f).is_err());
+    let mut f: Fetch = serde_json::from_value(json!({"url":url,"sign":"aws",
+        "secret_headers":{"X-Key":{"ref":"header","field":"token"}},
+        "secret_body":[{"ref":"unknown","field":"token"}]}))?;
+    assert!(authorize_script_fetch(&script, &mut f).is_err());
+    assert!(f.credentials.is_empty());
+    f.secret_body = None;
+    assert!(validate_direct_fetch(&f).is_err());
+    authorize_script_fetch(&script, &mut f)?;
+    assert_eq!(json!(f.credentials), json!({"header":id,"aws":other}));
+    validate_direct_fetch(&f)?;
+    assert!(authorize_script_fetch(&script, &mut f).is_err());
+    f.url = "http://example.org/api/data".into();
+    assert!(validate_direct_fetch(&f).is_err());
+    f.credentials.clear();
+    assert!(authorize_script_fetch(&script, &mut f).unwrap_err().to_string().contains("HTTPS"));
+    f.url = "https://example.org/other".into();
+    assert!(authorize_script_fetch(&script, &mut f).is_err());
+    Ok(())
+}
+
+#[test]
+fn fetch_transport_and_origin_scope() -> Result<()> {
+    for raw in ["http://127.0.0.1:8080/", "http://localhost/", "https://[::1]:8443/"] {
+        let url = reqwest::Url::parse(raw)?;
+        validate_fetch_url(&url, false)?;
+        assert_eq!(validate_fetch_url(&url, true).is_ok(), url.scheme() == "https");
+        let grant = Grant { url: raw.into(), methods: vec![] };
+        assert!(in_scope(&grant, &url.join("path")?));
+        assert!(!in_scope(&grant, &url.join("//localhost:9090/path")?));
+    }
+    for raw in ["ftp://localhost/", "http://user@localhost/", "http://localhost/#fragment"] {
+        assert!(validate_fetch_url(&raw.parse()?, false).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn scopes_are_segment_and_origin_bound() {
-    let g = Grant { methods: vec![], url: "https://example.org/v1/".into(), credential: None };
+    let g = Grant { methods: vec![], url: "https://example.org/v1/".into() };
     for (url, ok) in [
         ("https://example.org/v1/a?page=2", true),
         ("https://example.org/v10/a", false),
@@ -1217,6 +1336,7 @@ async fn run(
             && script.read.is_empty()
             && script.write.is_empty()
             && script.fetch.is_empty()
+            && script.credentials.is_empty()
             && script.calls.is_empty()
         {
             ask =
@@ -1287,7 +1407,7 @@ async fn run(
         for (used, tool) in [
             (!s.read.is_empty(), "file_read"),
             (!s.write.is_empty(), "file_send"),
-            (!s.fetch.is_empty(), "fetch"),
+            (!s.fetch.is_empty() || !s.credentials.is_empty(), "fetch"),
         ] {
             if used {
                 ask |= allowed(turn, tool).await? == Decision::Ask;
@@ -1306,7 +1426,7 @@ async fn run(
         }
         if let Some((revision, files)) = saved_files {
             // No execution snapshot, KV, SQL image or duplicate module tree in history.
-            card["script"] = json!({"read":s.read,"write":s.write,"fetch":s.fetch,"calls":s.calls});
+            card["script"] = json!({"read":s.read,"write":s.write,"fetch":s.fetch,"credentials":s.credentials,"calls":s.calls});
             card["revision"] = json!(revision);
             if read_policy(policy, capsule_name.as_ref().and_then(Value::as_str)) != Decision::Deny {
                 attach_review(

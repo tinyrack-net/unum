@@ -524,13 +524,50 @@ class CreatedEnv {
   final String pairingToken;
 }
 
+List<String> _origins(Map<String, dynamic> json) {
+  final values = json['origins'];
+  if (values is! List || values.any((value) => value is! String)) {
+    throw const FormatException('Expected origins to be an array of strings');
+  }
+  return values.cast<String>();
+}
+
+// Ranking is a convenience, never a grant. Keep exact origin matches ahead of
+// other compatible accounts; never pick one on behalf of the owner.
+List<SecretInfo> vaultChoices(
+  Iterable<SecretInfo> secrets, {
+  String? kind,
+  List<String> origins = const [],
+  List<String> fields = const [],
+}) {
+  final choices = secrets
+      .where((s) => (kind == null || s.kind == kind) && fields.every(s.fields.contains))
+      .toList();
+  int score(SecretInfo s) {
+    final index = s.origins.indexWhere(origins.contains);
+    return index < 0 ? -0x7fffffff : -index;
+  }
+
+  return choices..sort((a, b) {
+    var order = score(b).compareTo(score(a));
+    if (order == 0) {
+      order = (b.lastUsedAt?.millisecondsSinceEpoch ?? -1).compareTo(
+        a.lastUsedAt?.millisecondsSinceEpoch ?? -1,
+      );
+    }
+    if (order == 0) order = b.updatedAt.compareTo(a.updatedAt);
+    if (order == 0) order = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    return order == 0 ? a.id.compareTo(b.id) : order;
+  });
+}
+
 /// Metadata of a vault secret. Never holds a value.
 class SecretInfo {
   SecretInfo.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
       kind = j['kind'] as String,
       name = j['name'] as String,
-      origin = j['origin'] as String,
+      origins = _origins(j),
       fields = (j['fields'] as List).cast<String>(),
       createdAt = DateTime.fromMillisecondsSinceEpoch(((j['created_at'] ?? j['updated_at']) as int) * 1000),
       updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000),
@@ -543,7 +580,8 @@ class SecretInfo {
   /// `login`, `api_token` or `o_auth`.
   final String kind;
   final String name;
-  final String origin;
+  final List<String> origins;
+  String get targets => origins.isEmpty ? name : origins.join(', ');
   final List<String> fields;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -1408,8 +1446,10 @@ class PodView {
 }
 
 class ProfileLogin {
-  const ProfileLogin(this.id, this.name, this.origin);
-  final String id, name, origin;
+  const ProfileLogin(this.id, this.name, this.origins);
+  final String id, name;
+  final List<String> origins;
+  String get details => origins.where((site) => site != name).join('\n');
 }
 
 /// Only [id] identifies a profile. The user can change the labels at any time.
@@ -1420,7 +1460,7 @@ class BrowserProfile {
       name = data['name'],
       description = data['description'],
       logins = [
-        for (final login in data['logins'] as List) ProfileLogin(login['id'], login['name'], login['origin']),
+        for (final login in data['logins'] as List) ProfileLogin(login['id'], login['name'], _origins(login)),
       ];
   final String id, name;
 
@@ -1473,12 +1513,29 @@ class CapsuleCredential {
   CapsuleCredential.fromJson(Map<String, dynamic> json)
     : title = json['title'] as String,
       kind = json['kind'] as String,
-      origin = json['origin'] as String,
+      origins = _origins(json),
+      fields = (json['fields'] as List?)?.cast<String>() ?? const [],
+      boundOrigins = List<String>.from(json['bound_origins'] ?? []),
       id = json['id'] as String?;
-  final String title, kind, origin;
+  final String title, kind;
+  final List<String> origins, fields, boundOrigins;
   String? id;
-  bool matches(SecretInfo secret) => secret.kind == kind && secret.origin == origin;
-  Map<String, dynamic> toJson() => {'title': title, 'kind': kind, 'origin': origin, 'id': id};
+  void bind(String? next) {
+    if (id != next) boundOrigins.clear();
+    id = next;
+  }
+
+  List<SecretInfo> choices(Iterable<SecretInfo> secrets) =>
+      vaultChoices(secrets, kind: kind, origins: origins, fields: fields);
+  bool matches(SecretInfo secret) => choices([secret]).isNotEmpty;
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'kind': kind,
+    'origins': origins,
+    'fields': fields,
+    'bound_origins': boundOrigins,
+    'id': id,
+  };
 }
 
 /// Editable snapshot of the exact scopes returned for one source revision.
@@ -2398,14 +2455,14 @@ class CoreApi {
   Future<SecretInfo> createSecret({
     required String kind,
     required String name,
-    required String origin,
+    required List<String> origins,
     required Map<String, String> fields,
   }) async => SecretInfo.fromJson(
     await _json(
       _http.post(
         config.http('/api/vault/secrets'),
         headers: _headers,
-        body: jsonEncode({'kind': kind, 'name': name, 'origin': origin, 'fields': fields}),
+        body: jsonEncode({'kind': kind, 'name': name, 'origins': origins, 'fields': fields}),
       ),
     ) as Map<String, dynamic>,
   );
@@ -2414,15 +2471,21 @@ class CoreApi {
   Future<SecretInfo> updateSecret(
     SecretInfo secret, {
     required String name,
+    List<String>? origins,
     Map<String, String>? fields,
   }) async {
     final uri = _secretWrite(secret);
-    final request = fields == null
+    final request = fields == null && origins == null
         ? _http.patch(uri, headers: _headers, body: jsonEncode({'name': name}))
         : _http.put(
             uri,
             headers: _headers,
-            body: jsonEncode({'kind': secret.kind, 'name': name, 'origin': secret.origin, 'fields': fields}),
+            body: jsonEncode({
+              'kind': secret.kind,
+              'name': name,
+              'origins': origins ?? secret.origins,
+              'fields': fields ?? <String, String>{},
+            }),
           );
     return SecretInfo.fromJson(await _json(request) as Map<String, dynamic>);
   }
@@ -2825,6 +2888,7 @@ class CoreApi {
     required String url,
     required String auth,
     String? token,
+    String? secretId,
     String? header,
     String? scheme,
   }) async => McpServerInfo.fromJson(
@@ -2837,6 +2901,7 @@ class CoreApi {
           'url': url,
           'auth': auth,
           'token': ?token,
+          'secret_id': ?secretId,
           'auth_header': ?header,
           'auth_scheme': ?scheme,
         }),
@@ -3641,9 +3706,9 @@ sealed class AgentRequest {
     ),
     'credential' => CredentialRequest(
       name: j['name'] as String,
-      origin: j['origin'] as String,
+      origins: _origins(j),
       secretKind: j['secret_kind'] as String,
-      signIn: j['sign_in'] == true,
+      signIn: j['sign_in'] as bool,
       fields: [
         for (final f in j['fields'] as List)
           CredentialField(
@@ -3802,13 +3867,13 @@ class AccountChoiceRequest extends AgentRequest {
 class CredentialRequest extends AgentRequest {
   const CredentialRequest({
     required this.name,
-    required this.origin,
+    required this.origins,
     required this.secretKind,
-    this.signIn = false,
+    required this.signIn,
     required this.fields,
   });
   final String name;
-  final String origin;
+  final List<String> origins;
 
   /// `login` or `api_token`.
   final String secretKind;

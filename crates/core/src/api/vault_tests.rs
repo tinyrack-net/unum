@@ -15,7 +15,7 @@ async fn vault_metadata_and_current_bindings() -> anyhow::Result<()> {
     let http = reqwest::Client::builder().no_proxy().build()?;
     let origin = "https://fixture.test";
     let body =
-        json!({"kind":"api_token", "name":"Fixture", "origin":origin, "fields":{"token":Uuid::new_v4()}});
+        json!({"kind":"api_token", "name":"Fixture", "origins":[origin], "fields":{"token":Uuid::new_v4()}});
     let created = http
         .post(&url)
         .bearer_auth(&token)
@@ -36,8 +36,41 @@ async fn vault_metadata_and_current_bindings() -> anyhow::Result<()> {
         StatusCode::NOT_FOUND
     );
 
+    // Suggestions may be empty or unrelated to a registration. Neither a rename
+    // nor editing these addresses replaces any sealed fields.
+    let meta = json!({"kind":"api_token","name":"Generic","origins":[],"fields":{"token":Uuid::new_v4()}});
+    let entry = http
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&meta)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    let target =
+        format!("{url}/{}?expected_updated_at={}", entry["id"].as_str().unwrap(), entry["updated_at"]);
+    let update = json!({"kind":"api_token","name":"Shared","origins":["https://FIRST.test/path","https://first.test","http://localhost:8181"],"fields":{}});
+    let updated = http
+        .put(&target)
+        .bearer_auth(&token)
+        .json(&update)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(updated["name"], "Shared");
+    assert_eq!(updated["fields"], entry["fields"]);
+    assert_eq!(updated["origins"], json!(["https://first.test", "http://localhost:8181"]));
+    assert!(updated.get("origin").is_none());
+    assert_eq!(
+        http.put(&target).bearer_auth(&token).json(&update).send().await?.status(),
+        StatusCode::CONFLICT
+    );
+
     // Seed local references without running capsule code or MCP discovery.
-    let manifest = json!({"tools":{},"permissions":{"credentials":{"api":{"kind":"api_token","origin":origin,"title":"API"}}}});
+    let manifest = json!({"tools":{},"permissions":{"credentials":{"api":{"kind":"api_token","origins":[origin],"title":"API"}}}});
     let db = &app.store.db;
     sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,files,epoch,has_view) VALUES ($1,'demo','Demo','',$2,'initial',0)")
         .bind(db.owner.to_string()).bind(json!({"capsule.json":manifest.to_string()}).to_string()).execute(&db.pool).await?;

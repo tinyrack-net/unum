@@ -155,7 +155,9 @@ void main() {
     const origin = 'http://host.docker.internal:43310';
     final api = _Profiles()
       ..loaded.complete([
-        const BrowserProfile('default', 'default', [ProfileLogin('id', origin, origin)]),
+        const BrowserProfile('default', 'default', [
+          ProfileLogin('id', origin, [origin]),
+        ]),
       ]);
     await t.pumpWidget(
       MaterialApp(
@@ -203,7 +205,9 @@ void main() {
     expect(find.text(l.browserLoginCount(0)), findsNothing);
     api.loaded.complete(const [
       BrowserProfile('default', 'default', [], 'Everyday sites'),
-      BrowserProfile('Work', 'Work', [ProfileLogin('1', 'Private login', 'https://example.org')]),
+      BrowserProfile('Work', 'Work', [
+        ProfileLogin('1', 'Private login', ['https://example.org']),
+      ]),
     ]);
     await t.pumpAndSettle();
     expect(find.text('Everyday sites · ${l.browserLoginCount(0)}'), findsOneWidget);
@@ -293,7 +297,9 @@ void main() {
         final origin = 'https://research-studio.accounts.example.org';
         api.loaded.complete([
           const BrowserProfile('default', 'default'),
-          BrowserProfile('wide', name, [ProfileLogin('one', login, origin)]),
+          BrowserProfile('wide', name, [
+            ProfileLogin('one', login, [origin]),
+          ]),
         ]);
         final key = GlobalKey();
         await t.pumpWidget(
@@ -378,8 +384,16 @@ void main() {
                     'description': description,
                     'logins': [
                       if (linked)
-                        {'id': 'one', 'name': 'Studio account', 'origin': 'https://studio.example.org'},
-                      {'id': 'two', 'name': 'Team account', 'origin': 'https://team.example.org'},
+                        {
+                          'id': 'one',
+                          'name': 'Studio account',
+                          'origins': ['https://studio.example.org', 'https://api.example.org'],
+                        },
+                      {
+                        'id': 'two',
+                        'name': 'Team account',
+                        'origins': ['https://team.example.org'],
+                      },
                     ],
                   },
                 ]),
@@ -470,7 +484,7 @@ void main() {
         await t.pump(const Duration(seconds: 6));
         await t.pumpAndSettle();
         expect(find.text('회사 업무'), findsNWidgets(2));
-        expect(find.text('https://studio.example.org'), findsOneWidget);
+        expect(find.text('https://studio.example.org\nhttps://api.example.org'), findsOneWidget);
         for (final cancel in [true, false]) {
           final button = unlink.first;
           await t.ensureVisible(button);

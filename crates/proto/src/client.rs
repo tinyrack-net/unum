@@ -311,8 +311,9 @@ pub enum RequestKind {
     Credential {
         /// Human name, e.g. "GitHub".
         name: String,
-        /// Origin the credential is bound to, e.g. `https://github.com`.
-        origin: String,
+        /// Ordered suggestions, never authority to register a browser login.
+        #[serde(default)]
+        origins: Vec<String>,
         fields: Vec<CredentialField>,
         /// A successful save immediately continues the browser sign-in.
         #[serde(default)]

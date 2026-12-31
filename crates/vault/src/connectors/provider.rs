@@ -1,5 +1,5 @@
 //! Built-in account grants. No discovery, caller-supplied endpoints or header templates.
-use super::{ApiError, App, ProxyRequest, SecretKind, StatusCode, Vault, oauth, store::Opened};
+use crate::{ApiError, App, ProxyRequest, SecretKind, StatusCode, Vault, oauth, store::Opened};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Url, header::HeaderValue};
@@ -15,13 +15,13 @@ use zeroize::Zeroizing;
 /// The token endpoint could not answer; the grant itself may still be valid.
 #[derive(Debug, thiserror::Error)]
 #[error("provider unavailable")]
-pub(super) struct Unavailable;
+pub(crate) struct Unavailable;
 
 type Fields = BTreeMap<String, String>;
-pub(super) const MARKER: &str = "builtin_provider";
+pub(crate) const MARKER: &str = "builtin_provider";
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Vendor {
+pub(crate) struct Vendor {
     name: &'static str,
     origin: &'static str,
     pub resource: &'static str,
@@ -68,14 +68,15 @@ struct Flow {
     started: Instant,
 }
 #[derive(Default)]
-pub(super) struct Flows {
+pub(crate) struct Flows {
     pending: Mutex<HashMap<String, Flow>>,
     /// Base URL replacing every vendor; `/token` exchanges codes.
     #[cfg(any(test, feature = "mock"))]
-    pub(super) mock: std::sync::OnceLock<String>,
+    pub(crate) mock: std::sync::OnceLock<String>,
 }
 
-impl Vault {
+pub struct Accounts<'a>(pub(crate) &'a App);
+impl Accounts<'_> {
     /// Never contact a real vendor from a test.
     #[cfg(any(test, feature = "mock"))]
     pub fn mock_accounts(&self, base: String) {
@@ -144,16 +145,21 @@ impl Vault {
         }
         let mut secret = Opened {
             kind: SecretKind::OAuth,
-            origin: v.origin.into(),
+            registration: v.origin.into(),
             fields: Fields::from([(MARKER.into(), v.name.into()), ("resource".into(), v.resource.into())]),
         };
-        v.exchange(&self.0, params, &mut secret.fields).await?;
-        self.0.store.create_draft(secret.kind, v.name, v.origin, &secret.fields).await
+        v.exchange(self.0, params, &mut secret.fields).await?;
+        self.0
+            .store
+            .create_draft(secret.kind, v.name, Some(v.origin), &[v.origin.into()], &secret.fields)
+            .await
     }
 
     // Reconnection always creates a new id. Neither manual edits nor MCP reauth
     // may change the binding under a pending refresh.
-    pub(super) async fn guard_replace(&self, id: Uuid) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiError> {
+}
+impl Vault {
+    pub(crate) async fn guard_replace(&self, id: Uuid) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiError> {
         let guard = self.0.refreshing.lock().await;
         let info = self.info(id).await?;
         if info.kind == SecretKind::OAuth && info.fields.iter().any(|k| k == MARKER) {
@@ -270,7 +276,7 @@ fn denied() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, "credential not valid for this request".into())
 }
 
-pub(super) fn validate(secret: &Opened, req: &ProxyRequest) -> Result<Option<&'static Vendor>, ApiError> {
+pub(crate) fn validate(secret: &Opened, req: &ProxyRequest) -> Result<Option<&'static Vendor>, ApiError> {
     let Some(name) = secret.fields.get(MARKER) else {
         // MCP grants retain their existing resource binding.
         if secret.fields.get("resource").is_some_and(|r| !req.url.starts_with(r.trim_end_matches('/'))) {
@@ -287,7 +293,7 @@ pub(super) fn validate(secret: &Opened, req: &ProxyRequest) -> Result<Option<&'s
         _ => false,
     };
     if !allowed
-        || secret.origin != v.origin
+        || secret.registration != v.origin
         || secret.fields.get("resource").map(String::as_str) != Some(v.resource)
         || req.url.contains('#')
         || !req.secret_headers.is_empty()
@@ -411,7 +417,7 @@ mod tests {
             refreshing: Default::default(),
             profiles: Default::default(),
         }));
-        vault.mock_accounts(base);
+        vault.accounts().mock_accounts(base);
         Ok((vault, rx))
     }
 
@@ -420,7 +426,7 @@ mod tests {
         let (vault, mut rx) = mock().await?;
         let owner = Uuid::new_v4();
         for v in [&CODEX, &CLAUDE] {
-            let url = Url::parse(&vault.provider_start(v.name, owner)?)?;
+            let url = Url::parse(&vault.accounts().provider_start(v.name, owner)?)?;
             let q: Fields = url.query_pairs().into_owned().collect();
             assert_eq!(q["redirect_uri"], v.redirect);
             assert_eq!(q["code_challenge_method"], "S256");
@@ -430,18 +436,19 @@ mod tests {
             let compact = format!("test#{state}");
             let callback =
                 if v == &CODEX { format!("{}?code=test&state={state}", v.redirect) } else { compact.clone() };
-            assert!(vault.provider_finish(v.name, Uuid::new_v4(), &compact).await.is_err());
+            assert!(vault.accounts().provider_finish(v.name, Uuid::new_v4(), &compact).await.is_err());
             assert!(
                 vault
+                    .accounts()
                     .provider_finish(if v == &CODEX { "claude" } else { "codex" }, owner, &compact)
                     .await
                     .is_err()
             );
             let other = vault.scoped(Uuid::new_v4());
-            assert!(other.provider_finish(v.name, owner, &callback).await.is_err());
-            let id = vault.provider_finish(v.name, owner, &callback).await?;
+            assert!(other.accounts().provider_finish(v.name, owner, &callback).await.is_err());
+            let id = vault.accounts().provider_finish(v.name, owner, &callback).await?;
             assert!(other.info(id).await.is_err());
-            assert!(vault.provider_finish(v.name, owner, &callback).await.is_err());
+            assert!(vault.accounts().provider_finish(v.name, owner, &callback).await.is_err());
             let params = rx.try_recv()?;
             assert_eq!(params["client_id"], v.client);
             assert_eq!(params["code"], "test");
@@ -452,7 +459,7 @@ mod tests {
             assert_eq!(params.contains_key("state"), v == &CLAUDE);
             let info = vault.info(id).await?;
             assert_eq!(info.kind, SecretKind::OAuth);
-            assert_eq!(info.origin, v.origin);
+            assert_eq!(info.origins, [v.origin]);
             assert!(!serde_json::to_string(&info)?.contains("fixture"));
             assert!(vault.guard_replace(id).await.is_err());
             let mut secret = vault.0.store.open(id).await?.unwrap();
@@ -471,7 +478,7 @@ mod tests {
                 assert!(validate(&secret, &bad).is_err());
             }
             req.secret_headers.insert("x-test".into(), "{refresh_token}".into());
-            assert_eq!(vault.proxy(&req).await.unwrap_err().0, StatusCode::FORBIDDEN);
+            assert_eq!(vault.proxy_client().proxy(&req).await.unwrap_err().0, StatusCode::FORBIDDEN);
             req.secret_headers.clear();
             for k in ["Host", "AUTHORIZATION", "chatgpt-account-id", "x-original-url"] {
                 req.headers.insert(k.into(), "bad".into());
@@ -509,9 +516,11 @@ mod tests {
     async fn callback_rejections_are_private() -> Result<()> {
         let (vault, mut rx) = mock().await?;
         let owner = Uuid::new_v4();
-        assert!(vault.provider_start("unknown", owner).is_err());
-        let q: Fields =
-            Url::parse(&vault.provider_start("codex", owner)?)?.query_pairs().into_owned().collect();
+        assert!(vault.accounts().provider_start("unknown", owner).is_err());
+        let q: Fields = Url::parse(&vault.accounts().provider_start("codex", owner)?)?
+            .query_pairs()
+            .into_owned()
+            .collect();
         let state = &q["state"];
         for input in [
             format!("https://example.org/?code=c&state={state}"),
@@ -520,21 +529,22 @@ mod tests {
             "bare".into(),
             "code#wrong".into(),
         ] {
-            assert!(vault.provider_finish("codex", owner, &input).await.is_err());
+            assert!(vault.accounts().provider_finish("codex", owner, &input).await.is_err());
         }
         assert!(rx.is_empty());
-        let e = vault.provider_finish("codex", owner, &format!("reject#{state}")).await.unwrap_err();
+        let e =
+            vault.accounts().provider_finish("codex", owner, &format!("reject#{state}")).await.unwrap_err();
         assert!(!format!("{e:?}").contains("private fixture"));
         assert_eq!(rx.try_recv()?["code"], "reject");
         assert!(vault.list().await?.is_empty());
-        let _ = vault.provider_start("claude", owner)?;
+        let _ = vault.accounts().provider_start("claude", owner)?;
         let state = {
             let mut pending = vault.0.providers.pending.lock().unwrap();
             let (state, flow) = pending.iter_mut().next().unwrap();
             flow.started -= oauth::FLOW_TTL;
             state.clone()
         };
-        assert!(vault.provider_finish("claude", owner, &format!("test#{state}")).await.is_err());
+        assert!(vault.accounts().provider_finish("claude", owner, &format!("test#{state}")).await.is_err());
         assert!(rx.is_empty());
         Ok(())
     }

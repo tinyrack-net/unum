@@ -67,6 +67,8 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
     final s = await widget.session.queries.fetch(Queries.secrets);
     if (!mounted) return;
     _secrets = s;
+    final multi = s.where((entry) => entry.origins.length > 1).firstOrNull;
+    if (multi != null) widget.session.onScenario(context, 'vault.edit', () => _edit(existing: multi));
     if (s.isNotEmpty) widget.session.onScenario(context, 'vault.delete', () => _delete(s.first));
   }
 
@@ -118,7 +120,8 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
         ?.where(
           (s) =>
               (_kind == 'all' || s.kind == _kind) &&
-              (s.name.toLowerCase().contains(query) || s.origin.toLowerCase().contains(query)),
+              (s.name.toLowerCase().contains(query) ||
+                  [...s.origins, ...s.fields, s.kind].any((value) => value.toLowerCase().contains(query))),
         )
         .toList();
     return SettingsPage(
@@ -147,7 +150,7 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
       retry: retryRead,
       children: [
         ...settingsCollection(
-          items: items,
+          items: items == null ? null : vaultChoices(items),
           error: error,
           section: (child) => TRSettingsSection(
             title: _kind == 'all' ? l.vaultStoredCredentials : _kindLabel(l, _kind),
@@ -166,12 +169,14 @@ class _VaultSettingsState extends State<VaultSettings> with CommandLane, Setting
   }
 
   TRNavigationRow _secretRow(AppLocalizations l, SecretInfo s) {
-    final uri = Uri.tryParse(s.origin);
-    final target = uri != null && uri.scheme == 'https' && uri.hasAuthority ? uri.authority : s.origin;
+    final target = [
+      for (final origin in s.origins) origin.startsWith('https://') ? origin.substring(8) : origin,
+      _kindLabel(l, s.kind),
+    ].join(' · ');
     return TRNavigationRow(
       onPressed: busy ? null : () => _edit(existing: s),
       label: Text(s.name),
-      description: Text('$target · ${_kindLabel(l, s.kind)}'),
+      description: Text(target),
       leading: Icon(switch (s.kind) {
         'login' => LucideIcons.keyRound,
         'o_auth' => LucideIcons.link,
@@ -257,7 +262,7 @@ Future<bool> removeVaultSecret(BuildContext context, AppSession session, SecretI
     title: l.commonDeletePrompt(secret.name),
     action: l.commonDelete,
     description: [
-      l.vaultDeleteConsequences(secret.origin),
+      l.vaultDeleteConsequences(secret.targets),
       if (usage.isNotEmpty) ...['', l.vaultImpact, for (final entry in usage) _usageLabel(l, entry)],
     ].join('\n'),
   );
@@ -407,7 +412,7 @@ class _VaultUsageSectionState extends State<VaultUsageSection> with CommandLane,
                 busy: widget.busy,
                 dirty: widget.dirty,
                 onPressed: _usage == null ? null : widget.onDelete,
-                description: l.vaultDeleteConsequences(widget.secret.origin),
+                description: l.vaultDeleteConsequences(widget.secret.targets),
               ),
             ],
           ),

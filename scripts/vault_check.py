@@ -25,7 +25,7 @@ def check(cond, msg):
 
 @contextmanager
 def endpoint(redirect=None):
-    # Vault.proxy supports HTTP origins (unlike Vault.fetch). Check the header
+    # The test connection uses a local HTTP endpoint. Check the header
     # at the receiver without reflecting it in the response or logs.
     received = []
 
@@ -51,9 +51,9 @@ def endpoint(redirect=None):
 
 
 def check_proxy(c, origin, other, received, blocked):
-    created = c.post('/secrets', json={
-        'kind': 'api_token', 'name': 'Fixture', 'origin': origin, 'fields': {'token': SECRET},
-    })
+    created = c.post('/connections', json={'endpoint': origin, 'entry': {
+        'kind': 'api_token', 'name': 'Fixture', 'origins': [origin], 'fields': {'token': SECRET},
+    }})
     sid = created.json()['id']
     check(SECRET not in created.text and created.json()['last_used_at'] is None, 'new secret is sealed and unused')
 

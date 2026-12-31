@@ -1,5 +1,5 @@
 //! Test-only stdio adapter for the Python browser and vault suites. No listener.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use browser_hub::{Services, Session};
 use serde_json::{Value, from_value, json};
 use std::{collections::HashMap, io::BufRead, sync::Arc, time::Duration};
@@ -28,8 +28,23 @@ impl Fixture {
         let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
         match (method, parts.as_slice()) {
             ("GET", ["secrets"]) => Ok(json!(self.vault.list().await?)),
-            ("POST", ["secrets"]) => {
-                let info = self.vault.create(&from_value(data)?).await?;
+            ("POST", ["connections"]) => {
+                let target = data["endpoint"].as_str().context("missing fixture endpoint")?;
+                let id = self
+                    .vault
+                    .proxy_client()
+                    .create_connection_draft(&from_value(data["entry"].clone())?, target)
+                    .await?;
+                self.vault.promote_draft(id, "Fixture").await?;
+                Ok(json!(self.vault.info(id).await?))
+            }
+            ("POST", ["logins"]) => {
+                let site = data["site"].as_str().context("missing fixture site")?;
+                let info = self
+                    .vault
+                    .browser_logins()
+                    .create_login(&from_value(data["entry"].clone())?, site)
+                    .await?;
                 // The app links a login to a profile after approval.
                 let mut profiles = self.browser.profiles().await?;
                 profiles.entry(PROFILE).or_default().logins.push(info.id);
@@ -41,7 +56,7 @@ impl Fixture {
                 self.vault.delete(id.parse()?).await?;
                 Ok(Value::Null)
             }
-            ("POST", ["proxy"]) => Ok(json!(self.vault.proxy(&from_value(data)?).await?)),
+            ("POST", ["proxy"]) => Ok(json!(self.vault.proxy_client().proxy(&from_value(data)?).await?)),
             ("POST", ["browser", "reset"]) => {
                 for (_, session) in self.sessions.drain() {
                     session.discard().await;

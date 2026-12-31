@@ -32,7 +32,7 @@ struct Tool {
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Requests {
+pub(super) struct Requests {
     tools: Vec<String>,
     network: Vec<String>,
     credentials: BTreeMap<String, Credential>,
@@ -45,7 +45,10 @@ struct Requests {
 struct Credential {
     title: String,
     kind: String,
-    origin: String,
+    #[serde(default)]
+    origins: Vec<String>,
+    #[serde(default)]
+    fields: Vec<String>,
 }
 
 fn name(s: &str) -> bool {
@@ -65,8 +68,16 @@ fn origin(s: &str) -> bool {
         let tls = format!("tls://{address}");
         return vault::credential_origin(SecretKind::Login, &tls).as_deref() == Some(&tls);
     }
-    (s.starts_with("https://") || s.starts_with("tls://"))
-        && vault::credential_origin(SecretKind::Login, s).as_deref() == Some(s)
+    if s.starts_with("tls://") {
+        return vault::credential_origin(SecretKind::Login, s).as_deref() == Some(s);
+    }
+    super::net::fetch_url(s).is_ok_and(|url| url.origin().ascii_serialization() == s)
+}
+
+fn secure_origin(kind: SecretKind, raw: &str) -> bool {
+    (raw.starts_with("https://") || raw.starts_with("tls://"))
+        && origin(raw)
+        && vault::credential_origin(kind, raw).as_deref() == Some(raw)
 }
 
 fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleAccess> {
@@ -83,16 +94,12 @@ fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleA
             req.tools.push("file_send".into());
         }
         for grant in tool.fetch {
-            let url = reqwest::Url::parse(&grant.url)?;
-            ensure!(
-                url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
-                "invalid fetch origin"
-            );
+            let url = super::net::fetch_url(&grant.url)?;
             req.network.push(url.origin().ascii_serialization());
         }
     }
     let mut access = CapsuleAccess { revision, source_revision, ..Default::default() };
-    for (alias, Credential { title, kind: k, origin }) in req.credentials {
+    for (alias, Credential { title, kind: k, origins, fields }) in req.credentials {
         ensure!(
             name(&alias)
                 && !title.trim().is_empty()
@@ -100,12 +107,16 @@ fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleA
                 && !title.chars().any(char::is_control),
             "invalid credential request"
         );
+        let expected = kind(&k)?;
         ensure!(
-            vault::credential_origin(kind(&k)?, &origin).as_deref() == Some(&origin),
-            "invalid credential scope"
+            origins.iter().all(|o| vault::credential_origin(expected, o).as_deref() == Some(o)),
+            "invalid credential suggestion"
         );
-        req.network.push(origin.clone());
-        access.credentials.insert(alias, CapsuleCredentialAccess { title, kind: k, origin, id: None });
+        ensure!(fields.iter().all(|field| name(field)), "invalid credential field");
+        access.credentials.insert(
+            alias,
+            CapsuleCredentialAccess { title, kind: k, origins, fields, bound_origins: vec![], id: None },
+        );
     }
     for tool in req.tools {
         ensure!(name(&tool), "invalid tool name");
@@ -129,7 +140,7 @@ fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleA
     Ok(access)
 }
 
-// The manifest, not the saved settings, defines all keys and credential scopes.
+// Source controls descriptions, never binding IDs or standing destinations.
 fn apply(mut requests: CapsuleAccess, saved: &CapsuleAccess) -> CapsuleAccess {
     for (current, previous) in [(&mut requests.tools, &saved.tools), (&mut requests.network, &saved.network)]
     {
@@ -143,10 +154,11 @@ fn apply(mut requests: CapsuleAccess, saved: &CapsuleAccess) -> CapsuleAccess {
     for (alias, credential) in &mut requests.credentials {
         if let Some(old) = saved.credentials.get(alias)
             && old.kind == credential.kind
-            && old.origin == credential.origin
-            && old.title == credential.title
+            && old.id.is_some()
         {
             credential.id = old.id;
+            credential.bound_origins =
+                old.bound_origins.iter().filter(|o| requests.network.contains_key(*o)).cloned().collect();
         }
     }
     for (current, previous) in
@@ -255,7 +267,11 @@ async fn validate_bindings(app: &UserScope, access: &CapsuleAccess) -> Result<()
             if let Some(id) = credential.id {
                 let expected = kind(&credential.kind)?;
                 ensure!(
-                    secrets.iter().any(|s| s.id == id && s.kind == expected && s.origin == credential.origin),
+                    credential.bound_origins.iter().all(|o| secure_origin(expected, o)),
+                    "invalid credential destination"
+                );
+                ensure!(
+                    secrets.iter().any(|s| s.id == id && s.kind == expected),
                     "invalid credential binding"
                 );
             }
@@ -293,7 +309,7 @@ pub(crate) async fn save(app: &UserScope, id: &str, mut change: CapsuleAccess) -
     ensure!(revision == change.revision && source_revision == change.source_revision, Changed);
     let requests = discover(revision, source_revision, &files)?;
     ensure!(apply(requests, &change) == change, "invalid capsule access");
-    let old = saved.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+    let old: CapsuleAccess = saved.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
     accounts::switch(&mut tx, &owner, id, &old, &change).await?;
     change.revision = db.bump_policy(&mut tx).await?.try_into()?;
     write(&mut tx, &owner, id, &change).await?;
@@ -310,15 +326,84 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn backend_origins_accept_local_hosts_and_ports_but_remain_canonical() -> Result<()> {
+        let manifest = json!({"permissions":{"network":["http://localhost:8000", "https://[::1]:9443"]},
+            "tools":{"read":{"fetch":[{"url":"http://10.0.0.1:80/data?q=1"}]}}});
+        let a = discover(1, 1, &json!({"capsule.json":manifest.to_string()}).to_string())?;
+        for key in ["http://localhost:8000", "https://[::1]:9443", "http://10.0.0.1"] {
+            assert_eq!(a.network[key], "ask");
+        }
+        for bad in ["http://host/", "http://host:80", "http://host?x", "http://*.local", "http://user@host"] {
+            assert!(!origin(bad), "{bad}");
+        }
+        let credentials = json!({"tools":{},"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origin":"https://host"}}}});
+        assert!(discover(1, 1, &json!({"capsule.json":credentials.to_string()}).to_string()).is_err());
+        let files = BTreeMap::from([("capsule.json".into(), credentials.to_string())]);
+        assert!(super::super::project::manifest(&files).is_err());
+        let hints = json!({"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origins":["http://host"]}}}});
+        let parsed = discover(1, 1, &json!({"capsule.json":hints.to_string()}).to_string())?;
+        assert!(parsed.network.is_empty() && parsed.credentials["mail"].bound_origins.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn hints_neither_grant_access_nor_expand_bindings() -> Result<()> {
+        let id = uuid::Uuid::new_v4();
+        let first = "https://first.example";
+        let second = "https://second.example";
+        let old = serde_json::from_value::<CapsuleAccess>(
+            json!({"revision":1,"tools":{},"profiles":{},"environments":{},
+                "network":{(first):"allow"},"credentials":{"api":{"title":"Old","kind":"api_token","origins":[second],"bound_origins":[first],"id":id}}
+            }),
+        )?;
+        let mut outdated = json!(old);
+        outdated["credentials"]["api"]["origin"] = json!(first);
+        assert!(serde_json::from_value::<CapsuleAccess>(outdated).is_err());
+        let parse = |network: &[&str], credential: serde_json::Value| {
+            let manifest = json!({"permissions":{"network":network,"credentials":{"api":credential}}});
+            discover(2, 2, &json!({"capsule.json":manifest.to_string()}).to_string())
+        };
+        let hints =
+            json!({"title":"New","kind":"api_token","origins":[second,first],"fields":["client_id","token"]});
+        let mut mixed = hints.clone();
+        mixed["origin"] = json!(second);
+        assert!(parse(&[], mixed).is_err());
+        let fresh = parse(&[], hints.clone())?;
+        assert!(fresh.network.is_empty());
+        assert_eq!(fresh.credentials["api"].fields, ["client_id", "token"]);
+        assert_eq!(fresh.credentials["api"].origins, [second, first]);
+        let access = apply(parse(&[first, second], hints.clone())?, &old);
+        assert_eq!(access.credentials["api"].id, Some(id));
+        assert_eq!(access.credentials["api"].bound_origins, [first]);
+        assert_eq!(access.network[second], "ask");
+        let removed = apply(fresh, &access);
+        let restored = apply(parse(&[first], json!({"title":"New","kind":"api_token"}))?, &removed);
+        assert_eq!(restored.credentials["api"].id, Some(id));
+        assert!(restored.credentials["api"].bound_origins.is_empty());
+        assert_eq!(
+            apply(parse(&[first], json!({"title":"New","kind":"login"}))?, &old).credentials["api"].id,
+            None
+        );
+        for key in ["bound_origins", "id"] {
+            let mut bad = hints.clone();
+            bad[key] = json!([second]);
+            assert!(parse(&[], bad).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_manifest_requests_and_canonical_scopes() -> Result<()> {
         let parse = |manifest: serde_json::Value| {
             discover(1, 1, &json!({"capsule.json":manifest.to_string()}).to_string())
         };
-        let a = parse(json!({"permissions":{"tools":["env_exec"],"network":["tcp://mail.example:25"],
-            "credentials":{"mail":{"title":"Mail","kind":"login","origin":"tls://mail.example:993"}},
+        let a = parse(
+            json!({"permissions":{"tools":["env_exec"],"network":["tcp://mail.example:25","tls://mail.example:993"],
+            "credentials":{"mail":{"title":"Mail","kind":"login","origins":["tls://mail.example:993"]}},
             "environments":["work"],"profiles":["web"]},
             "tools":{"run":{"calls":["env_exec","env_list"],"read":["a"],"write":["b"],
-            "fetch":[{"url":"https://api.example/path"}]}}}))?;
+            "fetch":[{"url":"https://api.example/path"}]}}}),
+        )?;
         assert_eq!(a.tools.len(), 4);
         let search = parse(
             json!({"permissions":{"profiles":["personal"],"tools":["ask_user","request_credential"]},"tools":{"search":{"calls":["browser_snapshot","browser_enter_code","browser_dialog","browser_request_help"]}}}),
@@ -335,7 +420,7 @@ mod tests {
         {
             assert!(parse(json!({"permissions":{"network":[bad]}})).is_err());
         }
-        assert!(parse(json!({"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origin":"https://mail.example","id":null}}}})).is_err());
+        assert!(parse(json!({"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origins":["https://mail.example"],"id":null}}}})).is_err());
         Ok(())
     }
 
@@ -423,7 +508,7 @@ mod tests {
         let app = &fixture.app;
         let r = &app.runtime;
         r.create_automation("demo", "first").await?;
-        let edit = |tools: &[&str]| json!({"capsule":"demo","path":"capsule.json","content":json!({"tools":{},"permissions":{"tools":tools,"profiles":["web"],"environments":["work"],"credentials":{"mail":{"title":"Mail","kind":"login","origin":"https://mail.example"}}}}).to_string()});
+        let edit = |tools: &[&str]| json!({"capsule":"demo","path":"capsule.json","content":json!({"tools":{},"permissions":{"tools":tools,"profiles":["web"],"environments":["work"],"credentials":{"mail":{"title":"Mail","kind":"login","origins":["https://mail.example"]}}}}).to_string()});
         r.manage("capsule_write", &edit(&["env_list"])).await?;
         let original = load(app, "demo").await?;
         let other = app.store.db.scoped(uuid::Uuid::new_v4());

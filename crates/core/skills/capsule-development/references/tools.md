@@ -29,7 +29,7 @@ Write tools/main.js: import {twice} from '../lib/math.js'; export default async 
 Write tests.js: test('double',()=>assert(result===6));
 Write capsule.json: {"tools":{"double":{"description":"Double x","entry":"tools/main.js","export":"default","inputSchema":{"type":"object","properties":{"x":{"type":"number"}},"required":["x"],"additionalProperties":false},"tests":"tests.js"}}}
 
-Use multiple tools or named exports. Only relative .js imports within this capsule; no packages or host files. Each tool declares its own optional read (attachment IDs), write (output names), fetch (objects with url, methods e.g. ["GET"], optional credential alias). ctx provides DB (SQLite), files, fetch, console and shared storage.get/set. Each entry in capsule.json tools can declare calls (exact names, no wildcards). Use ctx.tools.search({query:'...'}) for metadata. Never override calls at invocation. No cycles; nested capsules use their own declarations. Scheduled calls must be permitted without interaction.
+Use multiple tools or named exports. Only relative .js imports within this capsule; no packages or host files. Each tool declares its own optional read (attachment IDs), write (output names), fetch (objects with url, methods e.g. ["GET"], credential bindings are separate). ctx provides DB (SQLite), files, fetch, console and shared storage.get/set. Each entry in capsule.json tools can declare calls (exact names, no wildcards). Use ctx.tools.search({query:'...'}) for metadata. Never override calls at invocation. No cycles; nested capsules use their own declarations. Scheduled calls must be permitted without interaction.
 
 <!-- requires: env_list -->
 Example with "calls":["env_list"]: export default async (_,ctx) => (await ctx.tools.call('env_list',{})).length;

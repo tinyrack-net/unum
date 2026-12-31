@@ -234,7 +234,7 @@ def accounts(admin, member):
     require(len(member.token) == 64 and '.' not in member.token, 'Expected opaque token')
     require(member.get('settings/providers')['providers'] == [], 'Shared provider')
     member.post('envs', name='member')
-    member.post('vault/secrets', kind='api_token', name='member', origin='https://example.test',
+    member.post('vault/secrets', kind='api_token', name='member', origins=['https://example.test'],
                 fields=dict(token=secrets.token_urlsafe()))
     obj = member.request('POST', 'attachments?name=probe.txt', content=b'member').json()['id']
     admin.request('GET', 'attachments/' + obj, status=404)

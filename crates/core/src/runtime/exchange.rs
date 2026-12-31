@@ -52,7 +52,7 @@ async fn answer(host: &mut impl Host, frame: Frame, data_calls: &mut usize) -> R
             host.budget().charge(query.to_string().len())?
         }
         Frame::Tool { arguments, .. } => host.budget().charge(arguments.to_string().len())?,
-        Frame::Read { .. } | Frame::CapsuleFetch { .. } | Frame::Fetch(_) => {
+        Frame::Read { .. } | Frame::Fetch(_) => {
             *data_calls += 1;
             limits::check("file/fetch calls", *data_calls, DATA_CALLS)?;
         }

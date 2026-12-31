@@ -53,13 +53,13 @@ def ref(view, name):
 
 stats = lambda: httpx.get(os.environ["TEST_SITE_LOCAL"] + "/stats").json()["logins"]  # noqa: E731
 
-check(vault.post("/secrets", json={"kind": "login", "name": "Legacy", "origin": SITE,
-                                  "fields": {"totp": "not-a-code"}}).status_code == 400,
+check(vault.post("/logins", json={"site": SITE, "entry": {"kind": "login", "name": "Legacy", "origins": [SITE],
+                                  "fields": {"totp": "not-a-code"}}}).status_code == 400,
       "the vault rejects new login seeds")
-secret = vault.post("/secrets", json={"kind": "login", "name": "Test site", "origin": SITE,
-                                      "fields": {"username": "ada", "password": "s3cret-Pa55"}}).json()["id"]
-other = vault.post("/secrets", json={"kind": "login", "name": "Other", "origin": "https://example.com",
-                                     "fields": {"username": "x", "password": "other-pass"}}).json()["id"]
+secret = vault.post("/logins", json={"site": SITE, "entry": {"kind": "login", "name": "Test site", "origins": [SITE],
+                                      "fields": {"username": "ada", "password": "s3cret-Pa55"}}}).json()["id"]
+other = vault.post("/logins", json={"site": "https://example.com", "entry": {"kind": "login", "name": "Other", "origins": ["https://example.com"],
+                                     "fields": {"username": "x", "password": "other-pass"}}}).json()["id"]
 check(httpx.post(os.environ["BASE"] + "/api/vault/browser/fill").status_code != 200,
       "no public endpoint for browser fill")
 sid = hub.post("/sessions").json()["id"]

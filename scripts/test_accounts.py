@@ -208,7 +208,7 @@ def check(data, mock):
         api('me', pair, status=401)
         api('auth/login', body=dict(password=password, device_name='legacy'), status=422)
         secret = api('vault/secrets', b, dict(kind='api_token', name='private',
-                     origin='https://example.test', fields={'token': secrets.token_hex()}))
+                     origins=['https://example.test'], fields={'token': secrets.token_hex()}))
         assert api('vault/secrets', a) == []
         api('vault/secrets/' + secret['id'], a, method='DELETE', status=404)
         checked = api('llm/connections/check', b, dict(connection=dict(

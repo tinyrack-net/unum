@@ -24,23 +24,47 @@ pub(super) fn asks(decision: Option<&String>) -> Result<bool> {
 fn binding(a: &CapsuleAccess, alias: &str, origin: &str) -> Result<uuid::Uuid> {
     a.credentials
         .get(alias)
-        .filter(|c| c.origin == origin)
+        .filter(|c| c.bound_origins.iter().any(|allowed| allowed == origin))
         .and_then(|c| c.id)
         .context("credential not linked for this destination")
 }
 
-pub(super) fn authorize_fetch(a: &CapsuleAccess, f: &mut Fetch, alias: Option<&str>) -> Result<bool> {
-    ensure!(f.credential.is_none(), "use a capsule credential alias");
-    let url = reqwest::Url::parse(&f.url)?;
+// Manifest grants, authorization and the backend GET transport use the same URL semantics.
+pub(super) fn fetch_url(raw: &str) -> Result<reqwest::Url> {
     ensure!(
-        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
-        "HTTPS required"
+        !raw.contains('\\') && !raw.chars().any(char::is_control) && raw.trim() == raw,
+        "invalid capsule fetch URL"
     );
+    let url = reqwest::Url::parse(raw).context("invalid capsule fetch URL")?;
+    ensure!(matches!(url.scheme(), "http" | "https"), "capsule fetch requires HTTP or HTTPS");
+    let authority = raw
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .filter(|a| !a.is_empty())
+        .context("capsule fetch requires a host")?;
+    ensure!(url.host_str().is_some_and(|h| !h.contains('*')), "capsule fetch requires an exact host");
+    ensure!(
+        !authority.contains('@') && url.username().is_empty() && url.password().is_none(),
+        "capsule fetch URL must not contain credentials"
+    );
+    ensure!(url.fragment().is_none(), "capsule fetch URL must not contain a fragment");
+    Ok(url)
+}
+
+pub(super) fn authorize_fetch(a: &CapsuleAccess, f: &mut Fetch) -> Result<bool> {
+    ensure!(f.credentials.is_empty(), "use a capsule credential alias");
+    let url = fetch_url(&f.url)?;
+    ensure!(!f.uses_secrets() || url.scheme() == "https", "capsule credential fetch requires HTTPS");
     let origin = url.origin().ascii_serialization();
     let ask = asks(a.network.get(&origin))?;
-    if let Some(alias) = alias {
-        f.credential = Some(binding(a, alias, &origin)?);
-    }
+    f.credentials = f
+        .aliases()
+        .into_iter()
+        .map(|name| {
+            let id = binding(a, &name, &origin)?;
+            Ok((name, id))
+        })
+        .collect::<Result<_>>()?;
     Ok(ask)
 }
 
@@ -49,6 +73,7 @@ fn resolve(data: &mut Value, a: &CapsuleAccess, origin: &str) -> Result<()> {
         Value::Object(o) => {
             for (k, v) in o {
                 if k == "credential" {
+                    ensure!(origin.starts_with("tls://"), "credentials require TLS");
                     *v = json!(binding(a, v.as_str().context("expected alias")?, origin)?);
                 } else {
                     resolve(v, a, origin)?;
@@ -65,7 +90,7 @@ fn resolve(data: &mut Value, a: &CapsuleAccess, origin: &str) -> Result<()> {
     Ok(())
 }
 
-fn endpoint(sockets: &Sockets, args: &Value) -> Result<String> {
+pub(super) fn endpoint(sockets: &Sockets, args: &Value) -> Result<String> {
     if args["op"] == "connect" {
         let port = u16::try_from(args["port"].as_u64().context("missing port")?)?;
         let tls = vault::tls_origin(args["hostname"].as_str().context("missing hostname")?, port)?;
@@ -118,7 +143,8 @@ impl<'a> ToolSockets<'a> {
         let _guard = access::credential_use(turn.server).await;
         ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
         turn.runtime.check_capsule_stamp(id, self.stamp).await?;
-        self.sockets.call(turn.vault, args).await
+        let approved = endpoint(&self.sockets, &args)?;
+        self.sockets.call_authorized(turn.vault, args, &approved).await
     }
 }
 
@@ -126,6 +152,78 @@ impl<'a> ToolSockets<'a> {
 mod tests {
     use super::*;
     use unum_proto::pods::CapsuleCredentialAccess;
+    #[test]
+    fn fetch_permission_is_exact_and_credentials_stay_on_https() -> Result<()> {
+        let mut a = CapsuleAccess::default();
+        let mut f: Fetch = serde_json::from_value(json!({"url":"http://localhost:8080/data"}))?;
+        a.network.insert("http://localhost:8080".into(), "ask".into());
+        assert!(authorize_fetch(&a, &mut f)?);
+        f.sign = Some("mail".into());
+        assert!(authorize_fetch(&a, &mut f).unwrap_err().to_string().contains("HTTPS"));
+        assert!(f.credentials.is_empty());
+        f.sign = None;
+        a.network.insert("http://localhost:8080".into(), "allow".into());
+        assert!(!authorize_fetch(&a, &mut f)?);
+        a.network.insert("http://localhost:8081".into(), "deny".into());
+        for raw in
+            ["https://localhost:8080", "http://localhost:8081", "http://localhost", "http://other:8080"]
+        {
+            f.url = raw.into();
+            assert!(authorize_fetch(&a, &mut f).is_err());
+        }
+        for raw in [
+            "ftp://host/",
+            "http://@host/",
+            "http://user:pw@host/",
+            "http://host/#frag",
+            "http://*.local",
+            "http://host:65536",
+        ] {
+            assert!(fetch_url(raw).is_err(), "{raw}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_fetch_capsule_bindings() -> Result<()> {
+        let mut access = CapsuleAccess::default();
+        let origin = "https://service.example";
+        let id = uuid::Uuid::new_v4();
+        access.network.insert(origin.into(), "ask".into());
+        access.credentials.insert(
+            "api".into(),
+            CapsuleCredentialAccess {
+                title: "Service".into(),
+                kind: "api_token".into(),
+                origins: vec!["https://service.example:444".into()],
+                fields: vec![],
+                bound_origins: vec![origin.into()],
+                id: Some(id),
+            },
+        );
+        let mut f: Fetch = serde_json::from_value(
+            json!({"url":origin,"sign":"api","secret_body":{"ref":"other","field":"token"}}),
+        )?;
+        assert!(authorize_fetch(&access, &mut f).is_err());
+        f.secret_body = None;
+        assert!(authorize_fetch(&access, &mut f)?);
+        assert_eq!(f.credentials["api"], id);
+        assert!(authorize_fetch(&access, &mut f).is_err());
+        f.credentials.clear();
+        access.network.insert(origin.into(), "deny".into());
+        assert!(authorize_fetch(&access, &mut f).is_err());
+        access.network.insert(origin.into(), "allow".into());
+        access.credentials.get_mut("api").unwrap().bound_origins.clear();
+        assert!(authorize_fetch(&access, &mut f).is_err());
+        access.credentials.get_mut("api").unwrap().bound_origins.push(origin.into());
+        for url in ["https://service.example:444", "http://service.example"] {
+            access.network.insert(url.into(), "allow".into());
+            f.url = url.into();
+            assert!(authorize_fetch(&access, &mut f).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn aliases_are_local_and_transport_specific() -> Result<()> {
         let mut access = CapsuleAccess::default();
@@ -137,12 +235,15 @@ mod tests {
             CapsuleCredentialAccess {
                 title: "Mail".into(),
                 kind: "login".into(),
-                origin: tls.into(),
+                origins: vec![],
+                fields: vec![],
+                bound_origins: vec![tls.into()],
                 id: Some(id),
             },
         );
         let mut packet = json!({"base64":[{"credential":"inbox","field":"password"}]});
         assert!(resolve(&mut packet, &access, "tcp://mail.example.com:993").is_err());
+        assert!(resolve(&mut packet, &access, "tls://mail.example.com:995").is_err());
         resolve(&mut packet, &access, tls)?;
         assert_eq!(packet["base64"][0]["credential"], json!(id));
         assert!(resolve(&mut packet, &access, tls).is_err());
@@ -153,10 +254,11 @@ mod tests {
         assert!(!status(&access).to_string().contains(&id.to_string()));
         let mut f: Fetch = serde_json::from_value(json!({"url":"https://mail.example.com/"}))?;
         access.network.insert("https://mail.example.com".into(), "ask".into());
-        assert!(authorize_fetch(&access, &mut f, None)?);
-        assert!(authorize_fetch(&access, &mut f, Some("inbox")).is_err());
-        f.credential = Some(id);
-        assert!(authorize_fetch(&access, &mut f, None).is_err());
+        assert!(authorize_fetch(&access, &mut f)?);
+        f.secret_body = Some(json!({"ref":"inbox","field":"password"}));
+        assert!(authorize_fetch(&access, &mut f).is_err());
+        f.credentials.insert("inbox".into(), id);
+        assert!(authorize_fetch(&access, &mut f).is_err());
         Ok(())
     }
 }

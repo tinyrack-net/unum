@@ -240,7 +240,7 @@ pub(super) async fn start(
     if preset(&vendor).is_none_or(|p| p.kind != LlmKind::Account) {
         return Err(invalid("unknown account provider"));
     }
-    let url = app.vault.provider_start(&vendor, access).map_err(|_| sign_in_failed())?;
+    let url = app.vault.accounts().provider_start(&vendor, access).map_err(|_| sign_in_failed())?;
     Ok(Json(AccountStarted { url }))
 }
 
@@ -322,8 +322,12 @@ async fn check_connection(
             if keep || preset(&vendor).is_none_or(|p| p.kind != LlmKind::Account) {
                 return Err(invalid("invalid account connection"));
             }
-            let id =
-                app.vault.provider_finish(&vendor, access, &callback).await.map_err(|_| sign_in_failed())?;
+            let id = app
+                .vault
+                .accounts()
+                .provider_finish(&vendor, access, &callback)
+                .await
+                .map_err(|_| sign_in_failed())?;
             let config = Config::Account { vendor };
             (build(config, Some(id), false, vec![], previous.as_ref()), Some(id))
         }
@@ -339,7 +343,12 @@ async fn check_connection(
                 }
             }
             let fresh = match &prepared.secret {
-                Some(secret) => Some(app.vault.create_draft(secret).await?),
+                Some(secret) => Some(
+                    app.vault
+                        .proxy_client()
+                        .create_connection_draft(secret, &prepared.config.endpoint().base_url)
+                        .await?,
+                ),
                 None => None,
             };
             let credential = fresh.or(previous.as_ref().filter(|_| keep).and_then(|p| p.credential));
@@ -638,9 +647,10 @@ fn sealed(
     }
     let bearer = token.is_some();
     let secret = (!fields.is_empty()).then(|| PutSecret {
+        origins: vec![endpoint.base_url],
         kind: SecretKind::ApiToken,
         name: "LLM connection".into(),
-        origin: endpoint.base_url,
+
         fields,
     });
     Ok(Prepared { config, secret, bearer, header_names })

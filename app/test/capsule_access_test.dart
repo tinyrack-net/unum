@@ -42,7 +42,7 @@ Future<_Api> _open(WidgetTester t, {bool accountsOnly = false}) async {
             'report': {
               'title': 'Reports',
               'kind': 'api_token',
-              'origin': 'https://a.example',
+              'origins': ['https://a.example'],
               'id': 'unavailable',
             },
           }
