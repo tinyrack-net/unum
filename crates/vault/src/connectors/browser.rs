@@ -276,18 +276,6 @@ impl BrowserVault {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sites_are_checked() {
-        assert_eq!(site_origin("github.com").ok().as_deref(), Some("https://github.com"));
-        assert!(site_origin("evil.com/x").is_err());
-        assert!(site_origin("").is_err());
-    }
-}
-
 pub struct Logins<'a>(pub(crate) &'a crate::App);
 impl Logins<'_> {
     /// A browser sign-in registration is granted separately from address suggestions.
@@ -308,5 +296,17 @@ impl Logins<'_> {
     }
     pub async fn browser_login_origin(&self, id: Uuid) -> Result<Option<String>, ApiError> {
         Ok(self.0.store.registration(id).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sites_are_checked() {
+        assert_eq!(site_origin("github.com").ok().as_deref(), Some("https://github.com"));
+        assert!(site_origin("evil.com/x").is_err());
+        assert!(site_origin("").is_err());
     }
 }

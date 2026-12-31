@@ -930,13 +930,13 @@ pub(crate) async fn call(
             if let Some(save) = save {
                 let dest = save.as_str().context("filename")?;
                 key("files", dest)?;
-                let response = transport::download(&turn.vault, &req).await?;
+                let response = transport::download(turn.vault, &req).await?;
                 let bytes = download_bytes(response, unum_proto::client::MAX_FILE_BYTES).await?;
                 let file = turn.server.attachments.stage(dest, bytes).await?;
                 turn.conv.show_attachments(std::slice::from_ref(&file)).await?;
                 json!(file)
             } else {
-                json!(transport::fetch(&turn.vault, &req, |_| true).await?)
+                json!(transport::fetch(turn.vault, &req, |_| true).await?)
             }
         }
         n if n.starts_with("capsule_") => r.manage(n, args).await?,
@@ -1105,7 +1105,7 @@ impl Chat<'_, '_> {
                     "Permissions changed; request the tool again"
                 );
                 self.sensitive = true;
-                Reply::Data(json!(transport::fetch(&turn.vault, &request, |_| true).await?))
+                Reply::Data(json!(transport::fetch(turn.vault, &request, |_| true).await?))
             }
             Frame::Fetch(mut f) => {
                 let decision = allowed(turn, "fetch").await?;
@@ -1124,7 +1124,7 @@ impl Chat<'_, '_> {
                     );
                 }
                 self.sensitive |= f.uses_secrets();
-                Reply::Data(json!(transport::fetch(&turn.vault, &f, |url| in_scope(grant, url)).await?))
+                Reply::Data(json!(transport::fetch(turn.vault, &f, |url| in_scope(grant, url)).await?))
             }
         })
     }

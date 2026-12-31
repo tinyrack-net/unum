@@ -33,7 +33,7 @@ pub struct Grant {
 pub enum Frame {
     Search(serde_json::Value),
     Tool { name: String, arguments: serde_json::Value },
-    Fetch(Fetch),
+    Fetch(Box<Fetch>),
     Net(serde_json::Value),
     Permissions(serde_json::Value),
     Read { name: String, offset: u64, length: u64 },

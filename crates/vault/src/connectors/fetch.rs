@@ -387,16 +387,7 @@ async fn send(app: Option<&App>, req: &Fetch) -> Result<FetchResult, ApiError> {
     } else {
         String::from_utf8(data).map_err(|_| invalid("response is not UTF-8; use binary or save_to"))?
     };
-    Ok(FetchResult {
-        status,
-        body,
-        binary: req.binary,
-        status_text,
-        url,
-        headers,
-        redirected: false,
-        ..Default::default()
-    })
+    Ok(FetchResult { status, body, binary: req.binary, status_text, url, headers, redirected: false })
 }
 fn resource_matches(resource: &str, url: &reqwest::Url) -> bool {
     let Ok(base) = reqwest::Url::parse(resource) else { return false };

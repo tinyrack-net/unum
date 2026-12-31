@@ -232,6 +232,63 @@ pub async fn refresh(http: &reqwest::Client, fields: &mut BTreeMap<String, Strin
     Ok(())
 }
 
+pub struct Client<'a>(pub(crate) &'a crate::Vault);
+impl Client<'_> {
+    pub async fn oauth_start(
+        &self,
+        req: &self::StartRequest,
+    ) -> Result<self::StartResponse, crate::ApiError> {
+        if let Some(id) = req.replace {
+            self.0.info(id).await?;
+        }
+        self.0
+            .0
+            .flows
+            .start(self.0.0.store.owner, req.clone())
+            .map_err(|e| crate::ApiError(crate::StatusCode::BAD_REQUEST, format!("{e:#}")))
+    }
+    pub async fn oauth_finish(&self, f: &self::FinishRequest) -> Result<crate::SecretInfo, crate::ApiError> {
+        let app = &self.0.0;
+        let flow = app.flows.take(app.store.owner, &f.state).ok_or_else(|| {
+            crate::ApiError(crate::StatusCode::BAD_REQUEST, "this sign-in expired or was already used".into())
+        })?;
+        let fields = self::finish(&app.http, &flow, f)
+            .await
+            .map_err(|e| crate::ApiError(crate::StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        let origin = crate::origin_of(&flow.req.resource)
+            .ok_or_else(|| crate::ApiError(crate::StatusCode::BAD_REQUEST, "bad resource".into()))?;
+        let info = match flow.req.replace {
+            Some(id) => {
+                let _guard = self.0.guard_replace(id).await?;
+                app.store
+                    .replace(
+                        id,
+                        crate::SecretKind::OAuth,
+                        &flow.req.name,
+                        Some(&origin),
+                        std::slice::from_ref(&origin),
+                        &fields,
+                    )
+                    .await?
+                    .ok_or_else(crate::not_found)?
+            }
+            None => {
+                app.store
+                    .create(
+                        crate::SecretKind::OAuth,
+                        &flow.req.name,
+                        Some(&origin),
+                        std::slice::from_ref(&origin),
+                        &fields,
+                    )
+                    .await?
+            }
+        };
+        app.store.record_use(info.id, "oauth", &flow.req.resource).await?;
+        Ok(info)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,62 +358,5 @@ mod tests {
         assert!(finish(&http, &flow, &wrong).await.unwrap_err().to_string().contains("unexpected issuer"));
         let missing = FinishRequest { iss: None, ..wrong };
         assert!(finish(&http, &flow, &missing).await.unwrap_err().to_string().contains("did not identify"));
-    }
-}
-
-pub struct Client<'a>(pub(crate) &'a crate::Vault);
-impl Client<'_> {
-    pub async fn oauth_start(
-        &self,
-        req: &self::StartRequest,
-    ) -> Result<self::StartResponse, crate::ApiError> {
-        if let Some(id) = req.replace {
-            self.0.info(id).await?;
-        }
-        self.0
-            .0
-            .flows
-            .start(self.0.0.store.owner, req.clone())
-            .map_err(|e| crate::ApiError(crate::StatusCode::BAD_REQUEST, format!("{e:#}")))
-    }
-    pub async fn oauth_finish(&self, f: &self::FinishRequest) -> Result<crate::SecretInfo, crate::ApiError> {
-        let app = &self.0.0;
-        let flow = app.flows.take(app.store.owner, &f.state).ok_or_else(|| {
-            crate::ApiError(crate::StatusCode::BAD_REQUEST, "this sign-in expired or was already used".into())
-        })?;
-        let fields = self::finish(&app.http, &flow, f)
-            .await
-            .map_err(|e| crate::ApiError(crate::StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-        let origin = crate::origin_of(&flow.req.resource)
-            .ok_or_else(|| crate::ApiError(crate::StatusCode::BAD_REQUEST, "bad resource".into()))?;
-        let info = match flow.req.replace {
-            Some(id) => {
-                let _guard = self.0.guard_replace(id).await?;
-                app.store
-                    .replace(
-                        id,
-                        crate::SecretKind::OAuth,
-                        &flow.req.name,
-                        Some(&origin),
-                        std::slice::from_ref(&origin),
-                        &fields,
-                    )
-                    .await?
-                    .ok_or_else(crate::not_found)?
-            }
-            None => {
-                app.store
-                    .create(
-                        crate::SecretKind::OAuth,
-                        &flow.req.name,
-                        Some(&origin),
-                        std::slice::from_ref(&origin),
-                        &fields,
-                    )
-                    .await?
-            }
-        };
-        app.store.record_use(info.id, "oauth", &flow.req.resource).await?;
-        Ok(info)
     }
 }
