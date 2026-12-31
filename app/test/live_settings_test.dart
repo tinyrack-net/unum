@@ -63,10 +63,15 @@ class _Api implements CoreApi {
   @override
   Future<String> mcpAccess() async => 'use';
 
+  int chatReads = 0;
   Completer<ChatSettings>? pendingChat;
   final modes = {'defaultSendMode': 'steer', 'steeringMode': 'all', 'followUpMode': 'one-at-a-time'};
   @override
-  Future<ChatSettings> chatSettings() async => pendingChat?.future ?? ChatSettings.fromJson(modes);
+  Future<ChatSettings> chatSettings() async {
+    chatReads++;
+    return pendingChat?.future ?? ChatSettings.fromJson(modes);
+  }
+
   @override
   Future<ChatSettings> updateChatSetting(ChatSetting field, String value) async {
     modes[field.name] = value;
@@ -116,6 +121,37 @@ Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page, {bool se
 }
 
 void main() {
+  testWidgets('warm navigation reuses reads; reconnect and invalidation still refresh', (t) async {
+    final s = _Session();
+    addTearDown(s.dispose);
+    s.queries.warmSettings();
+    s.queries.warmSettings();
+    await t.pump();
+    expect(s.api.chatReads, 1);
+    Future<void> open() => t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: ChatSettingsPage(session: s)),
+      ),
+    );
+    await open();
+    expect(find.byType(TRSkeleton), findsNothing);
+    await t.pumpAndSettle();
+    expect(s.api.chatReads, 1);
+    s.activity.resources.disconnect();
+    s.emit(0);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(s.api.chatReads, 2);
+    await t.pumpWidget(const SizedBox.shrink());
+    s.emit(1);
+    await open();
+    expect(find.byType(TRSkeleton), findsNothing);
+    await t.pumpAndSettle();
+    expect(s.api.chatReads, 3);
+  });
+
   for (final width in [360.0, 1280.0]) {
     testWidgets('chat settings keep labels, values and arrows aligned while loading at $width', (t) async {
       await t.binding.setSurfaceSize(Size(width, 844));

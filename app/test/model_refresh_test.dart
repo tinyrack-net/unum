@@ -115,6 +115,7 @@ void main() {
   testWidgets('Provider refresh failure retains cached connections and retries the read', (tester) async {
     final session = _Session();
     await session.queries.fetch(Queries.providers);
+    session.queries.changed('providers');
     session.api.offline = true;
     await tester.pumpWidget(_app(session));
     await tester.pumpAndSettle();
