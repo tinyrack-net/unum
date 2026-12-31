@@ -10,14 +10,15 @@ import 'package:unum_app/src/pages/chat_settings_page.dart';
 import 'package:unum_app/src/pages/developer_page.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
 import 'package:unum_app/src/pages/mcp_page.dart';
+import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/session.dart';
 
 class _Session extends AppSession {
-  _Session() : super.demo() {
+  _Session({bool connected = true}) : super.demo() {
     stage = AppStage.ready;
     developer = true;
     activity.resources.reload = null;
-    emit(0);
+    if (connected) emit(0);
   }
 
   @override
@@ -121,6 +122,60 @@ Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page, {bool se
 }
 
 void main() {
+  testWidgets('a late pre-snapshot response cannot replace the post-snapshot read', (t) async {
+    final s = _Session(connected: false);
+    addTearDown(s.dispose);
+    final pending = Completer<ChatSettings>();
+    final old = ChatSettings.fromJson(s.api.modes);
+    s.api.pendingChat = pending;
+    s.queries.warmSettings();
+    await t.pump();
+    s.api.pendingChat = null;
+    s.api.modes['defaultSendMode'] = 'interrupt';
+    s.emit(0);
+    s.queries.warmSettings();
+    await t.pump();
+    pending.complete(old);
+    await t.pump();
+    expect(s.api.chatReads, 2);
+    expect(s.queries.peek(Queries.chatSettings)!.defaultSendMode.wire, 'interrupt');
+  });
+
+  for (final boundary in ['first snapshot', 'disconnect', 'server restart', 'reconnect']) {
+    testWidgets('revalidate a warm chat setting across $boundary', (t) async {
+      final s = _Session(connected: boundary != 'first snapshot');
+      addTearDown(s.dispose);
+      s.queries.warmSettings();
+      await t.pump();
+      s.api.modes['defaultSendMode'] = 'interrupt';
+      if (boundary == 'disconnect' || boundary == 'reconnect') s.activity.resources.disconnect();
+      if (boundary != 'disconnect') {
+        s.activity.accept({
+          'type': 'snapshot',
+          'activities': [],
+          'resources': {
+            'instance_id': boundary == 'server restart' ? 'new' : 'test',
+            'projects': 0,
+            'conversations': 0,
+            'collections': {'chat_settings': boundary == 'first snapshot' ? 1 : 0},
+          },
+        });
+      }
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(body: ChatSettingsPage(session: s)),
+        ),
+      );
+      expect(find.byType(TRSkeleton), findsNothing);
+      await t.pumpAndSettle();
+      expect(s.api.chatReads, 2);
+      final field = find.byKey(const ValueKey(ChatSetting.defaultSendMode));
+      expect(t.widget<TRSelect<String>>(field).value, 'interrupt');
+    });
+  }
+
   testWidgets('warm navigation reuses reads; reconnect and invalidation still refresh', (t) async {
     final s = _Session();
     addTearDown(s.dispose);

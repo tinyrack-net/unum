@@ -41,7 +41,7 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
   Future<void> load({bool initial = false}) async {
     settings = await widget.session.queries.fetch(
       Queries.chatSettings,
-      staleTime: initial ? SessionQueries.settingsFreshness : Duration.zero,
+      staleTime: initial ? widget.session.queries.settingsFreshness : Duration.zero,
     );
   }
 

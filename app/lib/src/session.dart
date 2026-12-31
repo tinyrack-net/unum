@@ -66,6 +66,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   late final recovery = Recovery(_retry);
   late final activity = ActivityStore()
     ..resources.reload = _syncResources
+    // HTTP reads started before this snapshot cannot be tied to its version.
+    ..resources.onBaseline = () {
+      _queries?.invalidate([Queries.providers, Queries.chatSettings]);
+    }
     ..resources.invalidate = (keys) {
       for (final key in keys) {
         _queries?.changed(key);
@@ -242,7 +246,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   SessionQueries? _queries;
-  SessionQueries get queries => _queries ??= SessionQueries(api);
+  SessionQueries get queries =>
+      _queries ??= SessionQueries(api, hasBaseline: () => activity.resources.hasBaseline);
 
   @override
   void dispose() {

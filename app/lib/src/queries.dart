@@ -47,7 +47,8 @@ class _Entry {
 /// Per-login snapshots. Invalidating a read detaches its writer, not its
 /// awaiters. Versioned feed reads always start after their watermark.
 class SessionQueries {
-  SessionQueries(this.api);
+  SessionQueries(this.api, {this.hasBaseline});
+  final bool Function()? hasBaseline;
   final CoreApi api;
   final _clock = Stopwatch()..start();
   final _entries = <Query<Object?>, _Entry>{};
@@ -112,7 +113,7 @@ class SessionQueries {
 
   // Only navigation may reuse a recent result. Live updates, retries and
   // reconnects still use the normal network read, even within this window.
-  static const settingsFreshness = Duration(minutes: 1);
+  Duration get settingsFreshness => hasBaseline?.call() == true ? const Duration(minutes: 1) : Duration.zero;
 
   void warmSettings() {
     if (_closed) return;
