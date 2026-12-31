@@ -97,7 +97,7 @@ async def prompt_checks(c, token, cid, second, baseline):
             http.put('prompts', json=restored).raise_for_status()
             http.put('settings/policy', json={**policy, 'rules': {**policy['rules'], 'time_now': 'deny'}}).raise_for_status()
         return {'type': 'dismiss'}
-    ask = e2e.call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']})
+    ask = e2e.call('ask_user', {'questions': [{'type': 'single', 'question': 'Continue?', 'options': ['Yes', 'No']}]})
     _, reply = await e2e.chat(token, e2e.script(ask, '@say CHECK_INSTRUCTIONS'), cid,
                               on_request=reset)
     assert e2e.answer(reply) == 'present', reply
@@ -266,7 +266,7 @@ async def main():
         await save({**default, 'instructions': 'TEST-INSTRUCTION-842'})
         async with e2e.Chat(token) as chat:
             await chat.open(cid)
-            script = e2e.script(e2e.call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
+            script = e2e.script(e2e.call('ask_user', {'questions': [{'type': 'single', 'question': 'Continue?', 'options': ['Yes', 'No']}]}),
                                 '@say CHECK_INSTRUCTIONS')
             await chat.ws.send(json.dumps({'type': 'user_message', 'text': script}))
             events = []

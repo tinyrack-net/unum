@@ -236,7 +236,7 @@ async def tool_boundary(client, token, modes):
     async with Socket(token) as chat:
         await chat.open()
         await chat.snapshot([])
-        await chat.send('user_message', text='@call ask_user {"question":"Pick?","options":["A","B"]} @say stale')
+        await chat.send('user_message', text='@call ask_user {"questions": [{"type": "single", "question":"Pick?","options":["A","B"]}]} @say stale')
         while True:
             event = await chat.recv()
             assert event['type'] not in ('turn_done', 'error')

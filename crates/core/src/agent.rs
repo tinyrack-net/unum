@@ -75,7 +75,7 @@ fn user_tools() -> Vec<ToolSpec> {
     vec![
         spec(
             "ask_user",
-            "Ask the user and wait for the answer. Use for decisions you should not make alone. Ask one question with question/options, or several related questions at once with questions; each can allow multiple choices. The user can always type their own answer instead, so do not add an option for it.",
+            "Ask the user and wait for the answer. Use for decisions you should not make alone. Always send a questions array, even for one question. Use type multiple when inviting several selections. The user can always type their own answer instead, so do not add an option for it.",
             questions::schema(),
         ),
         spec(

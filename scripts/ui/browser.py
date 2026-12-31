@@ -119,7 +119,7 @@ async def main():
         await sem(page).get_by_role("textbox", name="Message Unum").click()
         await page.wait_for_timeout(200)
         open_ = json.dumps({"profile": profile, "url": f"{SITE}/choose"})
-        ask = json.dumps({"question": "How do you want to verify?", "options": ["Acme Guard app", "Approve on your Watch"]})
+        ask = json.dumps({"questions": [{"type": "single", "question": "How do you want to verify?", "options": ["Acme Guard app", "Approve on your Watch"]}]})
         await page.keyboard.type(
             f"Sign in @call browser_open {open_} "
             '@call browser_fill_secret {"profile":"' + profile + '","field":"username","ref":1} @call browser_click {"profile":"' + profile + '","ref":2} '
