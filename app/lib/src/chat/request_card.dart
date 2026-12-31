@@ -68,14 +68,27 @@ class RequestCard extends StatefulWidget {
 }
 
 class _RequestCardState extends State<RequestCard> with AutomaticKeepAliveClientMixin {
-  // Keep unfinished input when the transcript recycles offscreen rows.
+  // A restored request can mount before its sliver row has parent data.
+  // Wait until layout before asking the list to retain unfinished input.
+  bool _ready = false;
+
   @override
-  bool get wantKeepAlive => widget.state is RequestPending;
+  bool get wantKeepAlive => _ready && widget.state is RequestPending;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _ready = true;
+      if (wantKeepAlive) updateKeepAlive();
+    });
+  }
 
   @override
   void didUpdateWidget(RequestCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((oldWidget.state is RequestPending) != wantKeepAlive) updateKeepAlive();
+    if (_ready && (oldWidget.state is RequestPending) != wantKeepAlive) updateKeepAlive();
   }
 
   @override

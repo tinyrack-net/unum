@@ -42,6 +42,52 @@ void main() {
     responses.codes.clear();
   });
 
+  testWidgets('restored browser approval requests retention only after row layout', (t) async {
+    final row = GlobalKey();
+    final retained = <bool>[];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: ListView.builder(
+            itemCount: 1,
+            itemBuilder: (_, _) => NotificationListener<KeepAliveNotification>(
+              onNotification: (_) {
+                retained.add((row.currentContext!.findRenderObject()! as RenderBox).hasSize);
+                return false;
+              },
+              child: SizedBox(
+                key: row,
+                child: RequestCard(
+                  id: 'url',
+                  request: const ApprovalRequest(
+                    tool: 'browser_open',
+                    arguments: {
+                      'origin': 'https://example.test',
+                      'scope': 'once',
+                      'navigation': true,
+                      'profile': 'Demo',
+                      'tab': 'lookup',
+                    },
+                    summary: 'Open one URL',
+                  ),
+                  state: const RequestPending(),
+                  responder: responses,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(retained, [true]);
+    expect(t.getSize(find.byKey(row)).height, lessThan(600));
+    await t.tap(find.text('Allow once'));
+    expect(responses.replies, ['allow:url']);
+  });
+
   testWidgets('scrolling retains pending answers but releases resolved cards', (tester) async {
     final scroll = ScrollController(initialScrollOffset: 3000);
     addTearDown(scroll.dispose);
