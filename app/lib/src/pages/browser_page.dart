@@ -174,12 +174,10 @@ class _BrowserSettingsState extends State<BrowserSettings>
       TRToast.show(context, message: l.instructionsSaved, variant: TRStatusVariant.success);
     } else {
       releaseDraft();
-      _go(Routes.browserProfile(result.id));
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Routes.replaceLeaf(context, 'profiles/${Uri.encodeComponent(result.id)}');
+      }
     }
-  }
-
-  void _go(String path) {
-    if (mounted && ModalRoute.isCurrentOf(context) == true) context.go(path);
   }
 
   /// Both editors use the same fields, and keep them in place while loading.
@@ -281,7 +279,7 @@ class _BrowserSettingsState extends State<BrowserSettings>
       await run(() async {
         await widget.session.api.deleteBrowserProfile(profile.id);
         releaseDraft();
-        _go(Routes.settingsCategory(SettingsCategory.browser));
+        if (mounted && ModalRoute.isCurrentOf(context) == true) context.pop();
       });
     }
   }
@@ -314,7 +312,7 @@ class _BrowserSettingsState extends State<BrowserSettings>
     final l = context.l10n;
     final create = CollectionCreate(
       l.browserNewProfile,
-      _canCreate ? () => context.go(Routes.browserNew) : null,
+      _canCreate ? () => Routes.openChild(context, 'new') : null,
     );
     return SettingsPage(
       pattern: Collection(create: create),
@@ -349,7 +347,7 @@ class _BrowserSettingsState extends State<BrowserSettings>
                         ].join(' · '),
                       ),
                       disclosure: false,
-                      onPressed: () => context.go(Routes.browserProfile(p.id)),
+                      onPressed: () => Routes.openChild(context, 'profiles/${Uri.encodeComponent(p.id)}'),
                       trailing: TRIconButton(
                         appearance: AppAction.auxiliary,
                         label: '${l.directBrowserOpen} · ${p.name}',

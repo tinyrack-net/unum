@@ -36,8 +36,15 @@ class EnvironmentsPage extends _EnvironmentPage {
 }
 
 class EnvironmentSettingsPage extends _EnvironmentPage {
-  const EnvironmentSettingsPage({required super.session, required this.id, super.leading, super.key});
+  const EnvironmentSettingsPage({
+    required super.session,
+    required this.id,
+    this.parent = false,
+    super.leading,
+    super.key,
+  });
   final String id;
+  final bool parent;
   @override
   State<EnvironmentSettingsPage> createState() => _EnvironmentSettingsPageState();
 }
@@ -114,8 +121,8 @@ class _EnvironmentsPageState extends _EnvironmentState<EnvironmentsPage> {
     _visible = visible;
   }
 
-  void _create() => context.go(Routes.detail(SettingsCategory.environments, 'new'));
-  void _edit(EnvInfo env) => context.go(Routes.detail(SettingsCategory.environments, 'env-${env.name}'));
+  void _create() => Routes.openChild(context, 'new');
+  void _edit(EnvInfo env) => Routes.openChild(context, Uri.encodeComponent('env-${env.name}'));
   @override
   void _loaded(List<EnvInfo> envs) {
     widget.session.onScenario(context, 'env.create', _create);
@@ -149,7 +156,7 @@ class _EnvironmentsPageState extends _EnvironmentState<EnvironmentsPage> {
                   TRNavigationRow(
                     leading: const Icon(LucideIcons.monitor),
                     label: Text(context.l10n.thisUseThisComputer),
-                    onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.thisDevice)),
+                    onPressed: () => Routes.openChild(context, SettingsCategory.thisDevice.slug),
                   ),
                 ],
               ),
@@ -264,7 +271,7 @@ class _EnvironmentSettingsPageState extends _EnvironmentState<EnvironmentSetting
   @override
   void initState() {
     super.initState();
-    protect(widget.session, SettingsDraft.environment);
+    protect(widget.session, widget.parent ? SettingsDraft.parentEnvironment : SettingsDraft.environment);
   }
 
   @override
@@ -274,7 +281,7 @@ class _EnvironmentSettingsPageState extends _EnvironmentState<EnvironmentSetting
       _name = _description = _nameBase = _descriptionBase = _saveError = null;
       _access = null;
       _closed = false;
-      protect(widget.session, SettingsDraft.environment);
+      protect(widget.session, widget.parent ? SettingsDraft.parentEnvironment : SettingsDraft.environment);
     }
   }
 
@@ -325,7 +332,7 @@ class _EnvironmentSettingsPageState extends _EnvironmentState<EnvironmentSetting
     );
     if (mounted && success && close) {
       releaseDraft();
-      context.go(Routes.settingsCategory(SettingsCategory.environments));
+      context.pop();
     } else if (refresh && mounted) {
       await _refresh();
     }
@@ -552,8 +559,10 @@ class _EnvironmentSettingsPageState extends _EnvironmentState<EnvironmentSetting
                     disclosure: parent != null,
                     onPressed: parent == null
                         ? null
-                        : () =>
-                              context.go(Routes.detail(SettingsCategory.environments, 'env-${parent.name}')),
+                        : () => Routes.openChild(
+                            context,
+                            'parent/${Uri.encodeComponent('env-${parent.name}')}',
+                          ),
                   ),
                   TRNavigationRow.staticContent(
                     label: Text(l.environmentDistribution),

@@ -516,8 +516,12 @@ class SettingsCategoryList extends StatelessWidget {
                         ),
                   disclosure: compact,
                   selected: c == selected,
-                  onPressed: () =>
-                      context.go(Uri(path: Routes.settingsEntry(c), fragment: result.target).toString()),
+                  onPressed: () => context.go(
+                    Uri(
+                      path: query == null ? Routes.settingsEntry(c) : '${Routes.settingsSearch}/${c.slug}',
+                      fragment: result.target,
+                    ).toString(),
+                  ),
                 ),
           ];
           if (rows.isEmpty) continue;
@@ -597,17 +601,17 @@ class SkillEditorPage extends StatelessWidget {
 
 /// `/settings/<category>`.
 class SettingsCategoryPage extends StatelessWidget {
-  const SettingsCategoryPage({required this.session, required this.category, super.key});
+  const SettingsCategoryPage({required this.session, required this.category, this.linked = false, super.key});
+  final bool linked;
 
   final AppSession session;
   final SettingsCategory category;
 
   @override
   Widget build(BuildContext context) {
-    final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
-    final leading = category.parent != null
+    final leading = linked || category.parent != null
         ? const SettingsUp()
-        : compact
+        : TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact
         ? SettingsUp(label: context.l10n.settingsBackToSettings)
         : null;
     return switch (category) {
@@ -731,7 +735,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
 
   Future<LlmProviders?> _open(String id, {bool custom = false, void Function(ConnectionFlow)? onOpen}) =>
       context.push<LlmProviders>(
-        Routes.detail(SettingsCategory.model, id),
+        Routes.child(context, Uri.encodeComponent(id)),
         extra: (catalog: _connections!, custom: custom, onOpen: onOpen),
       );
 
@@ -1132,7 +1136,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
                 leading: const Icon(LucideIcons.userRound),
                 label: Text(l.accountProfile),
                 description: Text([if (me.displayName.isNotEmpty) me.displayName, me.email].join(' · ')),
-                onPressed: () => context.go(Routes.detail(SettingsCategory.account, me.id)),
+                onPressed: () => Routes.openChild(context, Uri.encodeComponent(me.id)),
               )
             else if (_accountError == null)
               const TRNavigationRow.staticContent(
@@ -1440,7 +1444,7 @@ class _UserManagementSettingsState extends State<UserManagementSettings> {
           if (user.hasPassword || user.hasOidc) _methods(l, user),
         ].join(' · '),
       ),
-      onPressed: () => context.go(Routes.detail(SettingsCategory.users, user.id)),
+      onPressed: () => Routes.openChild(context, Uri.encodeComponent(user.id)),
     );
   }
 
@@ -1449,7 +1453,7 @@ class _UserManagementSettingsState extends State<UserManagementSettings> {
     final l = context.l10n;
     final users = _users;
     final create = users != null && widget.session.status?.oidcOnly == false
-        ? CollectionCreate(l.accountCreate, () => context.go(Routes.detail(SettingsCategory.users, 'new')))
+        ? CollectionCreate(l.accountCreate, () => Routes.openChild(context, 'new'))
         : null;
     return SettingsPage(
       pattern: Collection(create: create),
@@ -1569,8 +1573,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         account: _target,
         profile: _profile,
         canReset: _canUsePassword(widget.session, _target) && _target?.status == AccountStatus.active,
-        onSaved: () =>
-            context.go(Routes.settingsCategory(_profile ? SettingsCategory.account : SettingsCategory.users)),
+        onSaved: () => context.pop(),
       );
     }
     return SettingsPage(

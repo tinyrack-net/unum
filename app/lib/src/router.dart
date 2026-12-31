@@ -233,6 +233,32 @@ abstract final class Routes {
     SettingsCategory.scheduledTasks => schedules,
     _ => detail(category, 'browse'),
   };
+  // A drill-down belongs to the page that opened it, including when that
+  // page is itself a search result or a cross-reference. The global search
+  // navigator is pushed over the shell; keep that imperative stack intact.
+  static String child(BuildContext context, String suffix) =>
+      '${GoRouterState.of(context).matchedLocation}/$suffix';
+
+  static void openChild(BuildContext context, String suffix) {
+    final path = child(context, suffix);
+    if (path.startsWith('$search/')) {
+      context.push<void>(path);
+    } else {
+      context.go(path);
+    }
+  }
+
+  // Creation and rename replace the editor, not the stack underneath it.
+  static void replaceLeaf(BuildContext context, String suffix) {
+    final path = GoRouterState.of(context).matchedLocation;
+    final next = '${path.substring(0, path.lastIndexOf('/'))}/$suffix';
+    if (path.startsWith('$search/')) {
+      context.pushReplacement(next);
+    } else {
+      context.go(next);
+    }
+  }
+
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   // Preserve public flat URLs while stacking child pages over their parent in settings.
   static String settingsEntry(SettingsCategory c) => switch (c.parent) {
@@ -389,9 +415,9 @@ List<GoRoute> _legacyCapsules(String prefix) => [
   GoRoute(path: '${prefix}capsules/:id', redirect: (_, s) => Routes.capsuleManage(s.pathParameters['id']!)),
 ];
 
-GoRoute _agentEditor(AppSession session, String prefix) => _detail(
+GoRoute _agentEditor(AppSession session) => _detail(
   session,
-  '$prefix:id',
+  ':id',
   (s) => InstructionsPage(
     session: session,
     id: s.pathParameters['id'],
@@ -410,7 +436,20 @@ GoRoute _agentEditor(AppSession session, String prefix) => _detail(
   ],
 );
 
-GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
+GoRoute _mcpDetail(AppSession session, String path) => _detail(
+  session,
+  path,
+  (s) => McpPage(session: session, id: s.pathParameters['id']!),
+  draft: SettingsDraft.mcp,
+  routes: [_detail(session, 'tools', (s) => McpToolsPage(session: session, id: s.pathParameters['id']!))],
+);
+
+GoRoute _categoryRoute(
+  AppSession session,
+  SettingsCategory category, {
+  String prefix = '',
+  bool linked = false,
+}) {
   // Preserve project scope and escaped IDs on pre-library bookmarks.
   GoRoute legacy(String path) => GoRoute(
     path: path,
@@ -420,23 +459,23 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     },
   );
   return GoRoute(
-    path: category.slug,
+    path: '$prefix${category.slug}',
     onExit: switch (category) {
       SettingsCategory.thisDevice => (_, _) => session.settingsExits.check(SettingsDraft.server),
       SettingsCategory.policy => (_, _) => session.settingsExits.check(SettingsDraft.permissions),
       SettingsCategory.instructions => (_, _) => session.settingsExits.check(SettingsDraft.instructions),
       _ => null,
     },
-    pageBuilder: (context, state) => settingsPage(
-      context,
-      key: ValueKey(category),
-      child: state.uri.fragment.isEmpty
-          ? SettingsCategoryPage(session: session, category: category)
-          : SettingsTarget(
-              section: state.uri.fragment,
-              child: SettingsCategoryPage(session: session, category: category),
-            ),
-    ),
+    pageBuilder: (context, state) {
+      Widget page = SettingsCategoryPage(session: session, category: category, linked: linked);
+      if (state.uri.fragment.isNotEmpty && state.uri.path == state.matchedLocation) {
+        page = SettingsTarget(section: state.uri.fragment, child: page);
+      }
+      if (state.matchedLocation.startsWith('${Routes.search}/')) {
+        page = TRSurface.page(child: SafeArea(child: page));
+      }
+      return settingsPage(context, key: ValueKey(state.matchedLocation), child: page);
+    },
     routes: switch (category) {
       SettingsCategory.agents => [
         for (final child in SettingsCategory.destinations.where((c) => c.parent == category))
@@ -446,7 +485,7 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
             (_) => SettingsCategoryPage(session: session, category: child),
             draft: child == SettingsCategory.instructions ? SettingsDraft.instructions : null,
           ),
-        _agentEditor(session, ''),
+        _agentEditor(session),
       ],
       SettingsCategory.model => [
         _detail(
@@ -460,7 +499,9 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           draft: SettingsDraft.provider,
         ),
       ],
+      SettingsCategory.thisDevice => [_categoryRoute(session, SettingsCategory.mcp, linked: true)],
       SettingsCategory.environments => [
+        _categoryRoute(session, SettingsCategory.thisDevice, linked: true),
         _detail(
           session,
           ':id',
@@ -470,6 +511,19 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
             leading: const SettingsUp(),
           ),
           draft: SettingsDraft.environment,
+          routes: [
+            _detail(
+              session,
+              'parent/:parentId',
+              (s) => EnvironmentSettingsPage(
+                session: session,
+                id: s.pathParameters['parentId']!,
+                leading: const SettingsUp(),
+                parent: true,
+              ),
+              draft: SettingsDraft.parentEnvironment,
+            ),
+          ],
         ),
       ],
       SettingsCategory.account || SettingsCategory.users => [
@@ -488,9 +542,16 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
       SettingsCategory.vault => [
         _detail(
           session,
-          ':id',
-          (s) => VaultDetailPage(session: session, id: s.pathParameters['id']!),
+          ':secret',
+          (s) => VaultDetailPage(session: session, id: s.pathParameters['secret']!),
           draft: SettingsDraft.vault,
+          routes: [
+            _capsuleDetail(session, 'usage/capsules/:id/manage'),
+            _categoryRoute(session, SettingsCategory.model, prefix: 'usage/', linked: true),
+            // A resolved service skips the list. An ambiguous service opens it.
+            _mcpDetail(session, 'usage/service/:id'),
+            _categoryRoute(session, SettingsCategory.mcp, prefix: 'usage/', linked: true),
+          ],
         ),
       ],
       SettingsCategory.developer => [
@@ -567,17 +628,8 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           draft: SettingsDraft.skill,
         ),
       ],
-      SettingsCategory.mcp => [
-        _detail(
-          session,
-          ':id',
-          (s) => McpPage(session: session, id: s.pathParameters['id']!),
-          draft: SettingsDraft.mcp,
-          routes: [
-            _detail(session, 'tools', (s) => McpToolsPage(session: session, id: s.pathParameters['id']!)),
-          ],
-        ),
-      ],
+      SettingsCategory.mcp => [_mcpDetail(session, ':id')],
+      SettingsCategory.files || SettingsCategory.notes || SettingsCategory.scheduledTasks when linked => [],
       SettingsCategory.files => [legacy('browse'), GoRoute(path: 'manage', redirect: (_, _) => Routes.files)],
       SettingsCategory.notes => [legacy('browse'), legacy('browse/:id'), legacy(':id')],
       SettingsCategory.scheduledTasks => [
@@ -650,7 +702,11 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
       }
       final developer = Routes.settingsCategory(SettingsCategory.developer);
       if (!session.developer &&
-          [developer, '${Routes.search}$developer'].any((p) => path == p || path.startsWith('$p/'))) {
+          [
+            developer,
+            '${Routes.search}$developer',
+            '${Routes.settingsSearch}/${SettingsCategory.developer.slug}',
+          ].any((p) => path == p || path.startsWith('$p/'))) {
         return Routes.settings;
       }
       // Signed in: the one-time setup parameters have done their job; drop
@@ -784,34 +840,8 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
           ),
           _capsuleDetail(session, 'capsules/:id'),
           ..._legacyCapsules('settings/'),
-          _agentEditor(session, 'settings/agents/'),
-          _detail(
-            session,
-            'settings/mcp/:id',
-            (s) => McpPage(session: session, id: s.pathParameters['id']!),
-            draft: SettingsDraft.mcp,
-            routes: [
-              _detail(session, 'tools', (s) => McpToolsPage(session: session, id: s.pathParameters['id']!)),
-            ],
-          ),
-          _detail(
-            session,
-            'settings/skills/:id',
-            (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!),
-            draft: SettingsDraft.skill,
-          ),
           for (final c in SettingsCategory.destinations)
-            _detail(
-              session,
-              'settings/${c.slug}',
-              (s) => SettingsCategoryPage(session: session, category: c),
-              draft: switch (c) {
-                SettingsCategory.thisDevice => SettingsDraft.server,
-                SettingsCategory.policy => SettingsDraft.permissions,
-                SettingsCategory.instructions => SettingsDraft.instructions,
-                _ => null,
-              },
-            ),
+            _categoryRoute(session, c, prefix: 'settings/', linked: true),
         ],
       ),
       StatefulShellRoute(
@@ -890,6 +920,9 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
                       key: state.pageKey,
                       child: SettingsSearchPage(session: session),
                     ),
+                    routes: [
+                      for (final c in SettingsCategory.destinations) _categoryRoute(session, c, linked: true),
+                    ],
                   ),
                   ..._legacyCapsules(''),
                   for (final c in SettingsCategory.destinations) _categoryRoute(session, c),

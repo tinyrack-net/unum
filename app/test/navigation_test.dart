@@ -797,6 +797,7 @@ void main() {
           ...pages,
           '/settings/developer',
           '/search/settings/developer',
+          '/settings/search/developer',
           for (final page in pages) '/search$page',
         ]) {
           router.go('/settings/about');

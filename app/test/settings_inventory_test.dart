@@ -334,15 +334,17 @@ void main() {
         GoRoute(
           path: '/settings/browser',
           builder: (_, _) => BrowserSettings(session: session),
-        ),
-        GoRoute(
-          path: '/settings/browser/new',
-          onExit: (_, _) => session.settingsExits.check(SettingsDraft.browserProfile),
-          builder: (_, _) => BrowserSettings(session: session, creating: true),
-        ),
-        GoRoute(
-          path: '/settings/browser/profiles/:name',
-          builder: (_, state) => BrowserSettings(session: session, profile: state.pathParameters['name']),
+          routes: [
+            GoRoute(
+              path: 'new',
+              onExit: (_, _) => session.settingsExits.check(SettingsDraft.browserProfile),
+              builder: (_, _) => BrowserSettings(session: session, creating: true),
+            ),
+            GoRoute(
+              path: 'profiles/:name',
+              builder: (_, state) => BrowserSettings(session: session, profile: state.pathParameters['name']),
+            ),
+          ],
         ),
       ],
     );
@@ -383,6 +385,7 @@ void main() {
     await t.tap(find.text(l.commonDelete).last);
     await t.pumpAndSettle();
     expect(session.api.profiles, ['default']);
+    expect(router.state.uri.path, '/settings/browser');
   });
 
   testWidgets('browser reset requires fresh consent after cancellation or failure', (t) async {

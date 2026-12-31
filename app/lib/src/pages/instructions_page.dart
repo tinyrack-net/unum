@@ -312,7 +312,7 @@ class _InstructionsPageState extends State<InstructionsPage>
     if (remove || creating) {
       releaseDraft();
       if (ModalRoute.isCurrentOf(context) == true) {
-        context.go(Routes.settingsCategory(SettingsCategory.agents));
+        context.pop();
       }
     } else {
       TRToast.show(context, message: context.l10n.instructionsSaved, variant: TRStatusVariant.success);
@@ -330,8 +330,12 @@ class _InstructionsPageState extends State<InstructionsPage>
   }
 
   void open(String id, {String? copy}) {
-    final path = Routes.detail(SettingsCategory.agents, id);
-    context.go(copy == null ? path : Uri(path: path, queryParameters: {'copy': copy}).toString());
+    final path = Uri.encodeComponent(id);
+    if (copy == null) {
+      Routes.openChild(context, path);
+    } else {
+      Routes.replaceLeaf(context, Uri(path: path, queryParameters: {'copy': copy}).toString());
+    }
   }
 
   @override
@@ -355,7 +359,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                 TRNavigationRow(
                   label: Text(l.instructionsGlobal),
                   description: Text(l.instructionsGlobalHint),
-                  onPressed: () => context.go(Routes.settingsEntry(SettingsCategory.instructions)),
+                  onPressed: () => Routes.openChild(context, 'instructions/global'),
                 ),
               ],
             ),
@@ -578,12 +582,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                     onPressed: busy || dirty
                         ? null
                         : () {
-                            final path = Routes.agentPreview(a.id);
-                            if (GoRouterState.of(context).uri.path.startsWith('${Routes.search}/')) {
-                              context.push('${Routes.search}$path');
-                            } else {
-                              context.go(path);
-                            }
+                            Routes.openChild(context, 'preview');
                           },
                   ),
                 TRNavigationRow(

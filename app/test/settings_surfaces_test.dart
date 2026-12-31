@@ -65,6 +65,43 @@ class _Overlays extends RecursiveAstVisitor<void> {
   }
 }
 
+// Search and the regular settings navigator must expose the same drill-downs.
+const _mcpParents = ['this-device', 'environments/this-device', 'vault/:secret/usage'];
+final _collections = [
+  'vault/:secret/usage/model',
+  'environments/this-device',
+  for (final prefix in _mcpParents) '$prefix/mcp',
+];
+final _details = [
+  'vault/:secret/usage/capsules/:id/manage',
+  'developer/prompts',
+  'developer/prompts/system',
+  'developer/prompts/:group',
+  'developer/prompts/:group/:id',
+  'archive/browse',
+];
+final _editors = [
+  'users/:id',
+  'agents/instructions/global',
+  'agents/:id',
+  'agents/:id/preview',
+  'developer/prompts/system/:id',
+  'browser/new',
+  'browser/profiles/:profile',
+  'skills/:id',
+  'mcp/:id',
+  'mcp/:id/tools',
+  'model/:id',
+  'environments/:id',
+  'account/:id',
+  'vault/:secret',
+  'vault/:secret/usage/model/:id',
+  'vault/:secret/usage/service/:id',
+  'vault/:secret/usage/service/:id/tools',
+  'environments/:id/parent/:parentId',
+  for (final prefix in _mcpParents) ...['$prefix/mcp/:id', '$prefix/mcp/:id/tools'],
+];
+
 void main() {
   testWidgets('settings routes include only inventoried destinations and redirects', (t) async {
     final session = AppSession();
@@ -77,34 +114,20 @@ void main() {
       ],
       unorderedEquals([
         for (final c in SettingsCategory.values) Routes.settingsCategory(c),
+        for (final c in SettingsCategory.destinations) '/settings/search/${c.slug}',
+        for (final suffix in [..._collections, ..._details, ..._editors]) ...[
+          '/settings/$suffix',
+          '/settings/search/$suffix',
+        ],
         for (final suffix in [
           'search',
           'files/manage',
-          'users/:id',
-          'agents/instructions/global',
           'files/browse',
-          'archive/browse',
           'notes/browse',
           'notes/browse/:id',
           'devices',
           'features',
           ':unknown',
-          'agents/:id',
-          'agents/:id/preview',
-          'developer/prompts',
-          'developer/prompts/system',
-          'developer/prompts/system/:id',
-          'developer/prompts/:group',
-          'developer/prompts/:group/:id',
-          'browser/new',
-          'browser/profiles/:profile',
-          'skills/:id',
-          'mcp/:id',
-          'mcp/:id/tools',
-          'model/:id',
-          'environments/:id',
-          'account/:id',
-          'vault/:id',
           'notes/:id',
           'capsules/:id',
           'scheduled-tasks/browse',
@@ -125,19 +148,26 @@ void main() {
       _Role.shell: ['/settings'],
       _Role.chat: ['/', '/new', '/p/:project', '/c/:id', '/search/c/:id', '/search/p/:project'],
       _Role.search: ['/search', for (final c in SettingsCategory.destinations) '/search/settings/${c.slug}'],
-      _Role.collection: ['/notes', '/capsules', '/files', '/scheduled-tasks'],
-      _Role.detail: ['/capsules/:id/manage', '/scheduled-tasks/:task', '/search/scheduled-tasks/:task'],
+      _Role.collection: [
+        '/notes',
+        '/capsules',
+        '/files',
+        '/scheduled-tasks',
+        for (final path in _collections) '/search/settings/$path',
+      ],
+      _Role.detail: [
+        '/capsules/:id/manage',
+        '/scheduled-tasks/:task',
+        '/search/scheduled-tasks/:task',
+        for (final path in _details) '/search/settings/$path',
+      ],
       _Role.editor: [
         '/notes/:id',
         '/search/notes/:id',
         '/scheduled-tasks/new',
         '/scheduled-tasks/:task/edit',
         '/scheduled-tasks/:task/duplicate',
-        '/search/settings/agents/:id',
-        '/search/settings/agents/:id/preview',
-        '/search/settings/mcp/:id',
-        '/search/settings/mcp/:id/tools',
-        '/search/settings/skills/:id',
+        for (final path in _editors) '/search/settings/$path',
       ],
       _Role.viewer: ['/capsules/:id', '/search/capsules/:id'],
       _Role.redirect: ['/search/settings/capsules', '/search/settings/capsules/:id'],

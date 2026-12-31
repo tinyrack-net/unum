@@ -4,7 +4,6 @@ import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
 import 'system_prompts_page.dart' show promptsCustomized;
 
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -110,7 +109,7 @@ class _DeveloperPageState extends State<DeveloperPage> {
             TRNavigationRow(
               label: Text(l.settingsPrompts),
               description: Text(l.promptsHint),
-              onPressed: () => context.go(Routes.prompts),
+              onPressed: () => Routes.openChild(context, 'prompts'),
             ),
           ],
         ),

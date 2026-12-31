@@ -124,7 +124,7 @@ class _SkillsSettingsState extends State<SkillsSettings>
   @override
   Widget build(BuildContext context) {
     final skills = _skills;
-    final create = CollectionCreate(context.l10n.skillsNewSkill, () => context.go(Routes.skill('new')));
+    final create = CollectionCreate(context.l10n.skillsNewSkill, () => Routes.openChild(context, 'new'));
     return SettingsPage(
       pattern: Collection(
         create: create,
@@ -160,7 +160,7 @@ class _SkillsSettingsState extends State<SkillsSettings>
                   _skillRow(
                     context,
                     s,
-                    onOpen: () => context.go(Routes.skill(s.id)),
+                    onOpen: () => Routes.openChild(context, Uri.encodeComponent(s.id)),
                     onToggle: commandActive(s.id) ? null : (v) => _toggle(s, v),
                   ),
               ],
@@ -422,7 +422,7 @@ class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEdi
         if (_error?.contains('skill changed') ?? false) _error = context.l10n.draftConflict;
       },
     );
-    if (mounted && created != null) context.go(Routes.skill(created!));
+    if (mounted && created != null) Routes.replaceLeaf(context, Uri.encodeComponent(created!));
   }
 
   bool _removing = false;
