@@ -12,6 +12,7 @@ mod browser;
 mod catalog;
 mod chat;
 mod composition;
+mod connect;
 mod context;
 mod db;
 mod devices;
@@ -52,6 +53,9 @@ use crate::store::Store;
 #[derive(Debug, Parser)]
 #[command(version, about = "Unum server")]
 pub struct Args {
+    // Loaded only in serve(), never from ambient credentials in TestApp or runtime children.
+    #[arg(skip)]
+    pub(crate) connect: Arc<connect::Controller>,
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
     /// Offline, single-use legacy primary account binding. Read the original OIDC subject from stdin.
@@ -218,6 +222,17 @@ async fn serve() -> Result<()> {
     if args.restore_legacy_oidc_admin {
         return legacy_oidc::run(&store, &auth).await;
     }
+    let vault_key = args.vault_key_file.clone().unwrap_or_else(|| args.data_dir.join("vault/master.key"));
+    // After migrations and before listeners, background jobs or Connect writers.
+    // A failed optional identity must never take down ordinary direct access.
+    // Never create a key in an external deployment's disposable filesystem.
+    let local_dir = (db.sqlite
+        && args.database_url.is_none()
+        && args.hub_database_url.is_none()
+        && args.vault_database_url.is_none()
+        && args.vault_key_file.is_none())
+    .then_some(args.data_dir.as_path());
+    args.connect = connect::Controller::configure(&db.pool, &vault_key, local_dir).await;
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let hub =
         Environments::open(args.data_dir.join("environments"), args.hub_database_url.as_deref()).await?;
@@ -245,6 +260,8 @@ async fn serve() -> Result<()> {
     }
     let app = App::assemble(args, db, store, auth, (accounts, hub, vault, browser_vault), setup_code).await?;
     app.start_maintenance();
+    let central = app.args.connect.clone();
+    central.start(&app).await;
     let setup_for_app = app.setup_code.clone();
     let listen = listener.local_addr()?;
     tokio::spawn(scheduler::worker(app.clone()));
@@ -255,6 +272,8 @@ async fn serve() -> Result<()> {
         std::io::stdout().flush()?;
     }
     info!(addr = %listen, "unum-server listening");
-    axum::serve(listener, router).await?;
+    let result = axum::serve(listener, router).await;
+    central.shutdown().await;
+    result?;
     Ok(())
 }

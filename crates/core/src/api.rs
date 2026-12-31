@@ -42,6 +42,9 @@ use crate::{
 
 pub(crate) mod accounts;
 mod browser_watch;
+pub(crate) mod connect;
+mod connect_stream;
+pub(crate) use connect_stream::serve_connect_stream;
 pub(crate) mod connections;
 mod direct_browser;
 mod instructions;
@@ -54,11 +57,30 @@ mod note_api;
 mod schedules;
 mod search;
 
+/// In-process only. The activated session supplies both authenticated extensions.
+pub(crate) fn connect_read_routes() -> Router {
+    let reads = Router::new()
+        .route("/me", axum::routing::get_service(accounts::routes()))
+        .route("/status", get(status))
+        .route("/envs", get(list_envs))
+        .route("/projects", get(list_projects))
+        .route("/projects/{id}", get(get_project))
+        .route("/projects/{id}/conversation-count", get(project_conversation_count))
+        .route("/conversations/{id}/summary", get(conversation_summary))
+        .route("/conversations", get(list_conversations))
+        .route("/conversations/page", get(conversation_page))
+        .route("/files/{id}", get(file_detail))
+        .route("/attachments/{id}", get(download_attachment))
+        .route("/attachments/{id}/thumbnail", get(attachment_thumbnail));
+    Router::new().nest("/api", reads)
+}
+
 pub fn router(app: Arc<crate::App>) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
 
     let api = Router::new()
         .merge(accounts::routes())
+        .merge(connect::routes())
         .route("/status", get(status))
         .route("/setup", post(setup))
         .route("/setup/check", post(check_setup))
@@ -74,7 +96,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
         .route("/sessions", get(list_sessions))
-        .route("/sessions/{id}", delete(delete_session))
+        .route("/sessions/{id}", delete(delete_session).patch(rename_session))
         .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/events", get(activity_events))
         .route("/search", get(search::search))
@@ -216,12 +238,26 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/ws/direct-browser/{profile}", get(direct_browser::open))
         .route("/ws/browser-watch/{conversation}/{tab}", get(browser_watch::open))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
+        .merge(crate::connect::transport::routes(app.clone()))
         .merge(app.hub.routes())
         .nest("/api", api)
         .fallback_service(web)
         // Native and web clients may be served from another origin. Auth is
         // bearer-token based, so permissive CORS does not expose cookies.
         .layer(axum::middleware::from_fn_with_state(app, authorize))
+        .layer(axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let private = req.uri().path() == "/api/connect/notifications";
+                let mut response = next.run(req).await;
+                if private {
+                    response.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                }
+                response
+            },
+        ))
         .layer(CorsLayer::very_permissive())
 }
 
@@ -286,6 +322,14 @@ impl Authed {
     }
 }
 
+pub(crate) fn authenticated_scope(root: &Arc<crate::App>, session: &Session) -> Result<AppState, ApiError> {
+    let scope = root.for_owner(session.owner);
+    if !scope.is_active() {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "account disabled"));
+    }
+    Ok(scope)
+}
+
 // The only HTTP boundary that creates a user scope. No identity from a
 // path, request body or token prefix is trusted. Public endpoints handle
 // setup/SSO against the directory and never inherit a caller-selected owner.
@@ -319,10 +363,7 @@ async fn authorize(
         root.for_owner(crate::PRIMARY)
     } else {
         let Authed(session) = Authed::required(&root.store, bearer(&parts).as_deref()).await?;
-        let scope = root.for_owner(session.owner);
-        if !scope.is_active() {
-            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "account disabled"));
-        }
+        let scope = authenticated_scope(&root, &session)?;
         parts.extensions.insert(session);
         scope
     };
@@ -561,6 +602,33 @@ async fn list_sessions(
     Authed(s): Authed,
 ) -> ApiResult<Vec<SessionView>> {
     Ok(Json(app.store.sessions().await.iter().map(|x| session_view(x, s.id)).collect()))
+}
+
+async fn rename_session(
+    Extension(app): Extension<AppState>,
+    Authed(actor): Authed,
+    Path(id): Path<Uuid>,
+    Json(body): Json<unum_proto::client::RenameSession>,
+) -> Result<StatusCode, ApiError> {
+    let name = unum_proto::connect::connect_device_name(&body.name)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "invalid session name"))?;
+    let result = sqlx::query(
+        "UPDATE sessions SET name=$1 WHERE owner_id=$2 AND id=$3
+        AND EXISTS (SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.owner_id
+          WHERE s.owner_id=$2 AND s.id=$4 AND a.status='active')",
+    )
+    .bind(name)
+    .bind(app.owner.to_string())
+    .bind(id.to_string())
+    .bind(actor.id.to_string())
+    .execute(&app.store.db.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "session service unavailable"))?;
+    if result.rows_affected() != 1 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
+    }
+    app.store.db.changed("sessions");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_session(
@@ -1078,41 +1146,75 @@ async fn activity_events(
     axum::extract::Query(options): axum::extract::Query<unum_proto::client::ActivityOptions>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let guard = app.clone();
-    ws.on_upgrade(move |mut socket| {
-        guarded(guard, session.id, async move {
-            let sidebar = &app.conversations.sidebar;
-            let period = Duration::from_secs(20);
-            let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            'resync: loop {
-                let Ok((mut event, mut events)) = sidebar.subscribe(options.sparse).await else {
-                    warn!("activity snapshot unavailable");
-                    return;
-                };
-                loop {
-                    let Ok(text) = serde_json::to_string(&event) else { return };
-                    if socket.send(Message::Text(text.into())).await.is_err() {
-                        return;
-                    }
-                    event = loop {
-                        tokio::select! {
-                            _ = heartbeat.tick() => break sidebar.heartbeat(),
-                            frame = socket.recv() => match frame {
-                                None | Some(Err(_) | Ok(Message::Close(_))) => return,
-                                _ => continue,
-                            },
-                            result = events.recv() => match result {
-                                Ok(change) => break change,
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue 'resync,
-                                Err(_) => return,
-                            }
-                        }
-                    };
-                }
-            }
-        })
+    ws.on_upgrade(move |socket| {
+        guarded(app.clone(), session.id, activity_session(app, AppStream::Direct(socket.split()), options))
     })
+}
+
+enum AppStream {
+    Direct((futures::stream::SplitSink<WebSocket, Message>, futures::stream::SplitStream<WebSocket>)),
+    Connect(mpsc::Receiver<String>, mpsc::Sender<String>),
+}
+
+enum TextSink {
+    Direct(futures::stream::SplitSink<WebSocket, Message>),
+    Connect(mpsc::Sender<String>),
+}
+
+impl TextSink {
+    async fn send(&mut self, text: String) -> Result<(), ()> {
+        match self {
+            Self::Direct(sink) => sink.send(Message::Text(text.into())).await.map_err(|_| ()),
+            Self::Connect(tx) => tx.send(text).await.map_err(|_| ()),
+        }
+    }
+}
+
+impl AppStream {
+    fn split(self) -> (TextSink, impl futures::Stream<Item = Result<Message, axum::Error>> + Unpin) {
+        match self {
+            Self::Direct((sink, stream)) => (TextSink::Direct(sink), stream.left_stream()),
+            Self::Connect(mut rx, tx) => {
+                let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
+                    .map(|text| Ok(Message::Text(text.into())));
+                (TextSink::Connect(tx), stream.right_stream())
+            }
+        }
+    }
+}
+
+async fn activity_session(app: AppState, socket: AppStream, options: unum_proto::client::ActivityOptions) {
+    let (mut sink, mut stream) = socket.split();
+    let sidebar = &app.conversations.sidebar;
+    let period = Duration::from_secs(20);
+    let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    'resync: loop {
+        let Ok((mut event, mut events)) = sidebar.subscribe(options.sparse).await else {
+            warn!("activity snapshot unavailable");
+            return;
+        };
+        loop {
+            let Ok(text) = serde_json::to_string(&event) else { return };
+            if sink.send(text).await.is_err() {
+                return;
+            }
+            event = loop {
+                tokio::select! {
+                    _ = heartbeat.tick() => break sidebar.heartbeat(),
+                    frame = stream.next() => match frame {
+                        None | Some(Err(_) | Ok(Message::Close(_))) => return,
+                        _ => continue,
+                    },
+                    result = events.recv() => match result {
+                        Ok(change) => break change,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue 'resync,
+                        Err(_) => return,
+                    }
+                }
+            };
+        }
+    }
 }
 
 async fn ws_handler(
@@ -1127,7 +1229,14 @@ async fn ws_handler(
         guarded(
             app.clone(),
             session.id,
-            chat_session(app, session.id, socket, changes, context_updates.subscribe(), options),
+            chat_session(
+                app,
+                session.id,
+                AppStream::Direct(socket.split()),
+                changes,
+                context_updates.subscribe(),
+                options,
+            ),
         )
     })
 }
@@ -1207,12 +1316,12 @@ impl CompactChat {
     }
 }
 
-/// One WebSocket follows one conversation at a time. Turns run in their own
+/// One stream follows one conversation at a time. Turns run in their own
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
 async fn chat_session(
     app: AppState,
     session: Uuid,
-    socket: WebSocket,
+    socket: AppStream,
     mut archive_changes: broadcast::Receiver<()>,
     mut changes: tokio::sync::watch::Receiver<()>,
     options: ChatOptions,
@@ -1252,14 +1361,14 @@ async fn chat_session(
                 // Existing clients expect individual run events.
                 for run in runs {
                     let Ok(text) = serde_json::to_string(&CoreToClient::Subagent { run }) else { continue };
-                    if sink.send(Message::Text(text.into())).await.is_err() {
+                    if sink.send(text).await.is_err() {
                         return;
                     }
                 }
                 continue;
             }
             let Ok(text) = serde_json::to_string(&msg) else { continue };
-            if sink.send(Message::Text(text.into())).await.is_err() {
+            if sink.send(text).await.is_err() {
                 break;
             }
         }
@@ -2110,6 +2219,27 @@ async fn uninstall_capsule(
 struct UploadQuery {
     name: String,
 }
+// Typed, in-process calls only. No URI, query string, headers or bearer extraction.
+pub(crate) async fn connect_upload(
+    scope: AppState,
+    session: Session,
+    name: String,
+    data: Vec<u8>,
+) -> Response {
+    upload_attachment(
+        Extension(scope),
+        Authed(session),
+        axum::extract::Query(UploadQuery { name }),
+        data.into(),
+    )
+    .await
+    .into_response()
+}
+
+pub(crate) async fn connect_discard(scope: AppState, session: Session, id: Uuid) -> Response {
+    discard_attachment(Extension(scope), Authed(session), Path(id)).await.into_response()
+}
+
 async fn upload_attachment(
     Extension(app): Extension<AppState>,
     _: Authed,
@@ -3090,6 +3220,30 @@ mod session_tests {
         let message = "session service unavailable";
         assert_error(Authed::required(store, Some(token)).await, status, message).await;
         assert_error(Authed::optional(store, Some(token)).await, status, message).await;
+    }
+
+    #[tokio::test]
+    async fn rename_login_preserves_access_and_checks_live_owner() -> anyhow::Result<()> {
+        let test = crate::test_app::TestApp::new().await?;
+        let app = &test.app;
+        let store = &app.store;
+        let (actor, _) = store.create_session("desktop", None).await?;
+        let (other, token) = store.create_session("phone", None).await?;
+        let change = |id, name: &str| {
+            rename_session(
+                Extension(app.clone()),
+                Authed(actor.clone()),
+                Path(id),
+                Json(unum_proto::client::RenameSession { name: name.into() }),
+            )
+        };
+        assert_eq!(change(other.id, "  ").await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(change(Uuid::new_v4(), "new").await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert_eq!(change(other.id, "  새 휴대폰 ").await.ok().unwrap(), StatusCode::NO_CONTENT);
+        assert_eq!(store.resolve(&token).await?.unwrap().name, "새 휴대폰");
+        store.delete_session(actor.id).await?;
+        assert_eq!(change(other.id, "new").await.unwrap_err().0, StatusCode::NOT_FOUND);
+        Ok(())
     }
 
     #[tokio::test]

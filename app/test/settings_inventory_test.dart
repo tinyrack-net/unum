@@ -38,6 +38,7 @@ const _destinations = {
   SettingsCategory.vault: 'vault',
   SettingsCategory.browser: 'browser',
   SettingsCategory.account: 'account',
+  SettingsCategory.connect: 'connect',
   SettingsCategory.thisDevice: 'this-device',
   SettingsCategory.about: 'about',
   SettingsCategory.developer: 'developer',
@@ -157,6 +158,10 @@ class _Api implements CoreApi {
 }
 
 class _Session extends ChangeNotifier implements AppSession {
+  @override
+  bool mobileNotifications = false;
+  @override
+  bool get isConnect => false;
   @override
   bool get isDemo => false;
 
@@ -745,7 +750,7 @@ void main() {
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [
           for (final category in SettingsCategory.destinations.where(
-            (c) => c.parent == null && c != SettingsCategory.users,
+            (c) => c.parent == null && c != SettingsCategory.users && c != SettingsCategory.connect,
           ))
             if (category != SettingsCategory.developer || developer) category.label(l),
         ]);
@@ -790,8 +795,8 @@ void main() {
       expect(find.byType(TRSettingsGroup), findsNWidgets(2));
       expect(find.text('Change password'), mode == 'oidc' ? findsNothing : findsOneWidget);
       expect(find.text('Signed-in devices'), findsOneWidget);
-      expect(find.text('Sign out'), findsOneWidget);
-      expect(find.text('Revoke'), findsOneWidget);
+      expect(find.text('Sign out'), findsNWidgets(2));
+      expect(_phoneSignOut(), findsOneWidget);
       expect(
         tester.getTopLeft(find.textContaining('Browser ·')).dy,
         lessThan(tester.getTopLeft(find.text('Phone')).dy),
@@ -842,7 +847,7 @@ void main() {
     for (final action in ['Cancel', 'Update']) {
       await t.tap(find.byType(TRMenu));
       await t.pumpAndSettle();
-      expect(find.text('Revoke'), findsOneWidget);
+      expect(find.text('Sign out'), findsNWidgets(2));
       await t.tap(find.text('Update'));
       await t.pumpAndSettle();
       expect(find.text('Update Unum on Phone?'), findsOneWidget);
@@ -871,7 +876,7 @@ void main() {
       expect(find.textContaining('Installing…'), state == null ? findsNothing : findsOneWidget);
     }
     expect(find.byType(TRMenu), findsNothing);
-    expect(find.text('Revoke'), findsOneWidget);
+    expect(_phoneSignOut(), findsOneWidget);
     expect(session.api.requests, ['link']);
   });
 
@@ -880,8 +885,8 @@ void main() {
     addTearDown(session.dispose);
     await t.pumpWidget(_app(AccountSettings(session: session)));
     await t.pumpAndSettle();
-    for (final action in ['Cancel', 'Revoke']) {
-      await t.tap(find.text('Revoke'));
+    for (final action in ['Cancel', 'Sign out']) {
+      await t.tap(_phoneSignOut());
       await t.pumpAndSettle();
       expect(find.text('Sign out Phone?'), findsOneWidget);
       expect(session.api.revoked, isEmpty);
@@ -891,7 +896,7 @@ void main() {
     expect(session.api.revoked, ['false']);
     expect(find.text('Phone'), findsNothing);
     expect(find.textContaining('Browser ·'), findsOneWidget);
-    expect(find.text('Revoke'), findsNothing);
+    expect(_phoneSignOut(), findsNothing);
   });
 
   testWidgets('phone account action pitch stays compact without shrinking touch targets', (tester) async {
@@ -920,7 +925,7 @@ void main() {
     Rect row(Finder label) =>
         tester.getRect(find.ancestor(of: label, matching: find.byType(TRNavigationRow)));
     final first = row(find.text('Change password'));
-    final second = row(find.text('Sign out'));
+    final second = row(find.text('Sign out').first);
     expect(first.height, 48);
     final device = row(find.textContaining('Browser ·'));
     final name = tester.getRect(find.textContaining('Browser ·'));
@@ -946,3 +951,6 @@ void main() {
     }
   });
 }
+
+Finder _phoneSignOut() =>
+    find.descendant(of: find.byKey(const ValueKey('session-false')), matching: find.text('Sign out'));

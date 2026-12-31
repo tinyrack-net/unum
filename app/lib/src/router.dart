@@ -1,5 +1,6 @@
 import 'action_roles.dart';
 import 'connection_pill.dart';
+import 'connect/pair_flow.dart';
 
 import 'dart:convert';
 import 'dart:math';
@@ -139,7 +140,7 @@ class _BootLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (session.config?.token == null) {
+    if (!session.hasSession) {
       return const LoadingRegion(
         child: AuthScaffold(
           title: '',
@@ -602,7 +603,7 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   );
 }
 
-GoRouter buildRouter(AppSession session) {
+GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
   final chatKey = GlobalKey<NavigatorState>(debugLabel: 'chat');
   final settingsKey = GlobalKey<NavigatorState>(debugLabel: 'settings');
   // go_router already dispatches Back to the active navigator. Also keep
@@ -698,6 +699,7 @@ GoRouter buildRouter(AppSession session) {
             initialUrl: session.config?.baseUrl,
             error: session.error,
             onConnect: session.connect,
+            onPair: nativePairFlow(pairFlow),
             onLocal: session.device.server?.bundled == true ? session.startLocal : null,
           ),
         ),
@@ -938,7 +940,7 @@ class _RecoveryLayerState extends State<RecoveryLayer> {
             final l = context.l10n;
             final recovery = session.recovery;
             final origin = Uri.tryParse(session.config?.baseUrl ?? '');
-            final saved = session.config?.token != null;
+            final saved = session.hasSession;
             return TRDialog(
               title: Text(l.outageDetails),
               content: TRFlowColumn.fields(

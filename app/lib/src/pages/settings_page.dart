@@ -13,6 +13,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/model_picker.dart';
+import '../connect/settings.dart';
+import '../connect/login_invite.dart';
+import 'session_detail.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../router.dart';
@@ -58,7 +61,7 @@ enum _SettingsGroup {
     agents => l.profileAgents,
     connections => l.settingsConnections,
     automation => l.settingsAutomation,
-    admin => l.accountAdmin,
+    admin => l.settingsServerAdmin,
     identity => l.settingsIdentity,
     app => l.settingsApp,
   };
@@ -84,6 +87,7 @@ enum SettingsCategory {
   policy(_SettingsGroup.identity, LucideIcons.shieldCheck),
   vault(_SettingsGroup.identity, LucideIcons.lockKeyhole),
   users(_SettingsGroup.admin, LucideIcons.users),
+  connect(_SettingsGroup.admin, LucideIcons.globe),
   about(_SettingsGroup.app, LucideIcons.info),
   developer(_SettingsGroup.app, LucideIcons.code);
 
@@ -116,6 +120,7 @@ enum SettingsCategory {
     SettingsCategory.files => l.settingsFiles,
     SettingsCategory.archive => l.archiveTitle,
     SettingsCategory.environments => l.settingsEnvironments,
+    SettingsCategory.connect => l.settingsConnect,
     SettingsCategory.thisDevice => l.settingsThisDevice,
     SettingsCategory.policy => l.settingsPolicy,
     SettingsCategory.account => l.settingsAccount,
@@ -142,6 +147,7 @@ enum SettingsCategory {
     SettingsCategory.vault => l.settingsVaultDescription,
     SettingsCategory.browser => l.settingsBrowserDescription,
     SettingsCategory.account => l.settingsAccountDescription,
+    SettingsCategory.connect => l.settingsConnectDescription,
     SettingsCategory.thisDevice => l.settingsThisDeviceDescription,
     SettingsCategory.about => l.settingsAboutDescription,
     SettingsCategory.developer => l.settingsDeveloperDescription,
@@ -301,7 +307,8 @@ class SettingsCategoryList extends StatelessWidget {
     AppLocalizations l,
   ) sync* {
     if (c == SettingsCategory.capsules) return;
-    if (c == SettingsCategory.users && account?.role != AccountRole.admin) return;
+    if (c._group == _SettingsGroup.admin && account?.role != AccountRole.admin) return;
+    if (c == SettingsCategory.connect && session.isConnect) return;
     if (c == SettingsCategory.developer && !session.developer) return;
     final term = query?.trim().toLowerCase() ?? '';
     if (term.isEmpty) {
@@ -315,8 +322,10 @@ class SettingsCategoryList extends StatelessWidget {
     final options = switch (c) {
       SettingsCategory.general => {
         'language': (null, [l.settingsLanguage]),
-        if (session.activity.alerts.supported)
-          'alerts': (l.alertSettings, [l.alertEnabled, l.alertShowTitle]),
+        if (session.mobileNotifications
+            ? session.linkNotifications.value?.supported == true
+            : session.activity.alerts.supported)
+          'alerts': (l.alertSettings, [l.alertEnabled, if (!session.mobileNotifications) l.alertShowTitle]),
       },
       SettingsCategory.chat => {
         'display': (l.settingsChatDisplay, [l.chatPageTurns, l.chatGroupTools]),
@@ -377,6 +386,7 @@ class SettingsCategoryList extends StatelessWidget {
     final keywords = switch (c) {
       SettingsCategory.account => [if (account?.hasOidc == true) 'OIDC'],
       SettingsCategory.users => [if (session.status?.oidcOnly == false) l.accountCreate],
+      SettingsCategory.connect => [l.connectAdminRemote, l.connectAdminMobile],
       SettingsCategory.thisDevice => [l.mcpLocalLink],
       SettingsCategory.general || SettingsCategory.files || SettingsCategory.about => <String>[],
       SettingsCategory.model => [l.modelKey, l.modelProvider],
@@ -455,7 +465,15 @@ class SettingsCategoryList extends StatelessWidget {
         l.capsulePermissionTitle,
       ],
     };
-    if ([c.label(l), if (c.parent == null) c._group.label(l), c.description(l), ...keywords].any(hit)) {
+    if ([
+      c.label(l),
+      if (c.parent == null) c._group.label(l),
+      if (c != SettingsCategory.general ||
+          !session.mobileNotifications ||
+          session.linkNotifications.value?.supported == true)
+        c.description(l),
+      ...keywords,
+    ].any(hit)) {
       yield (title: c.label(l), section: null, target: null);
     }
   }
@@ -465,49 +483,52 @@ class SettingsCategoryList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session,
-    builder: (context, _) {
-      final l = context.l10n;
-      final searching = query?.trim().isNotEmpty == true;
-      final groups = <Widget>[];
-      for (final group in _SettingsGroup.values) {
-        final rows = <TRNavigationRow>[
-          for (final c in SettingsCategory.destinations.where((c) => c._group == group))
-            for (final result in _results(c, l))
-              TRNavigationRow(
-                leading: Icon(c.icon),
-                label: Text(result.title),
-                description: !searching
-                    ? null
-                    : Text(
-                        [
-                          if (c.parent case final parent?) parent.label(l),
-                          if (result.target != null) c.label(l),
-                          ?result.section,
-                          if (result.target == null && c.parent == null) c.description(l),
-                        ].join(' › '),
-                      ),
-                disclosure: compact,
-                selected: c == selected,
-                onPressed: () =>
-                    context.go(Uri(path: Routes.settingsEntry(c), fragment: result.target).toString()),
-              ),
-        ];
-        if (rows.isEmpty) continue;
-        groups.add(
-          TRSettingsSection(
-            title: group.label(l),
-            child: TRSettingsGroup(children: rows),
-          ),
-        );
-      }
-      if (query != null) {
-        return TRFlowColumn.pageGroups(
-          children: [...groups, if (groups.isEmpty) AppText.secondary(l.settingsNoMatch)],
-        );
-      }
-      return TRNavigationPane(topInset: TRFloatingPane.topInsetOf(context), children: groups);
-    },
+    listenable: Listenable.merge([session, if (session.mobileNotifications) session.linkNotifications]),
+    builder: (context, _) => ListenableBuilder(
+      listenable: session.mobileNotifications ? session.linkNotifications.value ?? session : session,
+      builder: (context, _) {
+        final l = context.l10n;
+        final searching = query?.trim().isNotEmpty == true;
+        final groups = <Widget>[];
+        for (final group in _SettingsGroup.values) {
+          final rows = <TRNavigationRow>[
+            for (final c in SettingsCategory.destinations.where((c) => c._group == group))
+              for (final result in _results(c, l))
+                TRNavigationRow(
+                  leading: Icon(c.icon),
+                  label: Text(result.title),
+                  description: !searching
+                      ? null
+                      : Text(
+                          [
+                            if (c.parent case final parent?) parent.label(l),
+                            if (result.target != null) c.label(l),
+                            ?result.section,
+                            if (result.target == null && c.parent == null) c.description(l),
+                          ].join(' › '),
+                        ),
+                  disclosure: compact,
+                  selected: c == selected,
+                  onPressed: () =>
+                      context.go(Uri(path: Routes.settingsEntry(c), fragment: result.target).toString()),
+                ),
+          ];
+          if (rows.isEmpty) continue;
+          groups.add(
+            TRSettingsSection(
+              title: group.label(l),
+              child: TRSettingsGroup(children: rows),
+            ),
+          );
+        }
+        if (query != null) {
+          return TRFlowColumn.pageGroups(
+            children: [...groups, if (groups.isEmpty) AppText.secondary(l.settingsNoMatch)],
+          );
+        }
+        return TRNavigationPane(topInset: TRFloatingPane.topInsetOf(context), children: groups);
+      },
+    ),
   );
 }
 
@@ -609,6 +630,11 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.browser => BrowserSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
+      SettingsCategory.connect => ConnectSettings(
+        key: ObjectKey(session.api),
+        api: session.api,
+        leading: leading,
+      ),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
       SettingsCategory.about => AboutPage(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
@@ -881,6 +907,7 @@ class AccountSettings extends StatefulWidget {
 class _AccountSettingsState extends State<AccountSettings> with CommandLane, LiveResources {
   late final CoreApi _api = widget.session.api;
   AccountInfo? _me;
+  bool _canInvite = false, _inviting = false;
   String? _accountError;
   List<SessionInfo>? _sessions;
   String? _sessionError;
@@ -893,6 +920,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
     _loadProfile();
     _sessions = widget.session.queries.peek(Queries.sessions);
     _showDevices(widget.session.queries.peek(Queries.devices) ?? []);
+    if (widget.session.isConnect) return;
     watchResources(widget.session, {'sessions'}, () async {
       if (commandBusy || _loading) throw const RetryResource();
       await _load();
@@ -995,24 +1023,27 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
     );
   }
 
-  Future<void> _revoke(SessionInfo s) async {
-    if (s.current) return;
+  Future<bool> _revoke(SessionInfo s, {BuildContext? detailContext}) async {
+    if (s.current) return false;
+    bool revoked = false;
     final l = context.l10n;
     await _sessionCommand(
       s,
       confirm: () => confirmSettingsDanger(
-        context,
+        detailContext ?? context,
         title: l.settingsRevokeTitle(s.name),
         action: l.settingsRevoke,
         description: l.settingsRevokeHint,
       ),
       action: () async {
         await _api.revokeSession(s.id);
+        revoked = true;
         if (!mounted) return;
         setState(() => _sessions = _sessions?.where((item) => item.id != s.id).toList());
         TRToast.show(context, message: l.settingsSignedOutDevice(s.name), variant: TRStatusVariant.success);
       },
     );
+    return revoked;
   }
 
   int _generation = 0;
@@ -1021,6 +1052,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
     setState(() {
       _accountError = null;
       _me = null;
+      _canInvite = false;
     });
     await _guard(
       widget.session,
@@ -1030,6 +1062,20 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
       () async {
         final me = await _api.me();
         if (mounted && generation == _generation) setState(() => _me = me);
+        if (!mounted ||
+            generation != _generation ||
+            widget.session.isConnect ||
+            me.status != AccountStatus.active) {
+          return;
+        }
+        try {
+          final caps = await _api.connectCapabilities();
+          if (mounted && generation == _generation && identical(_me, me)) {
+            setState(() => _canInvite = caps.remote);
+          }
+        } catch (_) {
+          // A legacy or offline server must not prevent ordinary account management.
+        }
       },
     );
   }
@@ -1105,7 +1151,7 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ],
         ),
 
-        if (sessions != null || _sessionError == null)
+        if (!widget.session.isConnect && (sessions != null || _sessionError == null))
           TRSettingsSection(
             key: SettingsTarget.anchor(context, 'devices'),
             title: l.settingsDevices,
@@ -1120,6 +1166,24 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
                   )
                 : TRSettingsGroup(
                     children: [
+                      if (_me case final me? when _canInvite)
+                        TRNavigationRow(
+                          leading: const Icon(LucideIcons.qrCode),
+                          label: Text(l.linkDevice),
+                          onPressed: _inviting
+                              ? null
+                              : () async {
+                                  setState(() => _inviting = true);
+                                  try {
+                                    await showLoginInvite(context, _api, me);
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() => _inviting = false);
+                                      await _load();
+                                    }
+                                  }
+                                },
+                        ),
                       for (final current in [true, false])
                         for (final s in sessions.where((s) => s.current == current))
                           _deviceRow(l, s, _online[s.id] ?? const []),
@@ -1144,14 +1208,27 @@ class _AccountSettingsState extends State<AccountSettings> with CommandLane, Liv
           ?_updateStatus(l, d.updateState),
         ].join(' · '),
     ];
-    return TRNavigationRow.staticContent(
+    Future<void> openDetail() async {
+      if (commandActive(s.id) || _loading) return;
+      final renamed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (detailContext) => SessionDetail(
+            session: widget.session,
+            device: s,
+            revoke: () => _revoke(s, detailContext: detailContext),
+          ),
+        ),
+      );
+      if (mounted && renamed == true) await _load();
+    }
+
+    return TRNavigationRow(
+      key: ValueKey('session-${s.id}'),
       leading: Icon(_deviceIcon(s.name)),
       label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
-      description: TRTooltip(
-        message:
-            "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
-        child: Text(lines.where((line) => line.isNotEmpty).join('\n')),
-      ),
+      description: Text(lines.where((line) => line.isNotEmpty).join('\n')),
+      disclosure: s.current && targets.isEmpty,
+      onPressed: locked ? null : openDetail,
       trailing: targets.isNotEmpty
           ? TRMenu.icon(
               label: l.commonOptions(s.name),
@@ -1214,7 +1291,9 @@ IconData _deviceIcon(String name) {
   if (n.contains('browser') || n.contains('web') || n.contains('브라우저') || n.contains('ブラウザ')) {
     return LucideIcons.globe;
   }
-  if (n.contains('android') ||
+  if (n.contains('galaxy') ||
+      n.contains('pixel') ||
+      n.contains('android') ||
       n.contains('iphone') ||
       n.contains('phone') ||
       n.contains('휴대전화') ||

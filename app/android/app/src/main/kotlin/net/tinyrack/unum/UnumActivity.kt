@@ -18,12 +18,15 @@ open class UnumActivity : FlutterActivity() {
         var writing = false
     }
 
+    private var connectTls: ConnectTlsChannel? = null
     private var downloadChannel: MethodChannel? = null
     private var pending: Download? = null
     private var nextCode = 0x5500
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        connectTls = ConnectTlsChannel(engine.dartExecutor.binaryMessenger, this)
+        NativePush.launch(this, intent)
         downloadChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "net.tinyrack.unum/download").apply {
             setMethodCallHandler(::handleDownload)
         }
@@ -33,12 +36,36 @@ open class UnumActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        NativePush.detach(this)
+        connectTls?.detach()
+        connectTls = null
         downloadChannel?.setMethodCallHandler(null)
         downloadChannel = null
         val request = pending
         pending = null
         request?.result?.error("detached", "Activity detached during download", null)
         super.cleanUpFlutterEngine(engine)
+    }
+
+    internal fun brokerTokenChanged() = runOnUiThread { connectTls?.brokerTokenChanged() }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (NativePush.launch(this, intent)) connectTls?.pushTapAvailable()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NativePush.foreground(this, true)
+    }
+
+    override fun onPause() {
+        NativePush.foreground(this, false)
+        super.onPause()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
+        if (!NativePush.permission(this, code)) super.onRequestPermissionsResult(code, permissions, grants)
     }
 
     private fun safeName(name: String): String {

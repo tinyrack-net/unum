@@ -10,6 +10,16 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'closing_socket_io.dart' if (dart.library.js_interop) 'closing_socket_web.dart';
+import 'connect/invite.dart';
+import 'connect/management.dart';
+import 'connect/read_client.dart';
+
+export 'connect/invite.dart' show ConnectInvite;
+export 'connect/management.dart';
+export 'connect/push_event.dart';
+
+part 'connect/admin.dart';
+part 'connect/broker.dart';
 
 /// A completely local backend must supply both transports together.
 abstract interface class LocalBackend {
@@ -19,7 +29,20 @@ abstract interface class LocalBackend {
 
 /// A server address plus, once signed in, a session token.
 class CoreConfig {
-  const CoreConfig({required this.baseUrl, this.token, this.local = false, this.backend, this.chatObserver});
+  const CoreConfig({required this.baseUrl, this.token, this.local = false, this.backend, this.chatObserver})
+    : connectClient = null;
+
+  /// In-memory only. The authenticated transport owner supplies and closes the
+  /// client. This reserved origin is only a request key, never a dial target.
+  static final connectOrigin = Uri.parse('https://connect.invalid');
+  CoreConfig.connect(ConnectReadClient client, {this.chatObserver})
+    : connectClient = client,
+      baseUrl = connectOrigin.origin,
+      token = null,
+      local = false,
+      backend = null;
+
+  final ConnectReadClient? connectClient;
   final ChatObserver? chatObserver;
   final LocalBackend? backend;
   final bool local;
@@ -28,12 +51,24 @@ class CoreConfig {
   final String baseUrl;
   final String? token;
 
-  CoreConfig withToken(String? token) =>
-      CoreConfig(baseUrl: baseUrl, token: token, local: local, backend: backend);
+  CoreConfig withToken(String? token) {
+    if (connectClient != null) throw StateError('Connect does not use direct sessions');
+    return CoreConfig(baseUrl: baseUrl, token: token, local: local, backend: backend);
+  }
 
-  Uri http(String path) => Uri.parse('${normalize(baseUrl)}$path');
+  Uri http(String path) {
+    if (connectClient == null) return Uri.parse('${normalize(baseUrl)}$path');
+    // Reject traversal before Uri can normalize an unsupported route into a
+    // permitted one. Query values are added separately via Uri.replace.
+    final uri = Uri.parse('$connectOrigin$path');
+    if (!path.startsWith('/api/') || uri.path != path || uri.hasQuery || uri.hasFragment) {
+      throw StateError('Invalid Connect path');
+    }
+    return uri;
+  }
 
   Uri ws(String path) {
+    if (connectClient != null) throw StateError('Connect cannot open direct sockets');
     if (backend != null) throw StateError('Local sessions cannot open sockets');
     final base = Uri.parse(normalize(baseUrl));
     return base.replace(
@@ -1525,15 +1560,27 @@ class CoreApi {
     this.onMutation,
     this.onFailure,
     this.onSuccess,
-  }) : _http = config.backend?.client ?? client ?? http.Client();
+  }) : _http = _transport(config, client);
+
+  static http.Client _transport(CoreConfig config, http.Client? client) {
+    final connect = config.connectClient;
+    if (connect != null) {
+      if (client != null) throw ArgumentError('Cannot mix Connect and direct transports');
+      return connect;
+    }
+    if (client is ConnectReadClient) throw ArgumentError('Use CoreConfig.connect');
+    return config.backend?.client ?? client ?? http.Client();
+  }
 
   final CoreConfig config;
   final http.Client _http;
 
-  Map<String, String> get _headers => {
-    'content-type': 'application/json',
-    if (config.token != null) 'authorization': 'Bearer ${config.token}',
-  };
+  Map<String, String> get _headers => config.connectClient != null
+      ? const {}
+      : {
+          'content-type': 'application/json',
+          if (config.token != null) 'authorization': 'Bearer ${config.token}',
+        };
 
   // A stalled mobile connection may never finish a read. Time out metadata
   // requests at the transport boundary, before parsing or applying a result.
@@ -1735,6 +1782,14 @@ class CoreApi {
     final body = await _json(_http.post(config.http('/api/devices/$connectionId/update'), headers: _headers));
     if (body case {'ok': true}) return;
     throw ApiException(0, currentMessages.errorResponse);
+  }
+
+  Future<void> renameSession(String id, String name) async {
+    final request = http.Request('PATCH', config.http('/api/sessions/${_connectId(id)}'))
+      ..followRedirects = false
+      ..headers.addAll(_headers)
+      ..body = jsonEncode({'name': name.trim()});
+    await _json(_http.send(request).then(http.Response.fromStream));
   }
 
   Future<void> revokeSession(String id) =>
@@ -4342,18 +4397,20 @@ class ChatConnection {
   Stream<CoreEvent> get events => _events.stream;
 
   Future<void> connect() async {
-    final uri = config.ws('/ws');
-    final channel = WebSocketChannel.connect(
-      uri.replace(
-        queryParameters: {
-          ...uri.queryParameters,
-          'compact_runs': 'true',
-          'paged_items': 'true',
-          'lazy_tools': 'true',
-          'bounded_items': 'true',
-        },
-      ),
-    );
+    const options = {
+      'compact_runs': 'true',
+      'paged_items': 'true',
+      'lazy_tools': 'true',
+      'bounded_items': 'true',
+    };
+    final connect = config.connectClient;
+    final WebSocketChannel channel;
+    if (connect != null) {
+      channel = connect.openSocket(Uri(path: '/ws', queryParameters: options).toString());
+    } else {
+      final uri = config.ws('/ws');
+      channel = WebSocketChannel.connect(uri.replace(queryParameters: {...uri.queryParameters, ...options}));
+    }
     _channel = channel;
     await channel.ready;
     if (_events.isClosed) return;

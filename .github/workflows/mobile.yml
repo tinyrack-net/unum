@@ -38,6 +38,12 @@ jobs:
       - if: inputs.platform == 'android'
         working-directory: app
         run: flutter build apk --release --flavor github --dart-define=UNUM_DISTRIBUTION=github
+      - name: Prepare Connect TLS for the offline Xcode build phase
+        if: inputs.platform == 'ios'
+        working-directory: app/ios/UnumConnectTLS
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo fetch --locked --target aarch64-apple-ios
       - if: inputs.platform == 'ios'
         working-directory: app
         run: flutter build ios --release --no-codesign

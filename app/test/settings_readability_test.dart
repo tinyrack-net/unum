@@ -151,7 +151,7 @@ void main() {
           final actionLabel = switch (page) {
             'agents' || 'vault' => names[i],
             'mcp' => 'Use ${names[i]}',
-            'account' when t.widget(target) is TRButton => 'Revoke',
+            'account' when t.widget(target) is TRButton => 'Sign out',
             _ => 'Options for ${names[i]}',
           };
           if (t.widget(target) is TRMenu && size.width < 600) {

@@ -984,6 +984,7 @@ void main() {
             SettingsCategory.files || SettingsCategory.archive => Preferences,
             SettingsCategory.about => Information,
             SettingsCategory.users => Collection,
+            SettingsCategory.connect ||
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.chat ||

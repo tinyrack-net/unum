@@ -114,6 +114,15 @@ class AccountResources(unittest.TestCase):
                                         r'Db::connect|start_maintenance)\s*\(')
 
 
+def main_and_chats(rows):
+    # 0052 creates exactly one permanent global conversation per owner.
+    main, = [c for c in rows if c['is_main'] is True]
+    assert main['title'] == 'Unum' and main.get('project') is None and main['id']
+    assert len({c['id'] for c in rows}) == len(rows)
+    assert all(type(c['is_main']) is bool for c in rows)
+    return main['id'], [c['id'] for c in rows if not c['is_main']]
+
+
 def upgrade(data):
     # Build a genuine pre-account schema, including SQLx's migration ledger.
     from argon2 import PasswordHasher
@@ -144,13 +153,18 @@ def upgrade(data):
                    (chat, now, now))
         db.commit()
     email = 'legacy@example.test'
+    before_restart = None
     for initial in (email, 'ignored@example.test'):
         with server(data, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial) as (addr, _):
             api = client(addr)
             me = api('me', token)
             assert me['role'] == 'admin' and me['email'] == email
             assert api('admin/users', token) == [me]
-            assert [c['id'] for c in api('conversations', token)] == [chat]
+            main, regular = main_and_chats(api('conversations', token))
+            assert regular == [chat] and main != chat
+            if before_restart is not None:
+                assert main == before_restart
+            before_restart = main
             llm = api('settings/providers', token)
             assert llm['default_model'] == dict(provider=provider['id'], model='legacy-model')
             assert [(p['id'], p['name'], p['kind'], p['preset']) for p in llm['providers']] == [
@@ -186,6 +200,11 @@ def check(data, mock):
         b = login()
         api('admin/users', b, status=403)
         assert a != b
+        first = [main_and_chats(api('conversations', t)) for t in (a, b)]
+        admin_main, member_main = [item[0] for item in first]
+        assert admin_main != member_main and first == [(admin_main, []), (member_main, [])]
+        for t, other in [(a, member_main), (b, admin_main)]:
+            api('conversations/' + other + '/summary', t, status=404)
         for token in (a, b):
             assert re.fullmatch('[0-9a-f]{64}', token), 'expected unprefixed random session token'
             api('me', token[:-1], status=401)
@@ -264,12 +283,13 @@ def check(data, mock):
             while not events or events[-1]['type'] != 'turn_done':
                 events.append(json.loads(ws.recv(timeout=10)))
             assert 'isolated' in ''.join(e['text'] for e in events if e['type'] == 'assistant_delta')
-            chats = api('conversations', b)
-            assert len(chats) == 1 and not api('conversations', a)
-            api('conversations/' + chats[0]['id'] + '/items?before=5', a, status=404)
-            api('conversations/' + chats[0]['id'] + '/summary', a, status=404)
-            api('conversations/' + chats[0]['id'], a, method='DELETE', status=404)
-            assert api('conversations', b)[0]['id'] == chats[0]['id']
+            main, (chat,) = main_and_chats(api('conversations', b))
+            assert main == member_main and chat != admin_main
+            assert main_and_chats(api('conversations', a)) == (admin_main, [])
+            api('conversations/' + chat + '/items?before=5', a, status=404)
+            api('conversations/' + chat + '/summary', a, status=404)
+            api('conversations/' + chat, a, method='DELETE', status=404)
+            assert main_and_chats(api('conversations', b)) == (member_main, [chat])
             assert api('search?scope=chat&q=isolated', b)['items']
             assert not api('search?scope=chat&q=isolated', a)['items']
             # Keep an idle live forwarder open while an account is revoked.
@@ -295,7 +315,8 @@ def check(data, mock):
     with server(data, code) as (addr, pid):
         api = client(addr)
         assert api('me', b)['id'] == account['id']
-        assert len(api('conversations', b)) == 1 and not api('conversations', a)
+        assert main_and_chats(api('conversations', b)) == (member_main, [chat])
+        assert main_and_chats(api('conversations', a)) == (admin_main, [])
         assert api('vault/secrets', b)[0]['id'] == secret['id']
         assert api('settings/providers', b)['providers'][0]['name'] == 'mock'
         assert len(api('envs', b)) == 1

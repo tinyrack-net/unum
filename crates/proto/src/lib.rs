@@ -11,6 +11,7 @@
 pub mod agents;
 pub mod browser;
 pub mod client;
+pub mod connect;
 pub mod device;
 pub mod envd;
 pub mod features;

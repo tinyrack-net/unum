@@ -48,6 +48,7 @@ dependencies:
   uuid: ^4.7.0
   web: ^1.1.1
   web_socket: ^1.0.1
+  stream_channel: ^2.1.4
   web_socket_channel: ^3.0.3
   window_manager: ^0.7.2
   package_info_plus: ^10.2.0
@@ -69,6 +70,8 @@ dependencies:
   re_editor: ^0.10.0
   re_highlight: ^0.0.3
   idb_shim: ^2.11.5
+  qr: ^4.0.1
+  mobile_scanner: ^7.5.1
 
 dev_dependencies:
   analyzer: ^14.8.0

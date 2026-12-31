@@ -23,12 +23,15 @@ import 'package:unum_app/src/pages/project_dialog.dart';
 import 'package:unum_app/src/pages/schedules_page.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/connect/mobile_push.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 class _Session extends ChangeNotifier implements AppSession {
+  @override
+  final linkNotifications = ValueNotifier<MobilePush?>(null);
   @override
   String? openSidebarChat;
   @override
