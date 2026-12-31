@@ -30,6 +30,20 @@ class TranscriptController extends ScrollController {
     return (current.available - current.row.height).clamp(0.0, current.available);
   }
 
+  // The prompt stays at the top until the current turn outgrows the viewport.
+  double get promptOffset {
+    final current = page;
+    final end = position.maxScrollExtent;
+    if (current == null) return end;
+    final overflow = (current.row.height - current.available).clamp(0.0, double.infinity);
+    return (end - overflow).clamp(position.minScrollExtent, end);
+  }
+
+  double historyVisibility(double gap) {
+    if (!hasClients || !position.hasContentDimensions) return 1;
+    return ((promptOffset - offset) / gap).clamp(0.0, 1.0);
+  }
+
   TranscriptScrollMode get mode {
     if (!follow()) return TranscriptScrollMode.detached;
     final current = page;
@@ -186,10 +200,7 @@ class _TurnActivity extends ScrollActivity {
       pos.goIdle();
       return;
     }
-    final page = sent ? pos.owner.page : null;
-    final end = pos.maxScrollExtent;
-    final overflow = page == null ? 0.0 : (page.row.height - page.available).clamp(0.0, double.infinity);
-    final target = (end - overflow).clamp(pos.minScrollExtent, end);
+    final target = sent ? pos.owner.promptOffset : pos.maxScrollExtent;
     final duration = sent ? TRMotion.normal * 2 : TRMotion.normal;
     final curve = sent ? Curves.easeInOutCubic : TRMotion.standard;
     // Layout of a complex answer can stall the first frames. If the clock

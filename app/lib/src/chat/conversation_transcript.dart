@@ -730,6 +730,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       source(request, turn);
       children.add(() => _buildItem(request, endsTurn: false, latest: false, streaming: false));
     }
+    final start = anchorIndex;
     Widget row(int index) {
       Widget child = children[index]();
       if (widget.match != null && identical(sources[index], widget.match)) {
@@ -748,11 +749,24 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       child = item is _UserItem || item is _AssistantItem || item is _TaskItem || item is _ErrorItem
           ? _selection.row(index, child)
           : SelectionContainer.disabled(child: child);
-      return _centered(insetRows.contains(index) ? child : TRChatInset(child: child));
+      final content = _centered(insetRows.contains(index) ? child : TRChatInset(child: child));
+      if (start == null || index >= start) return content;
+      // Only the previous turns disappear when a new prompt docks at the top.
+      // Leave the full viewport available to the pane and composer gradients.
+      return ListenableBuilder(
+        listenable: widget.scroll,
+        child: content,
+        builder: (_, child) {
+          final progress = widget.scroll.historyVisibility(ChatLayout.betweenTurnsGap);
+          return IgnorePointer(
+            ignoring: progress == 0,
+            child: Opacity(opacity: progress, child: child),
+          );
+        },
+      );
     }
 
     widget.scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
         final available = constraints.deflate(padding).maxHeight;
@@ -798,7 +812,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         final control = TRControlMetrics.heightOf(size);
         final header = inset.top + control + ChatLayout.historyControlGap;
         if (centered) _checkHistory();
-        final history = CustomScrollView(
+        return CustomScrollView(
           controller: widget.scroll,
           center: centered ? center : null,
           anchor: centered ? (inset.top / constraints.maxHeight).clamp(0.0, 1.0) : 0,
@@ -856,9 +870,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ),
           ],
         );
-        // Keep the previous action rail behind the floating header out of
-        // view without adding header-sized gaps to the scrollable history.
-        return ClipRect(clipper: _TranscriptClip(start == null ? 0 : inset.top), child: history);
       },
     );
   }
@@ -1479,15 +1490,4 @@ class _StepRow extends StatelessWidget {
       onPressed: onPressed,
     );
   }
-}
-
-class _TranscriptClip extends CustomClipper<Rect> {
-  const _TranscriptClip(this.top);
-  final double top;
-
-  @override
-  Rect getClip(Size size) => Rect.fromLTRB(0, top.clamp(0, size.height), size.width, size.height);
-
-  @override
-  bool shouldReclip(_TranscriptClip oldClipper) => oldClipper.top != top;
 }
