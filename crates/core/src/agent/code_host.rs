@@ -300,12 +300,14 @@ impl<'a> CodeHost<'a> {
         }
         if crate::runtime::is_tool(name) {
             let depth = self.principal.ids.len();
-            let result = crate::runtime::call(self, turn, name, args).await;
+            // Nested tools can themselves run workers. Bound the parent's future size
+            // independently of the largest transport or browser implementation.
+            let result = Box::pin(crate::runtime::call(self, turn, name, args)).await;
             self.principal.ids.truncate(depth);
             self.principal.grants.truncate(depth);
             result
         } else {
-            super::dispatch(turn, &r.features, &r.mcp, &r.capabilities, name, args).await
+            Box::pin(super::dispatch(turn, &r.features, &r.mcp, &r.capabilities, name, args)).await
         }
     }
 }

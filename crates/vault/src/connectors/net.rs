@@ -1,10 +1,14 @@
 //! One socket table per runtime invocation. Only handles cross the worker boundary.
-use crate::{SecretKind, Vault, fetch, store::Opened, tls_origin};
+use crate::{SecretKind, Vault, store::Opened, tls_origin};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashMap, net::IpAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpStream, lookup_host},
@@ -158,7 +162,7 @@ impl Sockets {
         }
         let addr = lookup_host((host, port))
             .await?
-            .find(|a| matches!(a.ip(), IpAddr::V4(ip) if fetch::public(ip)))
+            .find(|a| matches!(a.ip(), IpAddr::V4(ip) if public(ip)))
             .context("network destination unavailable")?;
         Ok(TcpStream::connect(addr).await?)
     }
@@ -179,7 +183,9 @@ impl Sockets {
         Ok(Socket::Tls(BufReader::new(Box::new(stream)), origin))
     }
 
-    pub async fn call(&mut self, vault: &Vault, args: Value) -> Result<Value> {
+    /// Capsule host supplies the destination checked against the owner-approved
+    /// binding. Never accept that destination from the script frame itself.
+    pub async fn call_authorized(&mut self, vault: &Vault, args: Value, approved: &str) -> Result<Value> {
         let (req, ids) = Request::parse(&args)?;
         let id = match req {
             Request::Connect { hostname, port, tls } => {
@@ -224,7 +230,7 @@ impl Sockets {
                 .store
                 .open(key)
                 .await?
-                .filter(|s| s.origin == *origin && matches!(s.kind, SecretKind::Login | SecretKind::ApiToken))
+                .filter(|s| approved == origin && matches!(s.kind, SecretKind::Login | SecretKind::ApiToken))
                 .context("credential unavailable")?;
             vault.0.store.record_use(key, "net", origin).await?;
             fields.insert(key, secret);
@@ -326,7 +332,11 @@ mod tests {
     async fn tls_and_starttls() -> Result<()> {
         let v = vault().await?;
         let fields = [("password".into(), "fixture".into())].into();
-        let key = v.0.store.create(SecretKind::Login, "test", "tls://mail.example:1234", &fields).await?.id;
+        let key =
+            v.0.store
+                .create(SecretKind::Login, "test", Some("tls://mail.example:1234"), &[], &fields)
+                .await?
+                .id;
         let write = json!({"op":"write","id":1,"data":["a",{"binary":"/w=="},{"base64":[{"credential":key,"field":"password"}]},{"hex":{"credential":key,"field":"password"}}]});
         assert_eq!(Sockets::credentials(&write)?, [key]);
         for direct in [true, false] {
@@ -349,32 +359,66 @@ mod tests {
             });
             assert_eq!(
                 table
-                    .call(&v, json!({"op":"connect","hostname":"Mail.Example","port":1234,"tls":direct}))
+                    .call_authorized(
+                        &v,
+                        json!({"op":"connect","hostname":"Mail.Example","port":1234,"tls":direct}),
+                        "tls://mail.example:1234"
+                    )
                     .await?,
                 1
             );
             if !direct {
-                assert!(table.call(&v, write.clone()).await.is_err());
-                table.call(&v, json!({"op":"write","id":1,"data":"STARTTLS"})).await?;
-                assert_eq!(table.call(&v, json!({"op":"readLine","id":1})).await?, "ready");
-                table.call(&v, json!({"op":"startTls","id":1})).await?;
+                assert!(table.call_authorized(&v, write.clone(), "tls://mail.example:1234").await.is_err());
+                table
+                    .call_authorized(
+                        &v,
+                        json!({"op":"write","id":1,"data":"STARTTLS"}),
+                        "tls://mail.example:1234",
+                    )
+                    .await?;
+                assert_eq!(
+                    table
+                        .call_authorized(&v, json!({"op":"readLine","id":1}), "tls://mail.example:1234")
+                        .await?,
+                    "ready"
+                );
+                table.call_authorized(&v, json!({"op":"startTls","id":1}), "tls://mail.example:1234").await?;
             }
-            for (kind, origin) in [
-                (SecretKind::Login, "tls://mail.example:1235"),
-                (SecretKind::Login, "tls://other.example:1234"),
-                (SecretKind::ApiToken, "https://mail.example:1234"),
-                (SecretKind::OAuth, "tls://mail.example:1234"),
-            ] {
-                let wrong = v.0.store.create(kind, "wrong", origin, &fields).await?.id;
-                assert!(table.call(&v,json!({"op":"write","id":1,"data":["unsent",{"credential":wrong,"field":"password"}]})).await.is_err());
-            }
-            assert_eq!(table.call(&v, write.clone()).await?, Value::Null);
-            assert_eq!(table.call(&v, json!({"op":"readLine","id":1})).await?, "ok");
-            assert_eq!(table.call(&v, json!({"op":"readExactly","id":1,"n":2})).await?, "AAE=");
-            assert_eq!(table.call(&v, json!({"op":"read","id":1})).await?, "/w==");
-            assert_eq!(table.call(&v, json!({"op":"readLine","id":1})).await?, Value::Null);
-            table.call(&v, json!({"op":"close","id":1})).await?;
-            assert!(table.call(&v, write.clone()).await.is_err());
+            let oauth = v.0.store.create(SecretKind::OAuth, "invalid", None, &[], &fields).await?.id;
+            assert!(
+                table
+                    .call_authorized(
+                        &v,
+                        json!({"op":"write","id":1,"data":[{"credential":oauth,"field":"password"}]}),
+                        "tls://mail.example:1234"
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(table.call_authorized(&v, write.clone(), "tls://other.example:1234").await.is_err());
+            let generic = v.0.store.create(SecretKind::Login, "generic", None, &[], &fields).await?.id;
+            let authorized = json!({"op":"write","id":1,"data":["a",{"binary":"/w=="},{"base64":[{"credential":generic,"field":"password"}]},{"hex":{"credential":generic,"field":"password"}}]});
+            assert_eq!(table.call_authorized(&v, authorized, "tls://mail.example:1234").await?, Value::Null);
+            assert_eq!(
+                table.call_authorized(&v, json!({"op":"readLine","id":1}), "tls://mail.example:1234").await?,
+                "ok"
+            );
+            assert_eq!(
+                table
+                    .call_authorized(&v, json!({"op":"readExactly","id":1,"n":2}), "tls://mail.example:1234")
+                    .await?,
+                "AAE="
+            );
+            assert_eq!(
+                table.call_authorized(&v, json!({"op":"read","id":1}), "tls://mail.example:1234").await?,
+                "/w=="
+            );
+            assert_eq!(
+                table.call_authorized(&v, json!({"op":"readLine","id":1}), "tls://mail.example:1234").await?,
+                Value::Null
+            );
+            table.call_authorized(&v, json!({"op":"close","id":1}), "tls://mail.example:1234").await?;
+            assert!(table.call_authorized(&v, write.clone(), "tls://mail.example:1234").await.is_err());
             server.await??;
         }
         Ok(())
@@ -384,18 +428,40 @@ mod tests {
     async fn starttls_fails_closed() -> Result<()> {
         let v = vault().await?;
         let (mut table, listener, acceptor) = fixture().await?;
-        table.call(&v, json!({"op":"connect","hostname":"wrong.example","port":1234,"tls":false})).await?;
+        table
+            .call_authorized(
+                &v,
+                json!({"op":"connect","hostname":"wrong.example","port":1234,"tls":false}),
+                "tls://mail.example:1234",
+            )
+            .await?;
         let (tcp, _) = listener.accept().await?;
         let server = tokio::spawn(async move { acceptor.accept(tcp).await });
-        assert!(table.call(&v, json!({"op":"startTls","id":1})).await.is_err());
+        assert!(
+            table
+                .call_authorized(&v, json!({"op":"startTls","id":1}), "tls://mail.example:1234")
+                .await
+                .is_err()
+        );
         assert!(table.open.is_empty());
         assert!(server.await?.is_err());
-        table.call(&v, json!({"op":"connect","hostname":"mail.example","port":1234,"tls":false})).await?;
+        table
+            .call_authorized(
+                &v,
+                json!({"op":"connect","hostname":"mail.example","port":1234,"tls":false}),
+                "tls://mail.example:1234",
+            )
+            .await?;
         let (mut tcp, _) = listener.accept().await?;
         tcp.write_all(b"plaintext").await?;
         let Some(Socket::Plain(reader, ..)) = table.open.get_mut(&2) else { panic!() };
         reader.fill_buf().await?;
-        assert!(table.call(&v, json!({"op":"startTls","id":2})).await.is_err());
+        assert!(
+            table
+                .call_authorized(&v, json!({"op":"startTls","id":2}), "tls://mail.example:1234")
+                .await
+                .is_err()
+        );
         assert!(table.open.is_empty());
         Ok(())
     }
@@ -415,5 +481,28 @@ mod tests {
         }
         assert!(Sockets::credentials(&json!({"op":"write","id":1,"data":data})).is_err());
         assert!(Sockets::credentials(&json!({"op":"read","id":1,"n":usize::MAX})).is_err());
+    }
+}
+
+fn public(ip: Ipv4Addr) -> bool {
+    !matches!(
+        ip.octets(),
+        [0 | 10 | 127 | 224..=255, ..]
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 0 | 168, ..]
+            | [192, 88, 99, _]
+            | [198, 18 | 19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
+}
+#[test]
+fn blocks_non_public_targets() {
+    for addr in
+        ["127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.1.1", "192.168.0.1", "172.31.0.1", "224.0.0.1"]
+    {
+        assert!(!public(addr.parse().unwrap()));
     }
 }

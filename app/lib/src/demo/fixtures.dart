@@ -111,7 +111,7 @@ class Fixtures {
     (i) => {
       'kind': ['login', 'api_token', 'o_auth'][i % 3],
       'name': name('Studio', i),
-      'origin': 'https://studio-$i.invalid',
+      'origins': ['https://studio-$i.invalid', if (i % 3 == 1) 'https://api-$i.invalid'],
       'fields': i % 3 == 0 ? ['username', 'password'] : ['token'],
       if (i.isOdd) 'last_used_at': 1750000100,
     },

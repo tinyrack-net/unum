@@ -70,6 +70,7 @@ fn worker_main() -> Result<()> {
 
 fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Result<Output> {
     let (prefix, rest) = include_str!("bootstrap.js").split_once("/*SCRIPT*/").unwrap();
+    let prefix = prefix.replace("/*FETCH*/", include_str!("fetch.js"));
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
     let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
     let db = if let Some(image) = req.pod_db.take() {
@@ -103,6 +104,11 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         ctx.globals()
             .set("encodeBytes", Function::new(ctx.clone(), |bytes: Vec<u8>| STANDARD.encode(bytes))?)?;
         ctx.globals().set("decodeBytes", Function::new(ctx.clone(), |s: String| STANDARD.decode(s).ok())?)?;
+        ctx.globals().set("encodeUtf8", Function::new(ctx.clone(), |s: String| s.into_bytes())?)?;
+        ctx.globals().set(
+            "decodeUtf8",
+            Function::new(ctx.clone(), |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned())?,
+        )?;
         // Compile the inert DOM library only on demand, in the guest's existing budget.
         fn load_projection(ctx: rquickjs::Ctx<'_>) -> rquickjs::Result<Function<'_>> {
             ctx.eval(include_str!("../dom/projection.js"))
@@ -136,10 +142,15 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
                     if let Err(e) = limits::check("host request bytes", s.len(), limits::IPC) {
                         return Some(serde_json::json!({"error":e.to_string()}).to_string());
                     }
-                    let frame: Frame = serde_json::from_str(&s).ok()?;
-                    if matches!(frame, Frame::Net(_) | Frame::Permissions(_) | Frame::CapsuleFetch { .. })
-                        && !capsule
+                    let Ok(frame) = serde_json::from_str::<Frame>(&s) else {
+                        return Some(r#"{"error":"Invalid host request"}"#.into());
+                    };
+                    if let Frame::Fetch(request) = &frame
+                        && !request.credentials.is_empty()
                     {
+                        return Some(r#"{"error":"Host-only credential bindings"}"#.into());
+                    }
+                    if matches!(frame, Frame::Net(_) | Frame::Permissions(_)) && !capsule {
                         return Some(r#"{"error":"This operation requires a capsule"}"#.into());
                     }
                     let line = host(frame)?;

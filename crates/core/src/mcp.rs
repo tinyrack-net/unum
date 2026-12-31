@@ -349,19 +349,38 @@ impl Mcp {
             name = (2..).map(|n| format!("{name}_{n}")).find(|n| !taken.contains(n)).unwrap();
         }
         let id = Uuid::new_v4();
-        let secret = match (req.auth, req.token.as_deref().filter(|t| !t.is_empty())) {
-            (McpAuth::Token, Some(token)) => Some(
-                self.vault
-                    .create(&PutSecret {
-                        kind: SecretKind::ApiToken,
-                        name: title.to_string(),
-                        origin: origin(&url),
-                        fields: BTreeMap::from([("token".to_string(), token.to_string())]),
-                    })
-                    .await?
-                    .id,
-            ),
-            _ => None,
+        let secret = if let Some(sid) = req.secret_id {
+            anyhow::ensure!(
+                source == "user"
+                    && req.auth == McpAuth::Token
+                    && req.token.as_deref().unwrap_or_default().is_empty(),
+                "choose one token source"
+            );
+            anyhow::ensure!(
+                url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+                "saved tokens require HTTPS"
+            );
+            let saved = self.vault.listed(sid).await?;
+            anyhow::ensure!(
+                saved.kind == SecretKind::ApiToken && saved.fields.iter().any(|f| f == "token"),
+                "select an API token with a token field"
+            );
+            Some(sid)
+        } else {
+            match (req.auth, req.token.as_deref().filter(|t| !t.is_empty())) {
+                (McpAuth::Token, Some(token)) => Some(
+                    self.vault
+                        .create(&PutSecret {
+                            origins: vec![origin(&url)],
+                            kind: SecretKind::ApiToken,
+                            name: title.to_string(),
+                            fields: BTreeMap::from([("token".to_string(), token.to_string())]),
+                        })
+                        .await?
+                        .id,
+                ),
+                _ => None,
+            }
         };
         let auth = match req.auth {
             McpAuth::None => "none",
@@ -416,15 +435,13 @@ impl Mcp {
         let s = self.get(id).await?.context("no such server")?;
         let url = validate_url(&s.url)?;
         let put = PutSecret {
+            origins: vec![origin(&url)],
             kind: SecretKind::ApiToken,
             name: s.title.clone(),
-            origin: origin(&url),
             fields: BTreeMap::from([("token".to_string(), token.to_string())]),
         };
-        let secret = match s.secret_id {
-            Some(sid) => self.vault.replace(sid, &put).await?.id,
-            None => self.vault.create(&put).await?.id,
-        };
+        // A connection may share a user-owned token with other consumers.
+        let secret = self.vault.create(&put).await?.id;
         self.attach_secret(id, secret).await?;
         self.refresh_tools(id).await;
         Ok(())
@@ -445,10 +462,10 @@ impl Mcp {
         Ok(())
     }
 
-    /// Deletes a server and the credential it used.
+    /// Remove the connection without deleting shared API tokens.
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
         let Some(s) = self.get(id).await? else { return Ok(false) };
-        if let Some(secret) = s.secret_id {
+        if let (McpAuth::Oauth, Some(secret)) = (s.auth, s.secret_id) {
             let _ = self.vault.delete(secret).await;
         }
         sqlx::query("DELETE FROM mcp_servers WHERE owner_id = $2 AND id = $1")
@@ -501,7 +518,8 @@ impl Mcp {
                 }
                 let (head, rest) = self
                     .vault
-                    .proxy_stream(&ProxyRequest {
+                    .proxy_client()
+                    .proxy_mcp_stream(&ProxyRequest {
                         secret,
                         method: "POST".into(),
                         url: s.url.clone(),
@@ -912,6 +930,7 @@ impl Mcp {
         let (client_id, client_secret) = self.client_registration(&issuer, &asm, &redirect_uri).await?;
         let started = self
             .vault
+            .oauth()
             .oauth_start(&OAuthStart {
                 name: s.title.clone(),
                 resource,
@@ -949,7 +968,7 @@ impl Mcp {
             pending.remove(&query.state);
             id
         };
-        let info = self.vault.oauth_finish(&query).await?;
+        let info = self.vault.oauth().oauth_finish(&query).await?;
         self.attach_secret(id, info.id).await?;
         self.refresh_tools(id).await;
         self.get(id).await?.context("server vanished")

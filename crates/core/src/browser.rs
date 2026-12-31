@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 use unum_proto::{
     browser::{Action, LoginField, PageView},
     client::{CredentialField, RequestKind},
-    vault::SecretKind,
+    vault::{SecretInfo, SecretKind},
 };
 use uuid::Uuid;
 
@@ -65,11 +65,11 @@ fn handoff_result(answer: Result<Option<Answer>, tokio::time::error::Elapsed>, s
 }
 
 // Dropping the ask future also dismisses its card on connected clients.
-async fn ask_while_open(session: &Session, conv: &Conversation, request: RequestKind) -> Option<Answer> {
+async fn ask_while_open(session: &Session, ask: impl Future<Output = Option<Answer>>) -> Option<Answer> {
     tokio::select! {
         biased;
         _ = session.wait_closed() => None,
-        answer = conv.ask(request) => answer,
+        answer = ask => answer,
     }
 }
 
@@ -314,7 +314,7 @@ impl Browsers {
         let request =
             RequestKind::BrowserHelp { conversation: conv.id, origin: h.origin, public_key: h.public_key };
         // Expires after inactivity, not while the user is still working.
-        let ask = ask_while_open(session, conv, request);
+        let ask = ask_while_open(session, conv.ask(request));
         tokio::pin!(ask);
         let answer = loop {
             let left = HANDOFF_IDLE.saturating_sub(session.idle_for());
@@ -719,7 +719,9 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             return Ok("Closed the browser.".into());
         }
         "browser_request_help" => return browsers.help(turn).await,
-        "browser_fill_secret" => return fill_secret(browsers, turn, args).await,
+        // Registration lookup and the interactive challenge are specific to sign-in;
+        // don't reserve their async state on every browser dispatch.
+        "browser_fill_secret" => return Box::pin(fill_secret(browsers, turn, args)).await,
         "browser_enter_code" => {
             let refs: Vec<u32> = serde_json::from_value(args["refs"].clone())?;
             let session = browsers.existing(conv.id).await?;
@@ -727,7 +729,8 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             let request =
                 RequestKind::Verification { origin: challenge.origin, public_key: challenge.public_key };
             let answer =
-                tokio::time::timeout(Duration::from_secs(180), ask_while_open(&session, conv, request)).await;
+                tokio::time::timeout(Duration::from_secs(180), ask_while_open(&session, conv.ask(request)))
+                    .await;
             let code = match answer {
                 Ok(Some(Answer::Verification(code))) => code,
                 Err(_) => {
@@ -892,6 +895,25 @@ fn render_wait(v: &PageView, matched: bool) -> String {
     format!("Matched: {matched}\n{}", render(v, false))
 }
 
+// A display hint must never make a credential eligible for filling, even by explicit ID.
+async fn registered_login(vault: &Vault, info: &SecretInfo, origin: &str) -> Result<bool> {
+    Ok(info.kind == SecretKind::Login
+        && !origin.is_empty()
+        && vault.browser_logins().browser_login_origin(info.id).await?.as_deref() == Some(origin))
+}
+
+async fn registered_logins(vault: &Vault, origin: &str) -> Result<Vec<SecretInfo>> {
+    let mut stored = Vec::new();
+    for info in vault.list().await? {
+        if registered_login(vault, &info, origin).await? {
+            stored.push(info);
+        }
+    }
+    // Suggestions can order eligible accounts, never include or exclude one.
+    stored.sort_by_key(|s| s.origins.iter().position(|hint| hint == origin).unwrap_or(usize::MAX));
+    Ok(stored)
+}
+
 async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<String> {
     let (vault, conv) = (turn.vault, turn.conv);
     #[derive(Deserialize)]
@@ -909,12 +931,7 @@ async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Resu
     let secret = match a.secret {
         Some(id) => id,
         None => {
-            let mut stored: Vec<_> = vault
-                .list()
-                .await?
-                .into_iter()
-                .filter(|s| s.kind == SecretKind::Login && s.origin == origin)
-                .collect();
+            let mut stored = registered_logins(vault, &origin).await?;
             let map = browsers.vault.profiles().await?;
             if let Some(links) = browsers.profile.and_then(|id| map.get(&id)).map(|p| &p.logins)
                 && stored.iter().any(|s| links.contains(&s.id))
@@ -927,7 +944,7 @@ async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Resu
                     let host = origin.strip_prefix("https://").unwrap_or(&origin).to_string();
                     let request = RequestKind::Credential {
                         name: a.name.unwrap_or(host),
-                        origin: origin.clone(),
+                        origins: vec![origin.clone()],
                         fields: vec![
                             CredentialField {
                                 name: "username".into(),
@@ -945,7 +962,7 @@ async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Resu
                         sign_in: true,
                         secret_kind: SecretKind::Login,
                     };
-                    match ask_while_open(&session, conv, request).await {
+                    match ask_while_open(&session, conv.ask_sign_in(request, origin.clone())).await {
                         Some(Answer::Stored(id)) => id,
                         Some(_) => return Ok("The user declined to sign in.".into()),
                         None => bail!("cancelled"),
@@ -956,7 +973,7 @@ async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Resu
                         origin: origin.clone(),
                         accounts: many.iter().map(|s| s.name.clone()).collect(),
                     };
-                    match ask_while_open(&session, conv, q).await {
+                    match ask_while_open(&session, conv.ask(q)).await {
                         Some(Answer::Chosen(i)) if i < many.len() => many[i].id,
                         Some(_) => return Ok("The user did not choose a sign-in.".into()),
                         None => bail!("cancelled"),
@@ -975,6 +992,32 @@ async fn fill_secret(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Resu
 mod tests {
     use super::*;
     use unum_proto::browser::Element;
+
+    #[tokio::test]
+    async fn hints_rank_registered_logins_without_authorizing_fill() -> Result<()> {
+        use unum_proto::vault::PutSecret;
+        let dir = tempfile::tempdir()?;
+        let (vault, _) = Vault::open(dir.path().into(), None, None).await?;
+        let page = "https://login.example";
+        let other = "https://other.example";
+        let login = |name: &str, origins: &[&str]| PutSecret {
+            name: name.into(),
+            kind: SecretKind::Login,
+            origins: origins.iter().map(|s| s.to_string()).collect(),
+            fields: [("username".into(), "fixture".into())].into(),
+        };
+        vault.create(&login("generic", &[page])).await?;
+        vault.browser_logins().create_login(&login("cross-site", &[page]), other).await?;
+        vault.browser_logins().create_login(&login("unranked", &[]), page).await?;
+        vault.browser_logins().create_login(&login("secondary", &[other, page]), page).await?;
+        vault.browser_logins().create_login(&login("primary", &[page, other]), page).await?;
+        let stored = registered_logins(&vault, page).await?;
+        assert_eq!(
+            stored.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["primary", "secondary", "unranked"]
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reset_clears_persisted_state_without_cdp() -> Result<()> {

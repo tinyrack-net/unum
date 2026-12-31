@@ -120,7 +120,11 @@ class DemoBackend implements LocalBackend {
       'name': '개인',
       'description': '개인 메일, 쇼핑, 커뮤니티처럼 내 계정으로 쓰는 사이트',
       'logins': [
-        {'id': 'mail', 'name': '개인 메일', 'origin': 'https://mail.example.com'},
+        {
+          'id': 'mail',
+          'name': '개인 메일',
+          'origins': ['https://mail.example.com'],
+        },
       ],
     },
     {
@@ -128,8 +132,16 @@ class DemoBackend implements LocalBackend {
       'name': '업무',
       'description': '회사 계정으로 로그인하는 사이트. 팀 워크스페이스와 사내 문서를 볼 때 사용',
       'logins': [
-        {'id': 'team', 'name': '팀 워크스페이스', 'origin': 'https://team.example.com'},
-        {'id': 'docs', 'name': '사내 문서', 'origin': 'https://docs.example.com'},
+        {
+          'id': 'team',
+          'name': '팀 워크스페이스',
+          'origins': ['https://team.example.com'],
+        },
+        {
+          'id': 'docs',
+          'name': '사내 문서',
+          'origins': ['https://docs.example.com'],
+        },
       ],
     },
     {'id': 'research', 'name': '연구', 'description': '', 'logins': <_Json>[]},
@@ -1467,6 +1479,7 @@ class DemoBackend implements LocalBackend {
       return reply(fixtures.scheduleHistory(ScheduledTask.fromJson(row), offset, limit));
     }
     if (parts.length >= 3) {
+      if (parts[1] == 'vault' && parts.last == 'usage' && method == 'GET') return reply([]);
       final rows = switch (parts[1]) {
         'skills' => fixtures.skills,
         'mcp' => fixtures.servers,
@@ -1486,7 +1499,16 @@ class DemoBackend implements LocalBackend {
             return reply(row);
           }
           if (method == 'POST' && parts[1] == 'mcp' && parts.last == 'refresh') return reply(row);
-          if (method == 'PUT' && parts[1] == 'vault') return reply({});
+          if ((method == 'PUT' || method == 'PATCH') && parts[1] == 'vault') {
+            final change = body();
+            row['name'] = change['name'];
+            if (method == 'PUT') {
+              row['origins'] = change['origins'];
+              final fields = change['fields'] as Map;
+              if (fields.isNotEmpty) row['fields'] = fields.keys.toList();
+            }
+            return reply(row);
+          }
         }
       }
       if (parts[1] == 'files') {

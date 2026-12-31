@@ -11,7 +11,17 @@ Uri? _webDestination(String url) {
 
 // A TLS credential target is not a web link. Keep the scheme and port visible.
 String? _credentialDestination(CredentialRequest request) {
-  final origin = request.origin;
+  if (request.signIn && request.origins.length != 1) return null;
+  final labels = <String>[];
+  for (final origin in request.origins) {
+    final label = _destinationLabel(request, origin);
+    if (label == null) return null;
+    labels.add(label);
+  }
+  return labels.join(' · ');
+}
+
+String? _destinationLabel(CredentialRequest request, String origin) {
   final web = _webDestination(origin);
   if (web != null) return _host(web.origin);
   if (request.signIn || !{'login', 'api_token'}.contains(request.secretKind)) return null;
@@ -236,9 +246,13 @@ class _CredentialCardState extends State<_CredentialCard> {
     return AutofillGroup(
       child: TRChatRequestCard(
         icon: LucideIcons.keyRound,
-        eyebrow: destination ?? context.l10n.requestLinkInvalid,
-        title: pending && r.signIn && r.name == _host(r.origin) ? context.l10n.authSignIn : title,
-        description: destination?.startsWith('tls://') == true
+        eyebrow: destination == ''
+            ? context.l10n.settingsVault
+            : destination ?? context.l10n.requestLinkInvalid,
+        title: pending && r.signIn && r.origins.length == 1 && r.name == _host(r.origins.single)
+            ? context.l10n.authSignIn
+            : title,
+        description: destination?.contains('tls://') == true
             ? context.l10n.requestVaultTlsNotice
             : context.l10n.requestVaultReassurance,
         resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),

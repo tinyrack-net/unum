@@ -26,8 +26,6 @@ pub struct Grant {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub methods: Vec<String>,
     pub url: String,
-    #[serde(default)]
-    pub credential: Option<uuid::Uuid>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -38,7 +36,6 @@ pub enum Frame {
     Fetch(Fetch),
     Net(serde_json::Value),
     Permissions(serde_json::Value),
-    CapsuleFetch { alias: String, request: Fetch },
     Read { name: String, offset: u64, length: u64 },
 }
 
@@ -54,12 +51,65 @@ pub struct Fetch {
     #[serde(default)]
     pub binary: bool,
     pub url: String,
-    #[serde(default)]
-    pub credential: Option<uuid::Uuid>,
+    /// Alias bindings are host-supplied, never authority from the worker frame.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub credentials: BTreeMap<String, uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_headers: BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_body: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub redirect: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+impl Fetch {
+    pub fn uses_secrets(&self) -> bool {
+        self.sign.is_some()
+            || !self.credentials.is_empty()
+            || !self.secret_headers.is_empty()
+            || self.secret_body.is_some()
+    }
+
+    pub fn aliases(&self) -> std::collections::BTreeSet<String> {
+        use serde_json::Value;
+        let mut found: std::collections::BTreeSet<_> = self.sign.iter().cloned().collect();
+        let mut pending: Vec<_> = self.secret_headers.values().chain(self.secret_body.iter()).collect();
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Object(map) => {
+                    if let Some(Value::Object(fields)) = map.get("object").filter(|_| map.len() == 1) {
+                        pending.extend(fields.values());
+                        continue;
+                    }
+                    if let (Some(Value::String(alias)), Some(Value::String(_))) =
+                        (map.get("ref"), map.get("field"))
+                    {
+                        found.insert(alias.clone());
+                    }
+                    pending.extend(map.values());
+                }
+                Value::Array(items) => pending.extend(items),
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Default)]
 pub struct FetchResult {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub status_text: String,
+    #[serde(default)]
+    pub redirected: bool,
     #[serde(default)]
     pub binary: bool,
     pub status: u16,

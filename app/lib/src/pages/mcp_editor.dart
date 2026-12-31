@@ -50,6 +50,25 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   final _header = TextEditingController(text: 'Authorization');
   final _scheme = TextEditingController(text: 'Bearer {token}');
   String _auth = 'oauth';
+  String? _secretId;
+  List<SecretInfo> _secrets = const [];
+  String? get _httpsOrigin {
+    final url = Uri.tryParse(_paste.text.trim());
+    return url != null && url.scheme == 'https' && url.host.isNotEmpty && url.userInfo.isEmpty
+        ? url.origin
+        : null;
+  }
+
+  Future<void> _loadSuggestions() async {
+    try {
+      final entries = await widget.session.queries.fetch(Queries.secrets);
+      if (mounted) setState(() => _secrets = entries);
+    } on ApiException catch (e) {
+      if (e.unauthorized && mounted) await widget.session.unauthorized();
+    } on Exception {
+      // Manual entry remains available when metadata is unavailable.
+    }
+  }
 
   /// Several pasted `mcpServers` entries; saved together.
   Map<String, Map<String, dynamic>>? _batch;
@@ -73,6 +92,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     jsonEncode(_batch),
     _draft.snapshot,
     _token.text,
+    _secretId,
     _header.text,
     _scheme.text,
     _auth,
@@ -167,6 +187,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
     _pasteEdited = true;
     _tokenEdited = false;
     _inputLength = text.length;
+    _secretId = null;
     _token.clear();
     _draft.clearError();
     _batch = null;
@@ -287,6 +308,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
   }
 
   String? get _tokenError {
+    if (_secretId != null && _httpsOrigin != null) return null;
     final value = _token.text.trim();
     if (value.isEmpty) return context.l10n.mcpTokenNeeded;
     return value.contains(RegExp(r'[\x00-\x1f\x7f]')) ? context.l10n.errorApiKey : null;
@@ -338,7 +360,8 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               title: _draft.name.text.trim(),
               url: _draft.url.text.trim(),
               auth: _auth,
-              token: _auth == 'token' ? _token.text.trim() : null,
+              token: _auth == 'token' && _secretId == null ? _token.text.trim() : null,
+              secretId: _auth == 'token' && _httpsOrigin != null ? _secretId : null,
               header: _auth == 'token' ? _header.text.trim() : null,
               scheme: _auth == 'token' ? _scheme.text.trim() : null,
             );
@@ -441,6 +464,7 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
             setState(() {
               if (v != _location) {
                 _token.clear();
+                _secretId = null;
                 _selectedEnv = v != _remote;
                 if (v == _remote) {
                   _batch = null;
@@ -548,6 +572,10 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
 
   Widget _authSection() {
     final l = context.l10n;
+    final origin = _httpsOrigin;
+    final suggestions = origin == null
+        ? <SecretInfo>[]
+        : vaultChoices(_secrets, kind: 'api_token', fields: const ['token'], origins: [origin]);
     return Section.list(
       title: l.providerAuthentication,
       description: switch (_auth) {
@@ -568,6 +596,8 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
               _token.clear();
               _tokenEdited = false;
               _auth = v;
+              _secretId = null;
+              if (v == 'token') _loadSuggestions();
               _draft.clearError();
             });
           },
@@ -578,14 +608,40 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
           ],
         ),
         if (_auth == 'token') ...[
-          TRTextField(
-            label: l.mcpToken,
-            controller: _token,
-            errorText: _tokenEdited ? _tokenError : null,
-            onChanged: (_) => setState(() => _tokenEdited = true),
-            obscureText: true,
-            maxLines: 1,
-          ),
+          if (suggestions.isNotEmpty)
+            TRSelect<String>.controlled(
+              label: l.settingsVault,
+              helperText: origin,
+              presentation: TRSelectPresentation.adaptive(context),
+              value: _secretId ?? '',
+              enabled: !commandBusy,
+              items: [
+                TRSelectItem(value: '', label: l.mcpEnterToken),
+                for (final entry in suggestions)
+                  TRSelectItem(
+                    value: entry.id,
+                    label: entry.name,
+                    description: [...entry.origins, entry.id].join(' · '),
+                  ),
+              ],
+              onValueChange: (id) {
+                if (id == null || !mounted || commandBusy || _httpsOrigin != origin) return;
+                setState(() {
+                  _token.clear();
+                  _tokenEdited = false;
+                  _secretId = id.isEmpty ? null : id;
+                });
+              },
+            ),
+          if (_secretId == null)
+            TRTextField(
+              label: l.mcpToken,
+              controller: _token,
+              errorText: _tokenEdited ? _tokenError : null,
+              onChanged: (_) => setState(() => _tokenEdited = true),
+              obscureText: true,
+              maxLines: 1,
+            ),
           TRTextField(inlineValue: true, label: l.mcpHeader, controller: _header, errorText: _headerError),
           TRTextField(
             inlineValue: true,

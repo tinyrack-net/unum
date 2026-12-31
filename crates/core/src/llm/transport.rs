@@ -119,9 +119,9 @@ impl Transport {
             body,
         };
         let (head, rest) = if inference {
-            vault.proxy_llm_stream(&request).await?
+            vault.proxy_client().proxy_llm_stream(&request).await?
         } else {
-            vault.proxy_stream(&request).await?
+            vault.proxy_client().proxy_stream(&request).await?
         };
         // Only forward content type and retry timing, never cookies or authentication headers.
         let mut response = axum::http::Response::builder().status(head.status);

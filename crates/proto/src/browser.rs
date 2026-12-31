@@ -355,9 +355,10 @@ pub struct SiteState {
 /// Owner settings only. Never include login metadata in agent tab listings.
 #[derive(Serialize, Deserialize)]
 pub struct ProfileLogin {
+    #[serde(default)]
+    pub origins: Vec<String>,
     pub id: Uuid,
     pub name: String,
-    pub origin: String,
 }
 /// A browser profile. Only the ID identifies it; name and description are the
 /// user's labels and can change at any time.

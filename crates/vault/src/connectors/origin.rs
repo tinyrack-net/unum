@@ -32,7 +32,7 @@ pub fn credential_origin(kind: SecretKind, raw: &str) -> Option<String> {
         if !url.username().is_empty() || url.password().is_some() {
             return None;
         }
-        return super::origin_of(url.as_str());
+        return crate::origin_of(url.as_str());
     };
     if !matches!(kind, SecretKind::Login | SecretKind::ApiToken) {
         return None;
@@ -113,17 +113,18 @@ mod tests {
         );
         let browser = BrowserVault(vault.0.clone(), None);
         let mut req = PutSecret {
+            origins: vec!["tls://Mail.Example:443".into()],
             kind: SecretKind::Login,
             name: "Mail".into(),
-            origin: "tls://Mail.Example:443".into(),
+
             fields: [("username".into(), "fixture".into())].into(),
         };
         let info = vault.create(&req).await?;
-        assert_eq!(info.origin, "tls://mail.example:443");
+        assert_eq!(info.origins, ["tls://mail.example:443"]);
         let secret = info.id;
         for (target, status) in [
             ("https://mail.example:443", StatusCode::FORBIDDEN),
-            (info.origin.as_str(), StatusCode::BAD_REQUEST),
+            (info.origins[0].as_str(), StatusCode::BAD_REQUEST),
         ] {
             let fill = FillRequest { secret, origin: target.into() };
             assert_eq!(browser.fill(fill).await.err().unwrap().0, status);
@@ -135,11 +136,11 @@ mod tests {
                 secret_headers: Default::default(),
                 body: None,
             };
-            assert_eq!(vault.proxy(&proxy).await.unwrap_err().0, status);
+            assert_eq!(vault.proxy_client().proxy(&proxy).await.unwrap_err().0, status);
         }
         req.kind = SecretKind::ApiToken;
         req.fields = [("token".into(), "fixture".into())].into();
-        assert_eq!(vault.replace(secret, &req).await?.origin, info.origin);
+        assert_eq!(vault.replace(secret, &req).await?.origins, info.origins);
         req.kind = SecretKind::OAuth;
         assert_eq!(vault.replace(secret, &req).await.unwrap_err().0, StatusCode::BAD_REQUEST);
         assert_eq!(vault.info(secret).await?.kind, SecretKind::ApiToken);

@@ -41,12 +41,10 @@ fn version_key(id: Uuid) -> String {
     format!("capsule-account:{id}")
 }
 
+// Account identity is independent of source hints and destination permissions.
 async fn scope(conn: &mut AnyConnection, owner: &str, access: &CapsuleAccess) -> Result<String> {
-    let bindings: Vec<_> = access
-        .credentials
-        .iter()
-        .filter_map(|(alias, c)| c.id.map(|id| (alias, id, &c.kind, &c.origin)))
-        .collect();
+    let bindings: Vec<_> =
+        access.credentials.iter().filter_map(|(alias, c)| c.id.map(|id| (alias, id, &c.kind))).collect();
     let mut versions = Vec::new();
     for (_, id, ..) in &bindings {
         let version: Option<String> =
@@ -67,7 +65,8 @@ pub(super) async fn switch(
     old: &CapsuleAccess,
     new: &CapsuleAccess,
 ) -> Result<bool> {
-    let (from, to) = (scope(conn, owner, old).await?, scope(conn, owner, new).await?);
+    let from = scope(conn, owner, old).await?;
+    let to = scope(conn, owner, new).await?;
     swap(conn, owner, id, from, to).await
 }
 
@@ -172,6 +171,7 @@ async fn rotate(app: &UserScope, id: Uuid, next: Option<String>, unlink: bool) -
         if unlink {
             for c in new.credentials.values_mut().filter(|c| c.id == Some(id)) {
                 c.id = None;
+                c.bound_origins.clear();
             }
         }
         let from = scope(&mut tx, &owner, &old).await?;
@@ -216,7 +216,7 @@ mod tests {
 
     async fn setup(app: &UserScope) -> Result<(Uuid, Uuid)> {
         app.runtime.create_automation("demo", "first").await?;
-        let manifest = json!({"tools":{},"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origin":"https://mail.example"}}}});
+        let manifest = json!({"tools":{},"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origins":["https://mail.example"]}}}});
         app.runtime
             .manage(
                 "capsule_write",
@@ -226,7 +226,7 @@ mod tests {
         let login = PutSecret {
             kind: SecretKind::Login,
             name: "First".into(),
-            origin: "https://mail.example".into(),
+            origins: vec!["https://mail.example".into()],
             fields: [("username".into(), "fixture".into())].into(),
         };
         let a = app.vault.create(&login).await?.id;
@@ -256,6 +256,34 @@ mod tests {
         } else {
             assert_eq!(s.storage["key"], data)
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_survives_hint_changes_and_destination_changes() -> Result<()> {
+        let fixture = crate::test_app::TestApp::new().await?;
+        let app = &fixture.app;
+        let (a, _) = setup(app).await?;
+        bind(app, Some(a)).await?;
+        store(app, "current").await?;
+        let destination = "https://api.example";
+        let manifest = json!({"tools":{},"permissions":{"network":[destination],"credentials":{"mail":{
+            "title":"Updated","kind":"login","origins":["https://hint.example"],"fields":["password"]}}}});
+        app.runtime
+            .manage(
+                "capsule_write",
+                &json!({"capsule":"demo","path":"capsule.json","content":manifest.to_string()}),
+            )
+            .await?;
+        let mut grant = load(app, "demo").await?;
+        assert_eq!(grant.credentials["mail"].id, Some(a));
+        assert!(grant.credentials["mail"].bound_origins.is_empty());
+        grant.credentials.get_mut("mail").unwrap().bound_origins = vec!["https://hint.example".into()];
+        assert!(save(app, "demo", grant.clone()).await.is_err());
+        grant.credentials.get_mut("mail").unwrap().bound_origins = vec![destination.into()];
+        let saved = save(app, "demo", grant).await?;
+        assert_eq!(load(app, "demo").await?, saved);
+        check(app, "current").await?;
         Ok(())
     }
 

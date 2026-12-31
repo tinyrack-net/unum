@@ -197,48 +197,32 @@ impl View<'_> {
                 let _guard = super::super::access::credential_use(app).await;
                 ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
                 r.claim_generation(id, s).await?;
-                Reply::Tool(self.sockets.call(&app.vault, args).await?.to_string())
-            }
-            Frame::CapsuleFetch { alias, mut request }
-                if self.tool.is_none() && s.http_post && !s.read_only =>
-            {
-                ensure!(
-                    !super::super::net::authorize_fetch(&access, &mut request, Some(alias.as_str()))?,
-                    "network approval required"
-                );
-                let _guard = super::super::access::credential_use(app).await;
-                ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
-                r.claim_generation(id, s).await?;
-                Reply::Data(json!(app.vault.fetch(&request).await?))
+                let approved = super::super::net::endpoint(&self.sockets, &args)?;
+                Reply::Tool(self.sockets.call_authorized(&app.vault, args, &approved).await?.to_string())
             }
             Frame::Fetch(mut f) => {
-                ensure!(f.credential.is_none(), "credential alias required");
-                ensure!(
-                    !super::super::net::authorize_fetch(&access, &mut f, None)?,
-                    "network approval required"
-                );
+                ensure!(!super::super::net::authorize_fetch(&access, &mut f)?, "network approval required");
                 if self.tool.is_none()
                     && s.http_post
                     && !s.read_only
-                    && (f.method != "GET" || !f.headers.is_empty() || f.body.is_some() || f.binary)
+                    && (f.method != "GET"
+                        || !f.headers.is_empty()
+                        || f.body.is_some()
+                        || f.binary
+                        || f.uses_secrets())
                 {
+                    let _guard = super::super::access::credential_use(app).await;
+                    ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
                     r.claim_generation(id, s).await?;
-                    return Ok(Reply::Data(json!(app.vault.fetch(&f).await?)));
+                    return Ok(Reply::Data(json!(
+                        super::super::transport::fetch(&app.vault, &f, |_| true).await?
+                    )));
                 }
                 ensure!(
-                    f.method == "GET"
-                        && f.headers.is_empty()
-                        && f.body.is_none()
-                        && !f.binary
-                        && f.credential.is_none(),
-                    "only public JSON GET supported"
+                    f.method == "GET" && f.headers.is_empty() && f.body.is_none() && !f.uses_secrets(),
+                    "only GET without headers, body or credentials is supported here"
                 );
-                if self.tool.is_some() {
-                    let response = https::frontend(&f.url).await?;
-                    return Ok(Reply::Data(json!({"status":response.status,"body":response.body})));
-                }
-                let (status, body) = https::get(&f.url).await?;
-                Reply::Data(json!({"status":status,"body":body}))
+                Reply::Data(json!(https::get(&f, f.binary, self.tool.is_some()).await?))
             }
             Frame::Search(q) => Reply::Tool(
                 search(app, &policy, write, q, self.tool.is_none().then_some(*id), &access)

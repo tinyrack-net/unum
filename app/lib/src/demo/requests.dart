@@ -126,7 +126,8 @@ const demoRequests = <String, AgentRequest>{
   ),
   'credential': CredentialRequest(
     name: 'GitHub',
-    origin: 'https://github.com',
+    origins: ['https://github.com'],
+    signIn: false,
     secretKind: 'login',
     fields: [
       CredentialField(name: 'username', label: 'Username or email', secret: false, optional: false),

@@ -163,7 +163,7 @@ async def main():
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 5)
 
         # Credential.
-        await send(page, 'Sign in @call request_credential {"name": "Example", "origin": "https://example.com", '
+        await send(page, 'Sign in @call request_credential {"name": "Example", "origins": ["https://example.com"], '
                          '"kind": "login"} @say {{last}}')
         save = sem(page).get_by_role("button", name="Save to Vault")
         check(await wait(page, lambda: save.count()), "credential card shows the form")

@@ -70,6 +70,9 @@ impl Snapshot {
 pub(super) fn manifest(files: &BTreeMap<String, String>) -> Result<BTreeMap<String, Value>> {
     let root: Value = serde_json::from_str(files.get("capsule.json").context("missing capsule.json")?)
         .context("invalid capsule.json")?;
+    if let Some(permissions) = root.get("permissions") {
+        super::access::Requests::deserialize(permissions).context("invalid capsule.json permissions")?;
+    }
     let tools: BTreeMap<String, Value> =
         serde_json::from_value(root["tools"].clone()).context("expected capsule.json tools map")?;
     ensure!(tools.len() <= 32, "too many tools (max 32)");
@@ -142,6 +145,7 @@ impl Definition {
             read: d.read,
             write: d.write,
             fetch: d.fetch,
+            credentials: Default::default(),
             calls: d.calls,
             args: json!({}),
         })

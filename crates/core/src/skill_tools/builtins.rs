@@ -35,7 +35,7 @@ pub(super) fn compose(summary: &mut SkillSummary, caps: &Capabilities) -> bool {
         {
             "Files, attachment IDs and supported operations."
         }
-        "fetch" if caps.has("fetch") => "Scoped HTTPS requests and Vault authentication.",
+        "fetch" if caps.has("fetch") => "Scoped HTTP(S) requests and Vault authentication.",
         "skill-development" if caps.any(WRITE) => "Markdown skills, supporting documents and revision rules.",
         "capsule-development"
             if caps.any(DEBUG)

@@ -138,6 +138,7 @@ pub async fn call(
                     auth_header: None,
                     auth_scheme: None,
                     token: None,
+                    secret_id: None,
                     enabled: true,
                 },
                 "agent",

@@ -20,12 +20,13 @@ async fn vault_requests_apply_settings_without_expanding_secrets() -> anyhow::Re
     let dir = tempfile::tempdir()?;
     let (vault, _) = Vault::open(dir.path().into(), None, None).await.unwrap();
     let secret = unum_proto::vault::PutSecret {
+        origins: vec![base.clone()],
         name: "test".into(),
-        origin: base.clone(),
+
         kind: unum_proto::vault::SecretKind::ApiToken,
         fields: [("token".into(), "fixture".into()), ("x-static".into(), "$SESSION_ID".into())].into(),
     };
-    let credential = vault.create(&secret).await.unwrap().id;
+    let credential = vault.proxy_client().create_connection_draft(&secret, &base).await.unwrap();
     let p: Provider = serde_json::from_value(json!({
         "id":Uuid::new_v4(),"name":"mock","credential":credential,"bearer":true,"header_names":["x-static"],
         "model_overrides":{},"model_efforts":{},

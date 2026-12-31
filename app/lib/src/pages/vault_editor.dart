@@ -104,8 +104,8 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
   bool get dirty {
     if (_finished) return false;
     if (_name.text != _initialName) return true;
-    if (widget.existing != null) return _replace;
-    if (_origin.text != (_fixedOrigin ?? '') || _kind != _initialKind) return true;
+    if (widget.existing != null) return _replace || _origin.text != _initialOrigins;
+    if (_origin.text != _initialOrigins || _kind != _initialKind) return true;
     if (!_login && (_fields.length != 1 || _fields.single.name.text != 'token')) return true;
     return _fields.any((field) => field.value.text.isNotEmpty);
   }
@@ -119,9 +119,13 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
   void _changed(String _) => setState(() => _error = null);
 
   String get _initialName => widget.existing?.name ?? widget.credential?.title ?? '';
-  String? get _fixedOrigin => widget.existing?.origin ?? widget.credential?.origin;
+  bool get _fixed => widget.credential != null || _kind == 'o_auth';
+  String get _initialOrigins =>
+      (widget.existing?.origins ?? widget.credential?.origins ?? const <String>[]).join('\n');
+  List<String> get _origins =>
+      _origin.text.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
   late final _name = TextEditingController(text: _initialName);
-  late final _origin = TextEditingController(text: _fixedOrigin);
+  late final _origin = TextEditingController(text: _initialOrigins);
   String get _initialKind => widget.existing?.kind ?? widget.credential?.kind ?? 'login';
   late String _kind = _initialKind;
   bool get _login => _kind == 'login';
@@ -129,7 +133,7 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
   late List<_Field> _fields = _newFields();
 
   List<_Field> _newFields() {
-    final keys = widget.existing?.fields ?? const <String>[];
+    final keys = widget.existing?.fields ?? widget.credential?.fields ?? const <String>[];
     if (_login) {
       final user = keys.firstWhere(const {'username', 'email', 'user'}.contains, orElse: () => 'username');
       return [_Field(user), _Field('password')];
@@ -152,7 +156,11 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
   ({TextEditingController field, String message})? _validate() {
     final l = context.l10n;
     if (_name.text.trim().isEmpty) return (field: _name, message: l.vaultEditorIncomplete);
-    if (_fixedOrigin == null && !_validOrigin(_origin.text.trim())) {
+    final seen = <String>{};
+    if (!_fixed &&
+        _origins.any(
+          (value) => !_validOrigin(value) || !seen.add(Uri.parse(value).replace(path: '').toString()),
+        )) {
       return (field: _origin, message: l.vaultEditorInvalidOrigin);
     }
     if (!_replace) return null;
@@ -176,13 +184,13 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
       final existing = widget.existing;
       final session = widget.session;
       final result = existing == null
-          ? await session.api.createSecret(
-              kind: _kind,
+          ? await session.api.createSecret(kind: _kind, name: name, origins: _origins, fields: values!)
+          : await session.api.updateSecret(
+              existing,
               name: name,
-              origin: _fixedOrigin ?? _origin.text.trim(),
-              fields: values!,
-            )
-          : await session.api.updateSecret(existing, name: name, fields: values);
+              origins: _origin.text == _initialOrigins ? null : _origins,
+              fields: values,
+            );
       session.queries.invalidate([Queries.secrets]);
       return result;
     });
@@ -255,13 +263,13 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
       ),
       error: _error,
       children: [
-        if (_fixedOrigin case final origin?)
+        if (existing != null || widget.credential != null)
           AppText.support(
             '${_kind == 'o_auth'
                 ? l.vaultConnectedAccount
                 : _login
                 ? l.mcpSignIn
-                : l.vaultAPIToken} · $origin',
+                : l.vaultAPIToken}${_fixed && _initialOrigins.isNotEmpty ? ' · $_initialOrigins' : ''}',
           ),
         if (widget.credential != null) AppText.support(l.requestVaultTlsNotice),
         TRSettingsForm(
@@ -274,19 +282,21 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
               errorText: errorFor(_name),
               textInputAction: _replace ? TextInputAction.next : TextInputAction.done,
               onSubmitted: _replace ? null : (_) => _save(),
-              autofocus: existing == null && _fixedOrigin == null,
+              autofocus: existing == null && !_fixed,
             ),
-            if (_fixedOrigin == null) ...[
+            if (!_fixed)
               TRTextField(
                 label: l.vaultEditorOrigin,
                 onChanged: _changed,
                 controller: _origin,
                 errorText: errorFor(_origin),
                 placeholder: 'https://example.com',
-                helperText: 'https://example.com:8443 · tls://mail.example.com:993',
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.next,
+                helperText: l.vaultOriginsHint,
+                keyboardType: TextInputType.multiline,
+                maxLines: 5,
+                textInputAction: TextInputAction.newline,
               ),
+            if (existing == null && !_fixed) ...[
               TRSelect<String>.controlled(
                 label: l.vaultKind,
                 inlineValue: true,
@@ -330,7 +340,7 @@ class _VaultEditorState extends State<VaultEditorPage> with CommandLane, Setting
           ],
         ),
         if (_replace) ...[
-          if (existing != null) AppText.support(l.vaultReplaceHint(existing.origin)),
+          if (existing != null) AppText.support(l.vaultReplaceHint(existing.name)),
           TRSettingsForm(
             children: [
               for (final f in _fields) ...[

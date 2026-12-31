@@ -78,7 +78,9 @@ impl BrowserVault {
                 // Site data can predate the index.
                 let named = NamedProfiles::from([("default".into(), vec![])]);
                 let fields = Self::index_fields(&named)?;
-                let index = store.create(SecretKind::BrowserState, "Profiles", Self::INDEX, &fields).await?;
+                let index = store
+                    .create(SecretKind::BrowserState, "Profiles", Some(Self::INDEX), &[], &fields)
+                    .await?;
                 (index.id, named)
             }
             None => {
@@ -117,7 +119,7 @@ impl BrowserVault {
         if let Some(id) = store.find(SecretKind::BrowserState, Self::INDEX).await? {
             store.update_fields(id, SecretKind::BrowserState, &fields).await?;
         } else {
-            store.create(SecretKind::BrowserState, "Profiles", Self::INDEX, &fields).await?;
+            store.create(SecretKind::BrowserState, "Profiles", Some(Self::INDEX), &[], &fields).await?;
         }
         Ok(())
     }
@@ -216,10 +218,10 @@ impl BrowserVault {
         }
         let page =
             origin_of(&req.origin).ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "bad origin".into()))?;
-        if page != secret.origin {
+        if page != secret.registration {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                format!("this sign-in is for {} and cannot be used on {page}", secret.origin),
+                format!("this sign-in is for {} and cannot be used on {page}", secret.registration),
             ));
         }
         let get =
@@ -261,7 +263,8 @@ impl BrowserVault {
                             .create(
                                 SecretKind::BrowserState,
                                 &req.site.to_ascii_lowercase(),
-                                &origin,
+                                Some(&origin),
+                                &[],
                                 &fields,
                             )
                             .await?;
@@ -282,5 +285,28 @@ mod tests {
         assert_eq!(site_origin("github.com").ok().as_deref(), Some("https://github.com"));
         assert!(site_origin("evil.com/x").is_err());
         assert!(site_origin("").is_err());
+    }
+}
+
+pub struct Logins<'a>(pub(crate) &'a crate::App);
+impl Logins<'_> {
+    /// A browser sign-in registration is granted separately from address suggestions.
+    pub async fn create_login(
+        &self,
+        req: &crate::PutSecret,
+        page: &str,
+    ) -> Result<crate::SecretInfo, ApiError> {
+        crate::validate(req)?;
+        if req.kind != SecretKind::Login || origin_of(page).as_deref() != Some(page) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid browser registration".into()));
+        }
+        Ok(self
+            .0
+            .store
+            .create(req.kind, req.name.trim(), Some(page), &crate::hints(req)?, &req.fields)
+            .await?)
+    }
+    pub async fn browser_login_origin(&self, id: Uuid) -> Result<Option<String>, ApiError> {
+        Ok(self.0.store.registration(id).await?)
     }
 }

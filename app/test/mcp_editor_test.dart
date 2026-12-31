@@ -122,6 +122,26 @@ void main() {
     expect(find.textContaining('this computer'), findsNothing);
   });
 
+  testWidgets('saved token choice is explicit and resets when the destination changes', (tester) async {
+    await open(tester, 'mcp.create');
+    await tester.enterText(find.byType(EditableText).first, 'https://api-1.invalid/mcp');
+    await tester.pumpAndSettle();
+    TRSelect<String> selector(String label) =>
+        tester.widget(find.byWidgetPredicate((w) => w is TRSelect<String> && w.label == label));
+    selector(l.providerAuth).onValueChange!('token');
+    await tester.pumpAndSettle();
+    final picker = selector(l.settingsVault);
+    expect(picker.value, '');
+    expect(picker.items[1].label, 'Studio 2');
+    picker.onValueChange!(picker.items[1].value);
+    await tester.pumpAndSettle();
+    final token = find.byWidgetPredicate((w) => w is TRTextField && w.label == l.mcpToken);
+    expect(token, findsNothing);
+    await tester.enterText(find.byType(EditableText).first, 'https://other.invalid/mcp');
+    await tester.pumpAndSettle();
+    expect(selector(l.settingsVault).value, '');
+    expect(token, findsOneWidget);
+  });
   testWidgets('sign-in choices keep token storage visible and clear secrets on change', (tester) async {
     await open(tester, 'mcp.create');
     TRSelect<String> auth() =>

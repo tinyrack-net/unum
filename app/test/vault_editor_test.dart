@@ -24,7 +24,7 @@ SecretInfo _info({
 }) => SecretInfo.fromJson({
   'id': 'work',
   'name': name,
-  'origin': origin,
+  'origins': [origin],
   'kind': kind,
   'fields': fields,
   'updated_at': 0,
@@ -42,19 +42,20 @@ class _Api extends Fake implements CoreApi {
   Future<SecretInfo> createSecret({
     required String kind,
     required String name,
-    required String origin,
+    required List<String> origins,
     required Map<String, String> fields,
   }) async {
     writes++;
     if (fail) throw Exception('private transport details');
     values = fields;
-    return _info(name: name, kind: kind, origin: origin, fields: fields.keys.toList());
+    return _info(name: name, kind: kind, origin: origins.single, fields: fields.keys.toList());
   }
 
   @override
   Future<SecretInfo> updateSecret(
     SecretInfo secret, {
     required String name,
+    List<String>? origins,
     Map<String, String>? fields,
   }) async {
     updated = secret;
@@ -63,7 +64,7 @@ class _Api extends Fake implements CoreApi {
     return _info(
       name: name,
       kind: secret.kind,
-      origin: secret.origin,
+      origin: secret.origins.single,
       fields: fields?.keys.toList() ?? secret.fields,
     );
   }
@@ -145,7 +146,7 @@ void main() {
     }
     await _enter(t, 1, 'tls://mail.example.test:993');
     await _save(t);
-    expect(s.result?.origin, 'tls://mail.example.test:993');
+    expect(s.result?.origins.single, 'tls://mail.example.test:993');
     expect(s.result?.name, 'Work');
     expect(s.result?.kind, 'login');
     expect(s.api.values, {'username': 'alice', 'password': ' sample '});
@@ -173,15 +174,15 @@ void main() {
     await _enter(t, 4, 'client_secret');
     await _save(t);
     expect(s.result?.kind, 'api_token');
-    expect(s.result?.origin, 'https://example.test:8443');
+    expect(s.result?.origins.single, 'https://example.test:8443');
     expect(s.api.values, {'client_id': 'sample', 'client_secret': 'second'});
   });
   testWidgets('rename alone sends no fields, including after abandoning replacement', (t) async {
     final existing = _info();
     final s = await _open(t, existing: existing);
-    expect(_inputs, findsOneWidget);
+    expect(_inputs, findsNWidgets(2));
     await _tap(t, find.byType(TRSwitch));
-    await _enter(t, 2, 'discarded');
+    await _enter(t, 3, 'discarded');
     await _tap(t, find.byType(TRSwitch));
     await _enter(t, 0, 'Renamed');
     await _save(t);
@@ -193,14 +194,21 @@ void main() {
     final existing = _info(fields: ['id', 'key']);
     final s = await _open(t, existing: existing);
     await _tap(t, find.byType(TRSwitch));
-    expect(t.widgetList<EditableText>(_inputs).map((e) => e.controller.text), ['Work', 'id', '', 'key', '']);
-    await _enter(t, 2, 'one');
-    _expectInvalid(t, 4, t.element(_inputs.first).l10n.vaultEditorIncomplete);
+    expect(t.widgetList<EditableText>(_inputs).map((e) => e.controller.text), [
+      'Work',
+      'https://example.test:8443',
+      'id',
+      '',
+      'key',
+      '',
+    ]);
+    await _enter(t, 3, 'one');
+    _expectInvalid(t, 5, t.element(_inputs.first).l10n.vaultEditorIncomplete);
     await t.showKeyboard(_inputs.last);
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
     expect(s.api.writes, 0);
-    await _enter(t, 4, 'two');
+    await _enter(t, 5, 'two');
     await _save(t);
     expect(s.api.updated, same(existing));
     expect(s.api.values, {'id': 'one', 'key': 'two'});
@@ -208,7 +216,7 @@ void main() {
   testWidgets('capsule creation fixes scope, clears rejected input, never binds', (t) async {
     final credential = CapsuleCredential.fromJson({
       'title': 'Mail',
-      'origin': 'tls://mail.example.test:993',
+      'origins': ['tls://mail.example.test:993'],
       'kind': 'api_token',
     });
     final s = await _open(t, credential: credential);

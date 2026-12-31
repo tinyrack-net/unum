@@ -100,7 +100,7 @@ impl Browsers {
             logins: logins
                 .iter()
                 .filter(|s| s.kind == SecretKind::Login && p.logins.contains(&s.id))
-                .map(|s| ProfileLogin { id: s.id, name: s.name.clone(), origin: s.origin.clone() })
+                .map(|s| ProfileLogin { id: s.id, name: s.name.clone(), origins: s.origins.clone() })
                 .collect(),
         };
         Ok(by_name(&map).into_iter().map(info).collect())
@@ -224,10 +224,7 @@ impl Browsers {
     ) -> Result<()> {
         let conv = turn.conv;
         let info = turn.vault.info(secret).await?;
-        anyhow::ensure!(
-            info.kind == SecretKind::Login && info.origin == origin,
-            "login does not match this site"
-        );
+        anyhow::ensure!(registered_login(turn.vault, &info, origin).await?, "login does not match this site");
         let id = self.profile.context("no profile selected")?;
         if self.vault.profiles().await?.get(&id).context("unknown profile")?.logins.contains(&secret) {
             return Ok(());
@@ -494,11 +491,15 @@ mod tests {
         let login = PutSecret {
             kind: SecretKind::Login,
             name: "Work".into(),
-            origin: origin.into(),
+            origins: vec!["https://other.example".into()],
             fields: [("username".into(), "fixture".into())].into(),
         };
-        let id = vault.create(&login).await?.id;
-        let other = vault.create(&PutSecret { name: "Other".into(), ..login }).await?.id;
+        let id = vault.browser_logins().create_login(&login, origin).await?.id;
+        let other = vault
+            .browser_logins()
+            .create_login(&PutSecret { name: "Other".into(), ..login }, origin)
+            .await?
+            .id;
         let [first, work, empty] = [1, 2, 3].map(Uuid::from_u128);
         let labelled = |name: &str, logins| Profile { name: name.into(), description: "note".into(), logins };
         let mut map = Profiles::from([
@@ -544,6 +545,7 @@ mod tests {
         renamed.fill(fill()).await?;
         let settings = browsers.profile_settings(&vault).await?;
         assert_eq!(settings.iter().map(|p| p.logins.len()).collect::<Vec<_>>(), [2, 1, 0]);
+        assert_eq!(settings[1].logins[0].origins, ["https://other.example"]);
         browsers.unlink_login(work, id).await?;
         assert!(browsers.unlink_login(work, id).await.is_err());
         assert!(renamed.fill(fill()).await.is_err());

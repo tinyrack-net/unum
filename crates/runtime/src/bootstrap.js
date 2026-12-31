@@ -208,7 +208,11 @@
       },
     };
   })();
+  /*FETCH*/
+  const http = createFetch(browserTick);
   delete globalThis.browserTick;
+  const {vault} = http;
+  const fetch = bindings && !bindings.fetch ? undefined : http.fetch;
   const tools = {
     async search(query = {}) { return invoke('tool_search', {search: query}); },
     async call(name, args = {}) { return invoke(name, {tool: {name, arguments: args}}); },
@@ -261,6 +265,7 @@
       return data;
     }
     capsuleVault = Object.freeze({
+      ...vault,
       get(alias) {
         if (typeof alias !== 'string' || !alias) throw TypeError('Expected a credential alias');
         const field = name => opaque({credential: alias, field: name});
@@ -327,25 +332,6 @@
   const storage = {
     async get(key) { return Object.hasOwn(state, key) ? state[key] : undefined; },
     async set(key, value) { trace.push('set ' + key); Object.defineProperty(state, key, { value, enumerable: true, configurable: true }); },
-  };
-  const fetch = bindings && !bindings.fetch ? undefined : async function fetch(url, options={}) {
-    const method=String(options.method ?? 'GET').toUpperCase();
-    const key=method+' '+url;
-    trace.push(key);
-    let response;
-    if (typeof hostCall !== 'undefined') {
-      const request = {...options, url, method};
-      if (capsuleVault && request.credential != null) {
-        const {credential: alias, ...rest} = request;
-        if (typeof alias !== 'string' || !alias) throw TypeError('Expected a credential alias');
-        response = call({capsule_fetch: {alias, request: rest}});
-      } else response = call({fetch: request});
-    }
-    else if (Object.hasOwn(responses,key)) response=responses[key];
-    else if (method==='GET' && Object.hasOwn(responses,url)) response=responses[url];
-    else throw Error('Missing '+method+' fixture');
-    const {status,body}=response;
-    return { status, ok: status >= 200 && status < 300, text: async () => body, json: async () => JSON.parse(body), bytes: async()=>decode(body) };
   };
   const describe = e => String(e) + (e?.stack ? '\n' + e.stack : '');
   let result, error = null;

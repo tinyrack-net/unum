@@ -217,7 +217,7 @@ void main() {
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Viewer Danger Danger',
       'files_page': 'Panel Menu Danger Menu',
-      'mcp_editor': 'Select Select',
+      'mcp_editor': 'Select Select Select',
       'mcp_page': 'Editor Zone',
       'notes_page': 'Danger Select AccessChoice',
       'pod_management': 'Menu AdaptiveEditor AdaptiveEditor Danger Dialog Danger Danger Danger Select Select',

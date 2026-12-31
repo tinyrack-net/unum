@@ -53,7 +53,11 @@ class PodBridge {
         ];
       }
       final external =
-          pod.internet && path.startsWith('https://') && method == 'GET' && body == null && type == null;
+          pod.internet &&
+          (path.startsWith('https://') || path.startsWith('http://')) &&
+          method == 'GET' &&
+          body == null &&
+          type == null;
       if (external || path.startsWith('/api/')) {
         return _send(PodRequest(method: method, path: path, body: body, contentType: type), external);
       }

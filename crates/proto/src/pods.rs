@@ -23,7 +23,13 @@ pub struct CapsuleAccess {
 pub struct CapsuleCredentialAccess {
     pub title: String,
     pub kind: String,
-    pub origin: String,
+    #[serde(default)]
+    pub origins: Vec<String>,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Exact destinations approved by the owner for this binding, not manifest hints.
+    #[serde(default)]
+    pub bound_origins: Vec<String>,
     pub id: Option<uuid::Uuid>,
 }
 

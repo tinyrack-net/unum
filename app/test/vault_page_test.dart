@@ -22,7 +22,7 @@ SecretInfo _entry(String kind, String name, String origin) => SecretInfo.fromJso
   'id': kind,
   'kind': kind,
   'name': name,
-  'origin': origin,
+  'origins': [origin, if (kind == 'api_token') 'https://extra.example.test'],
   'fields': switch (kind) {
     'login' => ['username', 'password'],
     'api_token' => ['token'],
@@ -55,10 +55,11 @@ class _Api extends Fake implements CoreApi {
   Future<SecretInfo> updateSecret(
     SecretInfo secret, {
     required String name,
+    List<String>? origins,
     Map<String, String>? fields,
   }) async {
     expect(fields, isNull);
-    return entries[entries.indexOf(secret)] = _entry(secret.kind, name, secret.origin);
+    return entries[entries.indexOf(secret)] = _entry(secret.kind, name, secret.origins.first);
   }
 }
 
@@ -97,7 +98,7 @@ void main() {
     await t.enterText(find.byType(EditableText), 'mail');
     await t.pumpAndSettle();
     expect(find.text(l.vaultNoMatches), findsOneWidget);
-    await t.enterText(find.byType(EditableText), 'EXAMPLE.TEST');
+    await t.enterText(find.byType(EditableText), 'EXTRA.EXAMPLE.TEST');
     await t.pumpAndSettle();
     expect(find.text('Reports'), findsOneWidget);
     expect(find.text('Work mail'), findsNothing);
@@ -161,7 +162,7 @@ void main() {
     expect(session.api.checks, isEmpty);
     await _tap(t, find.text('Reports'));
     expect(find.byType(TRDialog), findsNothing);
-    final name = find.byType(EditableText);
+    final name = find.byType(EditableText).first;
     expect(t.widget<EditableText>(name).controller.text, 'Reports');
     expect(session.api.checks, ['api_token']);
     final usage = find.text(l.vaultUsedBy);
@@ -211,7 +212,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text(context.l10n.commonDelete), findsNothing);
     expect(find.text(context.l10n.vaultUsedBy), findsOneWidget);
-    await t.enterText(find.byType(EditableText), 'Team mail');
+    await t.enterText(find.byType(EditableText).first, 'Team mail');
     await t.pumpAndSettle();
     await _tap(t, find.byIcon(LucideIcons.save));
     expect(find.byType(VaultSettings), findsOneWidget);

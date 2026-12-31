@@ -63,11 +63,11 @@
       };
       // A convenience API only. Validation and authorization happen outside this realm.
       const request = async (path, init = {}) => {
-        const external = online && typeof path === 'string' && path.startsWith('https://');
+        const external = online && typeof path === 'string' && (path.startsWith('https://') || path.startsWith('http://'));
         if (typeof path !== 'string' || (!external && !path.startsWith('/api/')) || pending.size >= 8)
           throw new TypeError('Capsule request not permitted');
         if (external && (Object.keys(init).some(k => k !== 'method') || (init.method ?? 'GET') !== 'GET'))
-          throw new TypeError('Only public HTTPS GET is supported');
+          throw new TypeError('Only HTTP(S) GET is supported');
         const method = String(init.method || 'GET').toUpperCase();
         const type = new Headers(init.headers).get('content-type')?.split(';')[0] ?? null;
         const body = init.body ?? null;
@@ -276,7 +276,7 @@
         const packet = JSON.parse(data);
         if (!Array.isArray(packet) || packet.length !== 5) return stop();
         const [seq,method,path,body,type] = packet;
-        const external = online && method === 'GET' && typeof path === 'string' && path.startsWith('https://') && body === null && type === null;
+        const external = online && method === 'GET' && typeof path === 'string' && (path.startsWith('https://') || path.startsWith('http://')) && body === null && type === null;
         if (seq !== ++last || !['GET','POST'].includes(method) || typeof path !== 'string' ||
             (capture && path.startsWith('/api/__unum/')) ||
             (!external && !path.startsWith('/api/')) || path.length > 2048 || (body !== null && typeof body !== 'string') ||

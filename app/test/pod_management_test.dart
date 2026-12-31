@@ -54,7 +54,9 @@ const _access = <String, dynamic>{
     'reports': {
       'title': 'Report service',
       'kind': 'api_token',
-      'origin': 'https://reports.example.test:8443',
+      'origins': ['https://reports.example.test:8443'],
+      'fields': ['token'],
+      'bound_origins': ['https://reports.example.test:8443'],
       'id': _tokenId,
     },
   },
@@ -71,16 +73,16 @@ class _Api implements CoreApi {
   Future<SecretInfo> createSecret({
     required String kind,
     required String name,
-    required String origin,
+    required List<String> origins,
     required Map<String, String> fields,
   }) async {
     expect(kind, 'api_token');
-    expect(origin, 'https://reports.example.test:8443');
+    expect(origins.single, 'https://reports.example.test:8443');
     return SecretInfo.fromJson({
       'id': 'created',
       'name': name,
       'kind': kind,
-      'origin': origin,
+      'origins': origins,
       'fields': fields.keys.toList(),
       'updated_at': 1,
     });
@@ -129,8 +131,8 @@ class _Api implements CoreApi {
         'id': id,
         'name': id == 'second' ? 'Team account' : 'Reports API',
         'kind': kind,
-        'origin': origin,
-        'fields': [],
+        'origins': [origin],
+        'fields': ['token'],
         'updated_at': 1,
       }),
   ];
@@ -341,7 +343,7 @@ void main() {
       expect(find.byType(TRSelect<String>), findsOneWidget);
       await _checkAccountDetails(t, findsOneWidget);
       final vault = t.widget<TRSelect<String>>(find.byType(TRSelect<String>));
-      expect(vault.items.map((i) => i.value), ['', _tokenId, 'second']);
+      expect(vault.items.map((i) => i.value), ['', _tokenId, 'second', 'wrong-port']);
       vault.onValueChange!('second');
       await t.pumpAndSettle();
       expect(api.saveAttempts, 0);
@@ -350,7 +352,7 @@ void main() {
       await _saveEditor(t);
       expect(api.saveAttempts, 1);
       final expected = CapsuleAccess.fromJson(_access);
-      expected.credentials['reports']!.id = 'second';
+      expected.credentials['reports']!.bind('second');
       expect(api.saved!.toJson(), expected.toJson());
     });
   }
@@ -461,7 +463,7 @@ void main() {
     expect(find.text('Counter · ${_l.capsuleVersion} 2'), findsOneWidget);
     TRSelect<String> picker(String key) => t.widget(find.byKey(ValueKey(key)));
     final vault = picker('Vault:reports');
-    expect(vault.items.map((i) => i.value), ['', _tokenId]);
+    expect(vault.items.map((i) => i.value), ['', _tokenId, 'wrong-port']);
     vault.onValueChange!('');
     picker('Environments:workspace').onValueChange!('studio');
     picker('Browser profiles:account').onValueChange!('');
@@ -476,6 +478,7 @@ void main() {
     expect(saved.accessToken, _accessToken);
     expect(saved.sourceRevision, 2);
     expect(saved.credentials['reports']!.id, isNull);
+    expect(saved.credentials['reports']!.boundOrigins, isEmpty);
     expect(saved.environments['workspace'], 'studio');
     expect(saved.profiles['account'], isNull);
     expect(saved.network, {'https://reports.example.test:8443': CapsuleDecision.allow});

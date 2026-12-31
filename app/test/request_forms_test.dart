@@ -151,7 +151,8 @@ void main() {
         responder,
         CredentialRequest(
           name: 'Inbox',
-          origin: origin,
+          origins: [origin],
+          signIn: false,
           secretKind: 'login',
           fields: const [CredentialField(name: 'username', label: 'User', secret: false, optional: false)],
         ),
@@ -166,13 +167,28 @@ void main() {
     });
   }
 
+  testWidgets('all destinations are disclosed before saving', (tester) async {
+    await _show(
+      tester,
+      _Responder(),
+      const CredentialRequest(
+        name: 'Docs',
+        origins: ['https://docs.test', 'tls://mail.example.com:993'],
+        signIn: false,
+        secretKind: 'api_token',
+        fields: [CredentialField(name: 'token', label: 'Token', secret: true, optional: false)],
+      ),
+    );
+    expect(find.textContaining('docs.test · tls://mail.example.com:993'), findsOneWidget);
+  });
   testWidgets('credential errors clear independently without hiding the Vault notice', (tester) async {
     await _show(
       tester,
       _Responder(),
       const CredentialRequest(
         name: 'Docs',
-        origin: 'https://docs.test',
+        origins: ['https://docs.test'],
+        signIn: false,
         secretKind: 'login',
         fields: [
           CredentialField(name: 'username', label: 'User', secret: false, optional: false),

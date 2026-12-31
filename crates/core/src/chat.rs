@@ -260,6 +260,12 @@ struct SavedProjection {
     observation: Option<Observation>,
 }
 
+struct Waiter {
+    tx: oneshot::Sender<Answer>,
+    // Bound to this live request by browser_fill_secret, never restored from transcript metadata.
+    page_origin: Option<String>,
+}
+
 struct State {
     background: HashMap<Uuid, watch::Sender<bool>>,
     dialogs: HashMap<Uuid, dialog::Inbox>,
@@ -280,7 +286,7 @@ struct State {
     inspectors: HashMap<Uuid, watch::Sender<()>>,
     activity: Option<Activity>,
     /// Requests the running turn is waiting on.
-    waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
+    waiting: HashMap<Uuid, Waiter>,
     committed: Option<ConversationActivity>,
     // Only live runtimes retain their last visible summary, never the entire sidebar.
     committed_summary: Option<ConversationSummary>,
@@ -1891,6 +1897,17 @@ impl Conversation {
         self.ask_for(request, false).await
     }
     pub(crate) async fn ask_for(&self, request: RequestKind, detached: bool) -> Option<Answer> {
+        self.ask_bound(request, detached, None).await
+    }
+    pub(crate) async fn ask_sign_in(&self, request: RequestKind, page_origin: String) -> Option<Answer> {
+        self.ask_bound(request, false, Some(page_origin)).await
+    }
+    async fn ask_bound(
+        &self,
+        request: RequestKind,
+        detached: bool,
+        page_origin: Option<String>,
+    ) -> Option<Answer> {
         if self.unattended() {
             self.require_attention();
             return None;
@@ -1928,7 +1945,7 @@ impl Conversation {
                 }
                 st.displayed = p.len();
             }
-            st.waiting.insert(id, tx);
+            st.waiting.insert(id, Waiter { tx, page_origin });
             st.stored.items.push(TranscriptItem::Request {
                 id,
                 request: request.clone(),
@@ -1978,7 +1995,7 @@ impl Conversation {
                 bail!("handoff ended")
             }
             self.emit_locked(st, CoreToClient::RequestUpdated { id, state: RequestState::Answered });
-            if let Some(tx) = st.waiting.remove(&id) {
+            if let Some(Waiter { tx, .. }) = st.waiting.remove(&id) {
                 let _ = tx.send(Answer::Done);
             }
             Ok(())
@@ -2029,7 +2046,7 @@ impl Conversation {
                 (RequestState::Chosen { option }, Answer::Chosen(option))
             }
             (
-                RequestKind::Credential { name, origin, fields: spec, secret_kind, .. },
+                RequestKind::Credential { name, origins, fields: spec, secret_kind, sign_in },
                 RequestResponse::Credential { mut fields },
             ) => {
                 for f in spec {
@@ -2039,15 +2056,17 @@ impl Conversation {
                 }
                 // Only the fields the request asked for are stored.
                 fields.retain(|k, v| spec.iter().any(|f| &f.name == k) && !v.is_empty());
-                let info = vault
-                    .create(&PutSecret {
-                        kind: *secret_kind,
-                        name: name.clone(),
-                        origin: origin.clone(),
-                        fields,
-                    })
-                    .await
-                    .context("could not store the credential")?;
+                let put =
+                    PutSecret { kind: *secret_kind, name: name.clone(), origins: origins.clone(), fields };
+                let info = if *sign_in {
+                    let page_origin = self
+                        .with(|st| st.waiting.get(&id).and_then(|w| w.page_origin.clone()))
+                        .context("browser sign-in is no longer pending")?;
+                    vault.browser_logins().create_login(&put, &page_origin).await
+                } else {
+                    vault.create(&put).await
+                }
+                .context("could not store the credential")?;
                 (RequestState::Stored { secret: info.id }, Answer::Stored(info.id))
             }
             (RequestKind::Verification { .. }, RequestResponse::Verification { sealed_code })
@@ -2100,7 +2119,7 @@ impl Conversation {
             return Err(e);
         }
         self.notify(CoreToClient::RequestUpdated { id, state });
-        let _ = waiter.send(answer);
+        let _ = waiter.tx.send(answer);
         Ok(())
     }
 
@@ -2579,6 +2598,45 @@ mod recovery_tests {
     use super::*;
     use serde_json::json;
     use unum_proto::client::ChatCommand;
+
+    #[tokio::test]
+    async fn sign_in_registers_the_live_target_not_the_suggestion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (vault, _) = Vault::open(dir.path().into(), None, None).await?;
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let conv = chats.create("test", None).await?;
+        let page = "https://login.example";
+        let request = RequestKind::Credential {
+            name: "test".into(),
+            origins: vec!["https://other.example".into()],
+            secret_kind: unum_proto::vault::SecretKind::Login,
+            sign_in: true,
+            fields: vec![unum_proto::client::CredentialField {
+                name: "username".into(),
+                label: "Username".into(),
+                secret: false,
+                optional: false,
+            }],
+        };
+        let respond = async {
+            conv.persist().await?;
+            let id = conv.with(|st| *st.waiting.keys().next().unwrap());
+            conv.respond(
+                &vault,
+                id,
+                RequestResponse::Credential { fields: [("username".into(), "fixture".into())].into() },
+            )
+            .await
+        };
+        let (answer, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(biased; conv.ask_sign_in(request, page.into()), respond)
+        })
+        .await?;
+        result?;
+        let Some(Answer::Stored(id)) = answer else { panic!() };
+        assert_eq!(vault.browser_logins().browser_login_origin(id).await?.as_deref(), Some(page));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn regeneration_reuses_the_original_files_and_validates_before_replacing() -> Result<()> {

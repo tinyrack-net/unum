@@ -2526,6 +2526,9 @@ async fn replace_secret(
     Json(req): Json<PutSecret>,
 ) -> ApiResult<SecretInfo> {
     check_secret_edit(&app, id, edit.expected_updated_at).await?;
+    if req.fields.is_empty() {
+        return Ok(Json(app.vault.update_hints(id, &req, edit.expected_updated_at).await?));
+    }
     let guard = crate::runtime::access::begin_credential_edit(&app, id).await?;
     let result = app.vault.replace_checked(id, &req, edit.expected_updated_at).await;
     guard.finish(&app, result.is_ok(), false).await?;
