@@ -22,6 +22,9 @@ class ResourceSync {
   Timer? _timer;
   int _generation = 0, _failures = 0;
   bool _loading = false;
+  // Only a versioned snapshot on this connection establishes a baseline.
+  bool get hasBaseline => _target != null;
+  void Function()? onBaseline;
   bool get caughtUp => _target != null && _target == _applied;
 
   void disconnect({bool reset = false}) {
@@ -62,6 +65,7 @@ class ResourceSync {
       dirty.add(scoped ? 'gallery:$fileConversation' : 'gallery');
     }
     _target = (instanceId: latest.instanceId, projects: latest.projects, conversations: latest.conversations);
+    if (restarted || reconnect) onBaseline?.call();
     if (dirty.isNotEmpty) {
       if (previous != null) invalidate?.call(dirty);
       changes.value = dirty;

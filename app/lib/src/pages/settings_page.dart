@@ -655,7 +655,7 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
   Future<void> _load({bool initial = false}) => runRead(() async {
     final connections = await widget.session.queries.fetch(
       Queries.providers,
-      staleTime: initial ? SessionQueries.settingsFreshness : Duration.zero,
+      staleTime: initial ? widget.session.queries.settingsFreshness : Duration.zero,
     );
     if (!mounted) return;
     _connections = connections;
