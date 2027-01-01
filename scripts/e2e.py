@@ -773,11 +773,11 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
         (await c.put(access_url,headers=h,json=access)).raise_for_status()
     async def change(rev,**kw):
         return (await c.put(permissions,headers=h,json=dict(revision=rev,**kw))).status_code
-    async def run(rev,path='current',data=None,generation=0):
+    async def run(rev,path='current',data=None):
         req=dict(method='GET',path='/api/'+path)
         if data is not None:
             req.update(method='POST',body=json.dumps(data),content_type='application/json')
-        return await c.post(capsule+('/http' if rev==1 else '/browser'),headers=h,json=dict(revision=rev,generation=generation,request=req))
+        return await c.post(capsule+('/http' if rev==1 else '/browser'),headers=h,json=dict(revision=rev,request=req))
     def value(r):
         return json.loads(r.raise_for_status().json()['response']['body'])
     check((await c.put(permissions,json=dict(revision=1,personal_data=True))).status_code==401,'personal grant owner only')
@@ -792,7 +792,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.post(capsule+'/browser',json=dict(revision=2,request=dict(method='GET',path='/api/current')))).status_code==401,'no anonymous bridge')
     async def external(rev,method='GET',path=SITE+'/lines',**extras):
         req=dict(method=method,path=path,**extras)
-        return await c.post(capsule+'/browser',headers=h,json=dict(revision=rev,generation=0,request=req))
+        return await c.post(capsule+'/browser',headers=h,json=dict(revision=rev,request=req))
     check((await external(2,path='https://127.0.0.1/')).status_code==400,
           'frontend rejects undeclared loopback before transport')
     response = (await external(2)).raise_for_status().json()['response']
@@ -804,9 +804,9 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(await bundle_status(2)==200 and (await summary())['internet'] and (await external(2)).status_code==400,
           'fetch denial blocks public requests independently of JavaScript')
     await save('auto',{})
-    check(value(await run(2))==2, 'backend reads live capsule')
+    check(value(await run(2))==0, 'backend reads live capsule')
     check('notes_read' in [m['name'] for m in value(await run(2,'search'))['matches']], 'backend can search authorized names')
-    for path in ['blocked','nested','bad','net','mutate','create']:
+    for path in ['blocked','nested','bad','net','create']:
         check((await run(2,path)).status_code==400,'reject restricted operation or GET write '+path)
     preview = dict(files=files,requests=[dict(method='GET',path='/api/current')])
     _, events = await chat(token,script(call('capsule_preview',preview),'@say done'))
@@ -815,21 +815,21 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
         await save('auto', {name:decision})
         check((await run(2)).status_code==400, 'recheck '+name+' policy at invocation')
     await save('auto', {})
-    check(value(await run(2,'mutate',{}))==99 and value(await run(2,generation=1))==99,'POST updates capsule storage')
-    concurrent = await asyncio.gather(run(2,'create',{},1), run(2,'create',{},1))
-    check(sorted(r.status_code for r in concurrent)==[200,409], 'one concurrent personal write wins')
-    note = value(next(r for r in concurrent if r.status_code==200))
+    check(value(await run(2,'mutate',{}))==99 and value(await run(2))==0,'nested POST cannot retain module state')
+    parallel = await asyncio.gather(run(2,'mutate',{}), run(2,'mutate',{}))
+    check([value(r) for r in parallel]==[99,99], 'concurrent requests have independent contexts')
+    note = value(await run(2,'create',{}))
     created = (await c.post(BASE+'/api/notes/search',headers=h,json={'query':'Capsule test'})).raise_for_status().json()['results']
-    check([n['id'] for n in created]==[note['id']], 'concurrent submission creates exactly one personal note')
-    check(value(await run(2,'read',note,2))=='Capsule test','only selected title returned by backend')
-    check(value(await run(2,'delete',note,3)) is True,'revision guarded note deletion')
-    check((await run(2,'service',generation=4)).status_code==400,'GET cannot trigger MCP')
-    check('12' in str(value(await run(2,'service',{},4))), 'POST calls authorized mock remote service')
+    check([n['id'] for n in created]==[note['id']], 'explicit POST creates exactly one personal note')
+    check(value(await run(2,'read',note))=='Capsule test','only selected title returned by backend')
+    check(value(await run(2,'delete',note)) is True,'revision guarded note deletion')
+    check((await run(2,'service')).status_code==400,'GET cannot trigger MCP')
+    check('12' in str(value(await run(2,'service',{}))), 'POST calls authorized mock remote service')
     await restrict('deny')
-    check((await run(2,generation=5)).status_code==400 and value(await run(2,'search',generation=5))=={'matches':[]},
+    check((await run(2)).status_code==400 and value(await run(2,'search'))=={'matches':[]},
           'access revocation applies to calls and search on the open bridge')
     await restrict('inherit')
-    # No installed permissions, source changes or storage should enter a capture.
+    # No installed permissions should enter a capture.
     before = await summary()
     check(before['revision']==2 and before['browser'], 'policy changes preserve source consent')
     changes={'public/app.html':'<main id="result"></main>', 'public/app.css':'main{width:500px}',
@@ -871,8 +871,8 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     else:
         check(False,'capture failed: '+outputs(ev)[:180])
     check(before==await summary(), 'temporary capture leaves Capsule untouched')
-    # Actions run in the isolated frame, not the real browser or the saved DB.
-    fixture={'server.js':"export default {async fetch(r,e){if(r.method==='POST')await e.storage.set('item',await r.text());return Response.json({item:await e.storage.get('item')??'empty'})}}",
+    # Actions run in the isolated frame; the handler echoes only this request.
+    fixture={'server.js':"export default {async fetch(r){return Response.json({item:r.method==='POST'?await r.text():'empty'})}}",
         'public/app.html':'<form><input id="q"><select id="mode"><option>A</option><option>B</option></select><button id="go">Go</button></form><p id="out"></p><input id="secret" type="password">',
         'public/app.js':"document.querySelector('form').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/add',{method:'POST',body:document.querySelector('#mode').value+document.querySelector('#q').value});document.querySelector('#out').textContent=(await r.json()).item}",
         'public/app.css':'body{color:black}'}
@@ -895,7 +895,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(len(requests(result)) == 1 and not json.loads(outputs(result))['browser'], 'explicit Ask requires approval without granting browser access')
     check(json.loads(outputs(result))['revision']==2 and '추가' in (await c.get(base+'/source?revision=2',headers=h)).json()['files']['public/app.html'],'same edit saves once without resending the title')
     live=(await c.post(base+'/http',headers=h,json=dict(revision=2,request=dict(method='GET',path='/api/add')))).json()
-    check(live['generation']==0 and json.loads(live['response']['body'])['item']=='empty','interaction writes stay in preview')
+    check('generation' not in live and json.loads(live['response']['body'])['item']=='empty','captured input is not retained')
     await save('ask', {})
     run_saved=script(execute('runtime_run',dict(capsule='count',tool='current',summary='Check count')),'@say done')
     _, ev=await chat(token,run_saved)
@@ -907,7 +907,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     card=requests(ev)[0]['arguments']
     check('review' not in card and 'modules' not in card and 'code' not in card['script'], 'runtime review respects source denial')
     await save('auto', {})
-    check((await c.post(capsule_url+"/reset",headers=h)).is_success and (await c.get(capsule_url,headers=h)).json()["stored_keys"]==0,"reset capsule data")
+    check((await c.post(capsule_url+'/reset',headers=h)).status_code in (404,405), 'no capsule storage reset route')
     check((await c.delete(capsule_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/capsules",headers=h)).json(),"uninstall capsule")
     _, ev = await chat(token, write)
     check(not requests(ev) and 'denied' not in answer(ev), 'Auto runs workspace changes')
@@ -990,32 +990,17 @@ async def shared_capsule_checks(c, h, invoke):
     root = BASE + '/api/capsules'
     url = root + '/shared'
     tool = 'capsule__shared__exchange'
-    manifest = dict(database=True, tools=dict(exchange=dict(entry='exchange.js', description='Exchange values',
+    manifest = dict(tools=dict(exchange=dict(entry='exchange.js', description='Exchange values',
                                              inputSchema={'type':'object'})))
     files = {
         'capsule.json': json.dumps(manifest),
         'public/app.html': '<main></main>',
         'public/app.css': 'main{display:block}',
         'public/app.js': "fetch('/api/state').then(r=>r.text()).then(t=>document.querySelector('main').textContent=t)",
-        'server.js': """export default { async fetch(r, {db, storage}) {
-            if (r.method === 'POST' && new URL(r.url).pathname === '/api/setup') {
-                await db.migrate(1, 'CREATE TABLE tally(n integer)');
-                return Response.json(true);
-            }
-            if (r.method === 'POST') {
-                await db.execute('INSERT INTO tally VALUES (7)');
-                await storage.set('label', 'web');
-            }
-            const row = await db.one('SELECT n FROM tally');
-            return Response.json([row.n, await storage.get('label')]);
-        }}""",
-        'exchange.js': """export default async (_, {db, storage}) => {
-            const row = await db.one('SELECT n FROM tally');
-            const label = await storage.get('label');
-            await db.execute('UPDATE tally SET n = n + 1');
-            await storage.set('label', 'agent');
-            return [row.n, label];
-        }""",
+        'state.js': "let n=0; export function probe(ctx, value) {n+=value; return [n,'db' in ctx,'storage' in ctx]}",
+        'server.js': """import {probe} from './state.js';
+            export default {fetch(r,env){return Response.json(probe(env,r.method==='POST'?7:0))}}""",
+        'exchange.js': "import {probe} from './state.js'; export default async (_,ctx)=>probe(ctx,8)",
     }
     saved = json.loads(await invoke('capsule_save', dict(capsule='shared', title='Shared', revision=0, files=files)))
     check(saved['id']=='shared' and saved['revision']==1, 'save combined web and tool capsule')
@@ -1029,8 +1014,8 @@ async def shared_capsule_checks(c, h, invoke):
         check([m['name'] for m in search['matches']]==[tool], 'combined capsule exposes its declared tool')
         return row
 
-    async def web(method, revision, generation=None, path='/api/state'):
-        body = dict(revision=revision, generation=generation, request=dict(method=method, path=path))
+    async def web(method, revision, path='/api/state'):
+        body = dict(revision=revision, request=dict(method=method, path=path))
         response = (await c.post(url+'/http', headers=h, json=body)).raise_for_status().json()
         return json.loads(response['response']['body'])
 
@@ -1038,13 +1023,11 @@ async def shared_capsule_checks(c, h, invoke):
     revision = row['revision']
     check(not row['personal_data'], 'tool exposure grants no personal access')
     check('capsule_save' in await invoke('capsule_write',dict(capsule='shared',path='server.js',content='x')), 'no view changes through automation writes')
-    check(await web('POST', revision, 0, '/api/setup') is True, 'migrate shared database separately')
-    check(await web('POST', revision, 1)==[7,'web'], 'web writes SQL and KV before agent access')
-    result = json.loads(await invoke('tool_execute', dict(name=tool, arguments={})))
-    check(result['result']==[7,'web'], 'agent tool reads web SQL and KV without backend grants')
-    check(await web('GET', revision)==[8,'agent'], 'web reads agent SQL and KV')
-    stale=await c.post(url+'/http',headers=h,json=dict(revision=revision,generation=2,request=dict(method='POST',path='/api/state')))
-    check(stale.status_code==409, 'tool writes invalidate stale web submissions')
+    check(await web('POST', revision)==[7,False,False], 'web has no database or KV API')
+    for _ in range(2):
+        result = json.loads(await invoke('tool_execute', dict(name=tool, arguments={})))
+        check(result['result']==[8,False,False], 'tool gets fresh module state without persistent APIs')
+    check(await web('GET', revision)==[0,False,False], 'web cannot see earlier web or tool state')
     for enabled in (True, False):
         grant = dict(revision=revision, personal_data=enabled)
         check((await c.put(url+'/permissions', headers=h, json=grant)).status_code==204,
@@ -1079,82 +1062,46 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     run_url = capsules + '/tally/run'
     check((await c.get(library)).status_code == 401, 'capsule list requires authentication')
     guide=await invoke('skill_read',dict(name='capsule-development'))
-    check('references/storage.md' in guide and 'app.css' in guide and 'CREATE TABLE' not in guide,'compact Capsule guide')
-    storage_guide = await invoke('skill_read',dict(name='capsule-development',file='references/storage.md'))
-    check('env.db.migrate' in storage_guide and 'CREATE TABLE' in storage_guide, 'Capsule SQL reference available separately')
-    check('env.storage.set' in await invoke('capsule_preview',dict(code='export default async (_,ctx)=>ctx.storage.put(1,2)')), 'unsupported KV operation gives a useful error')
-    code = ("export default async (fields,ctx)=>{let n=await ctx.storage.get('n')??0;"
-            "if(fields.add)await ctx.storage.set('n',++n);return '<p>'+n+'</p>'}")
+    check('stateless' in guide.lower() and 'app.css' in guide and 'references/storage.md' not in guide,
+          'capsule guide describes temporary state only')
+    code = ("let n=0; export default async (fields,ctx)=>{if(['db','DB','storage'].some(k=>k in ctx))throw Error('persistent API');"
+            "if(fields.add)n++;return '<p>'+n+'</p>'}")
+    preview=json.loads(await invoke('capsule_preview',dict(code=code, steps=[{'add':'1'},{}])))
+    check(preview['views']==['<p>0</p>','<p>1</p>','<p>0</p>'], 'each preview step gets a fresh context')
     source = dict(capsule='tally',title='Tally',revision=0,code=code)
     _, ev = await chat(token,script(execute('capsule_save',source),'@say done'),cid,on_request=lambda _: {'type':'approve'})
     check(not any(e['type']=='request' for e in ev) and 'revision' in outputs(ev), 'Smart creates capsule without asking')
     initial = dict(revision=1,fields={})
     check((await c.post(run_url,json=initial)).status_code==401,'capsule requires auth')
     check((await c.post(run_url,headers=h,json=initial)).json()['html']=='<p>0</p>','empty tally on create')
-    submit = dict(revision=1,generation=0,fields={'add':'1'})
-    check((await c.post(run_url,headers=h,json=submit)).json()['html']=='<p>1</p>','capsule mutation')
-    check((await c.post(run_url,headers=h,json=submit)).status_code==409,'stale capsule submission')
-    check((await c.post(run_url,headers=h,json=initial)).json()['html']=='<p>1</p>','persistent capsule state')
-    sql_files = {
-        'capsule.json': json.dumps(dict(database=True, tools={})),
-        'server.js': """export default { async fetch(request, {db, storage}) {
-            const f = request.method === 'POST' ? await request.json() : {};
-            const html = text => new Response('<p>'+text+'</p>', {headers:{'content-type':'text/html'}});
-            if (f.setup) {
-                await db.migrate(1, 'CREATE TABLE entries(title text not null)');
-                return html('ready');
-            }
-            if (f.add) {
-                if (db) await db.execute('INSERT INTO entries VALUES ($1)', [f.add]);
-                else await storage.set('previewCount', (await storage.get('previewCount') ?? 0) + 1);
-                await storage.set('last', f.add);
-                if (f.fail) {
-                    try { await db.query('SELECT * FROM missing_table'); } catch {}
-                    return html('unexpected success');
-                }
-            }
-            const last = await storage.get('last');
-            const n = db ? (await db.one('SELECT count(*) AS n FROM entries')).n
-                         : await storage.get('previewCount') ?? 0;
-            return html(n+':'+(last??'-'));
-        }}""",
-    }
-    expense_code = (Path(__file__).resolve().parents[1]/'examples/pods/expenses.js').read_text(encoding='utf-8')
-    steps = [dict(action='add',item='<Bus>',amount='1200'),dict(action='add',item='Lunch',amount='5000'),{}]
-    expense_out = await invoke('capsule_preview',dict(code=expense_code,steps=steps))
-    check('6200' in expense_out and '&lt;Bus&gt;' in expense_out and '<Bus>' not in expense_out, 'example capsule adds and escapes expenses')
-    sql_url = capsules + '/ledger/run'
-    preview = dict(files=sql_files,steps=[{'add':"O'Neil"}, {}, {'add':'B'}])
-    out = await invoke('capsule_preview',preview)
-    check(all(s in out for s in ['0:-',"1:O'Neil",'2:B']), 'capsule preview uses private KV across steps without installed SQL')
-    check('revision' in await invoke('capsule_save',dict(capsule='ledger',title='Ledger',revision=0,files=sql_files)), 'save SQL capsule')
-    async def ledger(data):
-        return await c.post(sql_url,headers=h,json=data)
-    migrated = (await ledger(dict(submit,fields={'setup':'1'}))).raise_for_status().json()
-    check(migrated==dict(revision=1,generation=1,html='<p>ready</p>'), 'ledger schema installed separately')
-    check((await ledger(initial)).json()['html']=='<p>0:-</p>', 'preview state is discarded')
-    insert = dict(submit,generation=1,fields={'add':'A'})
-    r1,r2 = await asyncio.gather(ledger(insert),ledger(insert))
-    # The loser can hit the PostgreSQL transaction fence (400) or a stale snapshot (409).
-    check(sorted([r1.status_code,r2.status_code]) in ([200,400],[200,409]), 'only one concurrent capsule update commits')
-    check((await ledger(insert)).status_code==409, 'stale ledger generation is rejected before execution')
-    broken = dict(submit,generation=2,fields={'add':'B','fail':'yes'})
-    check((await ledger(broken)).status_code==400, 'caught SQL error aborts submission')
-    check((await ledger(initial)).json()==dict(revision=1,generation=2,html='<p>1:A</p>'), 'SQL and KV rolled back together')
-    check((await ledger(dict(insert,generation=2))).json()['html']=='<p>2:A</p>', 'next generation commits')
-    check('0:-' in await invoke('capsule_preview',dict(files=sql_files)), 'preview cannot read saved DB')
+    submit = dict(revision=1,fields={'add':'1'})
+    for _ in range(2):
+        result=(await c.post(run_url,headers=h,json=submit)).raise_for_status().json()
+        check(result==dict(revision=1,html='<p>1</p>'), 'form input affects only this invocation')
+    check((await c.post(run_url,headers=h,json=initial)).json()['html']=='<p>0</p>','no retained form state')
+    invalid={'capsule.json':json.dumps(dict(database=True,tools={})),
+             'server.js':'export default {fetch(){return Response.json(true)}}'}
+    before=(await c.get(capsules,headers=h)).raise_for_status().json()
+    for tool, args in [('capsule_preview',{}),('capsule_save',dict(capsule='unsupported',title='Unsupported',revision=0))]:
+        error=await invoke(tool,dict(args,files=invalid))
+        check('database' in error.lower() and 'error:' in error.lower(), tool+' rejects database declarations')
+    rejected=await c.post(capsules+'/-/import',headers=h,json=dict(format='unum-capsule-v1',title='Unsupported',files=invalid))
+    check(rejected.status_code==400, 'import rejects database declarations')
+    check('unsupported' not in before and before==(await c.get(capsules,headers=h)).json(), 'rejected sources install nothing')
     directory = Path(__file__).resolve().parents[1] / 'examples/pods/ledger'
     files = {f.relative_to(directory).as_posix(): f.read_text(encoding='utf8')
              for f in directory.rglob('*') if f.is_file()}
     # Keep mock chat prompts small and verify literal bytes, not rendered templates.
-    assets = dict(html='<main>{{TOTAL}} 한글</main>\n', js='// app\r\n', css='body { color: blue }\n')
+    assets = dict(html='<main>{{TOTAL}} {{ROWS}} 한글</main>\n', js='// app\r\n', css='body { color: blue }\n')
     files.update({f'public/app.{ext}': text for ext, text in assets.items()})
     files['public/theme.css'] = 'body{color:blue}'
     get = dict(method='GET', path='/api/expenses')
     post = dict(method='POST', path='/api/expenses',content_type='application/json',
-                body=json.dumps(dict(item='Lunch',amount=8500)))
+                body=json.dumps(dict(items=[dict(item='Lunch',amount=8500)])))
     out = await invoke('capsule_preview',dict(files=files,requests=[get,post,get]))
-    check('responses' in out and 'Lunch' in out and '8500' in out,'multi-file preview routes JSON')
+    previews = [json.loads(r['body']) for r in json.loads(out)['responses']]
+    check([r['total'] for r in previews]==[0,8500,0] and previews[1]['items'][0]['item']=='Lunch',
+          'preview requests use only the supplied expenses')
     form = dict(action='add',item='Bus',amount='1200')
     out = await invoke('capsule_preview',dict(files=files,steps=[form,{}]))
     check('views' in out and '1200' in out and 'Bus' in out and 'Lunch' not in out,'independent multi-file form preview')
@@ -1165,36 +1112,29 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     chunk=json.loads(await invoke('capsule_read',dict(capsule='book',revision=1,path='public/app.html',offset=2,limit=4)))
     check(chunk['content']==assets['html'][2:6] and chunk['next_offset']==6,'read a single Capsule file range')
     url=capsules+'/book/http'
-    def wrapped(request, generation=None, revision=1):
-        return dict(request=request,revision=revision,generation=generation)
-    async def dispatch(request, generation=None, revision=1):
-        return await c.post(url,headers=h,json=wrapped(request,generation,revision))
+    def wrapped(request, revision=1):
+        return dict(request=request,revision=revision)
+    async def dispatch(request, revision=1):
+        return await c.post(url,headers=h,json=wrapped(request,revision))
     check((await c.post(url,json=wrapped(get))).status_code==401, 'capsule handler requires owner session')
     check((await dispatch(dict(get,headers={'authorization':'ignored'}))).status_code==422,'no caller headers in virtual request')
     check((await dispatch(dict(get,path='https://example.invalid/'))).status_code==400,'reject nonlocal capsule request')
-    check((await dispatch(post)).status_code==400,'HTTP writes require generation')
-    async def setup_book(base):
-        # The first write binds a private store. Migrations cannot share a request with DML.
-        result = (await c.post(base+'/run',headers=h,json=dict(
-            revision=1,generation=0,fields={'action':'setup'}))).raise_for_status().json()
-        check(result['revision']==1 and result['generation']==1, 'ledger migration commits once')
-    await setup_book(capsules+'/book')
-    check((await dispatch(get)).json()['response']['body']=='{"total":0,"items":[]}', 'preview never seeds real SQL data')
+    check(json.loads((await dispatch(get)).json()['response']['body'])=={'total':0,'items':[]}, 'GET starts empty')
     asset=await dispatch(dict(get,path='/theme.css?v=1'))
     check(asset.headers['content-type'].startswith('application/json') and asset.json()['response']['body']==files['public/theme.css'], 'static text never served as active content')
     check((await dispatch(dict(get,path='/server.js'))).json()['response']['status']==404,'server source is not a public asset')
-    result=(await dispatch(post,1)).json()
-    check(result['generation']==2 and json.loads(result['response']['body'])['total']==8500, 'authenticated HTTP write')
-    check((await dispatch(post,1)).status_code==409, 'HTTP generation conflict')
-    rendered=(await c.post(capsules+'/book/run',headers=h,json=dict(revision=1,generation=2,fields=form))).json()
-    check('9700' in rendered['html'] and 'Lunch' in rendered['html'], 'native form sees API data through template')
-    check(json.loads((await dispatch(get)).json()['response']['body'])['total']==9700, 'API sees native form writes')
+    result=(await dispatch(post)).raise_for_status().json()
+    check('generation' not in result and json.loads(result['response']['body'])['total']==8500, 'authenticated calculation')
+    check((await dispatch(post,2)).status_code==409, 'HTTP revision conflict')
+    rendered=(await c.post(capsules+'/book/run',headers=h,json=dict(revision=1,fields=form))).json()
+    check('1200' in rendered['html'] and 'Bus' in rendered['html'] and 'Lunch' not in rendered['html'], 'native form uses only its own input')
+    check(json.loads((await dispatch(get)).json()['response']['body'])['total']==0, 'API retains neither form nor POST input')
     bridge = capsules+'/book/browser'
     permissions = capsules+'/book/permissions'
     async def bundle(revision):
         return await c.get(bridge,headers=h,params={'revision':revision})
-    async def browser_request(request, revision, generation=None):
-        return await c.post(bridge,headers=h,json=wrapped(request,generation,revision))
+    async def browser_request(request, revision):
+        return await c.post(bridge,headers=h,json=wrapped(request,revision))
     async def book_summary():
         return next(p for p in (await c.get(library,headers=h)).json() if p['id']=='book')
     summary = await book_summary()
@@ -1209,22 +1149,22 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await book_summary())['browser'] and (await bundle(1)).status_code==409, 'grant updates revision')
     page = await bundle(2)
     public={k[7:]:v for k,v in files.items() if k.startswith('public/') and k.endswith(('.js','.css')) and k not in ('public/app.js','public/app.css')}
-    check(page.json()==dict(revision=2,generation=3,assets=public,**assets) and page.headers.get('cache-control')=='no-store',
+    check(page.json()==dict(revision=2,assets=public,**assets) and page.headers.get('cache-control')=='no-store',
           'only exact browser files in uncached JSON')
     for path in ['/theme.css','//api/expenses','/api/../server.js','/api/%2e%2e/app.js','https://example.invalid/']:
         check((await browser_request(dict(get,path=path),2)).status_code==400, 'reject browser path '+path)
     check((await browser_request(dict(get,headers={'cookie':'ignored'}),2)).status_code==422,
           'browser cannot supply headers')
     check((await browser_request(get,1)).status_code==409, 'stale browser request')
-    check(json.loads((await browser_request(get,2)).json()['response']['body'])['total']==9700,
-          'browser reads shared Capsule state')
-    result = (await browser_request(post,2,3)).json()
-    check(result['generation']==4 and json.loads(result['response']['body'])['total']==18200,
-          'browser commits virtual POST')
-    check((await browser_request(post,2,3)).status_code==409, 'stale browser write')
+    check(json.loads((await browser_request(get,2)).json()['response']['body'])['total']==0,
+          'browser starts without data from earlier requests')
+    result = (await browser_request(post,2)).json()
+    check('generation' not in result and json.loads(result['response']['body'])['total']==8500,
+          'browser receives only its submitted expenses')
+    check((await browser_request(post,1)).status_code==409, 'stale browser write')
     original_files=files.copy()
-    files['server.js']=("export default {async fetch(r,env){if(r.method==='POST'){await env.storage.set('x',1);"
-        "return new Response('failed',{status:400})}return Response.json({x:await env.storage.get('x')??0,"
+    files['server.js']=("let x=0; export default {async fetch(r){if(r.method==='POST'){x=1;"
+        "return new Response('failed',{status:400})}return Response.json({x,"
         "q:new URL(r.url).searchParams.get('q'),auth:r.headers.get('authorization')},{headers:{'set-cookie':'ignored'}})}}")
     changes={'server.js':files['server.js'],'public/theme.css':None,'public/lib/new.js':'// new'}
     files.pop('public/theme.css')
@@ -1235,9 +1175,9 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('revision' in outputs(updated), 'atomic partial multi-file update with execution consent')
     check((await book_summary())['browser'] and (await bundle(2)).status_code==409 and
           (await bundle(3)).status_code==200, 'save includes execution consent but old bridge is stale')
-    failed=(await dispatch(post,4,3)).json()
-    check(failed['generation']==4 and failed['response']['status']==400,'non-success POST discarded')
-    clean=await dispatch(dict(get,path='/?q=abc+def'),4,3)
+    failed=(await dispatch(post,3)).json()
+    check(failed['response']['status']==400,'non-success POST discarded')
+    clean=await dispatch(dict(get,path='/?q=abc+def'),3)
     check(json.loads(clean.json()['response']['body'])=={'x':0,'q':'abc def','auth':None} and 'set-cookie' not in clean.headers, 'no auth forwarding or response cookie propagation')
     check((await c.put(permissions,headers=h,json=dict(consent,revision=3))).status_code==204, 'reapprove edited Capsule')
     guest = await browser_request(dict(get,path='/api/check?q=abc+def'),4)
@@ -1248,7 +1188,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
           'other grants preserve execution consent but invalidate old bridge')
     book = capsules + '/book'
     manage = book + '/manage'
-    restore = dict(op='restore', revision=5, generation=4, source_revision=2)
+    restore = dict(op='restore', revision=5, source_revision=2)
     check((await c.get(book+'/history')).status_code == 401 and
           (await c.get(book+'/source?revision=2')).status_code == 401 and
           (await c.post(manage,json=restore)).status_code == 401, 'Capsule management requires owner')
@@ -1258,23 +1198,21 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     old = await c.get(book+'/source?revision=2',headers=h)
     check(old.headers.get('cache-control')=='no-store' and set(old.json())=={'id','title','revision','files'}
           and old.json()['files']['server.js']!=files['server.js'], 'source has no grants, DB or KV')
-    check((await c.post(manage,headers=h,json=dict(restore,generation=3))).status_code==409,
-          'restore checks generation')
     check((await c.put(permissions,headers=h,json=dict(consent,revision=5))).status_code==204,
           'grant browser before restore')
     check((await c.post(manage,headers=h,json=restore)).status_code==409, 'restore checks revision')
     approved_headers={**h,'x-unum-capsule-execution':'allow'}
     restored = (await c.post(manage,headers=approved_headers,json=dict(restore,revision=6))).json()
-    check(restored['revision']==7 and restored['generation']==4 and restored['browser'] and
+    check(restored['revision']==7 and 'generation' not in restored and restored['browser'] and
           not restored['personal_data'] and (await bundle(7)).status_code==200 and
-          json.loads((await dispatch(get,4,7)).json()['response']['body'])['total']==18200,
-          'restore retains data and resets optional grants while accepting execution')
+          json.loads((await dispatch(get,7)).json()['response']['body'])['total']==0,
+          'restoring stateless code resets optional grants while accepting execution')
     check((await c.get(book+'/source?revision=6',headers=h)).json()['files']==files,
           'restore archives displaced source')
-    rename = dict(op='rename',revision=7,generation=4,title='Renamed')
+    rename = dict(op='rename',revision=7,title='Renamed')
     renamed = (await c.post(manage,headers=h,json=rename)).json()
-    check(renamed==dict(restored,title='Renamed',revision=8), 'rename preserves generation')
-    duplicate = dict(op='duplicate',revision=8,generation=4,title='Copy')
+    check(renamed==dict(restored,title='Renamed',revision=8), 'rename advances only the source revision and changes title')
+    duplicate = dict(op='duplicate',revision=8,title='Copy')
     copy = (await c.post(manage,headers=h,json=duplicate)).json()
     portable = dict(format='unum-capsule-v1',title='Export',files=old.json()['files'])
     check((await c.post(capsules+'/-/import',json=portable)).status_code==401, 'import requires owner')
@@ -1287,15 +1225,14 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(len({'book',copy['id'],imported['id']})==3, 'duplicate and import allocate independent ids')
     for fresh in (copy,imported):
         base = capsules+'/'+fresh['id']
-        check(fresh['generation']==0 and fresh['revision']==1 and fresh['browser']==(fresh is imported) and
+        check('generation' not in fresh and fresh['revision']==1 and fresh['browser']==(fresh is imported) and
               not fresh['personal_data'] and
               (await c.get(base+'/source?revision=1',headers=h)).json()['files']==portable['files'],
               'fresh private source copy')
-        await setup_book(base)
         response = (await c.post(base+'/http',headers=h,json=wrapped(get))).json()['response']
-        check(json.loads(response['body'])['total']==0, 'live SQL not copied')
-        delete = dict(op='delete',revision=1,generation=1)
-        check((await c.post(base+'/manage',headers=h,json=dict(delete,generation=2))).status_code==409 and
+        check(json.loads(response['body'])['total']==0, 'source copy starts empty')
+        delete = dict(op='delete',revision=1)
+        check((await c.post(base+'/manage',headers=h,json=dict(delete,revision=2))).status_code==409 and
               (await c.post(base+'/manage',headers=h,json=delete)).status_code==204 and
               (await c.get(base+'/source?revision=1',headers=h)).is_error, 'guarded delete removes source')
     await shared_capsule_checks(c, h, invoke)
@@ -1316,11 +1253,11 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     async def write(path, content):
         check('revision' in await invoke('capsule_write',dict(capsule='count',path=path,content=content)),path)
     await write('lib.js', 'export const inc = x => x + 1;')
-    await write('tools/count.js', "import {inc} from '../lib.js'; export default async function(_, {storage,files}) {"
-        "const n=inc(await storage.get('n')??0); await storage.set('n',n); "
+    await write('tools/count.js', "import {inc} from '../lib.js'; let n=0; export default async function(args, {files}) {"
+        "n=inc(n+(args.start??0)); "
         "await files.writeText('sample.txt', (await files.readText('"+fid+"'))+n);return n;} "
-        "export async function current(_, {storage}) {return storage.get('n')} "
-        "export async function mutate(_, {storage}) {await storage.set('n',99);return 99}")
+        "export async function current() {return n} "
+        "export async function mutate() {return n+=99}")
     await write('relay.js', "export default async (_,ctx)=> (await ctx.tools.call('env_list')).map(e=>e.name); export async function loop(_,ctx){return ctx.tools.call('capsule__count__loop')}")
     await write('projection.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{profile:'"+IDS[PROFILE]+"',document:true})")
     await write('outline.js', "export default (_,ctx)=>ctx.tools.call('browser_snapshot',{profile:'"+IDS[PROFILE]+"',format:'dom'})")
@@ -1346,9 +1283,9 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     dry = await invoke('dry_run', {'capsule':'count','tool':'inc','inputs':{fid:'mock'}})
     check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
     check((await c.get(file, headers=h)).text == "original", "dry run cannot commit files")
-    check('"result":1' in await invoke('capsule__count__inc', {}), 'dry run cannot commit capsule state')
-    check('"result":2' in await invoke('runtime_run', {'capsule':'count','tool':'inc'}), 'live capsule persists its state')
-    check('"result":2' in await invoke('capsule__count__current', {}), 'tools share state')
+    check('"result":1' in await invoke('capsule__count__inc', {}), 'live invocation starts fresh after dry run')
+    check('"result":2' in await invoke('runtime_run', {'capsule':'count','tool':'inc','args':{'start':1}}), 'explicit input sets starting value')
+    check('"result":0' in await invoke('capsule__count__current', {}), 'module variables do not cross tool calls')
     check(ENV in await invoke('runtime_run', {'calls':['capsule__count__relay'],'code':"return (await tools.call('capsule__count__relay')).result"}), 'inline code calls capsule with independent nested grants')
     check('bound profile alias' in await invoke('capsule__count__projection', {}), 'raw profile ID cannot authorize the detached document')
     check('bound profile alias' in await invoke('capsule__count__outline', {}), 'raw profile ID cannot authorize DOM outline')
@@ -1372,7 +1309,8 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         check([e["request"]["tool"] for e in events if e["type"]=="request"]==["runtime_run","fetch"] and "not approved" in outputs(events),"separate approval before "+method)
     capsule_url=f"{BASE}/api/capsules/count"
     info=(await c.get(capsule_url,headers=h)).json()
-    check(info["stored_keys"]==1 and "storage" not in info and "tests.js" in info["files"],"capsule inspection excludes state")
+    check({'stored_keys','generation','storage','db_image'}.isdisjoint(info) and 'tests.js' in info['files'],
+          'capsule inspection exposes source without data storage metadata')
     payload=bytes(range(256))*35000
     draft = (await c.post(f'{BASE}/api/attachments?name=binary.bin',headers=h,content=payload)).raise_for_status().json()
     file=f"{BASE}/api/attachments/{draft['id']}"

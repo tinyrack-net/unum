@@ -313,7 +313,8 @@ void main() {
     );
     await t.pump(const Duration(milliseconds: 10));
     await t.pump();
-    expect(find.textContaining('Your saved data is unchanged'), findsOneWidget);
+    expect(find.textContaining('Could not open the sign-in page.'), findsOneWidget);
+    expect(find.textContaining('Your saved data is unchanged'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
     await t.pump();
     expect(reports, [false]);

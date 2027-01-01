@@ -89,7 +89,7 @@ class BrowserCompose(unittest.TestCase):
             "886ae167646b7e5db381ecf7c31e6de720a8e8da15cf3202fe1f67f424af2b75",
         )
 
-    def test_private_postgres_and_separate_logins(self):
+    def test_private_postgres_and_single_owner(self):
         services = self.services()
         core, pg = services['core'], services['postgres']
         self.assertEqual(pg['image'], 'postgres:18.7')
@@ -99,9 +99,8 @@ class BrowserCompose(unittest.TestCase):
         env = core['environment']
         socket = '/var/run/postgresql'
         self.assertNotIn('CAPSULE_DB_KEY_FILE', env)
-        for key, role in [('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'),
-                          ('VAULT_DATABASE_URL', 'vault')]:
-            self.assertEqual(env[key], f'postgres://{role}@localhost/{role}?host={socket}&sslmode=disable')
+        self.assertEqual({k for k in env if k.endswith('DATABASE_URL')}, {'DATABASE_URL'})
+        self.assertEqual(env['DATABASE_URL'], f'postgres://core@localhost/core?host={socket}&sslmode=disable')
         self.assertNotIn('POSTGRES_PASSWORD', env)
         mounts = {v['target']: v for v in core['volumes']}
         self.assertEqual(set(mounts), {'/data', socket})
@@ -109,7 +108,7 @@ class BrowserCompose(unittest.TestCase):
         pg_mounts = {v['target']: v for v in pg['volumes']}
         self.assertEqual(pg_mounts[socket]['source'], mounts[socket]['source'])
         self.assertIn('/var/lib/postgresql', pg_mounts)
-        self.assertTrue(pg_mounts['/etc/unum-broker.sql']['read_only'])
+        self.assertTrue(pg_mounts['/docker-entrypoint-initdb.d/init.sql']['read_only'])
 
     def test_disabled_clears_stale_url(self):
         services = self.services(DISABLED, profiles=True, BROWSER_CDP_URL="http://old:9222")
@@ -139,14 +138,10 @@ class BrowserCompose(unittest.TestCase):
 
     def test_external_with_external_storage(self):
         url = "http://chromium.internal:9333"
-        tls = '?sslmode=verify-full&sslrootcert=/run/secrets/pg_root_ca'
-        urls = {key: f'postgres://{role}@db/{role}{tls}' for key, role in (
-            ('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'), ('VAULT_DATABASE_URL', 'vault'))}
+        database = 'postgres://owner@db/unum?sslmode=verify-full'
         services = self.services(
-            "compose.external.yaml", EXTERNAL, **urls,
+            "compose.external.yaml", EXTERNAL, DATABASE_URL=database,
             BROWSER_CDP_URL=url,
-            PG_SSLROOTCERT_PATH="/fixture/ca.pem",
-            CAPSULE_DB_KEY_PATH="/fixture/capsule.key",
             VAULT_KEY_PATH="/fixture/key",
             CORE_FILES_S3_BUCKET="fixture",
             AWS_REGION="us-east-1",
@@ -158,12 +153,33 @@ class BrowserCompose(unittest.TestCase):
         self.assertEqual(env['CORE_FILES_S3_BUCKET'], 'fixture')
         self.assertFalse(services['core'].get('depends_on'))
         self.assertFalse(services['core'].get('volumes'))
-        for key, value in urls.items():
-            self.assertEqual(env[key], value)
-        self.assertEqual(env['CAPSULE_DB_KEY_FILE'], '/run/secrets/capsule_db_key')
+        self.assertEqual({k for k in env if k.endswith('DATABASE_URL')}, {'DATABASE_URL'})
+        self.assertEqual(env['DATABASE_URL'], database)
         self.assertEqual(env['VAULT_KEY_FILE'], '/run/secrets/vault_key')
+        self.assertEqual([v['source'] for v in services['core']['secrets']], ['vault_key'])
+
+    def test_external_local_without_tls_or_ca(self):
+        database = 'postgres://owner@db/app?sslmode=disable'
+        services = self.services('compose.external-local.yaml', DISABLED,
+                                 DATABASE_URL=database, VAULT_KEY_PATH='/fixture/key')
+        self.assertEqual(set(services), {'core'})
+        core = services['core']
+        self.assertFalse(core.get('depends_on'))
+        self.assertEqual([v['target'] for v in core['volumes']], ['/data'])
+        self.assertNotIn('CORE_FILES_S3_BUCKET', core['environment'])
+        self.assertEqual(core['environment']['DATABASE_URL'], database)
+        self.assertEqual([v['source'] for v in core['secrets']], ['vault_key'])
+
+    def test_optional_private_ca_keeps_vault_key(self):
+        database = 'postgres://owner@db/app?sslmode=verify-full&sslrootcert=/run/secrets/pg_root_ca'
+        services = self.services('compose.external.yaml', 'compose.pg-ca.yaml',
+                                 DATABASE_URL=database, VAULT_KEY_PATH='/fixture/key',
+                                 PG_SSLROOTCERT_PATH='/fixture/ca.pem',
+                                 CORE_FILES_S3_BUCKET='fixture', AWS_REGION='us-east-1')
+        self.assertEqual(set(services), {'core', 'browser'})
+        self.assertEqual(services['core']['environment']['DATABASE_URL'], database)
         self.assertEqual({v['source'] for v in services['core']['secrets']},
-                         {'vault_key', 'capsule_db_key', 'pg_root_ca'})
+                         {'vault_key', 'pg_root_ca'})
 
     def test_integration_without_cdp_has_no_browser_dependency(self):
         services = self.services('compose.test.yaml', 'compose.no-cdp-test.yaml', DISABLED,

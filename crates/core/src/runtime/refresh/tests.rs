@@ -1,6 +1,6 @@
 use super::*;
 use crate::{policy::Policy, test_app::TestApp};
-use unum_proto::pods::{PodInput, PodManage, PodPermission, PodRequest};
+use unum_proto::pods::{PodManage, PodPermission, PodRequest};
 
 mod browser;
 
@@ -17,12 +17,10 @@ fn files(body: &str, calls: Value, refresh: Value) -> pods::Files {
     if !refresh.is_null() {
         manifest["refresh"] = refresh;
     }
-    let server = "export default {async fetch(r,e){\
-        if(r.method==='POST')await e.storage.set('n',Number(await r.text()));\
-        return Response.json(await e.storage.get('n')??null)}}";
+    let server = "export default {async fetch(r,e){if('storage' in e || 'db' in e)throw Error('unexpected state');return Response.json(r.method==='POST'?Number(await r.text()):null)}}";
     pods::Files::from([
         ("capsule.json".into(), manifest.to_string()),
-        ("collect.js".into(), format!("export default async (args,{{storage,tools}})=>{{{body}}}")),
+        ("collect.js".into(), format!("export default async (args,{{tools}})=>{{{body}}}")),
         ("server.js".into(), server.into()),
         ("public/app.html".into(), "<main></main>".into()),
         ("public/app.js".into(), String::new()),
@@ -96,7 +94,8 @@ async fn idle(app: &UserScope, id: &str) {
     panic!("refresh still running");
 }
 
-const COUNT: &str = "await storage.set('n',(await storage.get('n')??0)+1);";
+const COUNT: &str =
+    "if(typeof storage!=='undefined'||globalThis.wasRun)throw Error('shared state');globalThis.wasRun=true;";
 /// Blocks inside the worker, which only the parent can end.
 const SLOW: &str = "const t=Date.now()+20000;while(Date.now()<t){}";
 
@@ -221,13 +220,13 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
     assert_eq!((request.profile, request.profile_name.as_deref()), (Some(profile), Some("Browser")));
     let original = r.refresh_approval("site", 1).await?;
     let fault = unum_proto::runtime::RuntimeFault {
-        code: "STORAGE_FULL".into(),
+        code: "CAPSULE_OUTPUT_LIMIT".into(),
         limit: Some(262144),
         actual: None,
         unit: Some("bytes".into()),
     };
     let public = explain(&original, &fault.into());
-    assert_eq!(public.message, Some("The capsule has reached its storage limit."));
+    assert_eq!(public.message, Some("The capsule returned too much data."));
     r.manage("capsule_write", &write("g.js", "export default ()=>2".into())).await?;
     assert_ne!(original.digest, r.refresh_approval("site", 1).await?.digest);
     {
@@ -249,14 +248,10 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
 
 #[tokio::test]
 async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()> {
-    // Point REFRESH_TEST_DB at an empty disposable PostgreSQL database to cover it too.
-    let database = std::env::var("REFRESH_TEST_DB").unwrap_or(unum_test_db::fresh().await?);
-    let test = TestApp::open(&database, None).await?;
+    let test = TestApp::new().await?;
     let app = &test.app;
 
-    let body = format!(
-        "await tools.call('time_now',{{}});if(await storage.get('n')===2)throw Error('page text secret');{COUNT}"
-    );
+    let body = format!("await tools.call('time_now',{{}});{COUNT}");
     granted(app, "site", &body, json!(["time_now"]), minimal()).await?;
     let before = status(app, "site", 2).await?;
     assert_eq!((before.state, before.last_success_at), (RefreshState::Idle, None));
@@ -264,7 +259,7 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     assert_eq!((first.state, first.finished_at), (RefreshState::Running, None));
     let done = finished(app, "site", 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
-    assert_eq!((done.run.clone(), done.generation), (first.run, 1));
+    assert_eq!(done.run, first.run);
     assert_eq!(done.last_success_at, done.finished_at);
     assert!(matches!(app.conversations.list().await?.as_slice(), [main] if main.is_main));
     let saved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE is_main=0")
@@ -275,13 +270,8 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     assert_eq!(start(app, "site", 2, false).await?.run, done.run);
     assert_ne!(start(app, "site", 2, true).await?.run, done.run);
     let second = finished(app, "site", 2).await;
-    assert_eq!((second.state, second.generation), (RefreshState::Succeeded, 2));
-    start(app, "site", 2, true).await?;
-    let failed = finished(app, "site", 2).await;
-    assert_eq!((failed.state, failed.generation), (RefreshState::Failed, 2));
-    assert_eq!(failed.last_success_at, second.finished_at);
-    assert!(!failed.message.unwrap().contains("secret"));
-    // As after a restart: nothing in memory, the interval still holds.
+    assert_eq!(second.state, RefreshState::Succeeded);
+    // A different runtime must not recover the previous process’s status or sign-in URL.
     let fresh = Resources {
         deliveries: Default::default(),
         control: app.runtime.control.clone(),
@@ -290,14 +280,19 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
         refreshes: Default::default(),
         profiles: app.runtime.profiles.clone(),
     };
-    let last = fresh.refresh_finished("site").await?.unwrap();
-    assert_eq!((last.status.run, last.status.last_success_at), (failed.run.clone(), second.finished_at));
-    assert_eq!(start(app, "site", 2, false).await?.run, failed.run);
-    sqlx::query("UPDATE capsule_refreshes SET finished_at=finished_at-60001")
-        .execute(&app.store.db.pool)
-        .await?;
-    assert_ne!(start(app, "site", 2, false).await?.run, failed.run);
-    finished(app, "site", 2).await;
+    assert!(fresh.refresh_finished("site").is_none());
+    assert_eq!(start(app, "site", 2, false).await?.run, second.run);
+    app.runtime
+        .refreshes
+        .finished
+        .lock()
+        .unwrap()
+        .get_mut(&(app.owner, "site".into()))
+        .unwrap()
+        .status
+        .finished_at = Some(now_ms() - 60001);
+    assert_ne!(start(app, "site", 2, false).await?.run, second.run);
+    let latest = finished(app, "site", 2).await;
     // A source edit forgets the result but not the last success. Deletion does.
     let r = &app.runtime;
     let mut changed = r.pod_source("site").await?;
@@ -305,12 +300,14 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     r.put_pod(changed, false).await?;
     r.set_pod_permission("site", permission(3, Some(true)), &Policy::default()).await?;
     let edited = status(app, "site", 4).await?;
-    assert_eq!((edited.state, edited.last_success_at), (RefreshState::Idle, second.finished_at));
-    let generation = edited.generation;
-    r.manage_pod("site", PodManage::Delete { revision: 4, generation }, false).await?;
-    let rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM capsule_refreshes").fetch_one(&r.db.pool).await?;
-    assert_eq!(rows, 0);
+    assert_eq!((edited.state, edited.last_success_at), (RefreshState::Idle, latest.finished_at));
+    r.manage_pod("site", PodManage::Delete { revision: 4 }, false).await?;
+    assert!(r.refresh_finished("site").is_none());
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.capsule_refreshes') IS NULL")
+            .fetch_one(&r.db.pool)
+            .await?
+    );
     Ok(())
 }
 
@@ -327,7 +324,7 @@ async fn one_run_at_a_time_and_every_revocation_stops_it() -> Result<()> {
     assert!(cancel(app, "site", 1).await.unwrap_err().is::<Changed>());
     cancel(app, "site", 2).await?;
     let stopped = status(app, "site", 2).await?;
-    assert_eq!((stopped.state, stopped.generation), (RefreshState::Cancelled, 0));
+    assert_eq!(stopped.state, RefreshState::Cancelled);
     cancel(app, "site", 2).await?;
     let policy = Policy::default();
     // Turning the permission off.
@@ -347,9 +344,10 @@ async fn one_run_at_a_time_and_every_revocation_stops_it() -> Result<()> {
     idle(app, "site").await;
     assert_eq!(status(app, "site", 6).await?.state, RefreshState::Cancelled);
     start(app, "site", 6, true).await?;
-    r.manage_pod("site", PodManage::Delete { revision: 6, generation: 0 }, false).await?;
+    r.manage_pod("site", PodManage::Delete { revision: 6 }, false).await?;
     idle(app, "site").await;
     assert!(status(app, "site", 6).await.unwrap_err().is::<Changed>());
+    assert!(r.refresh_finished("site").is_none());
     Ok(())
 }
 
@@ -377,9 +375,9 @@ async fn explicit_rules_and_capsule_access_win() -> Result<()> {
     };
     for name in ["time_now", "runtime_run", "capsule__site__collect"] {
         let ask = run(&[(name, Decision::Ask)]).await;
-        assert_eq!((ask.state, ask.generation), (RefreshState::NeedsAttention, 0), "{name}");
+        assert_eq!(ask.state, RefreshState::NeedsAttention, "{name}");
         let deny = run(&[(name, Decision::Deny)]).await;
-        assert_eq!((deny.state, deny.generation), (RefreshState::Failed, 0), "{name}");
+        assert_eq!(deny.state, RefreshState::Failed, "{name}");
         assert!(deny.message.unwrap().contains("blocked by your permissions"), "{name}");
     }
     // Refresh consent is separate from tool policy.
@@ -481,55 +479,36 @@ fn request(method: &str, body: Option<&str>) -> PodRequest {
 }
 
 #[tokio::test]
-async fn views_survive_a_refresh_and_their_writes_are_never_overwritten() -> Result<()> {
+async fn stateless_requests_and_refresh_do_not_conflict() -> Result<()> {
     use unum_proto::pods::PodHttpInput;
     let test = TestApp::new().await?;
     let app = &test.app;
     let r = &app.runtime;
     granted(app, "site", COUNT, json!([]), minimal()).await?;
-    let call = |id: &'static str, generation, request| {
-        r.pod_http(app, id, PodHttpInput { revision: 2, generation, request }, pods::Access::Browser)
+    let call = |id: &'static str, request| {
+        r.pod_http(app, id, PodHttpInput { revision: 2, request }, pods::Access::Browser)
     };
     start(app, "site", 2, true).await?;
-    assert_eq!(finished(app, "site", 2).await.generation, 1);
-    // A view opened at generation 0 reads on, and learns the new generation.
-    let read = call("site", None, request("GET", None)).await?;
-    assert_eq!((read.generation, read.response.body.as_str()), (1, "1"));
-    let form = PodInput { revision: 2, generation: None, fields: Default::default() };
-    assert_eq!(r.prepare_pod_generation("site", form).await?, 1);
-    for (generation, req) in [
-        (Some(0), request("GET", None)),
-        (Some(0), request("POST", Some("7"))),
-        (None, request("POST", Some("7"))),
-    ] {
-        assert!(call("site", generation, req).await.is_err());
-    }
-    // External resources still name the exact current generation.
+    assert_eq!(finished(app, "site", 2).await.state, RefreshState::Succeeded);
+    assert_eq!(call("site", request("POST", Some("7"))).await?.response.body, "7");
+    assert_eq!(call("site", request("GET", None)).await?.response.body, "null");
     let external = || PodRequest { path: "https://127.0.0.1/".into(), ..request("GET", None) };
     r.set_pod_permission("site", PodPermission { internet: true, ..permission(2, None) }, &Policy::default())
         .await?;
-    let fetch = |generation| {
-        r.pod_http(
-            app,
-            "site",
-            PodHttpInput { revision: 3, generation, request: external() },
-            pods::Access::Browser,
-        )
+    let fetch = |revision| {
+        r.pod_http(app, "site", PodHttpInput { revision, request: external() }, pods::Access::Browser)
     };
-    assert!(fetch(None).await.is_err());
-    assert!(fetch(Some(0)).await.unwrap_err().is::<Changed>());
-    assert!(fetch(Some(1)).await.unwrap_err().to_string().contains("network not permitted"));
+    assert!(fetch(2).await.unwrap_err().is::<Changed>());
+    assert!(fetch(3).await.unwrap_err().to_string().contains("network not permitted"));
 
     let slow = format!("const t=Date.now()+2500;while(Date.now()<t){{}}{COUNT}");
     granted(app, "busy", &slow, json!([]), minimal()).await?;
     start(app, "busy", 2, true).await?;
     // Let the refresh read its snapshot first.
     tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(call("busy", Some(0), request("POST", Some("7"))).await?.generation, 1);
-    let lost = finished(app, "busy", 2).await;
-    assert_eq!((lost.state, lost.generation), (RefreshState::Failed, 1), "{lost:?}");
-    assert!(lost.message.unwrap().contains("data changed during the refresh"));
-    assert_eq!(call("busy", None, request("GET", None)).await?.response.body, "7");
+    assert_eq!(call("busy", request("POST", Some("7"))).await?.response.body, "7");
+    assert_eq!(finished(app, "busy", 2).await.state, RefreshState::Succeeded);
+    assert_eq!(call("busy", request("GET", None)).await?.response.body, "null");
     Ok(())
 }
 
@@ -556,12 +535,15 @@ async fn waits_for_a_sign_in_that_is_still_being_saved() -> Result<()> {
     }
     // The wait itself can be cancelled.
     let done = app.browsers.hold_close(first);
-    Box::pin(start(app, "site", 2, true)).await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let run = Box::pin(start(app, "site", 2, true)).await?;
+    app.browsers.wait_for_save_observer().await;
+    assert!(app.browsers.saving(first));
     let begun = std::time::Instant::now();
     cancel(app, "site", 2).await?;
     assert!(begun.elapsed() < Duration::from_secs(5));
-    assert_eq!(status(app, "site", 2).await?.state, RefreshState::Cancelled);
+    let final_status = status(app, "site", 2).await?;
+    assert_eq!(final_status.run, run.run, "{final_status:?}");
+    assert_eq!(final_status.state, RefreshState::Cancelled, "{final_status:?}");
     done(true);
     other(true);
     Ok(())
@@ -603,7 +585,7 @@ async fn http_contract() -> Result<()> {
     assert_eq!(
         idle,
         json!({"state":"idle","run":null,"started_at":null,"finished_at":null,"last_success_at":null,
-            "generation":0,"message":null,"login_url":null})
+            "message":null,"login_url":null})
     );
     let started: Value = send(post("site", json!({"revision":2,"force":false}))).await.json().await?;
     assert_eq!(started["state"], "running");
@@ -734,13 +716,13 @@ async fn deleting_the_profile_stops_a_running_refresh() -> Result<()> {
     add_profile(app, "Work").await;
     r.changed();
     idle(app, "site").await;
-    let last = r.refresh_finished("site").await?.unwrap().status;
-    assert_eq!((last.state, last.generation), (RefreshState::Cancelled, 0));
+    let last = r.refresh_finished("site").unwrap().status;
+    assert_eq!(last.state, RefreshState::Cancelled);
     Ok(())
 }
 
 #[tokio::test]
-async fn browser_refresh_stages_nested_writes_until_success() -> Result<()> {
+async fn browser_refresh_nested_calls_are_independent() -> Result<()> {
     let test = TestApp::new().await?;
     let app = &test.app;
     let profile = first_profile(app).await;
@@ -752,12 +734,12 @@ async fn browser_refresh_stages_nested_writes_until_success() -> Result<()> {
     granted(app, "fail", &format!("{body}throw Error('stop')"), calls.clone(), refresh.clone()).await?;
     start(app, "fail", 2, true).await?;
     assert_eq!(finished(app, "fail", 2).await.state, RefreshState::Failed);
-    assert_eq!(app.runtime.refresh_generation("inner").await?, 0);
+    let stamp = app.runtime.snapshot("inner").await?.stamp;
     granted(app, "pass", body, calls, refresh).await?;
     start(app, "pass", 2, true).await?;
     let done = finished(app, "pass", 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
-    assert_eq!(app.runtime.snapshot("inner").await?.storage["n"], 2);
+    app.runtime.check_capsule_stamp("inner", &stamp).await?;
     Ok(())
 }
 
@@ -814,7 +796,7 @@ fn blocker_rules_are_exact_and_round_trip() -> Result<()> {
 }
 
 #[tokio::test]
-async fn nested_resolution_needs_outer_consent_and_interrupts_all_writes() -> Result<()> {
+async fn nested_resolution_needs_outer_consent_and_interrupts_completion() -> Result<()> {
     let test = TestApp::new().await?;
     let (app, r) = (&test.app, &test.app.runtime);
     let profile = first_profile(app).await;
@@ -838,21 +820,12 @@ async fn nested_resolution_needs_outer_consent_and_interrupts_all_writes() -> Re
     a.tool("browser_wait")?;
     a.set_pending_blockers(tab, false);
     a.check_blockers().await?;
-    a.stage(
-        "inner",
-        &r.snapshot("inner").await?.generation,
-        &BTreeMap::from([("n".into(), json!(5))]),
-        true,
-    )?;
     a.blocker_interrupted();
     a.set_pending_blockers(tab, false);
     assert!(a.tool("browser_resolve").is_err());
-    assert!(a.stage("outer", "", &BTreeMap::new(), true).is_err());
     let conv = app.conversations.unattended_draft();
     let deps = crate::api::turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
-    assert!(a.commit(&deps.turn(&conv)).await.is_err());
-    assert_eq!(r.refresh_generation("inner").await?, 0);
-    assert_eq!(r.refresh_generation("outer").await?, 0);
+    assert!(a.finish_browser(&deps.turn(&conv)).await.is_err());
     let fresh = r.refresh_approval("outer", 2).await?;
     fresh.set_pending_blockers(tab, true);
     fresh.set_pending_blockers(Uuid::new_v4(), false);
@@ -862,7 +835,7 @@ async fn nested_resolution_needs_outer_consent_and_interrupts_all_writes() -> Re
 }
 
 #[tokio::test]
-async fn refresh_fetch_recovers_one_bad_feed_and_commits_remaining_results() -> Result<()> {
+async fn refresh_fetch_recovers_one_bad_feed_and_checks_remaining_results() -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let test = TestApp::new().await?;
     let app = &test.app;
@@ -899,7 +872,7 @@ async fn refresh_fetch_recovers_one_bad_feed_and_commits_remaining_results() -> 
           try {rows.push(await (await ctx.fetch('ROOT/'+path)).json());}
           catch(e){rows.push(e.code);}
         }
-        await ctx.storage.set('rows',rows);return rows;
+if(JSON.stringify(rows)!==JSON.stringify([1,"FETCH_TRANSPORT",1]))throw Error("wrong fallback");return rows;
     }"#
         .replace("ROOT", &root),
     );
@@ -909,13 +882,12 @@ async fn refresh_fetch_recovers_one_bad_feed_and_commits_remaining_results() -> 
     start(app, "feeds", 2, false).await?;
     let done = finished(app, "feeds", 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
-    assert_eq!(app.runtime.snapshot("feeds").await?.storage["rows"], json!([1, "FETCH_TRANSPORT", 1]));
     assert_eq!(tokio::time::timeout(Duration::from_secs(3), server).await??, ["/first", "/bad", "/last"]);
     Ok(())
 }
 
 #[tokio::test]
-async fn refresh_plain_get_streams_large_feeds_and_commits_after_interrupted_body() -> Result<()> {
+async fn refresh_plain_get_streams_large_feeds_and_continues_after_interrupted_body() -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let test = TestApp::new().await?;
@@ -956,7 +928,7 @@ async fn refresh_plain_get_streams_large_feeds_and_commits_after_interrupted_bod
           try { rows.push(await broken.json()); }
           catch (e) { rows.push(e.code); }
           rows.push(await (await ctx.fetch('ROOT/next')).json());
-          await ctx.storage.set('rows', rows);
+if(JSON.stringify(rows)!==JSON.stringify([true,true,"FETCH_READ_INTERRUPTED",42]))throw Error("wrong stream result");
           return rows;
         }"#
         .replace("ROOT", &root),
@@ -969,21 +941,17 @@ async fn refresh_plain_get_streams_large_feeds_and_commits_after_interrupted_bod
     let done = finished(app, id, 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
     tokio::time::timeout(Duration::from_secs(3), server).await???;
-    assert_eq!(
-        app.runtime.snapshot(id).await?.storage["rows"],
-        json!([true, true, "FETCH_READ_INTERRUPTED", 42])
-    );
     Ok(())
 }
 
 #[tokio::test]
-async fn bridge_stream_large_post_is_committed_once_and_bound_to_session() -> Result<()> {
+async fn bridge_stream_large_post_is_bound_to_session() -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let test = TestApp::new().await?;
     let app = &test.app;
     let mut parts = files("", json!([]), NO_BROWSER);
     parts.insert("server.js".into(),r#"export default {async fetch(req,e){
-        await e.storage.set('n',(await e.storage.get('n')??0)+1);
+if('storage' in e || 'db' in e)throw Error('unexpected binding');
         return new Response(new Uint8Array(10*1024*1024+1).fill(255),{headers:{'content-type':'application/octet-stream'}});
     }}"#.into());
     app.runtime.put_pod(source("bridge", parts), false).await?;
@@ -994,8 +962,7 @@ async fn bridge_stream_large_post_is_committed_once_and_bound_to_session() -> Re
     let router = crate::api::router(test.root.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::new();
-    let input =
-        json!({"revision":1,"generation":0,"stream":true,"request":{"method":"POST","path":"/api/blob"}});
+    let input = json!({"revision":1,"stream":true,"request":{"method":"POST","path":"/api/blob"}});
     let head = http
         .post(&url)
         .bearer_auth(&token)
@@ -1005,7 +972,7 @@ async fn bridge_stream_large_post_is_committed_once_and_bound_to_session() -> Re
         .error_for_status()?
         .json::<Value>()
         .await?;
-    assert_eq!(head["generation"], 1, "{head}");
+    assert!(head.get("generation").is_none());
     assert_eq!(head["response"]["body"], "");
     let stream = head["stream"].as_str().context("missing stream")?;
     let pull = |part: u64| {
@@ -1027,7 +994,6 @@ async fn bridge_stream_large_post_is_committed_once_and_bound_to_session() -> Re
     }
     assert_eq!(count, 10 * 1024 * 1024 + 1);
     assert_eq!(pull(part).bearer_auth(&token).send().await?.status(), 409);
-    assert_eq!(app.runtime.snapshot("bridge").await?.storage["n"], 1);
     server.abort();
     Ok(())
 }

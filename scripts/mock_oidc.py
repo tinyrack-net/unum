@@ -4,12 +4,13 @@
 # ///
 """Run cargo build -p unum-core && uv run scripts/mock_oidc.py.
 
-Set UNUM_TEST_PG_ROOT to the test-only PostgreSQL 18 usr tree.
+Set UNUM_TEST_PG_ROOT to the test-only PostgreSQL 18 usr tree. Each scenario
+uses one private database and a Vault key that survives server restarts.
 For local UI testing, build app/build/web, then append --preview PORT mixed|oidc.
 The preview automatically signs in one fake identity. Never expose it externally.
 """
 import sys
-from test_accounts import stores
+from test_accounts import private_database
 import base64, hashlib, json, os, re, secrets, socket, subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -170,7 +171,7 @@ if __name__ == '__main__':
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         origin = 'http://127.0.0.1:'+str(sock.getsockname()[1])
-    with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+    with tempfile.TemporaryDirectory() as tmp, private_database() as (_, database_settings):
         secret = tmp+'/secret'
         Path(secret).write_text('mock', encoding='utf-8')
         setup = dict(email='admin@localhost.invalid', setup_code='MOCK-CODE', password='', device_name='mock')
@@ -186,7 +187,7 @@ if __name__ == '__main__':
                 proc.terminate(); proc.wait()
             sys.exit()
         original = tmp, database_settings
-        with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+        with tempfile.TemporaryDirectory() as tmp, private_database() as (_, database_settings):
             proc = run('password')
             try:
                 local = call('setup', connected(dict(setup, password='mock-password')))['token']
@@ -199,7 +200,7 @@ if __name__ == '__main__':
                 overrides = {}
             finally:
                 proc.terminate(); proc.wait()
-        with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+        with tempfile.TemporaryDirectory() as tmp, private_database() as (_, database_settings):
             proc = run('mixed')
             try:
                 call('setup', dict(setup, password='mock-password'), 403)
@@ -215,7 +216,7 @@ if __name__ == '__main__':
                 proc.terminate(); proc.wait()
         # Only a stopped-server operator may restore an unbound legacy
         # administrator. An account with a local password can have both methods.
-        with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+        with tempfile.TemporaryDirectory() as tmp, private_database() as (_, database_settings):
             proc = run('password')
             try:
                 old = call('setup', connected(dict(setup, password='mock-password')))['token']

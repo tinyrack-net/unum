@@ -20,7 +20,7 @@ import psycopg
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from native_stack import _environment, _postgres, _start
+from native_stack import _environment, _postgres, _start, vault_key
 
 OUT = Path("out/pod-browser")
 OUT.mkdir(parents=True, exist_ok=True)
@@ -87,7 +87,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
     with psycopg.connect(db, connect_timeout=5, client_encoding="UTF8") as con:
         account = con.execute(
             "SELECT id FROM public.accounts WHERE is_primary=1 AND email=%s "
-            "AND current_database()='core' AND current_user='core'",
+            "AND current_database()='unum' AND current_user='unum'",
             ("admin@localhost.invalid",),
         ).fetchone()
         if not account:
@@ -105,22 +105,6 @@ def test(browser, base, client, token, db, mode, w, h, theme):
             (owner, key, "모아 · 이전 버전", "export default async () => '<p>이전 버전</p>'"),
         )
     api = "/api/capsules/" + key
-    setup = client.post(
-        api + "/run", json={"revision": 2, "generation": 0, "fields": {"action": "setup"}}
-    ).raise_for_status().json()
-    assert setup["revision"] == 2 and setup["generation"] == 1
-    total = 0
-    for generation, (item, amount) in enumerate(SEED, start=1):
-        result = client.post(
-            api + "/run",
-            json={
-                "revision": 2,
-                "generation": generation,
-                "fields": {"action": "add", "item": item, "amount": str(amount)},
-            },
-        ).raise_for_status().json()
-        total += amount
-        assert result["generation"] == generation + 1 and f"{total}원" in result["html"]
     page = browser.new_page(
         viewport={"width": w, "height": h},
         locale="ko-KR",
@@ -172,7 +156,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         expect(retired).to_have_count(0)
         original = summary()
         assert original["run_allowed"] and original["internet"] and not original["browser"]
-        assert not original["personal_data"] and original["generation"] == len(SEED) + 1
+        assert not original["personal_data"] and original["revision"] == 2 and "generation" not in original
         check_access()
         launch.click()
         confirm = btn("허용하고 열기")
@@ -186,14 +170,23 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         launch.click()
         confirm.click()
         pod = page.frame_locator("iframe")
-        expect(pod.locator("#total")).to_have_text(f"{total:,}원")
+        expect(pod.locator("#total")).to_have_text("0원")
         frame = next(f for f in page.frames if f.url == "about:srcdoc")
         assert frame.evaluate(
-            """()=>{try{parent.document.title;return false}catch{}try{localStorage.length;return false}catch{}return self.origin==='null' && document.documentElement.scrollWidth<=innerWidth}"""
+            """()=>{try{parent.document.title;return false}catch{}return self.origin==='null' && localStorage===undefined && indexedDB===undefined && document.documentElement.scrollWidth<=innerWidth}"""
         )
         assert frame.evaluate(
             """async()=>{try{await fetch('https://cdn.example.org/test.js',{method:'POST'});return false}catch{return true}}"""
         )
+        # Enter the fixture through the actual view. Only this frame retains rows.
+        total = 0
+        for item, amount in SEED:
+            pod.locator("#add").click()
+            pod.locator("#item").fill(item)
+            pod.locator("#amount").fill(str(amount))
+            pod.locator("#save").click()
+            total += amount
+            expect(pod.locator("#total")).to_have_text(f"{total:,}원")
         shot("04-home")
         pod.locator("#filters").get_by_text("교통", exact=True).click()
         expect(pod.locator("#list li")).to_have_count(2)
@@ -216,7 +209,13 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         total += 18500
         expect(pod.locator("#total")).to_have_text(f"{total:,}원")
         expect(pod.locator("#list li").first).to_contain_text("저녁")
-        shot("10-saved")
+        shot("10-calculated")
+        assert summary()["revision"] == original["revision"] + 1
+        response = client.post(api + "/http", json={
+            "revision": summary()["revision"], "request": {"method": "GET", "path": "/api/expenses"}
+        }).raise_for_status().json()
+        assert json.loads(response["response"]["body"]) == {"total": 0, "items": []}
+        total = 0  # All subsequent launches must be empty.
         visit()
         btn("캡슐 열기").click()
         expect(pod.locator("#total")).to_have_text(f"{total:,}원")
@@ -306,6 +305,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         assert source == {"format": "unum-capsule-v1", "title": name, "files": FILES}
         (OUT / f"{key}.json").write_bytes(data)
         label = "캡슐 가져오기 (.json)"
+        btn("보기").click()
         with page.expect_file_chooser() as chooser:
             btn(label).click()
         chooser.value.set_files(
@@ -320,7 +320,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         assert any(
             row["id"] != key
             and row["title"] == name
-            and row["generation"] == 0
+            and row["revision"] == 1 and "generation" not in row
             and not row["browser"]
             and row["run_allowed"] and row["internet"]
             and row["personal_data"] is False
@@ -340,16 +340,17 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         check_access()
         approved = summary()
         assert not approved["personal_data"] and approved["browser"] and approved["internet"]
-        assert approved["generation"] == len(SEED) + 2
         expect(launch).to_be_enabled()
         launch.click()
         expect(pod.locator("#total")).to_have_text(f"{total:,}원")
         frame = next(f for f in page.frames if f.url == "about:srcdoc")
         assert frame.evaluate("""async () => typeof env === 'undefined' && typeof UNUM === 'undefined'
             && typeof tools === 'undefined' && (await fetch('/api/notes')).status === 404""")
-        assert frame.evaluate(
-            "async()=> (await fetch('https://127.0.0.1/')).status===502"
-        )
+        # No declared network origin: authorization fails before transport.
+        assert frame.evaluate("""async () => {
+            const r = await fetch('https://127.0.0.1/');
+            return [r.status, await r.json()];
+        }""") == [400, {"error": "Capsule request failed"}]
         page.get_by_role("button", name=re.compile("뒤로|돌아")).first.click()
         expect(page.locator("iframe")).to_have_count(0)
         expect(retired).to_have_count(0)
@@ -376,7 +377,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
         work = Path(tmp)
         env, _ = _environment(os.environ, work)
-        env.update(_postgres(os.environ, "ui-pods"))
+        env.update(_postgres(os.environ, "ui-pods"), VAULT_KEY_FILE=vault_key(work))
         env.update(CORE_SETUP_CODE="TEST-ONLY", BROWSER_BACKEND="disabled", RUST_LOG="unum_server=info")
         port = _start(
             cleanup, work, env, "unum-server",

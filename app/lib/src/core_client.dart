@@ -1355,23 +1355,20 @@ class RefreshStatus {
     this.startedAt,
     this.finishedAt,
     this.lastSuccessAt,
-    this.generation = 0,
     this.message,
     this.loginUrl,
   });
   final RefreshState state;
   final String? run, message, loginUrl;
   final int? startedAt, finishedAt, lastSuccessAt;
-  final int generation;
   bool get running => state == RefreshState.running;
 
   factory RefreshStatus.fromJson(Object? json) {
-    if (json case {'state': String name, 'generation': int generation}) {
+    if (json case {'state': String name}) {
       final state = RefreshState.values.where((s) => s.wire == name).firstOrNull;
       if (state != null) {
         return RefreshStatus(
           state,
-          generation: generation,
           run: json['run'] as String?,
           startedAt: json['started_at'] as int?,
           finishedAt: json['finished_at'] as int?,
@@ -1401,7 +1398,6 @@ class PodSummary {
     this.tools = const [],
     this.internet = false,
     this.personalData = false,
-    this.generation = 0,
     this.refresh = false,
     this.refreshRequest,
   });
@@ -1411,7 +1407,6 @@ class PodSummary {
   final RefreshRequest? refreshRequest;
   bool get canRefresh => hasView && runAllowed && refresh;
   final String description, icon, color;
-  final int generation;
   final List<String> tools;
   final bool personalData, internet, browser, hasBrowser, hasView, hasHistory;
   final bool runAllowed;
@@ -1438,7 +1433,6 @@ class PodSummary {
       hasBrowser: json['has_browser'] == true,
       internet: json['internet'] == true,
       personalData: json['personal_data'] == true,
-      generation: json['generation'] as int? ?? 0,
       refresh: json['refresh'] == true,
       refreshRequest: switch (json['refresh_request']) {
         null => null,
@@ -1450,26 +1444,18 @@ class PodSummary {
 }
 
 class PodBundle {
-  const PodBundle(this.revision, this.generation, this.html, this.css, this.js, [this.assets = const {}]);
+  const PodBundle(this.revision, this.html, this.css, this.js, [this.assets = const {}]);
   final Map<String, String> assets;
-  final int revision, generation;
+  final int revision;
   final String html, css, js;
   factory PodBundle.fromJson(Object? json) => switch (json) {
-    {
-      'revision': int revision,
-      'generation': int generation,
-      'html': String html,
-      'css': String css,
-      'js': String js,
-    } =>
-      PodBundle(
-        revision,
-        generation,
-        html,
-        css,
-        js,
-        ((json as Map)['assets'] as Map?)?.cast<String, String>() ?? const {},
-      ),
+    {'revision': int revision, 'html': String html, 'css': String css, 'js': String js} => PodBundle(
+      revision,
+      html,
+      css,
+      js,
+      ((json as Map)['assets'] as Map?)?.cast<String, String>() ?? const {},
+    ),
     _ => throw const FormatException('Invalid capsule bundle'),
   };
 }
@@ -1502,9 +1488,9 @@ class PodResponse {
 }
 
 class PodHttpOutput {
-  const PodHttpOutput(this.revision, this.generation, this.response, {this.stream});
+  const PodHttpOutput(this.revision, this.response, {this.stream});
   final String? stream;
-  final int revision, generation;
+  final int revision;
   final PodResponse response;
   static String? _streamId(Object? value) {
     if (value == null) return null;
@@ -1515,9 +1501,8 @@ class PodHttpOutput {
   }
 
   factory PodHttpOutput.fromJson(Object? json) => switch (json) {
-    {'revision': int revision, 'generation': int generation, 'response': final response} => PodHttpOutput(
+    {'revision': int revision, 'response': final response} => PodHttpOutput(
       revision,
-      generation,
       PodResponse.fromJson(response),
       stream: _streamId(json['stream']),
     ),
@@ -1526,15 +1511,11 @@ class PodHttpOutput {
 }
 
 class PodView {
-  const PodView(this.revision, this.generation, this.html);
-  final int revision, generation;
+  const PodView(this.revision, this.html);
+  final int revision;
   final String html;
   factory PodView.fromJson(Object? json) => switch (json) {
-    {'revision': int revision, 'generation': int generation, 'html': String html} => PodView(
-      revision,
-      generation,
-      html,
-    ),
+    {'revision': int revision, 'html': String html} => PodView(revision, html),
     _ => throw const FormatException('Invalid capsule view'),
   };
 }
@@ -2671,7 +2652,6 @@ class CoreApi {
         body: jsonEncode({
           'op': 'metadata',
           'revision': pod.revision,
-          'generation': pod.generation,
           'title': title,
           'description': description,
           'icon': icon,
@@ -2689,7 +2669,6 @@ class CoreApi {
         body: jsonEncode({
           'op': op,
           'revision': pod.revision,
-          'generation': pod.generation,
           'title': ?title,
           'source_revision': ?sourceRevision,
         }),
@@ -2765,7 +2744,6 @@ class CoreApi {
   Future<PodHttpOutput> podHttp(
     String id, {
     required int revision,
-    int? generation,
     required PodRequest request,
     bool browser = false,
   }) async {
@@ -2773,17 +2751,14 @@ class CoreApi {
       _http.post(
         config.http('/api/capsules/${Uri.encodeComponent(id)}/${browser ? 'browser' : 'http'}'),
         headers: _headers,
-        body: jsonEncode({
-          'revision': revision,
-          'generation': generation,
-          'request': request.toJson(),
-          if (browser) 'stream': true,
-        }),
+        body: jsonEncode({'revision': revision, 'request': request.toJson(), if (browser) 'stream': true}),
       ),
       readOnly: request.method == 'GET',
       limit: viewLimit,
     );
-    return PodHttpOutput.fromJson(data);
+    final output = PodHttpOutput.fromJson(data);
+    if (output.revision != revision) throw const FormatException('Unexpected capsule revision');
+    return output;
   }
 
   Future<({bool done, String chunk})> podBrowserStream(
@@ -2808,22 +2783,19 @@ class CoreApi {
     };
   }
 
-  Future<PodView> runPod(
-    String id, {
-    required int revision,
-    int? generation,
-    Map<String, String> fields = const {},
-  }) async {
+  Future<PodView> runPod(String id, {required int revision, Map<String, String> fields = const {}}) async {
     final data = await _json(
       _http.post(
         config.http('/api/capsules/${Uri.encodeComponent(id)}/run'),
         headers: _headers,
-        body: jsonEncode({'revision': revision, 'generation': generation, 'fields': fields}),
+        body: jsonEncode({'revision': revision, 'fields': fields}),
       ),
       readOnly: fields.isEmpty,
       limit: viewLimit,
     );
-    return PodView.fromJson(data);
+    final view = PodView.fromJson(data);
+    if (view.revision != revision) throw const FormatException('Unexpected capsule revision');
+    return view;
   }
 
   Future<List<String>> capsules() async =>
@@ -2846,7 +2818,6 @@ class CoreApi {
           body: jsonEncode({'revision': revision, 'source_id': sourceId, 'files': files}),
         ),
       );
-  Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
   Future<GalleryPage> conversationFiles(String id, {String? around, String? cursor, int? limit}) async {

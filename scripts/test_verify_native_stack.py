@@ -1,5 +1,6 @@
 """Loopback-only contracts; no build, browser, device or container required."""
 
+import hashlib
 import http.client
 import io
 import os
@@ -11,11 +12,12 @@ import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import mock_llm
 import native_integration
 import native_stack as native
+from pg_migrations import CORE, migrate
 
 
 def get(url, path='/'):
@@ -26,6 +28,23 @@ def get(url, path='/'):
             return response.status, response.read()
     finally:
         conn.close()
+
+
+class MigrationFixture(unittest.TestCase):
+    def test_seed_records_exact_executed_checksums(self):
+        db = MagicMock()
+        migrate(db, 67)
+        sql = [call.args[0] for call in db.execute.call_args_list]
+        self.assertIn((CORE / 'compat/postgres_34_portable.sql').read_text(encoding='utf-8'), sql)
+        self.assertNotIn('CREATE EXTENSION', '\n'.join(sql).upper())
+        ledger = [(call.args[1][0], call.args[1][2]) for call in db.execute.call_args_list
+                  if call.args[0].startswith('INSERT INTO public._sqlx_migrations')]
+        self.assertEqual([version for version, _ in ledger], list(range(1, 68)))
+        for version, checksum in ledger:
+            path, = (CORE / 'migrations/postgres').glob(f'{version:04}_*.sql')
+            if version == 34:
+                path = CORE / 'compat/postgres_34_portable.sql'
+            self.assertEqual(checksum, hashlib.sha384(path.read_bytes()).digest())
 
 
 class NativeStack(unittest.TestCase):
@@ -70,6 +89,20 @@ class NativeStack(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             native._postgres(self.env, 'queue')
 
+    def test_loopback_owner_with_optional_verified_tls(self):
+        for ident in ('plain', 'tls'):
+            fixture = self.root / 'pg' / ident
+            fixture.mkdir(parents=True)
+            (fixture / 'port').write_text('54321', encoding='ascii')
+            (fixture / 'unum.password').write_bytes(b'mock')
+            if ident == 'tls':
+                (fixture / 'ca.pem').touch()
+            settings = native._postgres(self.env, ident)
+            self.assertEqual(set(settings), {'DATABASE_URL'})
+            url = settings['DATABASE_URL']
+            self.assertTrue(url.startswith('postgres://unum:mock@127.0.0.1:54321/unum?'))
+            self.assertIn('sslmode=verify-full&sslrootcert=' if ident == 'tls' else 'sslmode=disable', url)
+
     def test_native_plan_and_build_isolation(self):
         with patch.dict(os.environ, NATIVE_PG_ROOT='wrong', CAPSULE_DB_KEY_FILE='wrong'):
             build = native_integration.environment()
@@ -112,14 +145,14 @@ class NativeStack(unittest.TestCase):
                     self.assertEqual([c.args[3] for c in calls], [*expected, 'unum-server'])
                     for call in calls:
                         service = call.args[2]
-                        for key in ('PRIVATE_VALUE', 'HTTP_PROXY', 'NATIVE_PG_ROOT', 'VAULT_KEY_FILE',
+                        for key in ('PRIVATE_VALUE', 'HTTP_PROXY', 'NATIVE_PG_ROOT', 'HUB_DATABASE_URL', 'VAULT_DATABASE_URL',
                                     'UV_CACHE_DIR', 'ANDROID_HOME', 'UNUM_TEST_SERVER'):
                             self.assertNotIn(key, service)
                         self.assertNotIn('wrong', service.values())
-                    for key, role in [('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'),
-                                      ('VAULT_DATABASE_URL', 'vault')]:
-                        url = calls[-1].args[2][key]
-                        self.assertTrue(url.startswith(f'postgres://{role}@localhost:54321/{role}?host='))
+                    settings = calls[-1].args[2]
+                    self.assertTrue(settings['DATABASE_URL'].startswith('postgres://unum@localhost:54321/unum?host='))
+                    self.assertEqual(Path(settings['VAULT_KEY_FILE']).stat().st_size, 32)
+                    for key in ('DATABASE_URL', 'VAULT_KEY_FILE'):
                         self.assertNotIn(key, child)
                         for call in calls[:-1]:
                             self.assertNotIn(key, call.args[2])

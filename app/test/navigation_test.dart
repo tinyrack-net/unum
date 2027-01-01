@@ -151,11 +151,10 @@ class _Session extends AppSession {
             'revision': 1,
           },
         ],
-        '/api/capsules/counter/run' => {'revision': 1, 'generation': 0, 'html': '<p>1</p>'},
+        '/api/capsules/counter/run' => {'revision': 1, 'html': '<p>1</p>'},
         '/api/capsules' => ['demo'],
         '/api/capsules/demo' => {
           'name': 'demo',
-          'stored_keys': 0,
           'script': {'code': 'test', 'tests': ''},
         },
         _ => [],

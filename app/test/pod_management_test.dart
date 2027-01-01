@@ -92,14 +92,9 @@ class _Api implements CoreApi {
   int runs = 0;
   bool allowRun = false;
   @override
-  Future<PodView> runPod(
-    String id, {
-    required int revision,
-    int? generation,
-    Map<String, String> fields = const {},
-  }) async {
+  Future<PodView> runPod(String id, {required int revision, Map<String, String> fields = const {}}) async {
     if (!allowRun) fail('Unexpected execution');
-    return PodView(revision, ++runs, '<p>Account snapshot $runs</p>');
+    return PodView(revision, '<p>Account snapshot ${++runs}</p>');
   }
 
   Map<String, dynamic> accessResponse = _access;
@@ -143,13 +138,7 @@ class _Api implements CoreApi {
   @override
   Future<List<BrowserProfile>> browserProfiles() async => [const BrowserProfile('work', 'Work')];
 
-  var item = PodSummary.fromJson({
-    'has_view': true,
-    'id': 'counter',
-    'title': 'Counter',
-    'revision': 2,
-    'generation': 7,
-  });
+  var item = PodSummary.fromJson({'has_view': true, 'id': 'counter', 'title': 'Counter', 'revision': 2});
   final writes = <(String, String?, int?)>[];
   final metadata = <(String, String, String, String, String)>[];
   @override
@@ -620,7 +609,6 @@ void main() {
         expect(jsonDecode(request.body), {
           'op': 'metadata',
           'revision': 2,
-          'generation': 7,
           'title': 'Counter',
           'description': '',
           'icon': '',
@@ -633,7 +621,6 @@ void main() {
       'id': 'counter',
       'revision': 2,
       'title': 'Counter',
-      'generation': 7,
       'description': 'Count',
       'icon': 'timer',
       'color': 'pink',
@@ -752,9 +739,9 @@ void main() {
     expect(file.reads, 1);
     expect(api.imports, [source]);
   });
-  testWidgets('generation is refreshed before review, a conflict is not replayed', (t) async {
+  testWidgets('revision is checked before review, a conflict is not replayed', (t) async {
     final api = await _show(t);
-    api.item = const PodSummary('counter', 'Counter', 2, hasView: true, generation: 8);
+    api.item = const PodSummary('counter', 'Counter', 2, hasView: true);
     await _menu(t, 'Delete');
     expect(api.reads, 2);
     api.conflict = true;
@@ -765,7 +752,7 @@ void main() {
   });
   testWidgets('changed revision updates the list and requires a new action', (t) async {
     final api = await _show(t);
-    api.item = const PodSummary('counter', 'Updated', 3, hasView: true, generation: 8);
+    api.item = const PodSummary('counter', 'Updated', 3, hasView: true);
     await _menu(t, 'Delete');
     expect(find.byType(TRAlertDialog), findsNothing);
     expect(find.text('Updated'), findsOneWidget);
@@ -924,7 +911,7 @@ void main() {
     await _menu(t, _l.capsuleHistory);
     t.widget<TRSelect<int>>(find.byType(TRSelect<int>)).onValueChange!(1);
     await t.pumpAndSettle();
-    api.item = const PodSummary('counter', 'Updated', 3, hasView: true, generation: 9);
+    api.item = const PodSummary('counter', 'Updated', 3, hasView: true);
     await _tap(t, 'Restore version');
     expect(find.byType(TRAlertDialog), findsNothing);
     expect(find.textContaining('This capsule changed'), findsOneWidget);
@@ -949,10 +936,10 @@ void main() {
     expect(code(), 'old source');
     await _tap(t, 'Restore version');
     expect(find.text(_l.capsuleRestoreWarning), findsOneWidget);
-    expect(find.textContaining('current data and permissions'), findsOneWidget);
+    expect(find.textContaining('current permissions'), findsOneWidget);
     await _tap(t, 'Cancel');
     expect(api.writes, isEmpty);
-    api.item = const PodSummary('counter', 'Counter', 2, hasView: true, generation: 9);
+    api.item = const PodSummary('counter', 'Counter', 2, hasView: true);
     await _tap(t, 'Restore version');
     await _tap(t, 'Restore version');
     expect(api.writes, [('restore', null, 1)]);

@@ -1,4 +1,4 @@
-//! Synthetic application backed by isolated PostgreSQL test databases.
+//! Synthetic application backed by one isolated PostgreSQL test database.
 use crate::{App, Args, PRIMARY, UserScope, browser::Browsers};
 use anyhow::Result;
 use clap::Parser;
@@ -49,7 +49,10 @@ impl TestApp {
         let db = crate::db::Db::connect(database).await?;
         let store = crate::store::Store::new(db.clone());
         let auth = crate::api::oidc::Auth::load()?;
-        let (vault, browser_vault) = vault::Vault::open(data.join("vault"), None, None).await?;
+        let key = data.join("vault-test.key");
+        std::fs::write(&key, [0x5au8; 32])?;
+        let (vault, browser_vault) =
+            vault::Vault::open(data.join("vault"), Some(database.to_owned()), Some(key)).await?;
         let runtime =
             Arc::new(crate::runtime::Resources::new(data, db.clone(), browser_vault.clone()).await?);
         let mut args = Args::parse_from(["unum-server"]);
@@ -62,7 +65,7 @@ impl TestApp {
             drafts: Default::default(),
             auth: Arc::new(auth),
             models: crate::llm::catalog::Catalog::load(db.clone()).await?,
-            hub: env_hub::Environments::open(data.join("environments"), None).await?,
+            hub: env_hub::Environments::open(data.join("environments"), Some(database)).await?,
             vault: vault.clone(),
             store,
             conversations: crate::chat::Conversations::load(db.clone()).await?,

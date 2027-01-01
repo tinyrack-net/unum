@@ -213,7 +213,7 @@ async fn two_agents_can_maintain_different_capsules_without_crossing_ids() -> Re
         crate::runtime::call(&mut host, &turn, name, &args).await
     };
     let save = |id: &str, rev: i64| json!({"capsule":id,"revision":rev,"title":"Demo","code":"export default ()=>'<p>ok</p>'"});
-    let delete = |id: &str, rev: i64| json!({"capsule":id,"revision":rev,"generation":0});
+    let delete = |id: &str, rev: i64| json!({"capsule":id,"revision":rev});
     for id in ["one", "two"] {
         call(first, "capsule_save", save(id, 0)).await?;
     }

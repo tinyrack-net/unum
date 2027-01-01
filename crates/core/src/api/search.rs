@@ -490,7 +490,7 @@ mod tests {
         sqlx::query(r#"INSERT INTO scheduled_tasks(owner_id,id,definition,state,revision,next_at,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','t','{"name":"red blue","action":"hidden"}','active',1,1,1,1)"#).execute(&db.pool).await?;
         sqlx::query("INSERT INTO mcp_servers(owner_id,id,title,name,url,auth,enabled,source,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','m','red','blue','https://hidden','none',1,'user',1,1)").execute(&db.pool).await?;
         sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','p','red','env','/blue',1,1)").execute(&db.pool).await?;
-        sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,storage,description) VALUES ('00000000-0000-4000-8000-000000000001','ledger','red blue','hidden','hidden','expenses')")
+        sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,files,description) VALUES ('00000000-0000-4000-8000-000000000001','ledger','red blue','hidden','{\"private.js\":\"hidden\"}','expenses')")
             .execute(&db.pool)
             .await?;
         assert_eq!(find(&db, Capsule, "ledger").await?[0].title, "red blue");

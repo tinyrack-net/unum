@@ -33,7 +33,6 @@ pub struct Grant {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Frame {
-    Db(serde_json::Value),
     Search(serde_json::Value),
     Tool { name: String, arguments: serde_json::Value },
     Fetch(Box<Fetch>),
@@ -156,11 +155,9 @@ pub struct Bindings {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
-    /// Set only by Core for a capsule principal. Independent of SQL capability.
+    /// Set only by Core for a capsule principal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capsule: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pg_host: bool,
     /// Assigned by the parent at launch; never copied into the JS snapshot.
     #[serde(default, skip_serializing_if = "ResourcePolicy::is_default")]
     pub policy: ResourcePolicy,
@@ -181,8 +178,6 @@ pub struct Execution {
     #[serde(default)]
     pub args: serde_json::Value,
     #[serde(default)]
-    pub storage: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
     pub inputs: BTreeMap<String, String>,
 }
 #[derive(Serialize, Deserialize, Debug)]
@@ -191,7 +186,7 @@ pub struct TestReport {
     pub name: String,
     pub error: Option<String>,
 }
-/// Safe to serialize across the worker boundary. No raw provider, SQL, URL or binding strings.
+/// Safe to serialize across the worker boundary. No raw provider, URL or binding strings.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeFault {
@@ -259,33 +254,9 @@ impl RuntimeFault {
             "CAPSULE_INPUT_LIMIT" => "The capsule received too much data.",
             "CAPSULE_OUTPUT_LIMIT" => "The capsule returned too much data.",
             "FILE_TRANSFER_LIMIT" => "The file is too large to transfer.",
-            "STORAGE_FULL" => "The capsule has reached its storage limit.",
-            "SQL_CALL_LIMIT" => "There were too many database requests in one operation.",
-            "SQL_COMPLEXITY" => "The query is too complex to process safely.",
-            "SQL_TEXT_LIMIT" => "The query is too long.",
-            "SQL_PARAMS_LIMIT" | "SQL_BIND_LIMIT" => "The query has too much input data.",
-            "SQL_ROW_LIMIT" => "The query returned too many rows.",
-            "SQL_RESULT_LIMIT" => "The query returned too much data.",
             "BROWSER_TAB_LIMIT" => "Too many browser tabs are open.",
             "BROWSER_WAIT_LIMIT" => "The requested browser wait is too long.",
-            "SQL_TIMEOUT" => "The database operation took too long.",
-            "SQL_READ_ONLY" => "This operation cannot change stored data.",
-            "SQL_CONSTRAINT" => "The change conflicts with a data constraint.",
-            "SQL_DENIED" => "That database operation is not permitted.",
-            "SQL_MEMORY_LIMIT" => "There is not enough memory for this query.",
-            "SQL_VALUE_LIMIT" => "A database value is too large.",
             "FETCH_REDIRECT_LIMIT" => "The address redirected too many times.",
-            "SQL_CONFLICT" => "The capsule data changed before the operation finished.",
-            "SQL_DISK_FULL" => "The database is out of disk space.",
-            "SQL_BUSY" => "The database is busy. Try again later.",
-            "SQL_UNAVAILABLE" => "The capsule database is unavailable.",
-            "SQL_STORE_UNBOUND" => "The capsule database has not been provisioned.",
-            "SQL_COMMIT_UNKNOWN" => {
-                "The database commit could not be confirmed. Do not repeat the operation."
-            }
-            "SQL_EXTERNAL_WAIT" => "Complete external operations before starting the database transaction.",
-            "SQL_MIGRATION_SCOPE" => "Run database migrations separately from queries and data changes.",
-            "SQL_INVALID" => "The query is invalid.",
             "FETCH_CONNECT_FAILED" => "Could not connect to the server.",
             "FETCH_TRANSPORT" => "The connection failed before the server responded.",
             "FETCH_READ_INTERRUPTED" => "The connection closed before the response was complete.",
@@ -338,7 +309,6 @@ pub struct Output {
     pub trace: Vec<String>,
     pub error: Option<String>,
     pub log: String,
-    pub storage: BTreeMap<String, serde_json::Value>,
     pub result: serde_json::Value,
     pub files: BTreeMap<String, String>,
     #[serde(default)]
@@ -349,7 +319,6 @@ pub const CAPSULE_DEPTH: usize = 4;
 pub const CAPSULE_POST_BYTES: usize = 64 * 1024;
 pub const CAPSULE_RESPONSE_BYTES: usize = 128 * 1024;
 pub const FILE_READ_BYTES: usize = 2 * 1024 * 1024;
-pub const CAPSULE_KV_BYTES: usize = 1024 * 1024;
 pub const FETCH_INLINE_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResourceBoundary {
@@ -415,8 +384,6 @@ resource_policy! {
     active_seconds=>("activeSeconds",30,1,3600,"s"),
     wall_seconds=>("wallSeconds",600,1,86400,"s"),
     workers=>("workers",4,1,128,"count"),
-    sql_calls=>("sqlCalls",0,0,9007199254740991,"count"),
-    sql_millis=>("sqlMillis",2000,0,9007199254740991,"ms"),
     data_calls=>("dataCalls",0,0,9007199254740991,"count"),
     tool_calls=>("toolCalls",256,0,9007199254740991,"count"),
     fetch_seconds=>("fetchSeconds",20,1,3600,"s"),

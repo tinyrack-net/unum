@@ -122,7 +122,6 @@ class _Api implements CoreApi {
   @override
   Future<Map<String, dynamic>> capsuleInfo(String name) async => {
     'name': name,
-    'stored_keys': 0,
     'manifest': {
       'tools': {
         'Archive': {'description': 'Save a copy'},

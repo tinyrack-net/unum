@@ -19,7 +19,7 @@ const {method, path, body, content_type} = args.http;
 const request = new Request(new URL(path, origin), {method, body, headers: content_type ? {'content-type': content_type} : {}});
 globalThis.fetch = (input, options) => fetch(input, options, method !== 'POST');
 const mod = await import('./server.js');
-const response = await mod.default.fetch(request, {DB, db: DB, storage: kv, UNUM, ASSETS, net: capsuleNet, vault: capsuleVault, permissions: capsulePermissions});
+const response = await mod.default.fetch(request, {UNUM, ASSETS, net: capsuleNet, vault: capsuleVault, permissions: capsulePermissions});
 if (!(response instanceof Response)) throw new TypeError('Capsule fetch must return a Response');
 if (args.form) {
     if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/html') {

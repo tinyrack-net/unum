@@ -26,7 +26,6 @@ mod database;
 mod exchange;
 mod net;
 mod outgoing;
-pub(crate) mod pg_store;
 pub(crate) mod pods;
 mod project;
 pub(crate) mod refresh;
@@ -374,7 +373,6 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["tool_results"] = json!({"type":"object","additionalProperties":{"type":"array"},"description":"Mock return queues keyed by exact tool name (tool_search for tools.search). One value per call."});
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
-    dry["storage"] = json!({"type":"object"});
     let pod_files =
         json!({"type":"object","required":["server.js"],"additionalProperties":{"type":"string"}});
     let pod_requests = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","properties":{"path":string,"method":{"enum":["GET","POST"]},"body":string,"content_type":{"enum":["application/json","text/plain"]}},"required":["method","path"],"additionalProperties":false}});
@@ -391,7 +389,7 @@ pub fn specs() -> Vec<ToolSpec> {
     }});
     let forms = [
         (
-            "Debug JavaScript or a saved capsule with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
+            "Debug JavaScript or a saved capsule with mock inputs and responses only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
             dry,
             vec![],
         ),
@@ -427,9 +425,9 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule", "path"],
         ),
         (
-            "Permanently delete a capsule, its data and history. Use exact revision and generation from capsule_list with library:true.",
-            json!({"capsule":string,"revision":{"type":"integer","minimum":1},"generation":{"type":"integer","minimum":0}}),
-            vec!["capsule", "revision", "generation"],
+            "Permanently delete a capsule, its source and history. Use exact revision from capsule_list with library:true.",
+            json!({"capsule":string,"revision":{"type":"integer","minimum":1}}),
+            vec!["capsule", "revision"],
         ),
         (
             "Check manifest, imports and exports without live access",
@@ -442,7 +440,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.storage KV; declare database: true in capsule.json for PostgreSQL env.db (see storage reference). Use a separate setup POST for migrations. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: HTTP(S) GET via fetch (any response MIME; text(), json() or binary:true with bytes()); frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
+            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares stateless tools; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend and tools are stateless. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: HTTP(S) GET via fetch (any response MIME; text(), json() or binary:true with bytes()); frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -457,12 +455,12 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule", "revision"],
         ),
         (
-            "Test unsaved Capsule code or files (same as capsule_save) from empty KV storage, without database access or grants. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Capsule or user data is accessed.",
+            "Test unsaved Capsule code or files (same as capsule_save) without grants or persistent state. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Capsule or user data is accessed.",
             json!({"files":pod_files,"requests":pod_requests,"code":{"type":"string","minLength":1},"steps":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":{"type":"string"}}}}),
             vec![],
         ),
         (
-            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) under the effective capsule and browser permissions. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
+            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) under the effective capsule and browser permissions. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Synthetic requests run independently. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
             json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
@@ -509,11 +507,6 @@ struct Script {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     calls: Vec<String>,
     args: Value,
-}
-#[derive(Serialize, Deserialize)]
-struct Capsule {
-    script: Script,
-    storage: BTreeMap<String, Value>,
 }
 async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
     // Downloads and script outputs publish files just like a direct file_send.
@@ -683,15 +676,15 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
                 .map(|name| format!(" on desktop {:?} (receives the public frontend and test actions)", name))
                 .unwrap_or_default();
             format!(
-                "Run this Capsule revision and any listed test actions in a temporary offline browser{location} with blank storage and no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model."
+                "Run this Capsule revision and any listed test actions in a temporary offline browser{location} with no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model."
             )
         }
         "capsule_delete" => format!(
-            "Permanently delete Capsule {} (revision {}, generation {}), including its private data and history. This cannot be undone.",
-            arguments["capsule"], arguments["revision"], arguments["generation"]
+            "Permanently delete Capsule {} (revision {}), including its source and history. This cannot be undone.",
+            arguments["capsule"], arguments["revision"]
         ),
         "capsule_save" => format!(
-            "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Browser execution follows the retained permission settings.",
+            "{} Capsule {} ({}). Declared tools become available under tool policy and may transmit data. Browser execution follows the retained permission settings.",
             if arguments["revision"] == 0 { "Create" } else { "Update" },
             arguments.get("title").unwrap_or(&arguments["capsule"]),
             arguments["capsule"]
@@ -974,8 +967,7 @@ pub(crate) async fn call(
         "capsule_delete" => {
             let id = field(args, "capsule")?;
             let revision = args["revision"].as_i64().filter(|v| *v > 0).context("invalid revision")?;
-            let generation = args["generation"].as_i64().filter(|v| *v >= 0).context("invalid generation")?;
-            r.manage_pod(id, unum_proto::pods::PodManage::Delete { revision, generation }, false).await?;
+            r.manage_pod(id, unum_proto::pods::PodManage::Delete { revision }, false).await?;
             json!({"deleted":id})
         }
         "capsule_create" => r.create_automation(field(args, "capsule")?, &create_epoch).await?,
@@ -1103,7 +1095,6 @@ struct Chat<'a, 'h> {
     sensitive: bool,
     net: Option<net::ToolSockets<'a>>,
     streams: streams::Streams,
-    pg: Option<pg_store::Session>,
 }
 impl Host for Chat<'_, '_> {
     fn streams(&mut self) -> Option<&mut streams::Streams> {
@@ -1119,9 +1110,6 @@ impl Host for Chat<'_, '_> {
 impl Chat<'_, '_> {
     async fn authorized(&mut self, frame: Frame) -> Result<Reply> {
         let (turn, s) = (self.turn, self.script);
-        if let Some(pg) = &self.pg {
-            pg.external(&frame)?;
-        }
         check_turn(turn)?;
         if !self.host.capsule_stack().is_empty() && !matches!(frame, Frame::Body { .. }) {
             ensure!(
@@ -1151,17 +1139,6 @@ impl Chat<'_, '_> {
                 self.host.check_stream_access().await?;
                 ensure!(&turn.current_policy().await? == self.policy, "Permissions changed during transfer");
                 result
-            }
-            Frame::Db(input) => {
-                ensure!(self.streams.sinks.is_empty(), "finish transfers before SQL");
-                let pg = self.pg.as_mut().context("No PostgreSQL capsule store bound")?;
-                if !pg.active()
-                    && let Some(approval) = turn.refresh.filter(|a| a.browser_run())
-                {
-                    let name = self.host.capsule_stack().last().context("capsule")?;
-                    Box::pin(approval.seal_for_sql(turn, name)).await?;
-                }
-                Box::pin(pg.call(input)).await?
             }
             Frame::ViewBody { .. } => bail!("view response outside browser"),
             Frame::FileOpen { name } => {
@@ -1456,7 +1433,7 @@ async fn run(
     // Extract fixtures before resolving saved code. Never copy live grants or state into a simulation.
     let mock = if dry {
         let mut fixtures = json!({"code":""});
-        for k in ["inputs", "responses", "storage", "tests", "tool_results"] {
+        for k in ["inputs", "responses", "tests", "tool_results"] {
             if let Some(v) = obj.remove(k) {
                 fixtures[k] = v;
             }
@@ -1467,20 +1444,11 @@ async fn run(
     };
     let capsule_name = obj.remove("capsule");
     let mut original = None;
-    let mut native_pg = false;
     let mut modules = BTreeMap::new();
     let mut selected = None;
-    let mut capsule = if let Some(name) = &capsule_name {
+    let script = if let Some(name) = &capsule_name {
         let capsule_id = name.as_str().context("capsule name")?;
-        let mut snapshot = r.snapshot(capsule_id).await?;
-        native_pg = pg_store::requested(&snapshot.files);
-        ensure!(
-            !native_pg || (!dry && !(nested && turn.refresh.is_some_and(|a| a.browser_run()))),
-            "PostgreSQL requires a live capsule; nested browser refresh writes are not supported"
-        );
-        if let Some(approval) = turn.refresh {
-            approval.overlay(capsule_id, &mut snapshot)?;
-        }
+        let snapshot = r.snapshot(capsule_id).await?;
         selected =
             obj.remove("tool").filter(|v| !v.is_null()).map(serde_json::from_value::<String>).transpose()?;
         if selected.is_some() {
@@ -1505,13 +1473,11 @@ async fn run(
                 "Capsule changed. Review and save the task again."
             );
         }
-        // A saved computation with neither private state nor external capabilities
+        // A saved computation without external capabilities
         // needs no blanket runtime approval. Inline code still follows runtime_run.
         if !dry
             && !nested
-            && !native_pg
             && !snapshot.files.get("capsule.json").is_some_and(|m| m.contains("permissions"))
-            && snapshot.storage.is_empty()
             && script.read.is_empty()
             && script.write.is_empty()
             && script.fetch.is_empty()
@@ -1524,16 +1490,16 @@ async fn run(
         if !dry {
             saved_files = Some((snapshot.revision, snapshot.files));
         }
-        original = Some(snapshot.generation);
-        Capsule { script, storage: snapshot.storage }
+        original = Some(snapshot.stamp);
+        script
     } else {
         ensure!(
             !obj.contains_key("skill") && !obj.contains_key("script"),
             "use a capsule, not a skill script"
         );
-        Capsule { script: serde_json::from_value(data.clone())?, storage: Default::default() }
+        serde_json::from_value(data.clone())?
     };
-    let s = &capsule.script;
+    let s = &script;
     ensure!(!s.code.is_empty(), "empty script");
     unum_proto::runtime::RuntimeFault::check_bytes(
         "CAPSULE_SOURCE_LIMIT",
@@ -1547,9 +1513,8 @@ async fn run(
     if let Some(mut req) = mock {
         req.bindings = Some(bindings);
         req.capsule = capsule_name.is_some();
-        req.pg_host = false;
         req.modules = modules;
-        req.code = execution_code(s, selected.is_some());
+        req.code = s.code.clone();
         if req.tests.is_empty() {
             req.tests = s.tests.clone();
         }
@@ -1602,7 +1567,7 @@ async fn run(
             card["summary"] = summary;
         }
         if let Some((revision, files)) = saved_files {
-            // No execution snapshot, KV, SQL image or duplicate module tree in history.
+            // No execution snapshot or duplicate module tree in history.
             card["script"] = json!({"read":s.read,"write":s.write,"fetch":s.fetch,"credentials":s.credentials,"calls":s.calls});
             card["revision"] = json!(revision);
             if read_policy(policy, capsule_name.as_ref().and_then(Value::as_str)) != Decision::Deny {
@@ -1625,19 +1590,16 @@ async fn run(
     if let (Some(name), Some(stamp)) = (capsule_name.as_ref().and_then(Value::as_str), original.as_deref()) {
         r.check_capsule_stamp(name, stamp).await?;
     }
-    let stored_keys = capsule.storage.len();
     let mut req = Execution {
-        pg_host: false,
         policy: Default::default(),
         bindings: Some(bindings),
         capsule: capsule_name.is_some(),
         modules,
         live: true,
         tests: String::new(),
-        code: execution_code(s, selected.is_some()),
+        code: s.code.clone(),
         inputs: Default::default(),
         args: args.clone(),
-        storage: std::mem::take(&mut capsule.storage),
         responses: Default::default(),
         tool_results: Default::default(),
     };
@@ -1657,32 +1619,14 @@ async fn run(
             req.inputs.insert(name.clone(), text);
         }
     }
-    let sensitive = !s.read.is_empty() || !req.storage.is_empty() || native_pg;
+    let sensitive = !s.read.is_empty();
     let net = match (selected.as_deref(), original.as_deref()) {
         (Some(_), Some(stamp)) => Some(net::ToolSockets::new(stamp)),
         _ => None,
     };
-    let pg = if native_pg {
-        let name = capsule_name.as_ref().and_then(Value::as_str).context("capsule")?;
-        pg_store::Session::install(&mut req);
-        Some(
-            Box::pin(pg_store::Session::bind(
-                &r.db,
-                name,
-                false,
-                host.budget.policy(),
-                &r.control,
-                original.as_deref().context("missing stamp")?,
-            ))
-            .await?,
-        )
-    } else {
-        None
-    };
-    let mut chat = Chat { host, turn, script: s, sensitive, policy, net, streams: Default::default(), pg };
+    let mut chat = Chat { host, turn, script: s, sensitive, policy, net, streams: Default::default() };
     // Keep the nested tool/transport future off the refresh task stack.
     let out = Box::pin(exchange::live(&mut chat, req)).await?;
-    let pg = chat.pg.take();
     let staged = std::mem::take(&mut chat.streams.staged);
     drop(chat);
     if !staged.is_empty() {
@@ -1721,25 +1665,8 @@ async fn run(
     if let Some(name) = capsule_name {
         let name = name.as_str().context("capsule name")?;
         let expected = original.as_deref().context("missing snapshot")?;
-        let changed = stored_keys != out.storage.len();
-        if let Some(pg) = pg {
-            host.check_stream_access().await?;
-            if let Some(approval) = turn.refresh.filter(|a| a.browser_run()) {
-                Box::pin(approval.seal_for_sql(turn, name)).await?;
-            }
-            Box::pin(pg.finish(expected, policy.revision, &out.storage)).await?;
-            if changed {
-                r.changed();
-            }
-        } else if let Some(approval) = turn.refresh.filter(|a| a.browser_run()) {
-            approval.stage(name, expected, &out.storage, changed)?;
-        } else {
-            r.commit_capsule(name, expected, &out.storage).await?;
-            // Capsule metadata exposes the key count, not values or execution generations.
-            if changed {
-                r.changed();
-            }
-        }
+        host.check_stream_access().await?;
+        r.check_capsule_stamp(name, expected).await?;
     }
     for (name, bytes) in binary
         .into_iter()
@@ -1769,9 +1696,4 @@ async fn run(
     }
     let response = json!({"result":out.result,"log":out.log,"files":names});
     Ok(response.to_string())
-}
-
-// Only generated tool wrappers receive the DB binding. Legacy scripts keep their original scope.
-fn execution_code(script: &Script, tool: bool) -> String {
-    if tool { [include_str!("runtime/capsule_db.js"), &script.code].concat() } else { script.code.clone() }
 }

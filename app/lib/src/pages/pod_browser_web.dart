@@ -127,7 +127,6 @@ class _PodBrowserState extends State<PodBrowser> {
       if (!widget.pod.canRunBrowser) return _fail();
       final bundle = await widget.queries.api.podBundle(widget.pod);
       if (!_active || !mounted) return;
-      _bridge.generation = bundle.generation;
       _view = _mount(
         frame,
         jsonEncode({

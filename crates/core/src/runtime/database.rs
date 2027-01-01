@@ -26,7 +26,7 @@ async fn shared_client_separates_files_and_automation_sources() -> Result<()> {
     }
     assert_eq!(user.snapshot("math").await?.files["main.js"], "return 2");
     assert_eq!(primary.snapshot("math").await?.files["main.js"], "return 1");
-    user.remove_capsule("math", false).await?;
+    user.remove_capsule("math").await?;
     assert_eq!(primary.capsule_names().await?, ["math"]);
     assert!(user.capsule_names().await?.is_empty());
     Ok(())
@@ -40,7 +40,7 @@ async fn metadata_preserves_automation_identity() -> Result<()> {
     r.create_automation(id, "first").await?;
     let digest = r.capsule_info(id).await?["source_id"].clone();
     let change = serde_json::from_value(
-        json!({"op":"metadata","title":"Demo","description":"test","icon":"book","color":"blue","revision":1,"generation":0}),
+        json!({"op":"metadata","title":"Demo","description":"test","icon":"book","color":"blue","revision":1}),
     )?;
     let card = r.manage_pod(id, change, false).await?.unwrap();
     assert_eq!(card.id, id);
@@ -52,13 +52,14 @@ async fn metadata_preserves_automation_identity() -> Result<()> {
 
 #[cfg(test)]
 #[tokio::test]
-async fn reset_rejects_stale_writes() -> Result<()> {
+async fn recreated_source_rejects_stale_stamp() -> Result<()> {
     let r = Resources::memory().await?;
     r.create_automation("old", "epoch").await?;
     let old = r.snapshot("old").await?;
-    r.remove_capsule("old", true).await?;
-    assert!(r.commit_capsule("old", &old.generation, &old.storage).await.is_err());
-    r.remove_capsule("old", false).await?;
+    r.remove_capsule("old").await?;
+    r.create_automation("old", "replacement").await?;
+    assert!(r.check_capsule_stamp("old", &old.stamp).await.is_err());
+    r.remove_capsule("old").await?;
     assert!(r.capsule_names().await?.is_empty());
     Ok(())
 }
@@ -147,7 +148,7 @@ async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
     INSERT INTO pod_history VALUES('x',1,'original','first','{}');"#).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO capsule_imports VALUES ('old')").execute(&mut *conn).await?;
     drop(pool_conn);
-    db.migrate().await?;
+    db.migrate_until(65).await?;
     let mut pool_conn = db.pool.acquire().await?;
     let conn = &mut *pool_conn;
     for query in [
@@ -171,22 +172,11 @@ async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
     Ok(())
 }
 
-/// Another writer committed first. Nothing was overwritten.
-#[derive(Debug)]
-pub(super) struct Overtaken;
-impl std::fmt::Display for Overtaken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("capsule changed; nothing was saved")
-    }
-}
-impl std::error::Error for Overtaken {}
-
-type State = BTreeMap<String, Value>;
 pub(super) struct Snapshot {
     pub files: BTreeMap<String, String>,
     pub epoch: String,
-    pub storage: State,
-    pub generation: String,
+
+    pub stamp: String,
     pub revision: i64,
     pub has_view: bool,
 }
@@ -203,7 +193,7 @@ impl Resources {
             .await?)
     }
     pub(super) async fn check_capsule_stamp(&self, name: &str, stamp: &str) -> Result<()> {
-        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND (epoch || ':' || revision || ':' || generation)=$3").bind(self.db.owner.to_string()).bind(name).bind(stamp).fetch_one(&self.db.pool).await?;
+        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND (epoch || ':' || revision)=$3").bind(self.db.owner.to_string()).bind(name).bind(stamp).fetch_one(&self.db.pool).await?;
         ensure!(active == 1, "capsule changed");
         Ok(())
     }
@@ -214,12 +204,12 @@ impl Resources {
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
     pub(super) async fn snapshot(&self, name: &str) -> Result<Snapshot> {
-        let row=sqlx::query("SELECT revision,storage,files,has_view,epoch,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string()).bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
+        let row=sqlx::query("SELECT revision,files,has_view,epoch,epoch || ':' || revision AS stamp FROM capsule_projects WHERE owner_id=$1 AND id=$2").bind(self.db.owner.to_string()).bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
         Ok(Snapshot {
             epoch: row.try_get("epoch")?,
-            generation: row.try_get("stamp")?,
+            stamp: row.try_get("stamp")?,
             revision: row.try_get("revision")?,
-            storage: serde_json::from_str(row.try_get("storage")?)?,
+
             files: serde_json::from_str(row.try_get("files")?)?,
             has_view: row.try_get::<i64, _>("has_view")? == 1,
         })
@@ -227,52 +217,19 @@ impl Resources {
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
         let s = self.snapshot(name).await?;
         Ok(
-            json!({"name":name,"has_view":s.has_view,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files,"stored_keys":s.storage.len()}),
+            json!({"name":name,"has_view":s.has_view,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files}),
         )
     }
-    pub(super) async fn commit_capsule(&self, name: &str, expected: &str, state: &State) -> Result<()> {
-        let mut conn = self.db.pool.acquire().await?;
-        self.commit_capsule_on(&mut conn, name, expected, state).await
-    }
-    pub(super) async fn commit_capsule_on(
-        &self,
-        conn: &mut sqlx::AnyConnection,
-        name: &str,
-        expected: &str,
-        state: &State,
-    ) -> Result<()> {
-        let data = serde_json::to_string(state)?;
-        catalog::storage(data.len())?;
-        let updated=sqlx::query("UPDATE capsule_projects SET storage=$2,generation=generation+1 WHERE owner_id=$1 AND id=$3 AND (epoch || ':' || revision || ':' || generation)=$4").bind(self.db.owner.to_string())
-            .bind(&data).bind(name).bind(expected).execute(&mut *conn).await?;
-        ensure!(updated.rows_affected() == 1, Overtaken);
-        Ok(())
-    }
-    pub async fn remove_capsule(&self, name: &str, reset: bool) -> Result<()> {
-        // Web projects use revision-guarded management, never the legacy shortcuts.
-        if reset {
-            ensure!(
-                !super::pg_store::requested(&self.snapshot(name).await?.files),
-                "native store reset requires a new storage identity"
-            );
-        }
-        let stmt = if reset {
-            "UPDATE capsule_projects SET storage='{}',generation=generation+1 WHERE owner_id=$1 AND id=$2 AND has_view=0"
-        } else {
-            "DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=0"
-        };
+    pub async fn remove_capsule(&self, name: &str) -> Result<()> {
+        let stmt = "DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=0";
         let mut tx = self.db.pool.begin().await?;
         let result = sqlx::query(stmt).bind(self.db.owner.to_string()).bind(name).execute(&mut *tx).await?;
         ensure!(result.rows_affected() == 1, "automation not found");
-        if !reset {
-            super::access::clear(&mut tx, &self.db.owner.to_string(), name).await?;
-            self.db.clear_capsule_rules(&mut tx, name).await?;
-        }
+        self.db.clear_capsule_rules(&mut tx, name).await?;
         tx.commit().await?;
-        if !reset {
-            self.db.changed("policy");
-            self.db.changed("instructions");
-        }
+        self.refreshes.forget(self.db.owner, name);
+        self.db.changed("policy");
+        self.db.changed("instructions");
         self.changed();
         Ok(())
     }
@@ -309,10 +266,10 @@ async fn automation_deletion_fences_old_grants_across_recreation() -> Result<()>
     let foreign_profiles = outsider.set_agent_profiles(profiles.clone()).await?;
     let policy = store.set_policy(policy).await?;
     let profiles = store.set_agent_profiles(profiles).await?;
-    r.remove_capsule("demo", true).await?;
+
     assert_eq!(store.policy().await?, policy);
     assert_eq!(store.agent_profiles().await?, profiles);
-    r.remove_capsule("demo", false).await?;
+    r.remove_capsule("demo").await?;
     r.create_automation("demo", "second").await?;
     let current = store.policy().await?;
     assert_eq!(current.revision, policy.revision + 1);
@@ -342,7 +299,7 @@ async fn failed_rule_cleanup_rolls_back_automation_and_policy() -> Result<()> {
         .bind(r.db.owner.to_string())
         .execute(&r.db.pool)
         .await?;
-    assert!(r.remove_capsule("demo", false).await.is_err());
+    assert!(r.remove_capsule("demo").await.is_err());
     assert_eq!(r.capsule_names().await?, ["demo"]);
     assert_eq!(store.policy().await?, policy);
     Ok(())

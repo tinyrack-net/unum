@@ -70,7 +70,6 @@ const _commands = {
   'podHttp',
   'runPod',
   'saveCapsuleSources',
-  'resetCapsule',
   'uninstallCapsule',
   'setRetention',
   'keepFile',

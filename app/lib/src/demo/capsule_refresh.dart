@@ -11,8 +11,7 @@ const demoRefreshScenes = {
 class DemoCapsuleRefresh {
   DemoCapsuleRefresh(this.scenario);
   final String scenario;
-  final _saved = DateTime.now().subtract(const Duration(hours: 5)).millisecondsSinceEpoch;
-  int generation = 7;
+  final _lastSuccess = DateTime.now().subtract(const Duration(hours: 5)).millisecondsSinceEpoch;
   int? _started, _finished;
   String _state = 'idle';
   int _reads = 0;
@@ -73,7 +72,6 @@ class DemoCapsuleRefresh {
         'capsules.refresh.failed' => 'failed',
         _ => 'succeeded',
       };
-      if (_state == 'succeeded') generation++;
     }
     return status();
   }
@@ -83,8 +81,7 @@ class DemoCapsuleRefresh {
     'run': _started == null ? null : 'run-$_started',
     'started_at': _started,
     'finished_at': _finished,
-    'last_success_at': _state == 'succeeded' ? _finished : _saved,
-    'generation': generation,
+    'last_success_at': _state == 'succeeded' ? _finished : _lastSuccess,
     'message': switch (_state) {
       'failed' => 'The refresh took too long and was stopped.',
       'needs_attention' =>
@@ -96,7 +93,6 @@ class DemoCapsuleRefresh {
 
   Map<String, dynamic> bundle() => {
     'revision': summary['revision'],
-    'generation': generation,
     'html': '<main><p id="day"></p><h1 id="total">…</h1><ul id="rows"></ul></main>',
     'css':
         ':root{color-scheme:light dark}body{margin:0;font:16px system-ui;background:light-dark(#f5f7f7,#121716);color:light-dark(#182422,#e5eeec)}'
@@ -122,7 +118,7 @@ load();
   };
 
   Map<String, dynamic> page() {
-    final fresh = generation > 7;
+    final fresh = _state == 'succeeded';
     return {
       'day': fresh ? 'Today' : 'Yesterday',
       'total': fresh ? r'$2,840' : r'$1,920',

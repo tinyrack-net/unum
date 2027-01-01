@@ -87,7 +87,8 @@ fn pods_expose_only_source_management_and_isolated_previews() {
     for name in ["capsule_list", "capsule_read", "capsule_save", "capsule_preview", "capsule_capture"] {
         assert!(crate::runtime::is_tool(name));
     }
-    assert!(resolve("capsule_delete", &json!({"capsule":"todo","revision":1,"generation":0})).is_ok());
+    assert!(resolve("capsule_delete", &json!({"capsule":"todo","revision":1})).is_ok());
+    assert!(resolve("capsule_delete", &json!({"capsule":"todo","revision":1,"generation":0})).is_err());
     assert!(resolve("capsule_delete", &json!({"capsule":"todo"})).is_err());
     assert!(resolve("capsule_preview", &json!({"code":"a","steps":[{"capsule":"1"}]})).is_ok());
     assert!(resolve("capsule_preview", &json!({})).is_err());

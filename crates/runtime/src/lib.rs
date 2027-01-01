@@ -155,9 +155,7 @@ fn execute(
     let prefix = prefix.replace("/*WAIT_MS*/", &policy.browser_wait_seconds.saturating_mul(1000).to_string());
     let prefix = prefix.replace("/*PIPE_CHUNK*/", &unum_proto::runtime::pipe::CHUNK.to_string());
     let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
-    let pg_host = std::mem::take(&mut req.pg_host);
     let capsule = std::mem::take(&mut req.capsule);
-    ensure!(!pg_host || (capsule && req.live), "invalid database backend");
     let engine = Runtime::new()?;
     if !req.modules.is_empty() {
         let mut loader = rquickjs::loader::BuiltinLoader::default();
@@ -304,9 +302,6 @@ fn execute(
                     {
                         return Some(r#"{"error":"Host-only credential bindings"}"#.into());
                     }
-                    if matches!(frame, Frame::Db(_)) && !pg_host {
-                        return Some(r#"{"error":"This operation requires a database"}"#.into());
-                    }
                     if matches!(frame, Frame::Net(_) | Frame::Permissions(_)) && !capsule {
                         return Some(r#"{"error":"This operation requires a capsule"}"#.into());
                     }
@@ -397,7 +392,6 @@ fn run_with(req: Execution, host: impl Fn(Frame, Option<&[u8]>) -> Option<HostRe
         result: serde_json::Value::Null,
         binary_files: Default::default(),
         files: Default::default(),
-        storage: Default::default(),
     })
 }
 
@@ -410,7 +404,7 @@ mod tests {
     fn uncaught_fetch_uses_exception_identity_not_guest_fields() -> Result<()> {
         let attempt = |end: &str| {
             let code = r#"let first;
-                try { await fetch('https://feed.test/first'); } catch(e){ first=e; e.code='SQL_DENIED'; }
+                try { await fetch('https://feed.test/first'); } catch(e){ first=e; e.code='TOOL_CALL_LIMIT'; }
                 try { await fetch('https://feed.test/last'); } catch(e){};
             "#
             .to_owned()
@@ -810,16 +804,12 @@ mod tests {
     }
 
     #[test]
-    fn pg_host_requires_a_live_capsule() -> Result<()> {
-        for (live, capsule) in [(false, false), (false, true), (true, false)] {
-            let req = serde_json::from_value(json!({
-                "live":live, "capsule":capsule, "pg_host":true, "code":"return 1;"
-            }))?;
-            let out = run(req, |_| panic!("unexpected host call"));
-            assert_eq!(out.error.as_deref(), Some("invalid database backend"));
-            assert!(out.result.is_null());
+    fn rejects_retired_bindings() {
+        for field in ["pg_host", "storage"] {
+            let mut req = json!({"live":true, "capsule":true, "code":"return 1;"});
+            req[field] = json!(true);
+            assert!(serde_json::from_value::<Execution>(req).is_err());
         }
-        Ok(())
     }
 
     #[test]
@@ -829,13 +819,13 @@ mod tests {
                 "live":true, "capsule":capsule, "args":{"pg_host":true}, "code":r#"
                     globalThis.pgHost = true;
                     const reply = JSON.parse(hostCall(JSON.stringify({db:{op:'query'}})));
-                    return [!!reply.error, typeof podSql, typeof db, typeof DB,
+                    return [!!reply.error, typeof storage, typeof podSql, typeof db, typeof DB,
                             Object.hasOwn(JSON.parse(snapshot), 'policy')];"#
             }))?;
             req.policy.browser_wait_seconds = 47;
             let out = run(req, |_| panic!("unexpected host call"));
             assert_eq!(out.error, None);
-            assert_eq!(out.result, json!([true, "undefined", "undefined", "undefined", false]));
+            assert_eq!(out.result, json!([true, "undefined", "undefined", "undefined", "undefined", false]));
         }
         Ok(())
     }

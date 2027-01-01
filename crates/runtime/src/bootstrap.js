@@ -1,5 +1,5 @@
 (async () => {
-  const { bindings, inputs, responses, tool_results, args, storage: state } = JSON.parse(snapshot);
+  const { bindings, inputs, responses, tool_results, args } = JSON.parse(snapshot);
   const outputs = Object.create(null), binary = Object.create(null);
   const {bindFetchError, unhandledFetch} = (() => {
     const faults = new WeakMap();
@@ -388,10 +388,6 @@
     delete files.write;
     delete files.writeText;
   }
-  const storage = {
-    async get(key) { return Object.hasOwn(state, key) ? state[key] : undefined; },
-    async set(key, value) { trace.push('set ' + key); Object.defineProperty(state, key, { value, enumerable: true, configurable: true }); },
-  };
   const describe = e => String(e) + (e?.stack ? '\n' + e.stack : '');
   let result, error = null;
   try {
@@ -407,5 +403,5 @@
       catch (e) { tests.push({ name, error: describe(e) }); }
     }
   } catch (e) { error = unhandledFetch(e) ? "Network request failed" : describe(e); }
-  return JSON.stringify({ log, error, tests, trace, result: result ?? null, files: outputs, binary_files: binary, storage: state });
+  return JSON.stringify({ log, error, tests, trace, result: result ?? null, files: outputs, binary_files: binary });
 })();

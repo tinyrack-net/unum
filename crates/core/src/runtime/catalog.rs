@@ -1,18 +1,7 @@
 //! Non-editable boundaries visible to administrators, not prompt context.
 //! Use runtime constants where available, and regression-check the cross-crate contract.
 use unum_proto::runtime::ResourceBoundary;
-use unum_proto::runtime::RuntimeFault;
 use unum_runtime::limits;
-pub(super) fn storage(bytes: usize) -> Result<(), RuntimeFault> {
-    RuntimeFault::check_bytes("STORAGE_FULL", bytes, unum_proto::runtime::CAPSULE_KV_BYTES)
-}
-#[test]
-fn storage_checks_kv() {
-    use unum_proto::runtime::CAPSULE_KV_BYTES;
-    assert!(storage(CAPSULE_KV_BYTES).is_ok());
-    assert_eq!(storage(CAPSULE_KV_BYTES + 1).unwrap_err().code, "STORAGE_FULL");
-}
-
 pub(crate) fn boundaries() -> Vec<ResourceBoundary> {
     let mut rows = Vec::new();
     let mut add = |group: &str, key: &str, kind: &str, value: &str, reason: &str| {
@@ -40,31 +29,6 @@ pub(crate) fn boundaries() -> Vec<ResourceBoundary> {
         "isolation",
     );
     add("storage", "pool", "fixed", "Core DB pool · PostgreSQL 10", "memory");
-    add("storage", "kv", "deferred", &mib("KV", unum_proto::runtime::CAPSULE_KV_BYTES), "storage");
-    add(
-        "storage",
-        "postgresSql",
-        "engine",
-        &format!(
-            "PostgreSQL SQL · {} KiB / {} tokens / nesting {} / parser depth {}",
-            super::pg_store::STATEMENT_BYTES / 1024,
-            super::pg_store::MAX_TOKENS,
-            super::pg_store::MAX_DEPTH,
-            super::pg_store::PARSER_DEPTH
-        ),
-        "input",
-    );
-    add(
-        "storage",
-        "postgresRows",
-        "engine",
-        &format!(
-            "PostgreSQL · {} rows per cursor fetch / {} MiB per result or page / connections ≤ workers",
-            super::pg_store::CURSOR_ROWS,
-            limits::OUTPUT / limits::MIB
-        ),
-        "output",
-    );
     add(
         "network",
         "inline",
@@ -204,7 +168,7 @@ pub(crate) fn boundaries() -> Vec<ResourceBoundary> {
 fn catalog_is_unambiguous_and_covers_every_group() {
     use std::collections::BTreeSet;
     let list = boundaries();
-    assert_eq!(list.len(), 60, "review inventory changes and update resource documentation");
+    assert_eq!(list.len(), 57, "review inventory changes and update resource documentation");
     let mut keys = BTreeSet::new();
     for b in &list {
         assert!(keys.insert(&b.key));

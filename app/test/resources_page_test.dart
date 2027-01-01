@@ -63,7 +63,9 @@ void main() {
       expect(editor(t).onSave, isNull);
     }
     await t.enterText(heap, '32');
-    await t.enterText(find.byKey(const ValueKey('sqlCalls')), '0');
+    expect(find.byKey(const ValueKey('sqlCalls')), findsNothing);
+    expect(find.byKey(const ValueKey('sqlMillis')), findsNothing);
+    await t.enterText(find.byKey(const ValueKey('dataCalls')), '0');
     await t.pump();
     session.backend.gate.arm(NextResult.serverError);
     editor(t).onSave!();
@@ -76,7 +78,7 @@ void main() {
     final saved = await session.api.adminResources();
     expect(saved.revision, 2);
     expect(saved.settings.first.value, 32);
-    expect(saved.settings.firstWhere((s) => s.key == 'sqlCalls').value, 0);
+    expect(saved.settings.firstWhere((s) => s.key == 'dataCalls').value, 0);
     expect(find.text('TOOL_CALL_LIMIT'), findsOneWidget);
     expect(find.text('RUNTIME_BUSY'), findsOneWidget);
   });
@@ -84,7 +86,8 @@ void main() {
     final session = await open(t);
     final before = await session.api.adminResources();
     final defaults = {for (final s in before.settings) s.key: s.defaultValue};
-    expect(defaults, containsPair('sqlCalls', 0));
+    expect(defaults.keys, isNot(contains('sqlCalls')));
+    expect(defaults.keys, isNot(contains('sqlMillis')));
     expect(defaults, containsPair('dataCalls', 0));
     expect(defaults, containsPair('toolCalls', 256));
     const limits = {
@@ -99,8 +102,8 @@ void main() {
       'writeIdleSeconds': 30,
       'bridgeIdleSeconds': 120,
     };
-    expect(before.settings, hasLength(19));
-    expect(before.settings[14], (
+    expect(before.settings, hasLength(17));
+    expect(before.settings[12], (
       key: 'fetchStreams',
       value: 8,
       defaultValue: 8,
@@ -135,7 +138,7 @@ void main() {
 
   testWidgets('transfer timeout is separate from call quotas and accepts zero', (t) async {
     final session = await open(t);
-    final settings = (await session.api.adminResources()).settings.skip(15);
+    final settings = (await session.api.adminResources()).settings.skip(13);
     expect(settings.map((s) => s.key), [
       'readIdleSeconds',
       'writeIdleSeconds',
@@ -171,7 +174,7 @@ void main() {
     editor(t).onSave!();
     await t.pumpAndSettle();
     final saved = (await session.api.adminResources()).settings;
-    expect(saved.skip(15).map((s) => s.value), [86400, 86400, 86400, 0]);
+    expect(saved.skip(13).map((s) => s.value), [86400, 86400, 86400, 0]);
     expect(saved.firstWhere((s) => s.key == 'wallSeconds').value, 600);
   });
 

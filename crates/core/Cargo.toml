@@ -10,7 +10,6 @@ name = "unum-server"
 path = "src/main.rs"
 
 [dependencies]
-sqlparser = { version = "0.64.0", default-features = false, features = ["std", "visitor"] }
 tempfile = "3"
 unum-proto.workspace = true
 anyhow.workspace = true

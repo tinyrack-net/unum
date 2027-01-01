@@ -27,10 +27,16 @@ async def seed(token):
         assert json.loads(await ws.recv())['type'] == 'opened'
         prompts = [f'질문 {i:03} @say 과거 답변 {i:03} ' + '이전 대화 내용입니다. ' * 3 for i in range(100)]
         prompts += ['긴 입력 ' + '가나다라마바사 ' * 800 + '@say INPUT-OK', '보고서 @document 24']
-        for prompt in prompts:
+        for index, prompt in enumerate(prompts, 1):
             await ws.send(json.dumps({'type': 'user_message', 'text': prompt}))
+            deadline = time.monotonic() + 30
+            last = 'submitted'
             while True:
-                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                try:
+                    event = json.loads(await asyncio.wait_for(ws.recv(), deadline - time.monotonic()))
+                except TimeoutError as exc:
+                    raise TimeoutError(f'seed turn {index}/{len(prompts)}, last event: {last}') from exc
+                last = event['type']
                 assert event['type'] != 'error', event
                 if event['type'] == 'created':
                     cid = event['conversation']['id']

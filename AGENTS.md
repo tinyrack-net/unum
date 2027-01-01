@@ -30,9 +30,17 @@ Read `README.md` for the architecture. Keep these invariants:
   calls. This is crash isolation,
   not a separate OS security boundary. Environment operations go through env-hub.
 * No service mounts a container runtime socket or manages containers.
-* Server persistence uses PostgreSQL only. Support both Docker Compose and
-  Kubernetes, with objects on a volume/PVC or S3 and deployment keys supplied by
-  secrets. In external mode, no required writes to the container filesystem.
+* Capsule execution is stateless. Each request, form submission and tool call
+  takes complete explicit inputs. Keep page state in memory only. Use the source
+  revision for concurrency checks, never as a guarantee against duplicate external
+  actions. Do not replay uncertain writes.
+* Server persistence uses one PostgreSQL database and one `DATABASE_URL` for an
+  ordinary database owner. Let the driver handle TLS from the URL. Migrate on
+  startup with separate SQLx histories in `public` (Core), `unum_hub` and
+  `unum_vault`. Do not require privileged setup or optional extensions.
+  Support Docker Compose and Kubernetes, with objects on a volume/PVC or S3.
+  Supply the external Vault key as a secret. In external mode, no required
+  writes to the container filesystem.
   Users operate all environments. Never provision, restart, back up, reset
   or destroy user environments. Unlink only revokes pairing. No multi-replica support. Test
   restart with a fresh filesystem; do not assume multi-replica coordination.
@@ -96,6 +104,9 @@ protecting outputs in the same tree.
 * Before reporting, explicitly run checks needed for shared code, security,
   contracts, persistence and affected platforms, or report gaps as unverified.
   Run database-backed Rust suites inside `tools/pg-capsule-fixture/workspace.py --root <pg18-usr> -- cargo test --locked --workspace` on Linux. Never supply a deployment database as a test fixture.
+  Compose uses peer login `core` for database `core`. Native server fixtures use
+  `NATIVE_PG_ROOT/<suite-id>/port` and role/database `unum` with a peer socket or
+  loopback `unum.password` and optional `ca.pem`. Never reuse a claimed fixture.
   CI does not cover every suite. For schema changes, test PostgreSQL upgrades and run
   `scripts/test --profile external` for Postgres restore and S3. Run relevant native
   suites (`android`, `desktop-*`) last, once. Reserve `scripts/test --full --with-docker`

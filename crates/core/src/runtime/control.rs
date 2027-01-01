@@ -14,7 +14,6 @@ struct State {
     revision: i64,
     policy: ResourcePolicy,
     running: u64,
-    connections: u64,
     recent: VecDeque<Incident>,
 }
 #[derive(Default)]
@@ -26,14 +25,6 @@ pub(super) struct Permit(Arc<Control>);
 impl Drop for Permit {
     fn drop(&mut self) {
         self.0.state.lock().unwrap().running -= 1;
-    }
-}
-// A single worker may hold at most one native capsule connection. The
-// admission counters are separate because commit can outlive the worker.
-pub(super) struct ConnectionPermit(Arc<Control>);
-impl Drop for ConnectionPermit {
-    fn drop(&mut self) {
-        self.0.state.lock().unwrap().connections -= 1;
     }
 }
 impl Control {
@@ -49,20 +40,6 @@ impl Control {
     }
     pub(crate) fn recent(&self) -> Vec<Incident> {
         self.state.lock().unwrap().recent.iter().cloned().collect()
-    }
-    pub(super) fn acquire_connection(self: &Arc<Self>) -> Result<ConnectionPermit, RuntimeFault> {
-        let mut state = self.state.lock().unwrap();
-        let limit = state.policy.workers;
-        if state.connections >= limit {
-            return Err(RuntimeFault {
-                code: "SQL_BUSY".into(),
-                actual: Some(state.connections + 1),
-                limit: Some(limit),
-                unit: Some("connections".into()),
-            });
-        }
-        state.connections += 1;
-        Ok(ConnectionPermit(self.clone()))
     }
     pub(super) fn acquire(self: &Arc<Self>) -> Result<Permit, RuntimeFault> {
         let mut s = self.state.lock().unwrap();
@@ -131,18 +108,4 @@ async fn incident_matches_model_execution_without_cross_task_leaks() {
     assert_eq!(control.recent()[0].id, id.to_string());
     control.report(&fault);
     assert_ne!(control.recent()[0].id, id.to_string());
-}
-
-#[test]
-fn native_commit_retains_capacity_after_worker_exit() {
-    let control = Arc::new(Control::default());
-    control.apply(1, ResourcePolicy { workers: 1, ..Default::default() });
-    let worker = control.acquire().unwrap();
-    let native = control.acquire_connection().unwrap();
-    drop(worker);
-    let _next = control.acquire().unwrap();
-    let fault = control.acquire_connection().err().unwrap();
-    assert_eq!((fault.code.as_str(), fault.actual, fault.limit), ("SQL_BUSY", Some(2), Some(1)));
-    drop(native);
-    assert!(control.acquire_connection().is_ok());
 }

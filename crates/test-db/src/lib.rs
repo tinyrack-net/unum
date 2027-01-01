@@ -24,12 +24,20 @@ pub async fn fresh() -> Result<String> {
     let verified:bool=sqlx::query_scalar("SELECT current_database()='unum_test' AND session_user='unum_test' AND inet_server_addr() IS NULL AND rolcreatedb AND NOT rolsuper AND NOT rolcreaterole AND to_regclass('public.unum_disposable') IS NOT NULL FROM pg_roles WHERE rolname=current_user").fetch_one(&mut admin).await?;
     ensure!(verified, "refusing non-fixture cluster");
     let db = format!("test_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {db} TEMPLATE template0")))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {db} OWNER unum TEMPLATE template0")))
         .execute(&mut admin)
         .await?;
     admin.close().await?;
-    let url = format!("{prefix}/{db}?{suffix}");
+    let owner = prefix.replacen("unum_test@", "unum@", 1);
+    let url = format!("{owner}/{db}?{suffix}");
     let mut conn = PgConnection::connect(&url).await?;
+    let ordinary_owner: bool = sqlx::query_scalar(
+        "SELECT r.rolname=current_user AND NOT r.rolsuper AND NOT r.rolcreatedb AND NOT r.rolcreaterole
+         FROM pg_database d JOIN pg_roles r ON d.datdba=r.oid WHERE d.datname=current_database()",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    ensure!(ordinary_owner, "test database requires ordinary owner");
     sqlx::query("CREATE FUNCTION public.unum_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION USING MESSAGE=TG_ARGV[0]; END $$").execute(&mut conn).await?;
     conn.close().await?;
     Ok(url)

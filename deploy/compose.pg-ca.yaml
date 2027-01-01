@@ -1,0 +1,7 @@
+# Optional private CA. Set sslrootcert=/run/secrets/pg_root_ca in DATABASE_URL.
+services:
+  core:
+    secrets: [pg_root_ca]
+secrets:
+  pg_root_ca:
+    file: ${PG_SSLROOTCERT_PATH:?set path to PostgreSQL CA bundle}

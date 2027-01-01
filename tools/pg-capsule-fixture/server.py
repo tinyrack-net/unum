@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test a local unum-server against three fresh PostgreSQL 18.7 stores.
+"""Smoke-test a local unum-server against one fresh PostgreSQL 18 database.
 
 python3 -B server.py --root /path/to/root/usr --server /path/to/unum-server
 Optionally append -- command [args ...] for a trusted test. It receives BASE_URL
@@ -7,12 +7,10 @@ and CORE_SETUP_CODE; never print the latter. Private state is retained on exit.
 """
 
 import argparse
-from contextlib import contextmanager
 import http.client
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import resource
 import secrets
@@ -23,69 +21,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from fixture import ADMIN, PORT, execute
-
-STORES = ('core', 'hub', 'vault')
-BROKER = Path(__file__).resolve().parents[2] / 'crates/core/src/runtime/pg_store/broker.sql'
-
-
-def bootstrap(directory):
-    for name in STORES:
-        execute(directory, 'postgres', f'CREATE DATABASE {name}')
-        execute(directory, name, f'''
-            CREATE ROLE {name} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
-                NOREPLICATION NOBYPASSRLS;
-            REVOKE ALL ON DATABASE {name} FROM PUBLIC;
-            REVOKE ALL ON SCHEMA public FROM PUBLIC;
-            ALTER SCHEMA public OWNER TO {name};
-            GRANT CONNECT ON DATABASE {name} TO {name};
-        ''')
-    execute(directory, 'core', 'GRANT CREATE, TEMP ON DATABASE core TO core')
-    execute(directory, 'core', BROKER.read_text(encoding='utf-8'))
-    execute(directory, 'core', f'ALTER ROLE {ADMIN} NOLOGIN')
-
-
-@contextmanager
-def cluster(base, root, env):
-    binaries = root / 'lib/postgresql/18/bin'
-    pg_env = dict(env, LD_LIBRARY_PATH=str(root / 'lib/x86_64-linux-gnu'))
-    version = subprocess.check_output([binaries / 'postgres', '--version'], env=pg_env, text=True)
-    if not version.split()[2].startswith('18.'):
-        raise RuntimeError('PostgreSQL 18 required')
-    data = base / 'pg'
-    directory = base / 's'
-    directory.mkdir(mode=0o700)
-
-    def pg(tool, *args):
-        subprocess.run([binaries / tool, '-D', data, *args], env=pg_env, cwd=base,
-                       check=True, stdout=subprocess.DEVNULL)
-
-    pg('initdb', '-U', ADMIN, '--auth-local=peer', '--auth-host=reject',
-       '--locale=C', '-E', 'UTF8', '-L', root / 'share/postgresql/18')
-    user = pwd.getpwuid(os.geteuid()).pw_name.replace('"', '""')
-    managed = '/^uc_[0-9a-f]{32}_[rwm]$'
-    (data / 'pg_ident.conf').write_text(''.join(
-        f'fixture "{user}" {role}\n' for role in (ADMIN, *STORES, managed)))
-    (data / 'pg_hba.conf').write_text(
-        f"local postgres,{','.join(STORES)} {ADMIN} peer map=fixture\n"
-        f'local core {managed} peer map=fixture\n'
-        + ''.join(f'local {name} {name} peer map=fixture\n' for name in STORES))
-    with (data / 'postgresql.conf').open('a') as config:
-        config.write(f"\nlisten_addresses=''\nunix_socket_directories='{directory}'\n"
-                     f'unix_socket_permissions=0700\nport={PORT}\njit=off\n'
-                     'log_min_error_statement=panic\nlog_parameter_max_length_on_error=0\n')
-    pid = data / 'postmaster.pid'
-    try:
-        pg('pg_ctl', '-w', '-l', base / 'pg.log', 'start')
-        bootstrap(directory)
-        print(f'PG {version.split()[2]}: peer-only core/hub/vault, broker installed, DBA login disabled', flush=True)
-        yield directory
-    finally:
-        if pid.exists():
-            pg('pg_ctl', '-m', 'fast', '-w', 'stop')
-        if pid.exists() or (directory / f'.s.PGSQL.{PORT}').exists():
-            raise RuntimeError('PostgreSQL shutdown not confirmed')
-        print('PostgreSQL stopped', flush=True)
+from pg_cluster import cluster, database_url, execute
 
 
 def ready(process, log):
@@ -117,19 +53,30 @@ def check(port, directory):
                 raise RuntimeError(f'unexpected response from {path}')
         finally:
             conn.close()
-    for name in STORES:
-        execute(directory, name, '''
+    for schema in ('public', 'unum_hub', 'unum_vault'):
+        execute(directory, 'unum', f"""
             DO $$ BEGIN
-              IF current_database() <> current_user OR NOT EXISTS
-                (SELECT FROM public._sqlx_migrations WHERE success)
-                OR EXISTS (SELECT FROM public._sqlx_migrations WHERE NOT success)
-                OR (current_database()='core' AND to_regclass('public.unum_capsule_stores') IS NULL)
-                OR EXISTS (SELECT FROM pg_database WHERE datname IN ('core','hub','vault')
-                  AND datname <> current_database() AND has_database_privilege(datname,'CONNECT'))
+              IF NOT EXISTS (SELECT FROM pg_database d JOIN pg_roles r ON d.datdba=r.oid
+                   WHERE d.datname=current_database() AND r.rolname=current_user
+                   AND NOT r.rolsuper AND NOT r.rolcreatedb AND NOT r.rolcreaterole)
+                OR NOT EXISTS (SELECT FROM {schema}._sqlx_migrations WHERE success)
+                OR EXISTS (SELECT FROM {schema}._sqlx_migrations WHERE NOT success)
               THEN RAISE EXCEPTION 'invalid fixture state'; END IF;
             END $$;
-        ''', role=name)
-    print('PASS: /healthz, fresh /api/status, three migration histories and DB isolation', flush=True)
+        """, role='unum')
+    execute(directory, 'unum', """
+        DO $$ BEGIN
+          IF to_regclass('public.runtime_resource_history') IS NULL
+            OR to_regclass('public.capsule_projects') IS NULL
+            OR to_regclass('public.capsule_imports') IS NOT NULL
+            OR to_regclass('public.capsule_refreshes') IS NOT NULL
+            OR EXISTS (SELECT FROM information_schema.columns
+              WHERE table_schema='public' AND table_name='capsule_projects'
+              AND column_name IN ('storage', 'generation', 'db_image', 'feed_state'))
+          THEN RAISE EXCEPTION 'expected resource history and stateless capsules'; END IF;
+        END $$;
+    """, role='unum')
+    print('PASS: /healthz, fresh /api/status, three migration histories in one database', flush=True)
 
 
 def serve(server, base, directory, env, command):
@@ -140,8 +87,7 @@ def serve(server, base, directory, env, command):
     config = dict(env, CORE_LISTEN='127.0.0.1:0', CORE_SETUP_CODE=setup,
                   VAULT_KEY_FILE=str(key), LLM_BASE_URL='http://127.0.0.1:1/v1',
                   RUST_LOG='unum_server=info')
-    for name, var in zip(STORES, ('DATABASE_URL', 'HUB_DATABASE_URL', 'VAULT_DATABASE_URL')):
-        config[var] = f'postgres://{name}@localhost:{PORT}/{name}?host={directory}&sslmode=disable'
+    config['DATABASE_URL'] = database_url(directory)
     log = base / 'server.log'
     with log.open('xb') as out:
         process = subprocess.Popen([server], cwd=base, env=config, stdin=subprocess.DEVNULL,

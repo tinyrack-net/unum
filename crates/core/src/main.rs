@@ -62,12 +62,9 @@ pub struct Args {
     /// Offline, single-use legacy primary account binding. Read the original OIDC subject from stdin.
     #[arg(long)]
     restore_legacy_oidc_admin: bool,
-    /// Offline capsule database administration. Never accepts SQL or credentials.
-    #[arg(long,num_args=1..,conflicts_with="restore_legacy_oidc_admin")]
-    capsule_store: Vec<String>,
     #[arg(long, env = "CORE_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
-    /// Core PostgreSQL URL. Normal startup also requires separate Hub and Vault URLs.
+    /// PostgreSQL database shared by Core, Hub and Vault. TLS follows the driver URL.
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
     /// Directory with the Flutter web build, served at `/`.
@@ -76,15 +73,8 @@ pub struct Args {
     /// Display name of this server.
     #[arg(long, env = "CORE_SERVER_NAME", default_value = "Unum")]
     server_name: String,
-    #[arg(long, env = "HUB_DATABASE_URL", hide_env_values = true)]
-    hub_database_url: Option<String>,
-    #[arg(long, env = "VAULT_DATABASE_URL", hide_env_values = true)]
-    vault_database_url: Option<String>,
     #[arg(long, env = "VAULT_KEY_FILE")]
     vault_key_file: Option<PathBuf>,
-    /// Independent raw 32-byte key mounted for network PostgreSQL capsule logins.
-    #[arg(long, env = "CAPSULE_DB_KEY_FILE")]
-    capsule_db_key_file: Option<PathBuf>,
     /// Without a mode, a configured CDP URL retains the legacy external behavior.
     #[arg(long, env = "BROWSER_BACKEND", value_enum)]
     browser_backend: Option<browser::Mode>,
@@ -199,27 +189,8 @@ async fn serve() -> Result<()> {
         )
         .init();
     let mut args = Args::parse();
-    let maintenance = !args.capsule_store.is_empty() || args.restore_legacy_oidc_admin;
-    let database_url = database_config::validate(
-        args.database_url.as_deref(),
-        args.hub_database_url.as_deref(),
-        args.vault_database_url.as_deref(),
-        maintenance,
-    )?;
-    if !args.restore_legacy_oidc_admin {
-        if let Some(path) = args.capsule_db_key_file.as_deref() {
-            let vault = args.vault_key_file.clone().unwrap_or_else(|| args.data_dir.join("vault/master.key"));
-            anyhow::ensure!(
-                path != vault && (!vault.exists() || !same_file::is_same_file(path, &vault)?),
-                "separate Vault and capsule keys required"
-            );
-        }
-        runtime::pg_store::configure(database_url, args.capsule_db_key_file.as_deref())?;
-    }
+    let database_url = database_config::validate(args.database_url.as_deref())?;
     let db = db::Db::connect(database_url).await?;
-    if !args.capsule_store.is_empty() {
-        return runtime::pg_store::maintenance(&db, &args.capsule_store).await;
-    }
     let store = Store::new(db.clone());
     let auth = api::oidc::Auth::load()?;
     if args.restore_legacy_oidc_admin {
@@ -228,14 +199,11 @@ async fn serve() -> Result<()> {
     let vault_key = args.vault_key_file.clone().unwrap_or_else(|| args.data_dir.join("vault/master.key"));
     // After migrations and before listeners, background jobs or Connect writers.
     // A failed optional identity must never take down ordinary direct access.
-    // Never create a key in an external deployment's disposable filesystem.
     let (vault, browser_vault) =
-        Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
+        Vault::open(args.data_dir.join("vault"), Some(database_url.to_owned()), args.vault_key_file.take())
             .await?;
     args.connect = connect::Controller::configure(&db.pool, &vault_key, &vault).await;
-    let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    let hub =
-        Environments::open(args.data_dir.join("environments"), args.hub_database_url.as_deref()).await?;
+    let hub = Environments::open(args.data_dir.join("environments"), Some(database_url)).await?;
     store.migrate_llm().await?;
     api::connections::recover(&store, &vault).await?;
     // Migrate delegation before the notes API can replace the old feature settings.
@@ -253,6 +221,7 @@ async fn serve() -> Result<()> {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
     let app = App::assemble(args, db, store, auth, (accounts, hub, vault, browser_vault), setup_code).await?;
+    let listener = tokio::net::TcpListener::bind(app.args.listen).await?;
     app.start_maintenance();
     let central = app.args.connect.clone();
     central.start(&app).await;

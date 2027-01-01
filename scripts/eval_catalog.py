@@ -17,7 +17,7 @@ import secrets
 import shutil
 import socket
 import psycopg
-from native_stack import _postgres
+from native_stack import _postgres, vault_key
 import subprocess
 import sys
 import tempfile
@@ -591,6 +591,7 @@ def main():
         env = dict(
             PATH=os.environ["PATH"],
             CORE_DATA_DIR=tmp,
+            VAULT_KEY_FILE=vault_key(tmp),
             CORE_LISTEN=addr,
             CORE_SETUP_CODE=code,
             **_postgres(os.environ, "eval-catalog"),

@@ -167,7 +167,6 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/capsules/{name}/run", post(run_pod))
         .route("/capsules", get(list_capsules))
         .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
-        .route("/capsules/{name}/reset", post(reset_capsule))
         .route(
             "/capsules/{name}/sources",
             axum::routing::put(put_capsule_sources)
@@ -2229,20 +2228,12 @@ async fn put_capsule_sources(
     app.runtime.save_sources(&name, req).await.map_err(bad_request)?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn reset_capsule(
-    Extension(app): Extension<AppState>,
-    _: Authed,
-    Path(name): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    app.runtime.remove_capsule(&name, true).await.map_err(bad_request)?;
-    Ok(StatusCode::NO_CONTENT)
-}
 async fn uninstall_capsule(
     Extension(app): Extension<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    app.runtime.remove_capsule(&name, false).await.map_err(bad_request)?;
+    app.runtime.remove_capsule(&name).await.map_err(bad_request)?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(serde::Deserialize)]

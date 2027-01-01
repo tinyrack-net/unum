@@ -7,7 +7,7 @@
 #   scripts/ui/dev.sh stop
 #
 # Set UI_PG_SOCKET to a dedicated local PostgreSQL 18 peer socket directory
-# with the broker and core/hub/vault roles and databases already provisioned.
+# where the ordinary peer login core owns database core. Startup runs migrations.
 # Set UI_PG_PORT to its socket port. Reuse this fixture only with its data dir.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -49,9 +49,8 @@ case "${1:-}" in
     cargo build -q -p unum-core
     mkdir -p "$DATA"
     # No inherited deployment credentials, DB overrides, or external browser.
-    pg_url() { printf 'postgres://%s@localhost:%s/%s?host=%s&sslmode=disable' "$1" "$pgport" "$1" "$socket"; }
     env -i PATH="$PATH" HOME="$PWD/$DATA" BROWSER_BACKEND=disabled \
-      DATABASE_URL="$(pg_url core)" HUB_DATABASE_URL="$(pg_url hub)" VAULT_DATABASE_URL="$(pg_url vault)" \
+      DATABASE_URL="postgres://core@localhost:$pgport/core?host=$socket&sslmode=disable" \
       CORE_LISTEN=127.0.0.1:$PORT CORE_DATA_DIR=$DATA CORE_WEB_DIR=app/build/web \
       RUST_LOG=unum_server=info \
       nohup target/debug/unum-server 9>&- >.tmp/ui-core.log 2>&1 &

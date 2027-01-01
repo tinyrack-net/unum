@@ -15,7 +15,7 @@ class ResourceContract(unittest.TestCase):
         proto = source("crates/proto/src/runtime.rs")
         demo = source("app/lib/src/demo/demo_session.dart")
         fields = re.findall(r'\w+\s*=>\s*\("(\w+)",(\d+),(\d+),(\d+),"(\w+)"\)', proto)
-        self.assertEqual(len(fields), 19)
+        self.assertEqual(len(fields), 17)
         for key, value, low, high, unit in fields:
             self.assertIn(f"('{key}', {value}, {low}, {high}, '{unit}')", demo)
 

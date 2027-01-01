@@ -1,7 +1,7 @@
 //! A page may call only tools its own installed manifest explicitly exposes.
-//! No agent or ambient tool dispatcher. The same view policy, generation,
-//! write claim, worker budget and HTTPS transport apply as for server.js.
-use super::super::{execution_code, project, run_approval};
+//! No agent or ambient tool dispatcher. The same view policy, revision,
+//! external action checks, worker budget and HTTPS transport apply as for server.js.
+use super::super::{project, run_approval};
 use super::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -20,19 +20,16 @@ impl Resources {
         id: &str,
         input: PodHttpInput,
     ) -> Result<PodHttpOutput> {
-        let PodHttpInput { revision, generation, request } = input;
-        let generation = generation.context("generation required")?;
+        let PodHttpInput { revision, request } = input;
         ensure!(
             request.method == "POST" && request.content_type.as_deref() == Some("application/json"),
             "expected JSON POST"
         );
         let body = request.body.clone().context("missing body")?;
-        let (mut state, mut req) = self
-            .prepare_action(id, revision, Some(generation), Action::Http(request), Access::Browser)
-            .await?;
+        let (mut state, mut req) =
+            self.prepare_action(id, revision, Action::Http(request), Access::Browser).await?;
         let error = |status, code: &str| PodHttpOutput {
             revision,
-            generation,
             response: PodResponse {
                 status,
                 content_type: "application/json".into(),
@@ -60,10 +57,7 @@ impl Resources {
             return Ok(error(403, "unsupported_scope"));
         }
         req.args = args;
-        req.code = execution_code(&script, true);
-        if state.pg.is_some() {
-            super::super::pg_store::Session::install(&mut req);
-        }
+        req.code = script.code.clone();
         req.tests.clone_from(&script.tests);
         let out = match grants::execute_tool(app, id, &mut state, &script, req).await {
             Ok(out) => out,
@@ -88,20 +82,14 @@ impl Resources {
         let body = json!({"ok":true,"result":out.result}).to_string();
         if let Err(f) =
             unum_proto::runtime::RuntimeFault::check_bytes("CAPSULE_OUTPUT_LIMIT", body.len(), MAX_HTML)
-                .and_then(|_| {
-                    super::super::catalog::storage(
-                        serde_json::to_vec(&out.storage).map_or(usize::MAX, |s| s.len()),
-                    )
-                })
         {
             self.control.report(&f);
             return self.fault_response(id, state, &f).await;
         }
         self.check_scope(app)?;
-        let (revision, generation) = self.commit_pod(id, state, out).await?;
+        self.revalidate_view(id, &state).await?;
         Ok(PodHttpOutput {
             revision,
-            generation,
             response: PodResponse { status: 200, content_type: "application/json".into(), body },
         })
     }
@@ -178,7 +166,6 @@ mod tests {
                 "clock",
                 PodHttpInput {
                     revision: 1,
-                    generation: Some(0),
                     request: PodRequest {
                         path: "/api/__unum/call".into(),
                         method: "POST".into(),
@@ -195,7 +182,6 @@ mod tests {
                 "clock",
                 PodHttpInput {
                     revision: 1,
-                    generation: Some(0),
                     request: PodRequest {
                         path: "/api/list".into(),
                         method: "GET".into(),
@@ -239,7 +225,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn view_sdk_exposes_only_declared_tools_and_commits_once() -> Result<()> {
+    async fn view_sdk_exposes_only_declared_tools_and_rechecks_permissions() -> Result<()> {
         let test = TestApp::new().await?;
         let app = &test.app;
         let r = &app.runtime;
@@ -256,10 +242,10 @@ mod tests {
         let files=Files::from([
             ("capsule.json".into(),json!({"tools":tools}).to_string()),
             ("public/app.html".into(),"<main/>".into()),("public/app.js".into(),String::new()),("public/app.css".into(),String::new()),
-            ("server.js".into(),"export default {async fetch(r,e){return Response.json(await e.storage.get('n'))}}".into()),
-            ("main.js".into(),"export default async ({n},{storage})=>{await storage.set('n',n+1);return n+1}".into()),
-            ("large.js".into(),"export default async (_,{storage})=>{await storage.set('n',99);return 'x'.repeat(131072)}".into()),
-            ("bad.js".into(),"export default async ({n},{storage})=>{await storage.set('n',n);throw Error('private test detail')}".into())]);
+            ("server.js".into(),"export default {async fetch(r,e){return Response.json('storage' in e)}}".into()),
+            ("main.js".into(),"export default async ({n},ctx)=>{if('storage' in ctx || 'db' in ctx || 'DB' in ctx)throw Error();return n+1}".into()),
+            ("large.js".into(),"export default async ()=>{return 'x'.repeat(131072)}".into()),
+            ("bad.js".into(),"export default async ()=>{throw Error('private test detail')}".into())]);
         r.put_pod(
             PodSource {
                 id: "demo".into(),
@@ -274,9 +260,8 @@ mod tests {
             false,
         )
         .await?;
-        let input = |tool: &str, args: Value, generation| PodHttpInput {
+        let input = |tool: &str, args: Value| PodHttpInput {
             revision: 1,
-            generation: Some(generation),
             request: PodRequest {
                 path: "/api/__unum/call".into(),
                 method: "POST".into(),
@@ -292,31 +277,26 @@ mod tests {
             ("host", "tool_failed"),
             ("bad", "tool_failed"),
         ] {
-            let res = call(input(name, args.clone(), 0)).await?;
-            assert_eq!(res.generation, 0);
+            let res = call(input(name, args.clone())).await?;
             assert_eq!(serde_json::from_str::<Value>(&res.response.body)?, json!({"ok":false,"error":code}));
         }
-        let fault = call(input("large", args.clone(), 0)).await?;
+        let fault = call(input("large", args.clone())).await?;
         let result: Value = serde_json::from_str(&fault.response.body)?;
         assert_eq!(result["error"], "CAPSULE_OUTPUT_LIMIT");
-        assert_eq!(fault.generation, 0);
-        assert!(r.snapshot("demo").await?.storage.is_empty());
         assert!(result.get("actual").is_none());
-        assert_eq!(call(input("plus", json!({}), 0)).await?.response.status, 400);
+        assert_eq!(call(input("plus", json!({}))).await?.response.status, 400);
         assert!(
-            r.pod_http(app, "demo", input("plus", args.clone(), 0), Access::Owner(&Policy::default()))
+            r.pod_http(app, "demo", input("plus", args.clone()), Access::Owner(&Policy::default()))
                 .await
                 .is_err()
         );
-        let ok = call(input("plus", args.clone(), 0)).await?;
+        let ok = call(input("plus", args.clone())).await?;
         assert_eq!(serde_json::from_str::<Value>(&ok.response.body)?, json!({"ok":true,"result":5}));
-        assert_eq!(ok.generation, 1);
-        assert!(call(input("plus", args.clone(), 0)).await.is_err());
+        assert_eq!(call(input("plus", args.clone())).await?.response.body, ok.response.body);
         let mut p = app.store.policy().await?;
         p.rules.insert("capsule__demo__plus".into(), Decision::Deny);
         app.store.set_policy(p).await?;
-        assert_eq!(call(input("plus", args, 1)).await?.response.status, 403);
-        assert_eq!(r.snapshot("demo").await?.storage["n"], 5);
+        assert_eq!(call(input("plus", args)).await?.response.status, 403);
         Ok(())
     }
 }

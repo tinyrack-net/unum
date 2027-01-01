@@ -80,8 +80,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
   }
 
-  // Data writes can advance generation without changing the reviewed source.
-  // Resolve it before asking, never between confirmation and the write.
+  // Check the selected source before asking, never between confirmation and the write.
   Future<void> review(PodSummary selected, Future<void> Function(PodSummary) show) => run(() async {
     final current = await _matchingRevision(widget.session, selected);
     if (!mounted) return;

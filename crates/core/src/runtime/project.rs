@@ -11,6 +11,11 @@ pub(super) fn initial_files() -> BTreeMap<String, String> {
 pub(super) const SOURCE_BYTES: usize = 2 * limits::MIB;
 
 pub(super) fn check_sources(files: &BTreeMap<String, String>) -> Result<()> {
+    if let Some(raw) = files.get("capsule.json")
+        && let Ok(root) = serde_json::from_str(raw)
+    {
+        reject_state(&root)?;
+    }
     let mut bytes = 0;
     for (path, text) in files {
         ensure!(!text.contains('\0'), "invalid file");
@@ -72,10 +77,39 @@ impl Snapshot {
         Ok(script_digest(&json!([tool, self.files])))
     }
 }
+fn reject_state(root: &Value) -> Result<()> {
+    for key in [
+        "database",
+        "storage",
+        "kv",
+        "sql",
+        "db",
+        "DB",
+        "postgres",
+        "postgresql",
+        "pg",
+        "pg_host",
+        "db_image",
+        "generation",
+    ] {
+        ensure!(root.get(key).is_none(), "capsule.json {key} is unsupported; capsules are stateless");
+    }
+    Ok(())
+}
+#[test]
+fn rejects_state_declarations_even_when_disabled() {
+    for key in ["database", "storage", "sql", "kv", "db"] {
+        for value in [json!(false), json!(true), Value::Null] {
+            let files =
+                BTreeMap::from([("capsule.json".into(), json!({(key):value,"tools":{}}).to_string())]);
+            assert!(manifest(&files).unwrap_err().to_string().contains("stateless"));
+        }
+    }
+}
 pub(super) fn manifest(files: &BTreeMap<String, String>) -> Result<BTreeMap<String, Value>> {
     let root: Value = serde_json::from_str(files.get("capsule.json").context("missing capsule.json")?)
         .context("invalid capsule.json")?;
-    ensure!(root.get("database").is_none_or(Value::is_boolean), "capsule.json database must be a boolean");
+    reject_state(&root)?;
     if let Some(permissions) = root.get("permissions") {
         super::access::Requests::deserialize(permissions).context("invalid capsule.json permissions")?;
     }
@@ -134,7 +168,7 @@ impl Definition {
         );
         if !validate {
             code.push_str(
-                "return fn(args,{storage,files,fetch,console,tools,browser,DB,db:DB,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
+                "return fn(args,{files,fetch,console,tools,browser,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
             );
         }
         let tests = match d.tests {
@@ -226,8 +260,8 @@ impl Resources {
     pub(super) async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {
         ensure!(!s.has_view, "use capsule_save for interactive capsules");
         let mut tx = self.db.pool.begin().await?;
-        let changed=sqlx::query("UPDATE capsule_projects SET files=$2,revision=revision+1 WHERE owner_id=$1 AND id=$3 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$4").bind(self.db.owner.to_string())
-        .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&mut *tx).await?;
+        let changed=sqlx::query("UPDATE capsule_projects SET files=$2,revision=revision+1 WHERE owner_id=$1 AND id=$3 AND has_view=0 AND (epoch || ':' || revision)=$4").bind(self.db.owner.to_string())
+        .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.stamp).execute(&mut *tx).await?;
         ensure!(changed.rows_affected() == 1, "capsule changed; read again");
         super::access::prune(&mut tx, &self.db.owner.to_string(), name).await?;
         tx.commit().await?;
@@ -282,7 +316,7 @@ impl Resources {
     }
     async fn specs_filtered(&self, isolated: bool) -> Result<Vec<ToolSpec>> {
         let mut specs = Vec::new();
-        // Parse manifests without evaluating user code or loading KV and DB.
+        // Parse manifests without evaluating user code.
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT id,files FROM capsule_projects WHERE owner_id=$1 ORDER BY id")
                 .bind(self.db.owner.to_string())

@@ -173,7 +173,6 @@ void main() {
                 'run': {'description': 'Run the job'},
               },
             },
-            'stored_keys': 1,
           }),
           200,
         );
@@ -183,6 +182,9 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('run'), findsOneWidget);
     expect(find.text('Run the job'), findsOneWidget);
+    expect(find.text('Uninstall'), findsOneWidget);
+    expect(find.text('Reset data'), findsNothing);
+    expect(find.textContaining('Private storage'), findsNothing);
     expect(find.byType(TRSwitch), findsNothing);
   });
 
@@ -256,7 +258,6 @@ void main() {
           return http.Response(
             jsonEncode({
               'revision': revision,
-              'generation': 3,
               'html': 'markup',
               'css': 'style',
               'js': 'script',
@@ -268,14 +269,12 @@ void main() {
         expect(r.method, 'POST');
         expect(jsonDecode(r.body), {
           'revision': 8,
-          'generation': 3,
           'stream': true,
           'request': {'method': 'GET', 'path': '/data'},
         });
         return http.Response(
           jsonEncode({
             'revision': 8,
-            'generation': 3,
             'response': {'status': 200, 'body': 'ok', 'content_type': 'text/plain'},
           }),
           200,
@@ -288,7 +287,6 @@ void main() {
     final result = await api.podHttp(
       pod.id,
       revision: bundle.revision,
-      generation: bundle.generation,
       browser: true,
       request: const PodRequest(method: 'GET', path: '/data'),
     );
@@ -347,13 +345,11 @@ void main() {
         expect(r.headers['authorization'], 'Bearer session-test');
         expect(jsonDecode(r.body), {
           'revision': 4,
-          'generation': 2,
           'request': {'method': 'POST', 'path': '/items', 'body': '{}', 'content_type': 'application/json'},
         });
         return http.Response(
           jsonEncode({
             'revision': 4,
-            'generation': 2,
             'response': {'status': 404, 'body': 'missing', 'content_type': 'text/plain'},
           }),
           200,
@@ -363,11 +359,9 @@ void main() {
     final result = await api.podHttp(
       'shop',
       revision: 4,
-      generation: 2,
       request: const PodRequest(method: 'POST', path: '/items', body: '{}', contentType: 'application/json'),
     );
     expect(result.response.status, 404);
-    expect(result.generation, 2);
     expect(result.response.body, 'missing');
   });
   testWidgets('demo counter renders fresh state after each explicit action', (tester) async {
@@ -385,6 +379,8 @@ void main() {
     await tester.tap(find.text('Subtract'));
     await tester.pumpAndSettle();
     expect(find.text('Count: 6'), findsOneWidget);
+    final fresh = await session.api.runPod('counter-0', revision: 1);
+    expect(fresh.html, contains('Count: 3'));
   });
 
   testWidgets('authenticated native form isolates fields; stale reload never replays', (tester) async {
@@ -414,7 +410,6 @@ void main() {
         return http.Response(
           jsonEncode({
             'revision': revision,
-            'generation': 41,
             'html': '''
 <h2>Welcome</h2><ul><li>One <strong>item</strong></li></ul>
 <script>unsafe</script><a href="https://example.org">unsafe</a><img src="outside">
@@ -446,13 +441,12 @@ void main() {
     expect(requests, hasLength(2));
     await press(tester, find.text('Open capsule'));
     expect(requests, [
-      {'revision': 5, 'generation': null, 'fields': {}},
+      {'revision': 5, 'fields': {}},
       {
         'revision': 5,
-        'generation': 41,
         'fields': {'answer': 'updated', 'id': 'hidden-value', 'action': 'save'},
       },
-      {'revision': 6, 'generation': null, 'fields': {}},
+      {'revision': 6, 'fields': {}},
     ]);
   });
 }

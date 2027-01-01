@@ -116,8 +116,6 @@ class _ResourceSettingsState extends State<ResourceSettings> with CommandLane, S
     'activeSeconds' => l.resourcesActive,
     'wallSeconds' => l.resourcesWall,
     'workers' => l.resourcesWorkers,
-    'sqlCalls' => l.resourcesSqlCalls,
-    'sqlMillis' => l.resourcesSqlMillis,
     'dataCalls' => l.resourcesDataCalls,
     'toolCalls' => l.resourcesToolCalls,
     'fetchSeconds' => l.resourcesFetch,
@@ -143,7 +141,7 @@ class _ResourceSettingsState extends State<ResourceSettings> with CommandLane, S
     final l = context.l10n;
     final data = _data;
     final fields = data?.settings ?? const <ResourceSetting>[];
-    const calls = {'sqlCalls', 'sqlMillis', 'dataCalls', 'toolCalls'};
+    const calls = {'dataCalls', 'toolCalls'};
     const external = {
       'fetchSeconds',
       'connectSeconds',

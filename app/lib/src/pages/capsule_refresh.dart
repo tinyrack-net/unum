@@ -7,7 +7,7 @@ import '../resource_sync.dart' show retryDelay;
 
 /// Client-only details. Never extend the server wire enum or expose a run ID.
 class PageRefreshStatus extends RefreshStatus {
-  const PageRefreshStatus(super.state, {super.message, super.generation, this.error, this.signIn});
+  const PageRefreshStatus(super.state, {super.message, this.error, this.signIn});
   final String? error;
   final Map<String, Object>? signIn;
 }
@@ -115,7 +115,7 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
     _timer?.cancel();
   }
 
-  /// The saved view is on screen. Only the first call of an opening counts.
+  /// The initial view is on screen. Only the first call of an opening counts.
   void opened() {
     if (_opened || _disposed) return;
     _opened = true;
@@ -227,7 +227,6 @@ class CapsuleRefresh extends ChangeNotifier with WidgetsBindingObserver {
           : denied
           ? 'denied'
           : 'failed',
-      generation: status?.generation ?? 0,
     );
   }
 

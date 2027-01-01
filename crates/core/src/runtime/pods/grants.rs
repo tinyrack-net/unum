@@ -2,7 +2,6 @@
 use super::super::{
     Script,
     exchange::{self, Budget, Host, Reply},
-    execution_code,
 };
 use super::{Changed, Resources, Snapshot, https};
 use super::{personal, services};
@@ -35,7 +34,7 @@ fn target(name: &str) -> Result<(&str, &str)> {
     );
     Ok((id, entry))
 }
-async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write: bool) -> Result<Value> {
+async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy) -> Result<Value> {
     ensure!(permitted(policy, name), "capsule unavailable");
     let (id, entry) = target(name)?;
     ensure!(
@@ -43,25 +42,18 @@ async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write:
         "capsule unavailable"
     );
     let source = r.snapshot(id).await?;
-    ensure!(
-        !super::super::pg_store::requested(&source.files),
-        "PostgreSQL requires a live capsule principal"
-    );
     let script = source.script(Some(entry), &args, false)?;
     ensure!(isolated(&script), "capsule requires host access");
     ensure!(args.is_object(), "invalid capsule input");
-    // No nested host grants. Only a POST may commit capsule storage.
     let req = Execution {
-        pg_host: false,
         policy: Default::default(),
         bindings: None,
         live: false,
         modules: source.modules(),
         capsule: true,
         args,
-        code: execution_code(&script, true),
+        code: script.code,
         tests: script.tests,
-        storage: source.storage.clone(),
         inputs: Default::default(),
         responses: Default::default(),
         tool_results: Default::default(),
@@ -70,16 +62,11 @@ async fn capsule(r: &Resources, name: &str, args: Value, policy: &Policy, write:
     ensure!(
         out.error.is_none()
             && out.tests.iter().all(|t| t.error.is_none())
-            && (write || out.storage == source.storage)
             && out.files.is_empty()
             && out.binary_files.is_empty(),
         "capsule failed"
     );
-    if out.storage != source.storage {
-        r.commit_capsule(id, &source.generation, &out.storage).await?;
-    } else {
-        ensure!(r.snapshot(id).await?.generation == source.generation, Changed);
-    }
+    r.check_capsule_stamp(id, &source.stamp).await?;
     Ok(out.result)
 }
 
@@ -210,16 +197,13 @@ impl View<'_> {
     async fn authorized(&mut self, frame: Frame) -> Result<Reply> {
         let Self { app, id, s, .. } = self;
         let r: &Resources = &app.runtime;
-        if let Some(pg) = &s.pg {
-            pg.external(&frame)?;
-        }
         if matches!(
             frame,
             Frame::ViewBody { .. } | Frame::Body { .. } | Frame::Push { .. } | Frame::Finish { .. }
         ) {
             let check = async || -> Result<()> {
                 r.check_scope(app)?;
-                super::super::access::check_stamp(&r.db, id, s.access_revision, Some(s.generation)).await?;
+                super::super::access::check_stamp(&r.db, id, s.access_revision).await?;
                 ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
                 Ok(())
             };
@@ -268,12 +252,11 @@ impl View<'_> {
         }
         let write = !s.read_only;
         let active: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4",
+            "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3",
         )
         .bind(r.db.owner.to_string())
         .bind(*id)
         .bind(s.revision)
-        .bind(s.generation)
         .fetch_one(&r.db.pool)
         .await?;
         ensure!(active == 1 && app.is_active(), Changed);
@@ -284,10 +267,6 @@ impl View<'_> {
         let policy = super::super::access::scoped_policy(&policy, &access);
         let access = super::super::access::effective(access, &policy);
         Ok(match frame {
-            Frame::Db(input) => {
-                ensure!(self.streams.sinks.is_empty(), "finish transfers before SQL");
-                s.pg.as_mut().context("missing database binding")?.call(input).await?
-            }
             Frame::Permissions(_) => Reply::Tool(super::super::net::status(&access).to_string()),
             Frame::Net(mut args) => {
                 ensure!(s.http_post && !s.read_only, "network requires POST");
@@ -299,9 +278,8 @@ impl View<'_> {
                     !super::super::net::authorize(&self.sockets, &access, &mut args)?,
                     "network approval required"
                 );
-                let _guard = super::super::access::credential_use(app).await;
-                ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
-                r.claim_generation(id, s).await?;
+                let guard = super::super::access::credential_use(app).await;
+                guard.validate(r.claim_external_write(id, s)).await?;
                 let approved = super::super::net::endpoint(&self.sockets, &args)?;
                 Reply::Tool(self.sockets.call_authorized(&app.vault, args, &approved).await?.to_string())
             }
@@ -320,11 +298,11 @@ impl View<'_> {
                         || f.binary
                         || f.uses_secrets())
                 {
-                    let _guard = super::super::access::credential_use(app).await;
-                    ensure!(app.store.policy().await?.revision == s.policy_revision, Changed);
+                    let guard = super::super::access::credential_use(app).await;
+                    guard.validate(r.revalidate_view(id, s)).await?;
                     self.streams.capacity(self.budget.policy().fetch_streams)?;
                     if !matches!(f.method.as_str(), "GET" | "HEAD") {
-                        r.claim_generation(id, s).await?;
+                        s.claimed = true;
                     }
                     return self.streams.start(&app.vault, &f, |_| true, self.budget.policy(), 0).await;
                 }
@@ -359,14 +337,13 @@ impl View<'_> {
                 if !name.starts_with("capsule__") && !name.starts_with("mcp__") {
                     ensure!(personal::permitted(&policy, write, &name, &arguments), "tool not permitted");
                 }
-                // Remote tools and other capsules can mutate state even if their
-                // names suggest reads. Only known personal reads are exempt.
+                // Only known personal reads are exempt from external action checks.
                 if write && !personal::is_read(&name) {
                     r.claim_external_write(id, s).await?;
                 }
                 let value = if name.starts_with("capsule__") {
                     ensure!(target(&name)?.0 != *id, "use a shared module inside the same capsule");
-                    capsule(r, &name, arguments, &policy, write).await?
+                    capsule(r, &name, arguments, &policy).await?
                 } else if name.starts_with("mcp__") {
                     services::call(app, &policy, write, &name, arguments).await?
                 } else {
@@ -509,16 +486,12 @@ mod stream_tests {
         app.runtime.put_pod(src, false).await?;
         let a = access::load(app, "stream").await?;
         let mut snapshot = Snapshot {
-            pg: None,
-            epoch: String::new(),
             revision: 1,
-            generation: 0,
             access_revision: a.revision,
             policy_revision: app.store.policy().await?.revision,
             read_only: true,
             http_post: false,
             claimed: false,
-            storage: Default::default(),
         };
         app.runtime.control.apply(1, ResourcePolicy { fetch_streams: 1, ..Default::default() });
         let mut view = View {

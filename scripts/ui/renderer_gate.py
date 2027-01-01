@@ -128,7 +128,11 @@ def check(context):
       return {
         opaque: origin === 'null' && parent !== window,
         parent: denied(() => parent.document),
-        local: denied(() => localStorage), session: denied(() => sessionStorage),
+        // Check both the disabled handle and the opaque parent boundary.
+        local: localStorage === undefined && denied(() =>
+          parent.localStorage),
+        session: sessionStorage === undefined && denied(() =>
+          parent.sessionStorage),
         channel: !window.UnumCapsule && !window.unumCapsuleReply,
         permissions: features.every(f => !document.featurePolicy.allowsFeature(f)),
         rtc: !window.RTCPeerConnection && !window.webkitRTCPeerConnection && !window.RTCIceTransport,

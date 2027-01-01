@@ -48,7 +48,7 @@ pub(super) fn compose(summary: &mut SkillSummary, caps: &Capabilities) -> bool {
                 ]) =>
         {
             summary.files.retain(|path| path != "references/debugging.md" || caps.any(DEBUG));
-            "Capsule source, views, automation and storage contracts."
+            "Stateless capsule source, views, automation and permissions."
         }
         _ => return false,
     };
@@ -129,6 +129,8 @@ mod tests {
         let caps = ["skill_read", "skill_tree", "capsule_create"].into_iter().collect();
         let access = permissions.with_capabilities(&caps);
         let args = json!({"name":"capsule-development"});
+        let storage = json!({"name":"capsule-development", "file":"references/storage.md"});
+        assert!(permissions.call(&skills, "skill_read", &storage).await.is_err());
         let debug = json!({"name":"capsule-development", "file":"references/debugging.md"});
         for tool in ["skill_tree", "skill_read"] {
             assert!(!access.call(&skills, tool, &args).await?.contains("debugging.md"));

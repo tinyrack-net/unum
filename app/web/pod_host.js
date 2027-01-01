@@ -2,6 +2,21 @@
 (() => {
   'use strict';
   function boot(inspect) {
+    // Opaque sandboxing is the security boundary, including for prototype
+    // access and child documents. Fail closed if a host drops that boundary.
+    if (self === top || self.origin !== 'null') return;
+    try { void parent.document; return; } catch {}
+    // Also hide storage handles exposed by some WebViews. Run before any
+    // markup, dependency, capture observer or guest script in this realm.
+    for (const [target, names] of [
+      [window, ['localStorage', 'sessionStorage', 'indexedDB', 'webkitIndexedDB', 'caches',
+        'cookieStore', 'openDatabase', 'webkitRequestFileSystem', 'webkitResolveLocalFileSystemURL']],
+      [navigator, ['storage', 'storageBuckets', 'serviceWorker', 'webkitPersistentStorage', 'webkitTemporaryStorage']],
+      [document, ['hasStorageAccess', 'requestStorageAccess', 'requestStorageAccessFor']],
+    ]) {
+      for (const name of names) Object.defineProperty(target, name, {value:undefined, configurable:false, writable:false});
+    }
+    Object.defineProperty(document, 'cookie', {get:() => '', set:() => {}, configurable:false});
     addEventListener('message', async function start(event) {
       if (event.source !== parent || event.ports.length !== 1) return;
       removeEventListener('message', start);

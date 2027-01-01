@@ -482,7 +482,12 @@ async def reattach(browser, token, size, width, height, cid, files):
         send = host.get_by_role('button', name='Send', exact=True)
         await (send.tap() if mobile else send.click())
         await host.get_by_role('button', name='Remove', exact=True).first.wait_for(state='hidden')
-        await asyncio.wait_for(done.wait(), 5)
+        # This checks persistence and identity, not provider latency. Wait for
+        # the already-submitted turn without ever sending a second request.
+        try:
+            await asyncio.wait_for(done.wait(), 30)
+        except TimeoutError as exc:
+            raise TimeoutError(f'{size}: reattach turn incomplete; messages={len(messages)}, uploads={len(uploads)}') from exc
         [message] = messages
         assert message['text'] == 'Compare the dates.', message
         assert message['attachments'] == message['attachment_refs'] == list(files.values()), message

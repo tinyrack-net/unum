@@ -1,10 +1,9 @@
 {
-  "database": true,
   "permissions": {"network": ["https://github.com","https://kubernetes.io","https://blog.github.com","https://feeds.feedburner.com"]},
   "tools": {
     "collect": {
       "entry": "collect.js",
-      "description": "Fetch RSS/Atom feeds with GET and store new items after setup.",
+      "description": "Fetch RSS/Atom feeds anew and return this batch only.",
       "fetch": [
         {"url":"https://github.com/flutter/flutter/releases.atom","methods":["GET"]},
         {"url":"https://kubernetes.io/feed.xml","methods":["GET"]},
@@ -13,26 +12,27 @@
       ],
       "inputSchema": {
         "type": "object", "additionalProperties": false, "required": ["sources"],
-        "properties": {"sources": {"type":"array", "minItems":1, "items": {
+        "properties": {"sources": {"type":"array", "minItems":1, "maxItems":4, "items": {
           "type":"object", "additionalProperties":false, "required":["id","url"],
-          "properties":{"id":{"type":"string","minLength":1},"url":{"type":"string"}}
+          "properties":{"id":{"type":"string","minLength":1,"maxLength":64},"url":{"type":"string"}}
         }}}
       }
     },
     "search": {
       "entry": "search.js",
-      "description": "Search Radar titles and summaries, optionally filtering saved state and exact tag.",
+      "description": "Fetch RSS/Atom feeds anew and filter this batch by title or summary.",
+      "fetch": [
+        {"url":"https://github.com/flutter/flutter/releases.atom","methods":["GET"]},
+        {"url":"https://kubernetes.io/feed.xml","methods":["GET"]},
+        {"url":"https://blog.github.com/feed/","methods":["GET"]},
+        {"url":"https://feeds.feedburner.com/geeknews-feed","methods":["GET"]}
+      ],
       "inputSchema": {
-        "type":"object", "additionalProperties":false,
-        "properties":{"q":{"type":"string"},"saved":{"type":"boolean"},"tag":{"type":"string"}}
-      }
-    },
-    "update": {
-      "entry": "update.js",
-      "description": "Set saved state and replace tags on one Radar item.",
-      "inputSchema": {
-        "type":"object", "additionalProperties":false, "required":["id","saved","tags"],
-        "properties":{"id":{"type":"string"},"saved":{"type":"boolean"},"tags":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":64}}}
+        "type": "object", "additionalProperties": false, "required": ["sources"],
+        "properties": {"q":{"type":"string","maxLength":120}, "sources": {"type":"array", "minItems":1, "maxItems":4, "items": {
+          "type":"object", "additionalProperties":false, "required":["id","url"],
+          "properties":{"id":{"type":"string","minLength":1,"maxLength":64},"url":{"type":"string"}}
+        }}}
       }
     }
   }

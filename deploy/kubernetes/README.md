@@ -15,28 +15,20 @@ kubectl --context offline kustomize overlays/pvc
 
 ## PostgreSQL bootstrap
 
-1. Have the DBA provision a dedicated PostgreSQL 18.7 cluster. Create three DBA-owned databases `core`, `hub`, `vault`, each with its own same-named LOGIN role. Use NOINHERIT and no superuser, database creation, role creation, replication or RLS bypass privileges. Revoke PUBLIC database access (including unrelated databases) and PUBLIC privileges on each public schema. Grant each login CONNECT and public schema USAGE, CREATE only in its own database. Core also needs CREATE and TEMP on its database and the `pg_trgm` extension available.
-2. Before first startup the **DBA**, not the application, installs `broker.sql` once in `core` using a privileged connection with stop-on-error. Use the bundled file or `crates/core/src/runtime/pg_store/broker.sql` from the matching source revision. Do not grant `core` ownership of the broker, membership in `unum_role_admin` or CREATE on `unum_broker`. Allow generated capsule logins to reach `core` over TLS with SCRAM authentication; do not force connections through a shared login.
-3. The server runs its own migrations, including `0067_capsule_stores.sql`, automatically. Do not apply 0067 manually.
+Use one dedicated PostgreSQL database with an ordinary login as its owner. No superuser, role creation or database creation privileges are needed. The server runs migrations automatically at startup. Start with a fresh database; this does not merge legacy multi-database installations.
+
+Set TLS options in `DATABASE_URL`. For network connections prefer `sslmode=verify-full` with a matching DNS name. For a private CA, mount your own read-only Secret in an overlay and set `sslrootcert` to the mounted file in the URL.
 
 ## Required Secrets
 
-Provision these in the same namespace via your secret manager. Never commit credentials. Use nonempty values and a PostgreSQL DNS name matching the server certificate. Include the following query in the Core `DATABASE_URL` itself (not just a client environment variable), and use the same TLS settings for Hub and Vault:
-
-```text
-?sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt
-```
+Supply these in the same namespace via your secret manager. Never commit credentials.
 
 | Secret | Keys |
 |---|---|
-| unum-core | DATABASE_URL (role `core`, path `/core`); for S3 also CORE_FILES_S3_BUCKET, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and optionally AWS_ENDPOINT |
-| unum-hub | HUB_DATABASE_URL (role `hub`, path `/hub`) |
-| unum-vault | VAULT_DATABASE_URL (role `vault`, path `/vault`) |
-| unum-postgres-ca | ca.crt (trusted PEM CA bundle, mounted read-only at `/run/postgres-ca/ca.crt`) |
+| unum-core | DATABASE_URL (database owner); for S3 also CORE_FILES_S3_BUCKET, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and optionally AWS_ENDPOINT |
 | unum-master-key | master.key (VAULT_KEY_FILE: `/run/keys/master.key`) |
-| unum-capsule-db-key | capsule.key (CAPSULE_DB_KEY_FILE: `/run/capsule-db/capsule.key`) |
 
-Each encryption or derivation key must be **32 raw random bytes** after Secret decoding, not hex or text with a trailing newline. Generate the two keys independently, keep separate backups and restore the original keys with existing data. Both files are mounted read-only, not imported as environment values. The PVC overlay selects only DATABASE_URL from unum-core; configure any additional server settings explicitly in your own overlay.
+The Vault key must be **32 raw random bytes** after Secret decoding, not hex or text with a trailing newline. Back it up and restore the same key with existing data. It is mounted read-only. The PVC overlay selects only DATABASE_URL from unum-core; configure any additional server settings explicitly in your own overlay.
 
 ## Access
 

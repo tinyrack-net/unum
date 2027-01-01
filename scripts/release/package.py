@@ -35,9 +35,8 @@ def render(directory, images):
     compose.mkdir()
     shutil.copytree(DEPLOY / 'security', compose / 'security')
     shutil.copytree(DEPLOY / 'compose-pg', compose / 'compose-pg')
-    broker = 'crates/core/src/runtime/pg_store/broker.sql'
-    shutil.copyfile(ROOT / broker, compose / 'broker.sql')
-    for filename in ('compose.external.yaml', 'compose.s3.yaml', 'compose.oidc.yaml', 'postgres-init.sql',
+    for filename in ('compose.external.yaml', 'compose.external-local.yaml', 'compose.pg-ca.yaml',
+                     'compose.s3.yaml', 'compose.oidc.yaml', 'postgres-init.sql',
                      'compose.browser-disabled.yaml', 'compose.browser-external.yaml'):
         shutil.copyfile(DEPLOY / filename, compose / filename)
     template = (DEPLOY / '.env.example').read_text()
@@ -48,14 +47,8 @@ def render(directory, images):
     docs = ROOT / 'scripts/release/compose'
     shutil.copyfile(docs / 'init.sh', compose / 'init.sh')
     instructions = (docs / 'README.md').read_text(encoding='utf-8')
-    instructions += (
-        '\nThe bundled PostgreSQL installs `./broker.sql` automatically on first initialization. '
-        'For external PostgreSQL, have the DBA install `./broker.sql` once in `core` '
-        'with stop-on-error before first startup.\n'
-    )
     (compose / 'README.md').write_text(instructions, encoding='utf-8')
     source = (DEPLOY / 'compose.yaml').read_text()
-    source = source.replace(f'../{broker}:', './broker.sql:')
     source = source[source.index('# Networks:'):].replace('deploy/.env', '.env')
     source = re.sub(r'^    build: .*\n', '', source, flags=re.M)
     for name, ref in images.items():
@@ -64,7 +57,6 @@ def render(directory, images):
 
     kube = directory / 'kubernetes'
     kube.mkdir()
-    shutil.copyfile(ROOT / broker, kube / 'broker.sql')
     shutil.copytree(DEPLOY / 'security', kube / 'security')
     for file in (DEPLOY / 'kubernetes').rglob('*.yaml'):
         data = file.read_text()
@@ -75,10 +67,6 @@ def render(directory, images):
         target.write_text(data)
     instructions = (DEPLOY / 'kubernetes/README.md').read_text(encoding='utf-8')
     instructions = instructions[instructions.index('Use a dedicated namespace'):].replace(' (source tree: `deploy/security/`)', '')
-    instructions = instructions.replace(
-        f'Use the bundled file or `{broker}` from the matching source revision.',
-        'Use `./broker.sql` from this bundle.',
-    )
     (kube / 'README.md').write_text('# Unum on Kubernetes\n\n' + instructions, encoding='utf-8')
 
 

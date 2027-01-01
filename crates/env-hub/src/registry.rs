@@ -1,6 +1,9 @@
 //! SQL-backed environment registry.
 
-use sqlx::{PgPool, Row};
+use sqlx::{
+    PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -29,6 +32,34 @@ pub struct Registry {
     pool: PgPool,
 }
 
+async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
+    let options: PgConnectOptions = url.parse().context("invalid database URL")?;
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET search_path TO unum_hub").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(options.application_name("unum-hub"))
+        .await
+        .context("connect hub database")?;
+    let mut conn = pool.acquire().await?;
+    let mut migrator = sqlx::migrate!("./migrations/postgres");
+    migrator.dangerous_set_table_name("unum_hub._sqlx_migrations");
+    // Even IF NOT EXISTS requires database CREATE. Skip DDL for provisioned schemas;
+    // otherwise SQLx creates the schema under its database-wide migration lock.
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regnamespace('unum_hub') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        migrator.create_schema("unum_hub");
+    }
+    migrator.run_direct(target, &mut *conn, false).await.context("migrate unum_hub schema")?;
+    Ok(pool)
+}
+
 impl Registry {
     pub async fn load(_dir: &Path, url: Option<&str>) -> Result<Self> {
         #[cfg(any(test, feature = "test-postgres"))]
@@ -42,12 +73,7 @@ impl Registry {
         let url = url
             .filter(|s| s.starts_with("postgres://") || s.starts_with("postgresql://"))
             .context("hub PostgreSQL URL required")?;
-        let pool: PgPool = sqlx::pool::PoolOptions::new()
-            .max_connections(5)
-            .connect(url)
-            .await
-            .context("connect hub database")?;
-        sqlx::migrate!("./migrations/postgres").run(&pool).await?;
+        let pool = migrated_pool(url, None).await?;
         Ok(Self { pool, owner: PRIMARY })
     }
 
@@ -150,9 +176,7 @@ mod tests {
     use super::*;
 
     async fn upgrade(url: &str) -> Result<()> {
-        let pool = PgPool::connect(url).await?;
-        let migrations = sqlx::migrate!("./migrations/postgres");
-        migrations.run_to(1, &pool).await?;
+        let pool = migrated_pool(url, Some(1)).await?;
         let token = new_token();
         let legacy = serde_json::json!({"enabled":true,"name":"workstation","provider":"node","token":token});
         sqlx::query("INSERT INTO environments (name, record) VALUES ('workstation', $1)")
@@ -183,6 +207,36 @@ mod tests {
         assert!(db.list().await?.is_empty());
         assert!(!other.list().await?[0].enabled);
         assert!(db.authenticate("workstation", &token).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_bootstrap_keeps_public_history_separate() -> Result<()> {
+        let url = unum_test_db::fresh().await?;
+        let public = PgPool::connect(&url).await?;
+        sqlx::query("CREATE TABLE public._sqlx_migrations (marker integer)").execute(&public).await?;
+        let (first, second) = tokio::try_join!(migrated_pool(&url, None), migrated_pool(&url, None))?;
+        for pool in [&first, &second] {
+            let mut held = pool.acquire().await?;
+            let mut extra = pool.acquire().await?;
+            for conn in [&mut *held, &mut *extra] {
+                let (path, app): (String, String) = sqlx::query_as(
+                    "SELECT current_setting('search_path'), current_setting('application_name')",
+                )
+                .fetch_one(conn)
+                .await?;
+                assert_eq!(app, "unum-hub");
+                assert_eq!(path, "unum_hub");
+            }
+        }
+        let versions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM unum_hub._sqlx_migrations WHERE success")
+                .fetch_one(&public)
+                .await?;
+        assert_eq!(versions, sqlx::migrate!("./migrations/postgres").iter().count() as i64);
+        assert!(
+            sqlx::query("SELECT marker FROM public._sqlx_migrations").fetch_all(&public).await?.is_empty()
+        );
         Ok(())
     }
 

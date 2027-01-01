@@ -1,4 +1,4 @@
-import { addExpense, expenses, setup } from './lib/expenses.js';
+import { expenses } from './lib/expenses.js';
 
 const escape = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
@@ -10,26 +10,15 @@ export default {
       return request.method === 'GET' ? env.ASSETS.fetch(request) : new Response('찾을 수 없습니다.', { status: 404 });
     }
 
-    let error = '';
+    if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, {status:405});
+    let input = [];
     if (request.method === 'POST') {
-      let fields;
-      try {
-        fields = await request.json();
-      } catch {
-        error = 'JSON 형식을 확인하세요.';
-      }
-      // A migration must finish in a separate POST before any ledger query.
-      if (fields?.action === 'setup') {
-        await setup(env);
-        return api ? Response.json({ready: true}) : new Response('<p>준비 완료</p>', {
-          headers: {'content-type': 'text/html; charset=utf-8'}
-        });
-      }
-      if (!error) error = await addExpense(env, fields);
-      if (api && error) return Response.json({ error }, { status: 400 });
+      const fields = await request.json().catch(() => null);
+      input = api ? fields?.items : [{item:fields?.item, amount:Number(fields?.amount)}];
     }
-    const { total, items } = await expenses(env);
-    if (api) return Response.json({ total, items });
+    const result = expenses(input);
+    if (api) return Response.json(result, {status:result.error ? 400 : 200});
+    const {total = 0, items = [], error} = result;
 
     // Fetch the template with GET even when rendering a submitted form.
     const template = await env.ASSETS.fetch(new Request(request.url));

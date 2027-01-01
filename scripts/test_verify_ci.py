@@ -151,6 +151,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("if: github.event_name == 'pull_request'", flutter)
         self.assertIn('git diff --quiet HEAD^1 HEAD', flutter)
         self.assertIn('scripts/ui/renderer_gate.py', flutter)
+        self.assertIn('app/tool/capsule_storage.py', flutter)
         self.assertIn("if: steps.changes.outputs.compare != 'true'", flutter)
         self.assertIn("if: steps.changes.outputs.compare == 'true'", flutter)
         self.assertIn('--surface-python "$RUNNER_TEMP/surfaces/bin/python"', flutter)

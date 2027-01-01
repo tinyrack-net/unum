@@ -187,7 +187,6 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
     final bundle = await widget.queries.api.podBundle(pod);
     final host = await rootBundle.loadString('web/pod_host.js');
     if (!_active) return null;
-    _bridge.generation = bundle.generation;
     return podShell(host, bundle, internet: pod.internet);
   }
 

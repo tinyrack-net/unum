@@ -107,18 +107,9 @@ jobs:
       - name: Test workspace against private PostgreSQL
         run: |
           python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- cargo test --locked --workspace
-          python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- bash -ec '
-            for test in native_managed_roles native_tls_scram native_radar_roundtrip native_capsule_roundtrip native_capsule_load retired_store_is_fenced_and_preserved postgres_connect_to_resources; do
-              options=()
-              case "$test" in
-                native_tls_scram) options=(--tls);;
-                native_radar_roundtrip) options=(--restart-radar);;
-                retired_store_is_fenced_and_preserved) options=(--restart-retirement);;
-              esac
-              python3 -B tools/pg-capsule-fixture/fixture.py --root "$UNUM_TEST_PG_ROOT" "${options[@]}" -- cargo test --locked -p unum-core --bin unum-server "$test" -- --ignored
-            done'
           python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- python3 -B scripts/test_verify_external.py
           cargo build --locked -p unum-core --bin unum-server
+          python3 -B tools/pg-capsule-fixture/server.py --root "$UNUM_TEST_PG_ROOT" --server target/debug/unum-server
           python3 -B scripts/test_accounts.py
           python3 -B scripts/mock_oidc.py
       - name: Verify data upgrades on PostgreSQL
@@ -178,6 +169,7 @@ jobs:
           "$py" -I -m pip install --only-binary=:all: playwright==1.66.1 pillow==12.2.0
           "$py" -I -m playwright install --with-deps --only-shell chromium
           "$py" -I scripts/ui/renderer_gate.py
+          "$py" -I app/tool/capsule_storage.py
       - name: Check rendered interaction surfaces
         env:
           PLAYWRIGHT_BROWSERS_PATH: '0'

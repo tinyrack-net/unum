@@ -142,6 +142,18 @@ impl Browsers {
     pub(crate) fn saving(&self, profile: Uuid) -> bool {
         self.closings.0.borrow().get(&(self.owner, Some(profile))).is_some_and(|e| e.pending > 0)
     }
+    /// Test synchronization: this isolated browser has no other refreshes.
+    #[cfg(test)]
+    pub(crate) async fn wait_for_save_observer(&self) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.closings.0.receiver_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("refresh never reached the sign-in save barrier");
+    }
+
     /// A close that ends when the returned function is called with its result.
     #[cfg(test)]
     pub(crate) fn hold_close(&self, profile: Uuid) -> impl FnOnce(bool) + use<> {

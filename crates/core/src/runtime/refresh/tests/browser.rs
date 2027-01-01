@@ -113,21 +113,21 @@ async fn calling(app: &UserScope, id: &str, site: &Site, body: &str, calls: &[&s
     granted(app, id, &body, json!(calls), refresh).await
 }
 
-const READ: &str = "const p=await tools.call('browser_open',{url:A+'/'});await storage.set('n',p);";
+const READ: &str = "const p=await tools.call('browser_open',{url:A+'/'});";
 
 /// What a forced refresh sees on the signed-in page.
-async fn seen(app: &Arc<UserScope>) -> Result<String> {
+async fn seen(app: &Arc<UserScope>, id: &str) -> Result<()> {
     let before = app.browsers.open_tabs();
-    start(app, "read", 2, true).await?;
-    let done = finished(app, "read", 2).await;
+    start(app, id, 2, true).await?;
+    let done = finished(app, id, 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
     assert_eq!(app.browsers.open_tabs(), before);
-    let page = app.runtime.snapshot("read").await?.storage["n"].as_str().unwrap().to_owned();
-    Ok(page[page.find("server=").unwrap()..].split_whitespace().collect::<Vec<_>>().join(" "))
+    Ok(())
 }
 
-const SIGNED_IN: &str = "server=true cookie=sid=ok local=me session=none.";
-const SIGNED_OUT: &str = "server=false cookie= local=none session=none.";
+async fn probe(app: &UserScope, site: &Site, id: &str, check: &str) -> Result<()> {
+    capsule(app,id,site,&format!("{READ}const page=p.slice(p.indexOf('server=')).split(/\\s+/).join(' ');if(!({check}))throw Error('sign-in mismatch');")).await
+}
 
 #[tokio::test]
 #[ignore = "requires dedicated Chrome TEST_CDP"]
@@ -158,7 +158,7 @@ async fn chromium_never_leaves_the_approved_sites_and_always_closes_tabs() -> Re
         ("profile", format!("await tools.call('browser_open',{{url:A+'/',profile:'{work}'}})"), true),
     ];
     for (id, body, explained) in cases {
-        capsule(app, id, &site, &format!("{body};await storage.set('n',1)")).await?;
+        capsule(app, id, &site, &body).await?;
         start(app, id, 2, false).await?;
         let done = finished(app, id, 2).await;
         eprintln!("{id}: {:?} {:?}", done.state, done.message);
@@ -172,7 +172,7 @@ async fn chromium_never_leaves_the_approved_sites_and_always_closes_tabs() -> Re
     assert_eq!(site.picked.load(Ordering::SeqCst), 1);
     // Inside the approved site it may click and read without a prompt, under Allow.
     app.store.set_policy(Policy { mode: Mode::Auto, ..Default::default() }).await?;
-    capsule(app, "home", &site, &format!("{}await storage.set('n',1)", click("Home"))).await?;
+    capsule(app, "home", &site, &click("Home")).await?;
     start(app, "home", 2, false).await?;
     assert_eq!(finished(app, "home", 2).await.state, RefreshState::Succeeded);
     // An explicit Ask on the click still stops it.
@@ -201,7 +201,7 @@ fn pick(option: &str) -> String {
     format!(
         "const p=await tools.call('browser_open',{{url:A+'/choose'}});\
          const ref=Number(p.match(/\\[(\\d+)\\] combobox \"Pick\"/)[1]);\
-         await storage.set('n',await tools.call('browser_select',{{ref,value:'{option}'}}));"
+         await tools.call('browser_select',{{ref,value:'{option}'}});"
     )
 }
 
@@ -218,7 +218,7 @@ async fn chromium_selecting_and_waiting_never_return_an_unapproved_page() -> Res
              const ref=Number((p.match(/\\[(\\d+)\\] combobox/)??[])[1]);\
              for(const [name,args] of [{step},['browser_wait',{{text:'outside',timeout_ms:500}}],['browser_snapshot',{{}}]])\
              try{{got.push(await tools.call(name,args))}}catch(e){{got.push('refused '+e)}}\
-             await storage.set('n',got);"
+             return got;"
         )
     };
     let calls = ["browser_open", "browser_select", "browser_wait", "browser_snapshot"];
@@ -232,12 +232,10 @@ async fn chromium_selecting_and_waiting_never_return_an_unapproved_page() -> Res
         calling(app, id, &site, &keep(setup, step), &calls).await?;
         start(app, id, 2, false).await?;
         let done = finished(app, id, 2).await;
-        let kept = app.runtime.snapshot(id).await?.storage.get("n").cloned().unwrap_or_default();
-        eprintln!("{id}: {:?} {:?} {kept}", done.state, done.message);
         assert_eq!(site.escaped.load(Ordering::SeqCst), 0, "{id}");
         assert_eq!(app.browsers.open_tabs(), 0, "{id}");
-        // Catching the error does not help: it ends the run and nothing is stored.
-        assert_eq!((done.state, kept), (RefreshState::Failed, Value::Null), "{id}");
+        // Catching the error does not help: it ends the run.
+        assert_eq!(done.state, RefreshState::Failed, "{id}");
     }
     // Every page really tried to leave, so none of these failed earlier.
     assert_eq!(site.picked.load(Ordering::SeqCst), 5);
@@ -251,7 +249,7 @@ async fn chromium_selecting_and_waiting_inherit_click_and_snapshot_rules() -> Re
     let app = &test.app;
     let site = site().await;
     let wait = "const p=await tools.call('browser_open',{url:A+'/choose'});\
-                await storage.set('n',await tools.call('browser_wait',{text:'inside'}));";
+                await tools.call('browser_wait',{text:'inside'});";
     calling(app, "pick", &site, &pick("again"), &["browser_open", "browser_select"]).await?;
     calling(app, "wait", &site, wait, &["browser_open", "browser_wait"]).await?;
     let run = async |id: &str, rules: &[(&str, Decision)]| {
@@ -269,9 +267,9 @@ async fn chromium_selecting_and_waiting_inherit_click_and_snapshot_rules() -> Re
     {
         for name in [base, own] {
             let ask = run(id, &[(name, Decision::Ask)]).await;
-            assert_eq!((ask.state, ask.generation), (RefreshState::NeedsAttention, 0), "{id} {name}");
+            assert_eq!(ask.state, RefreshState::NeedsAttention, "{id} {name}");
             let deny = run(id, &[(name, Decision::Deny)]).await;
-            assert_eq!((deny.state, deny.generation), (RefreshState::Failed, 0), "{id} {name}");
+            assert_eq!(deny.state, RefreshState::Failed, "{id} {name}");
             assert!(deny.message.unwrap().contains("blocked by your permissions"), "{id} {name}");
         }
         assert_eq!(site.picked.load(Ordering::SeqCst), 0, "{id}");
@@ -290,8 +288,11 @@ async fn chromium_background_runs_see_saved_sign_ins() -> Result<()> {
     let app = &test.app;
     let site = site().await;
     let profile = first_profile(app).await;
-    capsule(app, "read", &site, READ).await?;
-    assert_eq!(seen(app).await?, SIGNED_OUT);
+    probe(app, &site, "out", "page==='server=false cookie= local=none session=none.'").await?;
+    probe(app, &site, "inside", "page==='server=true cookie=sid=ok local=me session=none.'").await?;
+    probe(app, &site, "renewed", "page.includes('sid=ok') && page.includes('renewed=1')").await?;
+    probe(app, &site, "second", "page.includes('local=second') && !page.includes('first')").await?;
+    seen(app, "out").await?;
     let go = |path: &str| Action::Navigate { url: format!("{}{path}", site.origin) };
     let later = Duration::from_millis(2500);
     // Agent actions save after each step. This page signs in later, as an owner
@@ -300,18 +301,18 @@ async fn chromium_background_runs_see_saved_sign_ins() -> Result<()> {
     tab.act(go("/late")).await?;
     tokio::time::sleep(later).await;
     // Still open and in use: neither waited for nor visible.
-    assert_eq!(seen(app).await?, SIGNED_OUT);
+    seen(app, "out").await?;
     drop(tab);
     assert!(app.browsers.saving(profile));
-    assert_eq!(seen(app).await?, SIGNED_IN);
+    seen(app, "inside").await?;
     app.browsers.reset().await?;
-    assert_eq!(seen(app).await?, SIGNED_OUT);
+    seen(app, "out").await?;
     // Signed in from a chat: visible at once, even with its tab still open.
     let conv = app.conversations.draft(None);
     let deps = crate::api::turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
     let open = json!({"profile":profile,"url":format!("{}/enter", site.origin)});
     crate::browser::call(&deps.turn(&conv), "browser_open", &open).await?;
-    assert_eq!(seen(app).await?, SIGNED_IN);
+    seen(app, "inside").await?;
     app.browsers.close(conv.id).await;
     app.browsers.reset().await?;
     // Cookies the site renews during a refresh are kept, over several saves.
@@ -319,12 +320,11 @@ async fn chromium_background_runs_see_saved_sign_ins() -> Result<()> {
     capsule(app, "renew", &site, renew).await?;
     start(app, "renew", 2, true).await?;
     assert_eq!(finished(app, "renew", 2).await.state, RefreshState::Succeeded);
-    let renewed = seen(app).await?;
-    assert!(renewed.contains("sid=ok") && renewed.contains("renewed=1"), "{renewed}");
+    seen(app, "renewed").await?;
     app.browsers.reset().await?;
     // The refresh's page changes its cookies after the owner signed in elsewhere.
     // Its final save must not replace the newer sign-in.
-    let wait = "await storage.set('n',0);const t=Date.now()+9000;while(Date.now()<t){}";
+    let wait = "const t=Date.now()+9000;while(Date.now()<t){}";
     let change = "await tools.call('browser_open',{url:A+'/refreshing'});";
     capsule(app, "slow", &site, &format!("{change}{wait}")).await?;
     start(app, "slow", 2, true).await?;
@@ -336,7 +336,7 @@ async fn chromium_background_runs_see_saved_sign_ins() -> Result<()> {
     tab.act(go("/enter")).await?;
     drop(tab);
     assert_eq!(finished(app, "slow", 2).await.state, RefreshState::Succeeded);
-    assert_eq!(seen(app).await?, SIGNED_IN);
+    seen(app, "inside").await?;
     app.browsers.reset().await?;
     // Two interactive sessions that both opened the site: the last save replaces
     // the other's for the whole site. Documented, and unchanged here.
@@ -346,9 +346,7 @@ async fn chromium_background_runs_see_saved_sign_ins() -> Result<()> {
     first.act(go("/set?first")).await?;
     second.act(go("/set?second")).await?;
     drop((first, second));
-    let last = seen(app).await?;
-    eprintln!("two sessions: {last}");
-    assert!(last.contains("local=second") && !last.contains("first"), "{last}");
+    seen(app, "second").await?;
     Ok(())
 }
 
@@ -360,7 +358,7 @@ async fn chromium_sign_in_socket_follows_the_grant() -> Result<()> {
     let app = &test.app;
     let site = site().await;
     let profile = first_profile(app).await;
-    capsule(app, "read", &site, READ).await?;
+    probe(app, &site, "read", "page==='server=false cookie= local=none session=none.'").await?;
     let (_, token) = test.root.store.create_session("test", None).await?;
     let (origin, server) = serve(crate::api::router(test.root.clone())).await;
     let connect = async |revision: i64| {
@@ -382,7 +380,7 @@ async fn chromium_sign_in_socket_follows_the_grant() -> Result<()> {
         }
     }
     assert!(app.browsers.saving(profile));
-    assert_eq!(seen(app).await?, SIGNED_OUT);
+    seen(app, "read").await?;
     assert!(!app.browsers.saving(profile));
     let closed = async |mut socket: tokio_tungstenite::WebSocketStream<_>| {
         let end = async {
@@ -399,7 +397,7 @@ async fn chromium_sign_in_socket_follows_the_grant() -> Result<()> {
     closed(socket).await;
     app.runtime.set_pod_permission("read", permission(3, Some(true)), &Policy::default()).await?;
     let socket = connect(4).await;
-    let rename = PodManage::Rename { revision: 4, generation: 1, title: "New".into() };
+    let rename = PodManage::Rename { revision: 4, title: "New".into() };
     app.runtime.manage_pod("read", rename, false).await?;
     closed(socket).await;
     let socket = connect(5).await;
@@ -411,7 +409,7 @@ async fn chromium_sign_in_socket_follows_the_grant() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires dedicated Chrome TEST_CDP"]
-async fn chromium_dialog_prevents_even_nested_refresh_writes() -> Result<()> {
+async fn chromium_dialog_blocks_nested_refresh_completion() -> Result<()> {
     let test = app().await?;
     let app = &test.app;
     let site = site().await;
@@ -420,7 +418,7 @@ async fn chromium_dialog_prevents_even_nested_refresh_writes() -> Result<()> {
         let profile = first_profile(app).await;
         let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":[site.origin]}});
         let script = format!(
-            "await tools.call('capsule__inner__collect',{{}});await storage.set('n',1);\
+            "await tools.call('capsule__inner__collect',{{}});\
              await tools.call('browser_open',{{profile:'work',url:'{}/{name}'}});",
             site.origin
         );
@@ -429,8 +427,6 @@ async fn chromium_dialog_prevents_even_nested_refresh_writes() -> Result<()> {
         let result = finished(app, name, 2).await;
         assert_eq!(result.state, RefreshState::NeedsAttention, "{result:?}");
         assert!(!result.message.unwrap().contains("private test message"));
-        assert_eq!(result.generation, 0);
-        assert_eq!(app.runtime.refresh_generation("inner").await?, 0);
         assert_eq!(app.browsers.open_tabs(), 0);
     }
     Ok(())

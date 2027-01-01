@@ -64,7 +64,7 @@ def selection(targets):
 def environment():
     # Build tools need host SDK configuration, not inherited deployment/test addresses.
     prefixes = ('UNUM_', 'CORE_', 'LLM_', 'AWS_', 'DATABASE_', 'HUB_', 'VAULT_', 'ENVD_',
-                'CAPSULE_DB_', 'NATIVE_PG_', 'BROWSER_', 'DOCKER_', 'COMPOSE_', 'TEST_', 'MOCK_', 'MCP_', 'BIFROST_')
+                'CAPSULE_', 'PG', 'NATIVE_PG_', 'BROWSER_', 'DOCKER_', 'COMPOSE_', 'TEST_', 'MOCK_', 'MCP_', 'BIFROST_')
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(prefixes)
            and k.upper() not in ('BASE', 'OUT', 'STACK', 'NET', 'ENV_FILE', 'PYTHONOPTIMIZE')}
     if not env.get('ANDROID_HOME') and not env.get('ANDROID_SDK_ROOT'):

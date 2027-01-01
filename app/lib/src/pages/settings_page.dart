@@ -412,7 +412,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.resources => [
         l.resourcesHeap,
         l.resourcesWorkers,
-        l.resourcesSqlCalls,
+        l.resourcesDataCalls,
         l.resourcesToolCalls,
         l.resourcesRecent,
       ],

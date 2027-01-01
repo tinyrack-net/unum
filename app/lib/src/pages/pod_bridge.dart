@@ -14,9 +14,6 @@ class PodBridge {
   final PodSummary pod;
   final CapsuleRefresh? refresh;
 
-  /// The data version the page last read. Writes must match it exactly.
-  int generation = 0;
-
   /// False only for a definite answer. A view cannot reach anything while the
   /// server is away, so losing the connection keeps the data on screen.
   Future<bool> allowed() async {
@@ -116,41 +113,22 @@ class PodBridge {
           body == null &&
           type == null;
       if (external || path.startsWith('/api/')) {
-        return _send(seq, PodRequest(method: method, path: path, body: body, contentType: type), external);
+        return _send(seq, PodRequest(method: method, path: path, body: body, contentType: type));
       }
     }
     throw const FormatException('Invalid capsule request');
   }
 
-  Future<List<Object?>> _send(int seq, PodRequest request, bool external) async {
-    final latest = refresh?.status?.generation ?? 0;
+  Future<List<Object?>> _send(int seq, PodRequest request) async {
     final PodHttpOutput result;
     try {
-      result = await queries.api.podHttp(
-        pod.id,
-        revision: pod.revision,
-        // A local read adopts whatever is current. A public resource only has
-        // to name the current version; it says nothing about what was read.
-        generation: external
-            ? (latest > generation ? latest : generation)
-            : request.method == 'GET'
-            ? null
-            : generation,
-        browser: true,
-        request: request,
-      );
+      result = await queries.api.podHttp(pod.id, revision: pod.revision, browser: true, request: request);
     } on ApiException catch (e) {
       // Never repeat a write. The page reads again and decides.
-      if (e.expired || const {401, 403, 404, 410}.contains(e.status)) rethrow;
-      if (e.status == 409) {
-        if (!await allowed()) rethrow;
-        return _failure(409, 'Capsule data changed');
-      }
+      if (e.expired || const {401, 403, 404, 409, 410}.contains(e.status)) rethrow;
       if (e.connectionFailure && !e.unauthorized) return _failure(503, 'Server unavailable');
       return _failure(e.status, 'Capsule request failed');
     }
-    if (result.revision != pod.revision) throw StateError('Stale capsule');
-    if (!external) generation = result.generation;
     final r = result.response;
     if (result.stream case final id?) {
       _track(seq, id, 0);

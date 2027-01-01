@@ -31,8 +31,6 @@ impl std::fmt::Display for Changed {
 }
 impl std::error::Error for Changed {}
 
-#[cfg(test)]
-const MAX_STORAGE: usize = unum_proto::runtime::CAPSULE_KV_BYTES;
 const MAX_HTML: usize = unum_proto::runtime::CAPSULE_RESPONSE_BYTES;
 
 fn new_id() -> String {
@@ -53,32 +51,22 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
 // module has no access to bootstrap locals (including files, fetch and tools).
 const BOOTSTRAP: &str = r#"
 const UNUM = Object.freeze({call:tools.call, search:tools.search});
-const writable = args.http ? args.http.method === "POST" : Object.keys(args.fields).length > 0;
-const kv = {
-    get: storage.get,
-    set: writable ? storage.set : () => { throw Error('Capsule storage is read-only on initial render'); },
-    get put() { throw TypeError('Use env.storage.set(key, value) on POST, not put'); }
-};
 "#;
 const LEGACY: &str = r#"
 const render = (await import('./view.js')).default;
 if (typeof render !== 'function') throw Error('Expected a default render function');
-const html = await render(args.fields, {DB, storage: kv, UNUM});
+const html = await render(args.fields, {UNUM});
 if (typeof html !== "string") throw Error("Capsule must return an HTML string");
 return html;
 "#;
 
 struct Snapshot {
-    pg: Option<super::pg_store::Session>,
-    epoch: String,
     policy_revision: u64,
     access_revision: i64,
     revision: i64,
-    generation: i64,
     read_only: bool,
     http_post: bool,
     claimed: bool,
-    storage: BTreeMap<String, Value>,
 }
 
 use crate::policy::{Decision, Policy, capsule_decision};
@@ -193,11 +181,11 @@ fn apply_changes(files: &mut Files, changes: &Value) -> Result<()> {
     Ok(())
 }
 
-fn browser_bundle(files: Files, revision: i64, generation: i64) -> Result<PodBrowser> {
+fn browser_bundle(files: Files, revision: i64) -> Result<PodBrowser> {
+    super::project::check_sources(&files)?;
     let (html, js, css) = browser_files(&files).context("missing browser files")?;
     Ok(PodBrowser {
         revision,
-        generation,
         html: html.into(),
         js: js.into(),
         css: css.into(),
@@ -267,25 +255,18 @@ impl Action {
         Ok(())
     }
 }
-fn execution(
-    code: String,
-    files: Files,
-    action: Action,
-    storage: BTreeMap<String, Value>,
-) -> Result<Execution> {
+fn execution(code: String, files: Files, action: Action) -> Result<Execution> {
     validate_source(&code, &files)?;
     action.validate()?;
     let form = matches!(action, Action::Form(_));
     let mut req = Execution {
-        pg_host: false,
         policy: Default::default(),
         bindings: None,
         capsule: true,
         live: false,
-        code: [BOOTSTRAP, include_str!("capsule_db.js")].concat(),
+        code: BOOTSTRAP.into(),
         modules: Default::default(),
         args: serde_json::json!({}),
-        storage,
         inputs: Default::default(),
         responses: Default::default(),
         tool_results: Default::default(),
@@ -370,29 +351,18 @@ pub(super) async fn preview(args: &Value, control: &std::sync::Arc<super::Contro
         std::iter::once(Files::new()).chain(steps).map(Action::Form).collect()
     };
     ensure!((1..=6).contains(&actions.len()), "invalid preview length");
-    let mut storage = BTreeMap::new();
     let mut views = Vec::new();
     let mut total = 0;
     for action in actions {
-        let read_only = action.read_only();
-        let result =
-            execute(execution(code.into(), files.clone(), action, storage.clone())?, control).await?;
-        let (value, success) = if http {
-            let response = checked_response(&result)?;
-            let success = (200..300).contains(&response.status);
-            (serde_json::to_value(response)?, success)
+        let result = execute(execution(code.into(), files.clone(), action)?, control).await?;
+        let value = if http {
+            serde_json::to_value(checked_response(&result)?)?
         } else {
-            (Value::String(checked_html(&result)?.to_owned()), true)
+            Value::String(checked_html(&result)?.to_owned())
         };
         total += serde_json::to_vec(&value)?.len();
         unum_proto::runtime::RuntimeFault::check_bytes("CAPSULE_OUTPUT_LIMIT", total, MAX_HTML)?;
         views.push(value);
-        if read_only {
-            ensure!(result.storage == storage, "GET is read-only");
-        } else if success {
-            storage = result.storage;
-            super::catalog::storage(serde_json::to_vec(&storage)?.len())?;
-        }
     }
     Ok(serde_json::json!({(if http {"responses"}else{"views"}):views}))
 }
@@ -490,7 +460,6 @@ fn summary(row: sqlx::any::AnyRow) -> Result<PodSummary> {
         icon: card_field(&row, "icon")?,
         color: card_field(&row, "color")?,
         revision: row.try_get("revision")?,
-        generation: row.try_get("generation")?,
     })
 }
 
@@ -537,7 +506,7 @@ async fn create(
     summary(
         sqlx::query(
             "INSERT INTO capsule_projects(owner_id,id,title,code,files,browser,description,icon,color,epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest",
+        RETURNING id,title,description,icon,color,revision,internet,browser,files,personal_data,has_view,refresh_digest",
         ).bind(owner)
         .bind(source.id)
         .bind(source.title)
@@ -554,27 +523,13 @@ async fn create(
 }
 
 // Lock the version before snapshotting source. Use a conditional write.
-// Agent saves only guard
-// revision; management also requires the exact data generation the owner saw.
-async fn lock_pod(
-    owner: &str,
-    conn: &mut sqlx::AnyConnection,
-    id: &str,
-    revision: i64,
-    generation: Option<i64>,
-) -> Result<()> {
+async fn lock_pod(owner: &str, conn: &mut sqlx::AnyConnection, id: &str, revision: i64) -> Result<()> {
     ensure!((1..i64::MAX).contains(&revision), "invalid capsule revision");
-    let query = if let Some(generation) = generation {
-        sqlx::query("UPDATE capsule_projects SET title=title WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4").bind(owner)
-            .bind(id)
-            .bind(revision)
-            .bind(generation)
-    } else {
+    let query =
         sqlx::query("UPDATE capsule_projects SET title=title WHERE owner_id=$1 AND id=$2 AND revision=$3")
             .bind(owner)
             .bind(id)
-            .bind(revision)
-    };
+            .bind(revision);
     let result = query.execute(conn).await?;
     ensure!(result.rows_affected() == 1, Changed);
     Ok(())
@@ -595,7 +550,7 @@ async fn update_card(
     summary(sqlx::query(
         "UPDATE capsule_projects SET title=$2,description=COALESCE($4,description),
         icon=COALESCE($5,icon),color=COALESCE($6,color),revision=revision+1 WHERE owner_id=$1 AND id=$3
-        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest,
+        RETURNING id,title,description,icon,color,revision,internet,browser,files,personal_data,has_view,refresh_digest,
         CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history WHERE owner_id=$1 AND id=$3) THEN 1 ELSE 0 END AS has_history",
     ).bind(owner)
     .bind(title)
@@ -617,7 +572,9 @@ async fn replace(
 ) -> Result<PodSummary> {
     check_title(&source.title)?;
     check_card(source.description.as_deref(), source.icon.as_deref(), source.color.as_deref())?;
-    if has_view {
+    if !has_view {
+        super::project::check_sources(&source.files)?;
+    } else {
         validate_source(&source.code, &source.files)?;
         if !super::project::view_tools(&source.files)?.is_empty() {
             ensure!(super::project::ident(&source.id), "use a short capsule name for tools");
@@ -645,10 +602,10 @@ async fn replace(
     .bind(&source.id)
     .execute(&mut *conn)
     .await?;
-    let mut saved = summary(
+    let saved = summary(
         sqlx::query(
             "UPDATE capsule_projects SET title=$2,code=$3,files=$4,has_view=$6,description=COALESCE($8,description),icon=COALESCE($9,icon),color=COALESCE($10,color),internet=0,browser=$7,personal_data=0,refresh_digest='',revision=revision+1
-        WHERE owner_id=$1 AND id=$5 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,refresh_digest",
+        WHERE owner_id=$1 AND id=$5 RETURNING id,title,description,icon,color,revision,internet,browser,files,personal_data,has_view,refresh_digest",
         ).bind(owner)
         .bind(source.title)
         .bind(source.code)
@@ -660,19 +617,8 @@ async fn replace(
         .fetch_one(&mut *conn)
         .await?,
     )?;
-    if super::access::prune(conn, owner, &saved.id).await? {
-        saved.generation += 1;
-    }
+    super::access::prune(conn, owner, &saved.id).await?;
     Ok(saved)
-}
-
-/// A read that names no generation asks for the current data. If a commit such as a
-/// refresh lands while it runs, read once more instead of failing the view.
-async fn current_read<T, F: Future<Output = Result<T>>>(current: bool, read: impl Fn() -> F) -> Result<T> {
-    match read().await {
-        Err(e) if current && e.is::<Changed>() => read().await,
-        result => result,
-    }
 }
 
 impl Resources {
@@ -811,7 +757,7 @@ impl Resources {
         let saved = if source.revision == 0 {
             create(&owner, &mut tx, source, consent).await?
         } else {
-            lock_pod(&owner, &mut tx, &source.id, source.revision, None).await?;
+            lock_pod(&owner, &mut tx, &source.id, source.revision).await?;
             // Tool-only projects may be removed and recreated at the same revision.
             if let Some(expected) = epoch {
                 let actual: String =
@@ -839,16 +785,16 @@ impl Resources {
         let consent = consent
             && !matches!(change, PodManage::Duplicate { .. })
             && run_decision(&self.db.policy().await?, id) == Decision::Ask;
-        let (revision, generation) = match &change {
-            PodManage::Metadata { revision, generation, .. }
-            | PodManage::Rename { revision, generation, .. }
-            | PodManage::Duplicate { revision, generation, .. }
-            | PodManage::Delete { revision, generation }
-            | PodManage::Restore { revision, generation, .. } => (*revision, *generation),
+        let revision = match &change {
+            PodManage::Metadata { revision, .. }
+            | PodManage::Rename { revision, .. }
+            | PodManage::Duplicate { revision, .. }
+            | PodManage::Delete { revision }
+            | PodManage::Restore { revision, .. } => *revision,
         };
         let owner = self.db.owner.to_string();
         let mut tx = self.db.pool.begin().await?;
-        lock_pod(&owner, &mut tx, id, revision, Some(generation)).await?;
+        lock_pod(&owner, &mut tx, id, revision).await?;
         ensure!(
             matches!(
                 &change,
@@ -892,7 +838,6 @@ impl Resources {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-                super::access::clear(&mut tx, &owner, id).await?;
                 self.db.clear_capsule_rules(&mut tx, id).await?;
                 // Cascades history. The durable reservation contains the ID alone.
                 sqlx::query("DELETE FROM capsule_projects WHERE owner_id=$1 AND id=$2")
@@ -916,6 +861,7 @@ impl Resources {
         };
         tx.commit().await?;
         if result.is_none() {
+            self.refreshes.forget(self.db.owner, id);
             self.db.changed("policy");
             self.db.changed("instructions");
         }
@@ -1018,20 +964,19 @@ impl Resources {
     pub(crate) async fn pod_browser(&self, id: &str, revision: i64) -> Result<PodBrowser> {
         check_id(id)?;
         // Read consent, versions and exact assets together, without executing server.js.
-        let row = sqlx::query(
-            "SELECT revision,generation,browser,files FROM capsule_projects WHERE owner_id=$1 AND id=$2",
-        )
-        .bind(self.db.owner.to_string())
-        .bind(id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let row =
+            sqlx::query("SELECT revision,browser,files FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+                .bind(self.db.owner.to_string())
+                .bind(id)
+                .fetch_one(&self.db.pool)
+                .await?;
         ensure!(row.try_get::<i64, _>("revision")? == revision, Changed);
         ensure!(
             browser_enabled(&self.db.policy().await?, id, row.try_get::<i64, _>("browser")? == 1),
             "browser not permitted"
         );
         let files = serde_json::from_str(row.try_get("files")?)?;
-        browser_bundle(files, revision, row.try_get("generation")?)
+        browser_bundle(files, revision)
     }
 
     fn check_scope(&self, app: &crate::UserScope) -> Result<()> {
@@ -1053,23 +998,14 @@ impl Resources {
         policy: &crate::policy::Policy,
     ) -> Result<PodView> {
         self.check_scope(app)?;
-        let current = input.generation.is_none() && input.fields.is_empty();
-        current_read(current, || async {
-            let (mut snapshot, req) = self.prepare_pod_with_policy(id, input.clone(), policy).await?;
-            let out = grants::execute(app, id, &mut snapshot, req).await?;
-            self.finish_pod(id, snapshot, out).await
-        })
-        .await
+        let (mut snapshot, req) = self.prepare_pod_with_policy(id, input, policy).await?;
+        let out = grants::execute(app, id, &mut snapshot, req).await?;
+        self.finish_pod(id, snapshot, out).await
     }
 
     #[cfg(test)]
     async fn prepare_pod(&self, id: &str, input: PodInput) -> Result<(Snapshot, Execution)> {
         self.prepare_pod_with_policy(id, input, &Default::default()).await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn prepare_pod_generation(&self, id: &str, input: PodInput) -> Result<i64> {
-        Ok(self.prepare_pod(id, input).await?.0.generation)
     }
 
     async fn prepare_pod_with_policy(
@@ -1079,24 +1015,16 @@ impl Resources {
         policy: &crate::policy::Policy,
     ) -> Result<(Snapshot, Execution)> {
         check_id(id)?;
-        let PodInput { revision, generation, fields } = input;
-        self.prepare_action(id, revision, generation, Action::Form(fields), Access::Owner(policy)).await
+        let PodInput { revision, fields } = input;
+        self.prepare_action(id, revision, Action::Form(fields), Access::Owner(policy)).await
     }
-    // The browser route is owner-authenticated. Do not execute server.js or
-    // advance the local generation for external subresource requests.
-    async fn check_internet(&self, id: &str, revision: i64, generation: i64) -> Result<()> {
-        let row = sqlx::query(
-            "SELECT revision,generation,browser FROM capsule_projects WHERE owner_id=$1 AND id=$2",
-        )
-        .bind(self.db.owner.to_string())
-        .bind(id)
-        .fetch_one(&self.db.pool)
-        .await?;
-        ensure!(
-            row.try_get::<i64, _>("revision")? == revision
-                && row.try_get::<i64, _>("generation")? == generation,
-            Changed
-        );
+    async fn check_internet(&self, id: &str, revision: i64) -> Result<()> {
+        let row = sqlx::query("SELECT revision,browser FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+            .bind(self.db.owner.to_string())
+            .bind(id)
+            .fetch_one(&self.db.pool)
+            .await?;
+        ensure!(row.try_get::<i64, _>("revision")? == revision, Changed);
         let p = self.db.policy().await?;
         ensure!(browser_enabled(&p, id, row.try_get::<i64, _>("browser")? == 1), "internet not permitted");
         Ok(())
@@ -1113,13 +1041,12 @@ impl Resources {
         if matches!(access, Access::Browser)
             && (input.request.path.starts_with("https://") || input.request.path.starts_with("http://"))
         {
-            let PodHttpInput { revision, generation, request } = input;
-            let generation = generation.context("generation required")?;
+            let PodHttpInput { revision, request } = input;
             ensure!(
                 request.method == "GET" && request.body.is_none() && request.content_type.is_none(),
                 "GET only"
             );
-            self.check_internet(id, revision, generation).await?;
+            self.check_internet(id, revision).await?;
             let origin = reqwest::Url::parse(&request.path)?.origin().ascii_serialization();
             let global = app.store.policy().await?;
             let access = super::access::effective(super::access::load(app, id).await?, &global);
@@ -1134,13 +1061,13 @@ impl Resources {
                     };
                     PodResponse { status: 502, content_type: "text/plain".into(), body }
                 });
-            self.check_internet(id, revision, generation).await?;
+            self.check_internet(id, revision).await?;
             ensure!(
                 app.store.policy().await?.revision == global.revision
                     && super::access::load(app, id).await?.revision == access.revision,
                 Changed
             );
-            return Ok(PodHttpOutput { revision, generation, response });
+            return Ok(PodHttpOutput { revision, response });
         }
         // Reserved bridge routes never fall through to capsule-authored HTTP handlers.
         if input.request.path.starts_with("/api/__unum/") {
@@ -1163,8 +1090,7 @@ impl Resources {
         self.check_scope(app)?;
         check_id(id)?;
         let stream = input.stream;
-        let input =
-            PodHttpInput { revision: input.revision, generation: input.generation, request: input.request };
+        let input = PodHttpInput { revision: input.revision, request: input.request };
         if !stream || input.request.path.starts_with("/api/__unum/") {
             return Ok(PodBridgeOutput {
                 output: self.pod_http(app, id, input, Access::Browser).await?,
@@ -1172,40 +1098,30 @@ impl Resources {
             });
         }
         if input.request.path.starts_with("http://") || input.request.path.starts_with("https://") {
-            let PodHttpInput { revision, generation, request } = input;
-            let generation = generation.context("generation required")?;
+            let PodHttpInput { revision, request } = input;
             ensure!(
                 request.method == "GET" && request.body.is_none() && request.content_type.is_none(),
                 "GET only"
             );
-            self.check_internet(id, revision, generation).await?;
+            self.check_internet(id, revision).await?;
             let origin = https::check_url(&request.path)?.origin().ascii_serialization();
             let policy = app.store.policy().await?;
             let access = super::access::effective(super::access::load(app, id).await?, &policy);
             ensure!(access.network.get(&origin).is_some_and(|v| v == "allow"), "network not permitted");
             let (response, body) = https::frontend_stream(&request.path, self.control.policy()).await?;
-            self.check_internet(id, revision, generation).await?;
-            super::access::check_stamp(&self.db, id, access.revision, Some(generation)).await?;
+            self.check_internet(id, revision).await?;
+            super::access::check_stamp(&self.db, id, access.revision).await?;
             ensure!(app.store.policy().await?.revision == policy.revision, Changed);
             let stream = if matches!(response.status, 204 | 205 | 304) {
                 None
             } else {
                 Some(
                     self.deliveries
-                        .insert(
-                            app,
-                            session,
-                            id,
-                            revision,
-                            generation,
-                            policy.revision,
-                            access.revision,
-                            body,
-                        )
+                        .insert(app, session, id, revision, policy.revision, access.revision, body)
                         .await?,
                 )
             };
-            return Ok(PodBridgeOutput { output: PodHttpOutput { revision, generation, response }, stream });
+            return Ok(PodBridgeOutput { output: PodHttpOutput { revision, response }, stream });
         }
         let (output, stream) = self.local_http(app, id, input, Access::Browser, Some(session)).await?;
         Ok(PodBridgeOutput { output, stream })
@@ -1218,95 +1134,73 @@ impl Resources {
         access: Access<'_>,
         session: Option<uuid::Uuid>,
     ) -> Result<(PodHttpOutput, Option<uuid::Uuid>)> {
-        let current = input.generation.is_none() && input.request.method == "GET";
-        current_read(current, || async {
-            let action = Action::Http(input.request.clone());
-            let (mut snapshot, req) =
-                self.prepare_action(id, input.revision, input.generation, action, access).await?;
-            let execution = if session.is_some() {
-                Box::pin(grants::browser_response(app, id, &mut snapshot, req)).await
-            } else {
-                Box::pin(grants::execute(app, id, &mut snapshot, req)).await.map(|out| (out, None))
-            };
-            let (out, body) = match execution {
-                Ok(out) => out,
-                Err(e) => {
-                    if let Some(fault) = e.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
-                        return self.fault_response(id, snapshot, fault).await.map(|v| (v, None));
-                    }
-                    if snapshot.claimed && !e.is::<Changed>() {
-                        return self.uncertain_response(id, snapshot).await.map(|v| (v, None));
-                    }
-                    return Err(e);
+        let action = Action::Http(input.request);
+        let (mut snapshot, req) = self.prepare_action(id, input.revision, action, access).await?;
+        let execution = if session.is_some() {
+            Box::pin(grants::browser_response(app, id, &mut snapshot, req)).await
+        } else {
+            Box::pin(grants::execute(app, id, &mut snapshot, req)).await.map(|out| (out, None))
+        };
+        let (out, body) = match execution {
+            Ok(out) => out,
+            Err(e) => {
+                if let Some(fault) = e.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
+                    return self.fault_response(id, snapshot, fault).await.map(|v| (v, None));
                 }
-            };
-            if let Some(fault) = &out.fault {
-                return self.fault_response(id, snapshot, fault).await.map(|v| (v, None));
+                if snapshot.claimed && !e.is::<Changed>() {
+                    return self.uncertain_response(id, snapshot).await.map(|v| (v, None));
+                }
+                return Err(e);
             }
-            let response = match checked_response(&out) {
-                Err(e) => {
-                    if let Some(f) = e.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
-                        self.control.report(f);
-                        return self.fault_response(id, snapshot, f).await.map(|v| (v, None));
-                    }
-                    if snapshot.claimed {
-                        return self.uncertain_response(id, snapshot).await.map(|v| (v, None));
-                    }
-                    return Err(e);
+        };
+        if let Some(fault) = &out.fault {
+            return self.fault_response(id, snapshot, fault).await.map(|v| (v, None));
+        }
+        let response = match checked_response(&out) {
+            Err(e) => {
+                if let Some(f) = e.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
+                    self.control.report(f);
+                    return self.fault_response(id, snapshot, f).await.map(|v| (v, None));
                 }
-                Ok(response) if !snapshot.read_only && (200..300).contains(&response.status) => {
-                    if let Err(f) = super::catalog::storage(serde_json::to_vec(&out.storage)?.len()) {
-                        self.control.report(&f);
-                        return self.fault_response(id, snapshot, &f).await.map(|v| (v, None));
-                    }
-                    response
+                if snapshot.claimed {
+                    return self.uncertain_response(id, snapshot).await.map(|v| (v, None));
                 }
-                Ok(response) => response,
-            };
-            let mut stream = None;
-            if let (Some(session), Some(body)) = (session, body) {
-                ensure!(response.body.is_empty(), "duplicate response body");
-                // Reserve before commit. A handle is disclosed only on success;
-                // no network or local POST is replayed if delivery fails.
-                let advance = !snapshot.read_only
-                    && (200..300).contains(&response.status)
-                    && !(snapshot.claimed
-                        && !snapshot.pg.as_ref().is_some_and(|pg| pg.dirty())
-                        && out.storage == snapshot.storage);
-                let generation =
-                    snapshot.generation.checked_add(i64::from(advance)).context("generation overflow")?;
-                match self
-                    .deliveries
-                    .insert(
-                        app,
-                        session,
-                        id,
-                        snapshot.revision,
-                        generation,
-                        snapshot.policy_revision,
-                        snapshot.access_revision,
-                        body,
-                    )
-                    .await
-                {
-                    Ok(key) => stream = Some(key),
-                    Err(_) if snapshot.claimed => {
-                        return self.uncertain_response(id, snapshot).await.map(|v| (v, None));
-                    }
-                    Err(e) => return Err(e),
-                }
+                return Err(e);
             }
-            match self.finish_http(id, snapshot, out, response).await {
-                Ok(value) => Ok((value, stream)),
-                Err(e) => {
-                    if let Some(key) = stream {
-                        self.deliveries.discard(key);
-                    }
-                    Err(e)
+            Ok(response) => response,
+        };
+        let mut stream = None;
+        if let (Some(session), Some(body)) = (session, body) {
+            ensure!(response.body.is_empty(), "duplicate response body");
+            match self
+                .deliveries
+                .insert(
+                    app,
+                    session,
+                    id,
+                    snapshot.revision,
+                    snapshot.policy_revision,
+                    snapshot.access_revision,
+                    body,
+                )
+                .await
+            {
+                Ok(key) => stream = Some(key),
+                Err(_) if snapshot.claimed => {
+                    return self.uncertain_response(id, snapshot).await.map(|v| (v, None));
                 }
+                Err(e) => return Err(e),
             }
-        })
-        .await
+        }
+        match self.finish_http(id, snapshot, response).await {
+            Ok(value) => Ok((value, stream)),
+            Err(e) => {
+                if let Some(key) = stream {
+                    self.deliveries.discard(key);
+                }
+                Err(e)
+            }
+        }
     }
     async fn uncertain_response(&self, id: &str, snapshot: Snapshot) -> Result<PodHttpOutput> {
         self.fault_response(
@@ -1321,28 +1215,14 @@ impl Resources {
         )
         .await
     }
-    // A fault is never a write proposal. Recheck grants and generation as for
-    // a read. Do not imply an earlier external claim is safe to repeat.
     async fn fault_response(
         &self,
         id: &str,
-        mut snapshot: Snapshot,
+        snapshot: Snapshot,
         fault: &unum_proto::runtime::RuntimeFault,
     ) -> Result<PodHttpOutput> {
         let uncertain = snapshot.claimed;
-        snapshot.read_only = true;
-        let out = Output {
-            fault: None,
-            storage: snapshot.storage.clone(),
-            tests: vec![],
-            trace: vec![],
-            log: String::new(),
-            result: Value::Null,
-            files: Default::default(),
-            binary_files: Default::default(),
-            error: None,
-        };
-        let (revision, generation) = self.commit_pod(id, snapshot, out).await?;
+        let revision = self.revalidate_view(id, &snapshot).await?;
         let error = if uncertain { "outcome_unknown" } else { fault.code.as_str() };
         let message =
             if uncertain { "The result of an external action is unknown." } else { fault.message() };
@@ -1352,51 +1232,38 @@ impl Resources {
         .to_string();
         Ok(PodHttpOutput {
             revision,
-            generation,
             response: PodResponse { status: 500, content_type: "application/json".into(), body },
         })
     }
     async fn finish_http(
         &self,
         id: &str,
-        mut snapshot: Snapshot,
-        mut out: Output,
+        snapshot: Snapshot,
         response: PodResponse,
     ) -> Result<PodHttpOutput> {
         if !snapshot.read_only && !(200..300).contains(&response.status) {
-            // Don't hand the bridge a fresh generation for retrying an uncertain write.
             ensure!(!snapshot.claimed, Changed);
-            // Discard failed writes, but still check both versions before returning.
-            out.storage = snapshot.storage.clone();
-            snapshot.read_only = true;
         }
-        let (revision, generation) = self.commit_pod(id, snapshot, out).await?;
-        Ok(PodHttpOutput { revision, generation, response })
+        let revision = self.revalidate_view(id, &snapshot).await?;
+        Ok(PodHttpOutput { revision, response })
     }
     async fn prepare_action(
         &self,
         id: &str,
         revision: i64,
-        generation: Option<i64>,
         action: Action,
         access: Access<'_>,
     ) -> Result<(Snapshot, Execution)> {
         let read_only = action.read_only();
-        ensure!(read_only || generation.is_some(), "capsule generation required");
-        // A single statement snapshots both versions. Don't hold a connection
-        // while the disposable child runs.
+
         let row = sqlx::query(
-            "SELECT epoch,code,files,revision,generation,storage,browser,personal_data FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=1",
+            "SELECT code,files,revision,browser FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND has_view=1",
         ).bind(self.db.owner.to_string())
         .bind(id)
         .fetch_optional(&self.db.pool)
         .await?
         .context("capsule not found")?;
-        let current: i64 = row.try_get("generation")?;
-        ensure!(
-            revision == row.try_get::<i64, _>("revision")? && generation.is_none_or(|g| g == current),
-            Changed
-        );
+        ensure!(revision == row.try_get::<i64, _>("revision")?, Changed);
         let live;
         let p = match access {
             Access::Owner(p) => p,
@@ -1407,33 +1274,18 @@ impl Resources {
         };
         ensure!(view_allowed(p, id), "capsule not permitted");
         let files: Files = serde_json::from_str(row.try_get("files")?)?;
-        let pg = if super::pg_store::requested(&files) {
-            Some(
-                super::pg_store::Session::bind(
-                    &self.db,
-                    id,
-                    read_only,
-                    self.control.policy(),
-                    &self.control,
-                    &format!("{}:{revision}:{current}", row.try_get::<String, _>("epoch")?),
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
         let snapshot = Snapshot {
-            pg,
-            epoch: row.try_get("epoch")?,
             policy_revision: p.revision,
-            access_revision: super::access::load_db(&self.db, id).await?.revision,
+            access_revision: {
+                let grants = super::access::load_db(&self.db, id).await?;
+                ensure!(grants.source_revision == revision, Changed);
+                grants.revision
+            },
 
             revision,
-            generation: current,
             read_only,
             http_post: matches!(&action, Action::Http(r) if r.method == "POST"),
             claimed: false,
-            storage: serde_json::from_str(row.try_get("storage")?)?,
         };
         if matches!(access, Access::Browser) {
             ensure!(
@@ -1449,106 +1301,30 @@ impl Resources {
         } else {
             None
         };
-        let mut req = execution(row.try_get("code")?, files, action, snapshot.storage.clone())?;
-        if snapshot.pg.is_some() {
-            super::pg_store::Session::install(&mut req);
-        }
+        let mut req = execution(row.try_get("code")?, files, action)?;
         if let Some(raw) = manifest {
             req.args["view_manifest"] = Value::String(raw);
         }
         Ok((snapshot, req))
     }
 
-    // Commit the claim before dispatch, without holding a connection across host calls.
-    // Even cancellation, process exit or a failed local commit must not release it.
     async fn claim_external_write(&self, id: &str, s: &mut Snapshot) -> Result<()> {
         ensure!(!s.read_only, "write not permitted");
-        if s.claimed {
-            return Ok(());
-        }
-        let policy = self.db.policy().await?;
-        ensure!(
-            policy.revision == s.policy_revision
-                && view_allowed(&policy, id)
-                && super::access::load_db(&self.db, id).await?.revision == s.access_revision,
-            Changed
-        );
-        self.claim_generation(id, s).await
-    }
-
-    // Socket traffic and personal writes share the same non-replayable POST claim.
-    async fn claim_generation(&self, id: &str, s: &mut Snapshot) -> Result<()> {
-        if s.claimed {
-            return Ok(());
-        }
-        let next = s.generation.checked_add(1).context("capsule generation overflow")?;
-        let updated = sqlx::query(
-            "UPDATE capsule_projects SET generation=$2 WHERE owner_id=$1 AND id=$3 AND revision=$4 AND generation=$5 AND has_view=1",
-        ).bind(self.db.owner.to_string())
-        .bind(next)
-        .bind(id)
-        .bind(s.revision)
-        .bind(s.generation)
-        .execute(&self.db.pool)
-        .await?;
-        ensure!(updated.rows_affected() == 1, Changed);
-        s.generation = next;
+        self.revalidate_view(id, s).await?;
         s.claimed = true;
         Ok(())
     }
 
     async fn finish_pod(&self, id: &str, snapshot: Snapshot, out: Output) -> Result<PodView> {
         let html = checked_html(&out)?.to_owned();
-        let (revision, generation) = self.commit_pod(id, snapshot, out).await?;
-        Ok(PodView { revision, generation, html })
+        let revision = self.revalidate_view(id, &snapshot).await?;
+        Ok(PodView { revision, html })
     }
-    async fn commit_pod(&self, id: &str, snapshot: Snapshot, out: Output) -> Result<(i64, i64)> {
+    async fn revalidate_view(&self, id: &str, snapshot: &Snapshot) -> Result<i64> {
         let p = self.db.policy().await?;
         ensure!(snapshot.policy_revision == p.revision && view_allowed(&p, id), Changed);
-        ensure!(super::access::load_db(&self.db, id).await?.revision == snapshot.access_revision, Changed);
-        let Snapshot { revision, mut generation, read_only, claimed, storage, pg, epoch, .. } = snapshot;
-        if !read_only && let Some(pg) = pg {
-            if claimed && !pg.dirty() && out.storage == storage {
-                let stamp = format!("{epoch}:{revision}:{generation}");
-                self.check_capsule_stamp(id, &stamp).await?;
-                return Ok((revision, generation));
-            }
-            pg.finish(&format!("{epoch}:{revision}:{generation}"), p.revision, &out.storage).await?;
-            return Ok((revision, generation + 1));
-        }
-        // A claim already consumed the submission. If local data also changes, advance
-        // again: readers and tools could have observed the intermediate generation.
-        if read_only || (claimed && out.storage == storage) {
-            let current: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM capsule_projects WHERE owner_id=$1 AND id=$2 AND revision=$3 AND generation=$4",
-            ).bind(self.db.owner.to_string())
-            .bind(id)
-            .bind(revision)
-            .bind(generation)
-            .fetch_one(&self.db.pool)
-            .await?;
-            ensure!(current == 1, Changed);
-            // Even mutating an object returned by get() must not persist.
-            ensure!(out.storage == storage, "capsule initial render is read-only");
-        } else {
-            let data = serde_json::to_string(&out.storage)?;
-            super::catalog::storage(data.len())?;
-            // Even a local-only no-op must consume the submitted generation.
-            let next = generation.checked_add(1).context("capsule generation overflow")?;
-            let updated = sqlx::query(
-                "UPDATE capsule_projects SET storage=$2,generation=$3 WHERE owner_id=$1 AND id=$4 AND revision=$5 AND generation=$6",
-            ).bind(self.db.owner.to_string())
-            .bind(data)
-            .bind(next)
-            .bind(id)
-            .bind(revision)
-            .bind(generation)
-            .execute(&self.db.pool)
-            .await?;
-            ensure!(updated.rows_affected() == 1, Changed);
-            generation = next;
-        }
-        Ok((revision, generation))
+        super::access::check_stamp(&self.db, id, snapshot.access_revision).await?;
+        Ok(snapshot.revision)
     }
 }
 
@@ -1574,16 +1350,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_id_has_independent_history_state_and_reservations() -> Result<()> {
+    async fn same_id_has_independent_history_and_reservations() -> Result<()> {
         let primary = resources().await?;
         let other = primary.test_user().await?;
         primary.put_pod(source("demo"), false).await?;
         assert!(other.pods().await?.is_empty());
         assert!(other.pod_source("demo").await.is_err());
         assert!(other.pod_history("demo").await.is_err());
-        assert!(
-            other.manage_pod("demo", PodManage::Delete { revision: 1, generation: 0 }, false).await.is_err()
-        );
+        assert!(other.manage_pod("demo", PodManage::Delete { revision: 1 }, false).await.is_err());
         let mut second = source("demo");
         second.code = "// other".into();
         other.put_pod(second, false).await?;
@@ -1594,13 +1368,9 @@ mod tests {
         }
         assert_eq!(primary.pod_revision("demo", 1).await?.code, source("demo").code);
         assert_eq!(other.pod_revision("demo", 1).await?.code, "// other");
-        let snap = other.snapshot("demo").await?;
-        other.commit_capsule("demo", &snap.generation, &BTreeMap::from([("k".into(), json!(1))])).await?;
-        assert!(primary.snapshot("demo").await?.storage.is_empty());
-        primary.manage_pod("demo", PodManage::Delete { revision: 2, generation: 0 }, false).await?;
+        primary.manage_pod("demo", PodManage::Delete { revision: 2 }, false).await?;
         assert!(primary.put_pod(source("demo"), false).await.is_err());
         assert_eq!(other.pod_history("demo").await?.len(), 2);
-        assert_eq!(other.snapshot("demo").await?.storage["k"], 1);
         Ok(())
     }
 
@@ -1617,12 +1387,8 @@ mod tests {
         }
     }
 
-    fn submit(generation: i64) -> PodInput {
-        PodInput {
-            revision: 1,
-            generation: Some(generation),
-            fields: BTreeMap::from([("action".into(), "increment".into())]),
-        }
+    fn submit() -> PodInput {
+        PodInput { revision: 1, fields: BTreeMap::from([("action".into(), "increment".into())]) }
     }
 
     // The unit-test executable is not unum-server. Exercise the parent-side
@@ -1634,7 +1400,6 @@ mod tests {
             trace: vec![],
             error: None,
             log: String::new(),
-            storage: BTreeMap::from([("count".into(), json!(1))]),
             result: json!("<p>1</p>"),
             files: Default::default(),
             binary_files: Default::default(),
@@ -1684,13 +1449,10 @@ mod tests {
         }
         let digest = r.schedule_digest("math", Some("sum"), &json!({})).await?;
         let original = r.snapshot("math").await?;
-        let state = BTreeMap::from([("n".to_owned(), json!(9))]);
-        r.commit_capsule("math", &original.generation, &state).await?;
-        let stamp = r.snapshot("math").await?.generation;
         let mut src = r.pod_source("math").await?;
         src.files.insert("server.js".into(), "export default {}".into());
         let saved = r.put_pod(src, false).await?;
-        assert!(saved.has_view && saved.generation == 1);
+        assert!(saved.has_view);
         assert_eq!(saved.tools, ["sum"]);
         assert_eq!(r.schedulable_capsules().await?, ["math"]);
         assert!(serde_json::to_value(&saved)?.get("agent_tools").is_none());
@@ -1698,29 +1460,23 @@ mod tests {
         assert_eq!(r.capsule_specs().await?[0].function.name, "capsule__math__sum");
         assert_eq!(r.isolated_capsule_tools().await?, ["capsule__math__sum"]);
         assert_ne!(r.schedule_digest("math", Some("sum"), &json!({})).await?, digest);
-        assert!(r.check_capsule_stamp("math", &stamp).await.is_err());
-        assert!(r.commit_capsule("math", &stamp, &state).await.is_err());
+        assert!(r.check_capsule_stamp("math", &original.stamp).await.is_err());
         assert!(
             r.manage("capsule_write", &json!({"capsule":"math","path":"op.js","content":"x"})).await.is_err()
         );
-        assert!(r.remove_capsule("math", false).await.is_err());
-        let revert = PodManage::Restore {
-            revision: saved.revision,
-            generation: 1,
-            source_revision: original.revision,
-        };
+        assert!(r.remove_capsule("math").await.is_err());
+        let revert = PodManage::Restore { revision: saved.revision, source_revision: original.revision };
         let restored = r.manage_pod("math", revert, false).await?.unwrap();
         assert!(!restored.has_view);
         assert!(r.pods().await?[0].has_history);
         let change = serde_json::from_value(
-            json!({"op":"metadata","title":"Math tools","description":"계산","icon":"code","color":"teal","revision":restored.revision,"generation":restored.generation}),
+            json!({"op":"metadata","title":"Math tools","description":"계산","icon":"code","color":"teal","revision":restored.revision}),
         )?;
         let card = r.manage_pod("math", change, false).await?.unwrap();
         assert!(card.has_history && !card.has_view);
         assert_eq!(card.id, "math");
         assert_eq!(card.icon.as_deref(), Some("code"));
         let now = r.snapshot("math").await?;
-        assert_eq!(now.storage, state);
         assert_eq!(now.files, original.files);
         assert_eq!(r.schedule_digest("math", Some("sum"), &json!({})).await?, digest);
         r.put_pod(source("view"), false).await?;
@@ -1738,7 +1494,7 @@ mod tests {
         let (draft, before, epoch) = r.prepare_save(&save).await?;
         assert_eq!(before, super::super::project::initial_files());
         assert_eq!(source_files(&draft)["view.js"], "export default 1");
-        r.remove_capsule("demo", false).await?;
+        r.remove_capsule("demo").await?;
         r.manage("capsule_create", &args).await?;
         assert!(r.commit_save(draft, true, epoch.as_deref()).await.unwrap_err().is::<Changed>());
         assert!(!r.snapshot("demo").await?.has_view);
@@ -1760,7 +1516,7 @@ mod tests {
             assert_eq!(r.read_pod_files(&read).await?["icon"], "wallet");
         }
         let renamed = r
-            .manage_pod("card", PodManage::Rename { revision: 1, generation: 0, title: "New".into() }, false)
+            .manage_pod("card", PodManage::Rename { revision: 1, title: "New".into() }, false)
             .await?
             .unwrap();
         assert_eq!(renamed.color.as_deref(), Some("blue"));
@@ -1773,10 +1529,8 @@ mod tests {
         let full = r.put_pod(PodSource { revision: 3, ..source("card") }, false).await?;
         assert_eq!(full.color.as_deref(), Some("orange"));
         for (revision, source_revision, icon) in [(4, 2, Some("wallet")), (5, 3, None)] {
-            let restored = r
-                .manage_pod("card", PodManage::Restore { revision, generation: 0, source_revision }, false)
-                .await?
-                .unwrap();
+            let restored =
+                r.manage_pod("card", PodManage::Restore { revision, source_revision }, false).await?.unwrap();
             assert_eq!(restored.icon.as_deref(), icon);
         }
         Ok(())
@@ -1789,19 +1543,16 @@ mod tests {
         let export: PodExport = serde_json::from_value(portable.clone())?;
         assert_eq!(json!(export), portable);
         let id = r.import_pod(export, true).await?.id;
-        let copy = r
-            .manage_pod(&id, PodManage::Duplicate { revision: 1, generation: 0, title: None }, false)
-            .await?
-            .unwrap();
+        let copy =
+            r.manage_pod(&id, PodManage::Duplicate { revision: 1, title: None }, false).await?.unwrap();
         assert_eq!(copy.icon.as_deref(), Some("coffee"));
         sqlx::query("UPDATE capsule_projects SET internet=1,personal_data=1 WHERE id=$1")
             .bind(&id)
             .execute(&r.db.pool)
             .await?;
-        let change = json!({"op":"metadata","revision":1,"generation":0,"title":"Changed","description":"","icon":"star"});
+        let change = json!({"op":"metadata","revision":1,"title":"Changed","description":"","icon":"star"});
         for (key, value) in [
             ("revision", json!(2)),
-            ("generation", json!(1)),
             ("icon", json!("bad")),
             ("color", json!("black")),
             ("description", json!("한".repeat(121))),
@@ -1824,22 +1575,22 @@ mod tests {
     async fn management_guards_versions_and_permanently_retires_deleted_ids() -> Result<()> {
         let r = resources().await?;
         r.put_pod(source("a"), false).await?;
-        let (pending, _) = r.prepare_pod("a", submit(0)).await?;
-        let (write, _) = r.prepare_pod("a", submit(0)).await?;
+        let (pending, _) = r.prepare_pod("a", submit()).await?;
+        let (write, _) = r.prepare_pod("a", submit()).await?;
         r.finish_pod("a", write, output()).await?;
         for change in [
-            PodManage::Rename { revision: 1, generation: 0, title: "stale".into() },
-            PodManage::Duplicate { revision: 1, generation: 0, title: None },
-            PodManage::Delete { revision: 1, generation: 0 },
+            PodManage::Rename { revision: 2, title: "stale".into() },
+            PodManage::Duplicate { revision: 2, title: None },
+            PodManage::Delete { revision: 2 },
         ] {
             assert!(r.manage_pod("a", change, false).await.unwrap_err().is::<Changed>());
         }
-        let rename = PodManage::Rename { revision: 1, generation: 1, title: "new".into() };
+        let rename = PodManage::Rename { revision: 1, title: "new".into() };
         let renamed = r.manage_pod("a", rename.clone(), false).await?.unwrap();
-        assert_eq!((renamed.title.as_str(), renamed.revision, renamed.generation), ("new", 2, 1));
+        assert_eq!((renamed.title.as_str(), renamed.revision), ("new", 2));
         assert!(r.manage_pod("a", rename, false).await.is_err());
         let saved = r.put_pod(r.pod_source("a").await?, false).await?;
-        assert_eq!(saved.generation, 1);
+        assert_eq!(saved.revision, 3);
         r.set_pod_permission(
             "a",
             PodPermission {
@@ -1853,20 +1604,15 @@ mod tests {
         )
         .await?;
         let copy = r
-            .manage_pod(
-                "a",
-                PodManage::Duplicate { revision: 4, generation: 1, title: Some("copy".into()) },
-                false,
-            )
+            .manage_pod("a", PodManage::Duplicate { revision: 4, title: Some("copy".into()) }, false)
             .await?
             .unwrap();
         assert_ne!(copy.id, "a");
-        assert_eq!((copy.title.as_str(), copy.revision, copy.generation), ("copy", 1, 0));
+        assert_eq!((copy.title.as_str(), copy.revision), ("copy", 1));
         assert!(copy.internet && !copy.personal_data && !copy.browser);
         assert_eq!(r.pod_history(&copy.id).await?.len(), 1);
-        assert!(r.prepare_pod(&copy.id, submit(0)).await?.0.storage.is_empty());
         assert_eq!(r.pod_history("a").await?.len(), 2);
-        assert!(r.manage_pod("a", PodManage::Delete { revision: 4, generation: 1 }, false).await?.is_none());
+        assert!(r.manage_pod("a", PodManage::Delete { revision: 4 }, false).await?.is_none());
         assert!(r.pod_source("a").await.is_err());
         assert!(r.pod_history("a").await.is_err());
         assert!(r.pod_revision("a", 2).await.is_err());
@@ -1880,9 +1626,6 @@ mod tests {
     async fn restore_rotates_source_only_and_drops_grants() -> Result<()> {
         let r = resources().await?;
         r.put_pod(source("a"), false).await?;
-        sqlx::query("UPDATE capsule_projects SET generation=7,storage='{\"k\":1}' WHERE id='a'")
-            .execute(&r.db.pool)
-            .await?;
         for revision in 1..=11 {
             let mut edit = r.pod_source("a").await?;
             edit.code = format!("// edit {revision}");
@@ -1907,19 +1650,15 @@ mod tests {
             &Default::default(),
         )
         .await?;
-        let restore =
-            |generation, source_revision| PodManage::Restore { revision: 13, generation, source_revision };
-        assert!(r.manage_pod("a", restore(6, 3), false).await.is_err());
-        assert!(r.manage_pod("a", restore(7, 2), false).await.is_err());
-        let saved = r.manage_pod("a", restore(7, 3), false).await?.unwrap();
-        assert_eq!((saved.revision, saved.generation), (14, 7));
+        let restore = |revision, source_revision| PodManage::Restore { revision, source_revision };
+        assert!(r.manage_pod("a", restore(12, 3), false).await.is_err());
+        assert!(r.manage_pod("a", restore(13, 2), false).await.is_err());
+        let saved = r.manage_pod("a", restore(13, 3), false).await?.unwrap();
+        assert_eq!(saved.revision, 14);
         assert!(saved.internet && !saved.personal_data && !saved.browser);
         assert_eq!(r.pod_source("a").await?.code, "// edit 2");
         assert_eq!(r.pod_revision("a", 13).await?.code, "// edit 11");
         assert!(r.pod_revision("a", 3).await.is_err());
-        let row =
-            sqlx::query("SELECT storage FROM capsule_projects WHERE id='a'").fetch_one(&r.db.pool).await?;
-        assert_eq!(row.try_get::<String, _>("storage")?, r#"{"k":1}"#);
         Ok(())
     }
 
@@ -1960,10 +1699,8 @@ mod tests {
         assert_eq!(r.pod_source(&first.id).await?.code, "throw Error()");
         assert!(!first.browser && first.internet && !first.personal_data);
         assert!(
-            serde_json::from_value::<PodManage>(
-                json!({"op":"delete","revision":1,"generation":0,"title":"unexpected"})
-            )
-            .is_err()
+            serde_json::from_value::<PodManage>(json!({"op":"delete","revision":1,"title":"unexpected"}))
+                .is_err()
         );
         Ok(())
     }
@@ -1989,8 +1726,8 @@ mod tests {
             broken.insert(path.into(), String::new());
             assert!(validate_source("", &broken).is_err(), "{path}");
         }
-        let req = execution(String::new(), files, Action::Form(Files::new()), Default::default())?;
-        assert!(req.capsule && !req.pg_host);
+        let req = execution(String::new(), files, Action::Form(Files::new()))?;
+        assert!(req.capsule);
         assert_eq!(req.modules.len(), 2);
         assert!(!req.modules.contains_key("public/ui.js"));
         assert_eq!(req.args["assets"], json!({"/ui.js":"text"}));
@@ -2015,7 +1752,7 @@ mod tests {
         let r = resources().await?;
         let src = r.put_pod(source("a"), false).await?;
         assert!(src.internet && !src.personal_data);
-        let (old, req) = r.prepare_pod("a", submit(0)).await?;
+        let (old, req) = r.prepare_pod("a", submit()).await?;
         assert!(req.args.get("names").is_none());
         let change = PodPermission {
             revision: 1,
@@ -2028,7 +1765,7 @@ mod tests {
         policy.rules.insert("fetch".into(), crate::policy::Decision::Deny);
         r.set_pod_permission("a", change, &policy).await?;
         assert!(r.finish_pod("a", old, output()).await.is_err());
-        let input = PodInput { revision: 2, ..submit(0) };
+        let input = PodInput { revision: 2, ..submit() };
         assert_eq!(
             r.prepare_pod("a", input.clone()).await?.0.access_revision,
             r.prepare_pod_with_policy("a", input, &policy).await?.0.access_revision
@@ -2136,10 +1873,9 @@ mod tests {
         ]);
         r.put_pod(original.clone(), false).await?;
         r.put_pod(PodSource { revision: 1, ..source("a") }, false).await?;
-        r.manage_pod("a", PodManage::Restore { revision: 2, generation: 0, source_revision: 1 }, false)
-            .await?;
+        r.manage_pod("a", PodManage::Restore { revision: 2, source_revision: 1 }, false).await?;
         assert_eq!(r.pod_source("a").await?.files, original.files);
-        let (_, req) = r.prepare_pod("a", PodInput { revision: 3, ..submit(0) }).await?;
+        let (_, req) = r.prepare_pod("a", PodInput { revision: 3, ..submit() }).await?;
         assert!(!req.modules.contains_key("feeds.json"));
         assert!(!req.args.to_string().contains("opaque legacy data"));
         assert!(req.args.get("feeds").is_none());
@@ -2165,13 +1901,13 @@ mod tests {
         assert!(r.put_pod(src, true).await?.browser);
         assert!(r.pod_browser("site", 1).await.is_err());
         assert_eq!(r.pod_browser("site", 2).await?.js, "// v2");
-        r.check_internet("site", 2, 0).await?;
+        r.check_internet("site", 2).await?;
         let mut p = store.policy().await?;
         p.rules.insert("capsule:run".into(), Decision::Ask);
         let mut p = store.set_policy(p).await?;
         assert!(!r.pods().await?[0].browser);
         assert!(r.pod_browser("site", 2).await.is_err());
-        assert!(r.check_internet("site", 2, 0).await.is_err());
+        assert!(r.check_internet("site", 2).await.is_err());
         let grant = PodPermission {
             revision: 2,
             browser: Some(true),
@@ -2181,7 +1917,7 @@ mod tests {
         };
         r.set_pod_permission("site", grant, &p).await?;
         assert!(r.pod_browser("site", 3).await.is_ok());
-        r.check_internet("site", 3, 0).await?;
+        r.check_internet("site", 3).await?;
         p.rules.insert("capsule:run:site".into(), Decision::Deny);
         let mut p = store.set_policy(p).await?;
         assert!(!r.pods().await?[0].run_allowed);
@@ -2190,7 +1926,6 @@ mod tests {
             r.prepare_action(
                 "site",
                 3,
-                Some(0),
                 Action::Http(PodRequest {
                     method: "POST".into(),
                     path: "/api/test".into(),
@@ -2202,15 +1937,15 @@ mod tests {
             .await
             .is_err()
         );
-        assert!(r.check_internet("site", 3, 0).await.is_err());
+        assert!(r.check_internet("site", 3).await.is_err());
         p.rules.insert("capsule:run:site".into(), Decision::Auto);
         let mut p = store.set_policy(p).await?;
         r.pod_browser("site", 3).await?;
-        r.check_internet("site", 3, 0).await?;
+        r.check_internet("site", 3).await?;
         p.rules.insert("fetch".into(), Decision::Deny);
         store.set_policy(p).await?;
         r.pod_browser("site", 3).await?;
-        r.check_internet("site", 3, 0).await?;
+        r.check_internet("site", 3).await?;
         Ok(())
     }
 
@@ -2228,10 +1963,8 @@ mod tests {
         assert!(!old.browser && r.pod_browser(&old.id, 1).await.is_err());
         let fresh = r.import_pod(export, true).await?;
         assert!(fresh.browser && fresh.internet && !fresh.personal_data);
-        let copy = r
-            .manage_pod(&fresh.id, PodManage::Duplicate { revision: 1, generation: 0, title: None }, true)
-            .await?
-            .unwrap();
+        let copy =
+            r.manage_pod(&fresh.id, PodManage::Duplicate { revision: 1, title: None }, true).await?.unwrap();
         assert!(!copy.browser && !copy.personal_data);
         let mut edit = r.pod_source(&fresh.id).await?;
         edit.files.insert("public/app.js".into(), "// b".into());
@@ -2286,12 +2019,11 @@ mod tests {
                 content_type: None,
             })
         };
-        let prepare = |action| r.prepare_action("site", 3, Some(0), action, Access::Browser);
+        let prepare = |action| r.prepare_action("site", 3, action, Access::Browser);
         for path in ["/", "/app.js", "/api/../app.js", "/api/%2e%2e/app.js", "//api/foo"] {
             assert!(prepare(request("GET", path)).await.is_err());
         }
-        r.check_internet("site", 3, 0).await?;
-        assert!(r.check_internet("site", 3, 1).await.is_err());
+        r.check_internet("site", 3).await?;
         let (read, req) = prepare(request("GET", "/api/info?q=test")).await?;
         assert!(read.read_only);
         assert!(req.args.get("names").is_none());
@@ -2299,19 +2031,17 @@ mod tests {
         let revoke = serde_json::from_value(json!({"revision":3,"internet":false,"browser":false}))?;
         r.set_pod_permission("site", revoke, &policy).await?;
         for snapshot in [read, write] {
-            assert!(r.commit_pod("site", snapshot, output()).await.unwrap_err().is::<Changed>());
+            assert!(r.revalidate_view("site", &snapshot).await.unwrap_err().is::<Changed>());
         }
-        assert!(r.check_internet("site", 3, 0).await.is_err());
-        assert!(r.check_internet("site", 4, 0).await.is_err());
+        assert!(r.check_internet("site", 3).await.is_err());
+        assert!(r.check_internet("site", 4).await.is_err());
         assert!(r.pod_browser("site", 4).await.is_err());
         grant.revision = 4;
         r.set_pod_permission("site", grant, &policy).await?;
         src.revision = 5;
         assert!(!r.put_pod(src, false).await?.browser);
         assert!(!r.pods().await?[0].browser);
-        assert!(
-            r.prepare_action("site", 6, None, request("GET", "/api/info"), Access::Browser).await.is_err()
-        );
+        assert!(r.prepare_action("site", 6, request("GET", "/api/info"), Access::Browser).await.is_err());
         Ok(())
     }
 
@@ -2336,27 +2066,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn storage_is_private_and_both_versions_guard_commit() -> Result<()> {
+    async fn parallel_posts_are_stateless_but_source_changes_invalidate_results() -> Result<()> {
         let r = resources().await?;
         r.put_pod(source("a"), false).await?;
         r.put_pod(source("b"), false).await?;
-        let (first, req) = r.prepare_pod("a", submit(0)).await?;
+        let (first, req) = r.prepare_pod("a", submit()).await?;
         assert!(
             !req.live && req.inputs.is_empty() && req.responses.is_empty() && req.tool_results.is_empty()
         );
         assert_eq!(req.modules["view.js"], source("a").code);
-        let (race, _) = r.prepare_pod("a", submit(0)).await?;
+        let (race, _) = r.prepare_pod("a", submit()).await?;
         let view = r.finish_pod("a", first, output()).await?;
-        assert_eq!(view.generation, 1);
-        assert!(r.finish_pod("a", race, output()).await.is_err());
-        assert!(r.prepare_pod("a", submit(0)).await.is_err());
-        assert!(r.prepare_pod("b", submit(0)).await?.1.storage.is_empty());
-        let (old, _) = r.prepare_pod("a", submit(1)).await?;
+        assert_eq!(view.revision, 1);
+        assert_eq!(r.finish_pod("a", race, output()).await?.revision, 1);
+        assert!(serde_json::to_value(req)?.get("storage").is_none());
+        let (old, _) = r.prepare_pod("a", submit()).await?;
         r.put_pod(r.pod_source("a").await?, false).await?;
         assert!(r.finish_pod("a", old, output()).await.is_err());
-        assert!(r.prepare_pod("a", submit(1)).await.is_err());
-        let (_, req) = r.prepare_pod("a", PodInput { revision: 2, ..submit(1) }).await?;
-        assert_eq!(req.storage["count"], 1);
+        assert!(r.prepare_pod("a", submit()).await.is_err());
+        let (_, req) = r.prepare_pod("a", PodInput { revision: 2, ..submit() }).await?;
+        assert!(serde_json::to_value(req)?.get("storage").is_none());
         Ok(())
     }
 
@@ -2386,48 +2115,33 @@ mod tests {
         Ok(r)
     }
 
-    async fn browser_post(r: &Resources, generation: i64) -> Result<Snapshot> {
+    async fn browser_post(r: &Resources) -> Result<Snapshot> {
         let action = Action::Http(PodRequest {
             method: "POST".into(),
             path: "/api/save".into(),
             body: None,
             content_type: None,
         });
-        Ok(r.prepare_action("site", 2, Some(generation), action, Access::Browser).await?.0)
+        Ok(r.prepare_action("site", 2, action, Access::Browser).await?.0)
     }
 
     #[tokio::test]
-    async fn form_and_browser_race_for_one_durable_external_write() -> Result<()> {
+    async fn stale_external_writes_are_blocked() -> Result<()> {
         let r = personal_site().await?;
-        let form = || r.prepare_pod("site", PodInput { revision: 2, ..submit(0) });
-        let (mut a, _) = form().await?;
-        let mut b = browser_post(&r, 0).await?;
-        let (left, right) =
-            tokio::join!(r.claim_external_write("site", &mut a), r.claim_external_write("site", &mut b),);
-        let (mut winner, loser) = match (left, right) {
-            (Ok(()), Err(e)) if e.is::<Changed>() => (a, b),
-            (Err(e), Ok(())) if e.is::<Changed>() => (b, a),
-            _ => panic!("exactly one submission must reach dispatch"),
-        };
-        // Additional calls in the winning worker share the claim.
-        r.claim_external_write("site", &mut winner).await?;
-        assert_eq!(winner.generation, 1);
-        assert!(r.commit_pod("site", loser, output()).await.unwrap_err().is::<Changed>());
-        let intermediate = browser_post(&r, 1).await?;
-        assert_eq!(r.commit_pod("site", winner, output()).await?, (2, 2));
-        assert!(r.commit_pod("site", intermediate, output()).await.unwrap_err().is::<Changed>());
-        assert!(form().await.is_err());
-        assert!(browser_post(&r, 0).await.is_err());
+        let mut stale = browser_post(&r).await?;
+        r.put_pod(r.pod_source("site").await?, false).await?;
+        assert!(r.claim_external_write("site", &mut stale).await.is_err());
+        assert!(!stale.claimed);
         Ok(())
     }
 
     #[tokio::test]
-    async fn preview_without_database_keeps_only_successful_kv_writes() -> Result<()> {
+    async fn preview_requests_are_independent_and_have_no_storage_bindings() -> Result<()> {
         let control = std::sync::Arc::new(crate::runtime::Control::default());
-        let input = json!({"files":{"server.js":r#"export default {async fetch(req, {DB, db, storage}) {
-            if (DB !== undefined || db !== undefined) throw Error('unexpected database');
-            if (req.method === 'POST') await storage.set('path', new URL(req.url).pathname);
-            return Response.json(await storage.get('path'), {status:req.url.endsWith('/fail') ? 409 : 200});
+        let input = json!({"files":{"server.js":r#"export default {async fetch(req, env) {
+ if (['DB','db','storage'].some(k=>k in env)) throw Error('unexpected binding');
+ globalThis.count = (globalThis.count || 0) + 1;
+ return Response.json(globalThis.count, {status:req.url.endsWith('/fail') ? 409 : 200});
         }}"#},"requests":[
             {"method":"POST","path":"/api/save"},
             {"method":"POST","path":"/api/fail"},
@@ -2437,86 +2151,53 @@ mod tests {
         let responses = &result["responses"];
         assert_eq!(responses[0]["status"], 200);
         assert_eq!(responses[1]["status"], 409);
-        assert_eq!(responses[2]["body"], r#""/api/save""#);
+        assert!(responses.as_array().unwrap().iter().all(|r| r["body"] == "1"));
         Ok(())
     }
 
     #[test]
-    fn declared_database_installs_pg_only_for_bound_execution() -> Result<()> {
-        let files = Files::from([
-            ("capsule.json".into(), json!({"database":true}).to_string()),
+    fn database_declaration_blocks_execution() {
+        let files = BTreeMap::from([
+            ("capsule.json".into(), json!({"database":true,"tools":{}}).to_string()),
             ("server.js".into(), "export default {}".into()),
         ]);
-        assert!(super::super::pg_store::requested(&files));
-        let mut req = execution(String::new(), files, Action::Form(Files::new()), Default::default())?;
-        assert!(req.capsule && !req.pg_host);
-        assert!(req.code.contains(include_str!("capsule_db.js")));
-        super::super::pg_store::Session::install(&mut req);
-        assert!(req.capsule && req.pg_host);
-        assert!(req.code.contains(include_str!("pg_db.js")));
-        assert!(!req.code.contains(include_str!("capsule_db.js")));
-        Ok(())
+        assert!(
+            execution(String::new(), files, Action::Form(Files::new()))
+                .unwrap_err()
+                .to_string()
+                .contains("stateless")
+        );
     }
     #[tokio::test]
     async fn public_fault_does_not_publish_private_details_or_lose_a_claim() -> Result<()> {
         let r = personal_site().await?;
         let fault = unum_proto::runtime::RuntimeFault {
-            code: "SQL_CALL_LIMIT".into(),
+            code: "TOOL_CALL_LIMIT".into(),
             actual: Some(33),
             limit: Some(32),
             unit: Some("calls".into()),
         };
         for claimed in [false, true] {
-            let mut state = browser_post(&r, 0).await?;
+            let mut state = browser_post(&r).await?;
             if claimed {
                 r.claim_external_write("site", &mut state).await?;
             }
             let out = r.fault_response("site", state, &fault).await?;
             let body: Value = serde_json::from_str(&out.response.body)?;
-            assert_eq!(body["error"], if claimed { "outcome_unknown" } else { "SQL_CALL_LIMIT" });
+            assert_eq!(body["error"], if claimed { "outcome_unknown" } else { "TOOL_CALL_LIMIT" });
             assert_eq!(body["retryable"], false);
             assert!(body.get("limit").is_none());
         }
-        assert!(browser_post(&r, 0).await.is_err());
         Ok(())
     }
     #[tokio::test]
-    async fn external_claim_survives_cancellation_worker_error_and_http_failure() -> Result<()> {
+    async fn uncertain_external_failure_is_not_a_normal_http_response() -> Result<()> {
         let r = personal_site().await?;
-        let mut cancelled = browser_post(&r, 0).await?;
-        r.claim_external_write("site", &mut cancelled).await?;
-        drop(cancelled);
-        assert!(browser_post(&r, 0).await.is_err());
-        let form = || r.prepare_pod("site", PodInput { revision: 2, ..submit(1) });
-        let (mut failed, _) = form().await?;
-        r.claim_external_write("site", &mut failed).await?;
-        let bad = Output { error: Some("failed".into()), ..output() };
-        assert!(r.finish_pod("site", failed, bad).await.is_err());
-        assert!(form().await.is_err());
-        let failure = || Output {
-            result: json!({"status":500,"body":"failed","content_type":"text/plain"}),
-            ..output()
-        };
-        // No external call: the ordinary failure response and generation are preserved.
-        let plain = r
-            .finish_http("site", browser_post(&r, 2).await?, failure(), checked_response(&failure())?)
-            .await?;
-        assert_eq!((plain.generation, plain.response.status), (2, 500));
-        let mut post = browser_post(&r, 2).await?;
+        let failure = || PodResponse { status: 500, content_type: "text/plain".into(), body: String::new() };
+        let mut post = browser_post(&r).await?;
         r.claim_external_write("site", &mut post).await?;
-        assert!(
-            r.finish_http("site", post, failure(), checked_response(&failure())?)
-                .await
-                .unwrap_err()
-                .is::<Changed>()
-        );
-        assert!(browser_post(&r, 2).await.is_err());
-        let state = r.snapshot("site").await?;
-        assert!(state.storage.is_empty());
-        let mut clean = browser_post(&r, 3).await?;
-        r.claim_external_write("site", &mut clean).await?;
-        let unchanged = Output { storage: Default::default(), ..output() };
-        assert_eq!(r.commit_pod("site", clean, unchanged).await?, (2, 4));
+        assert!(r.finish_http("site", post, failure()).await.is_err());
+        assert_eq!(r.finish_http("site", browser_post(&r).await?, failure()).await?.response.status, 500);
         Ok(())
     }
 
@@ -2533,7 +2214,7 @@ mod tests {
         r.put_pod(src, false).await?;
         let request =
             PodRequest { method: "GET".into(), path: "/api/info".into(), body: None, content_type: None };
-        let input = || PodHttpInput { revision: 1, generation: Some(0), request: request.clone() };
+        let input = || PodHttpInput { revision: 1, request: request.clone() };
         let mut access = super::super::access::load(&test.app, "many").await?;
         assert_eq!(access.tools["notes_search"], "inherit");
         assert_eq!(
@@ -2555,7 +2236,7 @@ mod tests {
         let policy = test.app.store.policy().await?;
         assert_eq!(r.pod_http(&test.app, "many", input(), Access::Owner(&policy)).await?.response.body, "5");
         let (mut snapshot, _) =
-            r.prepare_action("many", 1, Some(0), Action::Http(request), Access::Owner(&policy)).await?;
+            r.prepare_action("many", 1, Action::Http(request), Access::Owner(&policy)).await?;
         grants::assert_shared_limits(&test.app, "many", &mut snapshot).await;
         Ok(())
     }
@@ -2564,26 +2245,23 @@ mod tests {
     async fn reads_and_failed_actions_never_write() -> Result<()> {
         let r = resources().await?;
         r.put_pod(source("a"), false).await?;
-        let read = PodInput { revision: 1, generation: None, fields: BTreeMap::new() };
+        let read = PodInput { revision: 1, fields: BTreeMap::new() };
         let (snapshot, _) = r.prepare_pod("a", read.clone()).await?;
-        assert!(r.finish_pod("a", snapshot, output()).await.is_err());
-        assert!(r.prepare_pod("a", PodInput { generation: None, ..submit(0) }).await.is_err());
-        let mut big = submit(0);
+        assert_eq!(r.finish_pod("a", snapshot, output()).await?.revision, 1);
+        let mut big = submit();
         big.fields.insert("text".into(), "x".repeat(65537));
         assert!(r.prepare_pod("a", big).await.is_err());
         for bad in [
             Output { error: Some("failed".into()), ..output() },
             Output { result: Value::Null, ..output() },
             Output { result: json!("x".repeat(MAX_HTML + 1)), ..output() },
-            Output { storage: BTreeMap::from([("x".into(), json!("x".repeat(MAX_STORAGE)))]), ..output() },
         ] {
-            let (snapshot, _) = r.prepare_pod("a", submit(0)).await?;
+            let (snapshot, _) = r.prepare_pod("a", submit()).await?;
             assert!(r.finish_pod("a", snapshot, bad).await.is_err());
         }
         let (snapshot, req) = r.prepare_pod("a", read).await?;
-        assert!(req.storage.is_empty());
-        let view = r.finish_pod("a", snapshot, Output { storage: req.storage, ..output() }).await?;
-        assert_eq!(view.generation, 0);
+        assert!(serde_json::to_value(req)?.get("storage").is_none());
+        assert_eq!(r.finish_pod("a", snapshot, output()).await?.revision, 1);
         Ok(())
     }
 }

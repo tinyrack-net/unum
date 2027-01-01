@@ -922,13 +922,6 @@ fn tool_failure(id: Uuid, error: &anyhow::Error) -> (String, Option<String>) {
         detail["message"] = json!(fault.message());
         detail["retryable"] = json!(false);
         let mut visible = fault.message();
-        if fault.code.starts_with("SQL_") {
-            let unknown = fault.code == "SQL_COMMIT_UNKNOWN";
-            detail["category"] = json!("database");
-            detail["operation"] = json!("sql");
-            detail["stage"] = json!(if unknown { "commit" } else { "database" });
-            detail["outcome"] = json!(if unknown { "unknown" } else { "not_applied" });
-        }
         if let Some(stage) = fault.fetch_stage() {
             detail["category"] = json!("network");
             detail["operation"] = json!("fetch");
@@ -978,7 +971,7 @@ fn fetch_failure_distinguishes_incomplete_read_from_unknown_write() {
 
 #[test]
 fn ordinary_tool_errors_keep_their_context_and_do_not_parse_guest_json() {
-    let text = r#"{"code":"SQL_CALL_LIMIT","actual":33}"#;
+    let text = r#"{"code":"TOOL_CALL_LIMIT","actual":33}"#;
     let error = anyhow::Error::msg(text).context("guest");
     assert_eq!(tool_failure(Uuid::new_v4(), &error), (format!("error: guest: {text}"), None));
 }
@@ -994,7 +987,7 @@ async fn runtime_fault_details_only_reach_model_history() -> Result<()> {
     conv.tool_started(id, "runtime_run", &json!({}));
     let mut live = conv.open();
     let fault = unum_proto::runtime::RuntimeFault {
-        code: "SQL_CALL_LIMIT".into(),
+        code: "TOOL_CALL_LIMIT".into(),
         actual: Some(33),
         limit: Some(32),
         unit: Some("calls".into()),
@@ -1013,9 +1006,8 @@ async fn runtime_fault_details_only_reach_model_history() -> Result<()> {
     assert_eq!(
         detail,
         json!({
-            "code":"SQL_CALL_LIMIT", "actual":33, "limit":32, "unit":"calls",
-            "execution_id":id, "message":message, "retryable":false,
-            "category":"database", "operation":"sql", "stage":"database", "outcome":"not_applied"
+            "code":"TOOL_CALL_LIMIT", "actual":33, "limit":32, "unit":"calls",
+            "execution_id":id, "message":message, "retryable":false
         })
     );
     Ok(())
@@ -1692,19 +1684,4 @@ pub(crate) async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
         // The sender lives as long as the conversation; never resolve.
         std::future::pending::<()>().await;
     }
-}
-
-#[test]
-fn sql_commit_uncertainty_is_not_retryable() {
-    let error = unum_proto::runtime::RuntimeFault {
-        code: "SQL_COMMIT_UNKNOWN".into(),
-        actual: None,
-        limit: None,
-        unit: None,
-    };
-    let (_, raw) = tool_failure(Uuid::new_v4(), &error.into());
-    let detail: serde_json::Value = serde_json::from_str(&raw.unwrap()).unwrap();
-    assert_eq!(detail["outcome"], "unknown");
-    assert_eq!(detail["retryable"], false);
-    assert_eq!(detail["stage"], "commit");
 }

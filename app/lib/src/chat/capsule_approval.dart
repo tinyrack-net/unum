@@ -155,7 +155,6 @@ extension on _ApprovalCard {
         'viewports',
         'theme',
         'inputs',
-        'storage',
         'responses',
         'tool_results',
       ])

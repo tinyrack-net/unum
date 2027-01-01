@@ -43,6 +43,12 @@ async function mount(page, internet = false, capture = false) {
   await page.waitForFunction(() => loaded);
   const frame = page.frames().find(f => f.url() === 'about:srcdoc');
   assert.equal(await frame.evaluate(() => self.origin), 'null');
+  assert.equal(await frame.evaluate(() => {
+    document.cookie = 'probe=temporary';
+    return document.cookie === '' && [localStorage, sessionStorage, indexedDB, caches, window.cookieStore,
+      window.openDatabase, navigator.storage, navigator.storageBuckets, navigator.serviceWorker,
+      document.requestStorageAccess].every(value => value === undefined);
+  }), true, 'no durable browser APIs in live or capture frames');
   return frame;
 }
 
@@ -70,7 +76,11 @@ async function test(page) {
   }
   assert.equal(await page.evaluate(() => stops + overlap), 0);
 
+  // Frame-local variables and pending stream handles must not cross a remount.
+  await frame.evaluate(() => { window.scratch = 'temporary'; });
   frame = await mount(page, true);
+  assert.deepEqual(await frame.evaluate(() => [typeof window.scratch, typeof window.response]),
+    ['undefined', 'undefined']);
   await frame.evaluate(async () => {
     for (const init of [{headers:{x:'x'}}, {credentials:'include'}, {method:'POST'}, {signal:AbortSignal.abort()}]) {
       await fetch('https://example.invalid/', init).then(() => { throw Error('permitted'); }, () => {});

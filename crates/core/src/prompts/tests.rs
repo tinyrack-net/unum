@@ -866,7 +866,7 @@ fn partial_permissions_do_not_imply_sibling_tools() {
         ("env_exec", "destructive commands", "env_list"),
         ("device_camera", "Unum clients", "device_list"),
         ("runtime_run", "Code mode", "capsule"),
-        ("capsule_read", "saved JavaScript", "installing"),
+        ("capsule_read", "Runs are stateless", "installing"),
         ("capsule_save", "installing", "capsule_create"),
         ("capsule_create", "automation capsule", "runtime_run"),
         ("schedule_list", "without chat history", "confirmation card"),

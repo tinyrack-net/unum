@@ -2,7 +2,7 @@
 //! path on an unsaved conversation. Background execution never promotes
 //! Ask to Allow. The digest pins dependencies; it is not a separate permission.
 use super::{
-    database::{Overtaken, Snapshot},
+    database::Snapshot,
     pods::Changed,
     project::{self, Review},
     *,
@@ -247,14 +247,6 @@ pub(crate) struct Approval {
     pending: Mutex<BTreeSet<Uuid>>,
     interrupted: AtomicBool,
     tabs: Mutex<Vec<Arc<browser_hub::Session>>>,
-    writes: Mutex<BTreeMap<String, Pending>>,
-    pg_sealed: AtomicBool,
-}
-
-struct Pending {
-    stamp: String,
-    state: BTreeMap<String, Value>,
-    changed_keys: bool,
 }
 
 impl Approval {
@@ -275,8 +267,8 @@ impl Approval {
         self.declared.blockers()
     }
 
-    /// A handled DOM interruption still invalidates this entire run, including
-    /// nested writes. A JS catch or a subsequently clear page cannot reset it.
+    /// A handled DOM interruption still invalidates this entire run.
+    /// A JS catch or a subsequently clear page cannot reset it.
     pub(crate) fn blocker_interrupted(&self) {
         self.interrupted.store(true, Ordering::Release);
     }
@@ -294,37 +286,6 @@ impl Approval {
                 && self.tabs.lock().unwrap().iter().all(|t| t.dialog_revision() == 0 && t.dialog().is_none()),
             Blocked(DIALOG)
         );
-        Ok(())
-    }
-
-    // A nested tool can finish before another tab opens a dialog. Stage all
-    // writes of browser refreshes together, without holding SQL locks over JS.
-    pub(super) fn overlay(&self, name: &str, snapshot: &mut Snapshot) -> Result<()> {
-        if let Some(w) = self.writes.lock().unwrap().get(name) {
-            ensure!(w.stamp == snapshot.generation, Overtaken);
-            snapshot.storage.clone_from(&w.state);
-        }
-        Ok(())
-    }
-
-    pub(super) fn stage(
-        &self,
-        name: &str,
-        stamp: &str,
-        state: &BTreeMap<String, Value>,
-        changed_keys: bool,
-    ) -> Result<()> {
-        self.check_dialogs()?;
-        catalog::storage(serde_json::to_vec(state)?.len())?;
-        let mut writes = self.writes.lock().unwrap();
-        let w = writes.entry(name.into()).or_insert_with(|| Pending {
-            stamp: stamp.into(),
-            state: Default::default(),
-            changed_keys: false,
-        });
-        ensure!(w.stamp == stamp, Overtaken);
-        w.state.clone_from(state);
-        w.changed_keys |= changed_keys;
         Ok(())
     }
 
@@ -354,28 +315,7 @@ impl Approval {
         self.check_dialogs()
     }
 
-    // Close browser activity before opening a native SQL transaction. This
-    // path intentionally supports one store, never partial multi-store commit.
-    pub(super) async fn seal_for_sql(&self, turn: &Turn<'_>, name: &str) -> Result<()> {
-        ensure!(
-            self.id == name && self.writes.lock().unwrap().is_empty(),
-            "cannot mix stores in browser refresh"
-        );
-        if self.pg_sealed.load(Ordering::Acquire) {
-            return self.check_dialogs();
-        }
-        self.check_dialogs()?;
-        self.check_blockers().await?;
-        let (browser, tabs) = (turn.browsers.in_background(), turn.conv.id);
-        tokio::spawn(async move { browser.close(tabs).await }).await?;
-        self.check(turn).await?;
-        self.pg_sealed.store(true, Ordering::Release);
-        Ok(())
-    }
-    async fn commit(&self, turn: &Turn<'_>) -> Result<()> {
-        if self.pg_sealed.load(Ordering::Acquire) {
-            return self.check_dialogs();
-        }
+    async fn finish_browser(&self, turn: &Turn<'_>) -> Result<()> {
         self.check_dialogs()?;
         self.check_blockers().await?;
         // Stop all page activity before checking revisions for the last time.
@@ -384,18 +324,7 @@ impl Approval {
         tokio::spawn(async move { browsers.close(tabs).await }).await?;
         self.check_dialogs()?;
         self.check(turn).await?;
-        let writes = std::mem::take(&mut *self.writes.lock().unwrap());
-        let mut tx = turn.runtime.db.pool.begin().await?;
-        let mut changed = false;
-        for (name, w) in writes {
-            turn.runtime.commit_capsule_on(&mut tx, &name, &w.stamp, &w.state).await?;
-            changed |= w.changed_keys;
-        }
         self.check_dialogs()?;
-        tx.commit().await?;
-        if changed {
-            turn.runtime.changed();
-        }
         Ok(())
     }
 
@@ -482,8 +411,7 @@ impl Resources {
         let draft = Snapshot {
             files: source.files.clone(),
             epoch: String::new(),
-            storage: Default::default(),
-            generation: String::new(),
+            stamp: String::new(),
             revision: source.revision,
             has_view: true,
         };
@@ -575,8 +503,6 @@ impl Resources {
             pending: Default::default(),
             interrupted: Default::default(),
             tabs: Default::default(),
-            writes: Default::default(),
-            pg_sealed: AtomicBool::new(false),
         })
     }
 
@@ -597,6 +523,7 @@ struct Job {
     digest: String,
     revision: i64,
     started_at: i64,
+    forgotten: AtomicBool,
     cancel: watch::Sender<bool>,
     done: watch::Sender<bool>,
 }
@@ -608,21 +535,36 @@ impl Job {
 
 type Key = (Uuid, String);
 
-/// Running refreshes of all accounts. Finished ones are in the database.
+/// Host-only coordination. Never persist a guest result, sign-in URL or
+/// refresh history. A new process starts with no prior run to report.
 pub(super) struct Refreshes {
     running: Mutex<HashMap<Key, Arc<Job>>>,
+    finished: Mutex<HashMap<Key, Finished>>,
     /// Serializes the decision to start, never a run.
     starting: tokio::sync::Mutex<()>,
     changes: watch::Sender<()>,
 }
 impl Default for Refreshes {
     fn default() -> Self {
-        Self { running: Default::default(), starting: Default::default(), changes: watch::Sender::new(()) }
+        Self {
+            running: Default::default(),
+            finished: Default::default(),
+            starting: Default::default(),
+            changes: watch::Sender::new(()),
+        }
     }
 }
 impl Refreshes {
     pub(super) fn recheck(&self) {
         self.changes.send_replace(());
+    }
+    pub(super) fn forget(&self, owner: Uuid, id: &str) {
+        let key = (owner, id.to_owned());
+        if let Some(job) = self.get(&key) {
+            job.forgotten.store(true, Ordering::Release);
+            job.cancel.send_replace(true);
+        }
+        self.finished.lock().unwrap().remove(&key);
     }
     fn get(&self, key: &Key) -> Option<Arc<Job>> {
         self.running.lock().unwrap().get(key).cloned()
@@ -646,6 +588,7 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+#[derive(Clone)]
 struct Finished {
     digest: String,
     status: RefreshStatus,
@@ -681,12 +624,12 @@ pub(crate) async fn start(
                 Some(job)
                     if job.digest == approval.digest && job.revision == revision && !*job.cancel.borrow() =>
                 {
-                    return r.refresh_running(id, &job).await;
+                    return r.refresh_running(id, &job);
                 }
                 Some(job) => job,
                 None => {
                     // A finishing run stores its result before it frees the slot.
-                    let last = r.refresh_finished(id).await?;
+                    let last = r.refresh_finished(id);
                     let interval = i64::from(approval.declared.min_interval_seconds) * 1000;
                     if !force
                         && let Some(last) = last
@@ -695,25 +638,29 @@ pub(crate) async fn start(
                     {
                         return Ok(last.status);
                     }
-                    ensure!(app.is_active(), NotGranted);
+                    // Subscribe before publishing the job. A suspension followed by
+                    // immediate reactivation must invalidate even an unpolled task.
+                    let active = app.active.subscribe();
+                    ensure!(*active.borrow(), NotGranted);
                     let job = Arc::new(Job {
                         run: Uuid::new_v4(),
                         digest: approval.digest.clone(),
                         revision,
                         started_at: now_ms(),
+                        forgotten: AtomicBool::new(false),
                         cancel: watch::Sender::new(false),
                         done: watch::Sender::new(false),
                     });
                     r.refreshes.running.lock().unwrap().insert(key.clone(), job.clone());
                     let slot = Occupied { refreshes: r.refreshes.clone(), key, job: job.clone() };
-                    tokio::spawn(Box::pin(drive(app.clone(), approval, slot)));
-                    return r.refresh_running(id, &job).await;
+                    tokio::spawn(Box::pin(drive(app.clone(), approval, slot, active)));
+                    return r.refresh_running(id, &job);
                 }
             }
         };
         // Superseded by an edit or cancelled: let it close its tabs first.
         if !old.finished(STOP_WAIT).await {
-            return r.refresh_running(id, &old).await;
+            return r.refresh_running(id, &old);
         }
     }
 }
@@ -722,10 +669,9 @@ pub(crate) async fn status(app: &UserScope, id: &str, revision: i64) -> Result<R
     let r = &app.runtime;
     let approval = r.refresh_approval(id, revision).await?;
     if let Some(job) = r.refreshes.get(&(app.owner, id.to_owned())).filter(|j| j.digest == approval.digest) {
-        return r.refresh_running(id, &job).await;
+        return r.refresh_running(id, &job);
     }
-    let generation = r.refresh_generation(id).await?;
-    Ok(match r.refresh_finished(id).await? {
+    Ok(match r.refresh_finished(id) {
         Some(last) if last.digest == approval.digest => last.status,
         // A result of earlier source says nothing about this one.
         last => RefreshStatus {
@@ -734,7 +680,6 @@ pub(crate) async fn status(app: &UserScope, id: &str, revision: i64) -> Result<R
             started_at: None,
             finished_at: None,
             last_success_at: last.and_then(|l| l.status.last_success_at),
-            generation,
             message: None,
             login_url: None,
         },
@@ -751,10 +696,10 @@ pub(crate) async fn cancel(app: &UserScope, id: &str, revision: i64) -> Result<(
     Ok(())
 }
 
-async fn drive(app: Arc<UserScope>, approval: Approval, slot: Occupied) {
+async fn drive(app: Arc<UserScope>, approval: Approval, slot: Occupied, active: watch::Receiver<bool>) {
     let conv = app.conversations.unattended_draft();
     let outcome =
-        super::in_execution(slot.job.run, Box::pin(attempt(&app, &approval, &slot.job, &conv))).await;
+        super::in_execution(slot.job.run, Box::pin(attempt(&app, &approval, &slot.job, &conv, active))).await;
     conv.stop();
     // Detached, so the tabs also close when the browser answers slowly.
     let (browsers, tabs) = (app.browsers.in_background(), conv.id);
@@ -769,13 +714,16 @@ async fn drive(app: Arc<UserScope>, approval: Approval, slot: Occupied) {
         outcome
     };
     tracing::info!(capsule = %approval.id, state = ?outcome.state, "capsule refresh finished");
-    // Fails harmlessly when the capsule was deleted meanwhile.
-    if let Err(e) = app.runtime.store_refresh(&approval, &slot.job, &outcome).await {
-        tracing::debug!("capsule refresh result not stored: {e:#}");
-    }
+    app.runtime.finish_refresh(&approval, &slot.job, outcome);
 }
 
-async fn attempt(app: &Arc<UserScope>, approval: &Approval, job: &Job, conv: &Conversation) -> Outcome {
+async fn attempt(
+    app: &Arc<UserScope>,
+    approval: &Approval,
+    job: &Job,
+    conv: &Conversation,
+    mut active: watch::Receiver<bool>,
+) -> Outcome {
     let cancelled = || Outcome::new(RefreshState::Cancelled, "The refresh was stopped.");
     let attention = || {
         Outcome::new(
@@ -784,7 +732,6 @@ async fn attempt(app: &Arc<UserScope>, approval: &Approval, job: &Job, conv: &Co
         )
     };
     let mut cancel = job.cancel.subscribe();
-    let mut active = app.active.subscribe();
     let mut stop = conv.stop_signal();
     if !*active.borrow() {
         return cancelled();
@@ -824,7 +771,7 @@ async fn execute(app: &Arc<UserScope>, approval: &Approval, conv: &Conversation)
     ))
     .await?;
     if approval.browser_run() {
-        Box::pin(approval.commit(&turn)).await?;
+        Box::pin(approval.finish_browser(&turn)).await?;
     }
     Ok(output)
 }
@@ -849,8 +796,6 @@ fn explain(approval: &Approval, error: &anyhow::Error) -> Outcome {
     }
     let message = if let Some(blocked) = error.downcast_ref::<Blocked>() {
         blocked.0
-    } else if error.is::<Overtaken>() {
-        "The capsule's data changed during the refresh. The new data was kept and the result was not saved."
     } else if text.starts_with("live execution timed out") {
         TIMED_OUT
     } else if text.starts_with("runtime busy") {
@@ -867,80 +812,49 @@ fn explain(approval: &Approval, error: &anyhow::Error) -> Outcome {
 }
 
 impl Resources {
-    async fn refresh_generation(&self, id: &str) -> Result<i64> {
-        sqlx::query_scalar("SELECT generation FROM capsule_projects WHERE owner_id=$1 AND id=$2")
-            .bind(self.db.owner.to_string())
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .context(Changed)
-    }
-
-    async fn refresh_running(&self, id: &str, job: &Job) -> Result<RefreshStatus> {
-        let last = self.refresh_finished(id).await?;
+    fn refresh_running(&self, id: &str, job: &Job) -> Result<RefreshStatus> {
+        let last = self.refresh_finished(id);
         Ok(RefreshStatus {
             state: RefreshState::Running,
             run: Some(job.run.to_string()),
             started_at: Some(job.started_at),
             finished_at: None,
             last_success_at: last.and_then(|l| l.status.last_success_at),
-            generation: self.refresh_generation(id).await?,
             message: None,
             login_url: None,
         })
     }
 
-    async fn refresh_finished(&self, id: &str) -> Result<Option<Finished>> {
-        use sqlx::Row;
-        let row = sqlx::query(
-            "SELECT r.run,r.digest,r.state,r.started_at,r.finished_at,r.last_success_at,r.message,r.login_url,p.generation \
-             FROM capsule_refreshes r JOIN capsule_projects p ON p.owner_id=r.owner_id AND p.id=r.id \
-             WHERE r.owner_id=$1 AND r.id=$2",
-        )
-        .bind(self.db.owner.to_string())
-        .bind(id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        let Some(row) = row else { return Ok(None) };
-        Ok(Some(Finished {
-            digest: row.try_get("digest")?,
-            status: RefreshStatus {
-                state: serde_json::from_value(json!(row.try_get::<String, _>("state")?))?,
-                run: Some(row.try_get("run")?),
-                started_at: Some(row.try_get("started_at")?),
-                finished_at: Some(row.try_get("finished_at")?),
-                last_success_at: row.try_get("last_success_at")?,
-                generation: row.try_get("generation")?,
-                message: row.try_get("message")?,
-                login_url: row.try_get("login_url")?,
-            },
-        }))
+    fn refresh_finished(&self, id: &str) -> Option<Finished> {
+        self.refreshes.finished.lock().unwrap().get(&(self.db.owner, id.to_owned())).cloned()
     }
-
-    async fn store_refresh(&self, approval: &Approval, job: &Job, outcome: &Outcome) -> Result<()> {
-        let finished = now_ms();
-        let success = (outcome.state == RefreshState::Succeeded).then_some(finished);
-        debug_assert_eq!(approval.revision, job.revision);
-        sqlx::query(
-            "INSERT INTO capsule_refreshes(owner_id,id,run,digest,state,started_at,finished_at,last_success_at,message,login_url) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(owner_id,id) DO UPDATE SET \
-             run=excluded.run,digest=excluded.digest,state=excluded.state,started_at=excluded.started_at, \
-             finished_at=excluded.finished_at,message=excluded.message,login_url=excluded.login_url, \
-             last_success_at=COALESCE(excluded.last_success_at,capsule_refreshes.last_success_at)",
-        )
-        .bind(self.db.owner.to_string())
-        .bind(&approval.id)
-        .bind(job.run.to_string())
-        .bind(&job.digest)
-        .bind(serde_json::to_value(outcome.state)?.as_str().context("state")?)
-        .bind(job.started_at)
-        .bind(finished)
-        .bind(success)
-        .bind(outcome.message)
-        .bind(outcome.login_url.as_deref())
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+    fn finish_refresh(&self, approval: &Approval, job: &Job, outcome: Outcome) {
+        let key = (self.db.owner, approval.id.clone());
+        let mut recent = self.refreshes.finished.lock().unwrap();
+        if job.forgotten.load(Ordering::Acquire) {
+            return;
+        }
+        let now = now_ms();
+        let last_success_at = if outcome.state == RefreshState::Succeeded {
+            Some(now)
+        } else {
+            recent.get(&key).and_then(|r| r.status.last_success_at)
+        };
+        recent.insert(
+            key,
+            Finished {
+                digest: job.digest.clone(),
+                status: RefreshStatus {
+                    state: outcome.state,
+                    run: Some(job.run.to_string()),
+                    started_at: Some(job.started_at),
+                    finished_at: Some(now),
+                    last_success_at,
+                    message: outcome.message.map(str::to_owned),
+                    login_url: outcome.login_url,
+                },
+            },
+        );
     }
 }
 

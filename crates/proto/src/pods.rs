@@ -143,8 +143,6 @@ pub struct RefreshStatus {
     pub finished_at: Option<i64>,
     /// Survives later failures and source edits.
     pub last_success_at: Option<i64>,
-    /// Current data generation of the capsule.
-    pub generation: i64,
     /// Fixed server text, never page content, arguments or tool errors.
     pub message: Option<String>,
     pub login_url: Option<String>,
@@ -160,7 +158,6 @@ pub struct PodRevisionQuery {
 #[serde(deny_unknown_fields)]
 pub struct PodBrowser {
     pub revision: i64,
-    pub generation: i64,
     pub html: String,
     pub js: String,
     pub css: String,
@@ -176,7 +173,6 @@ pub struct PodSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_history: bool,
     pub tools: Vec<String>,
-    pub generation: i64,
     pub browser: bool,
     pub has_browser: bool,
     #[serde(default = "allowed")]
@@ -224,7 +220,6 @@ pub struct PodSource {
 #[serde(deny_unknown_fields)]
 pub struct PodInput {
     pub revision: i64,
-    pub generation: Option<i64>,
     pub fields: BTreeMap<String, String>,
 }
 
@@ -232,7 +227,6 @@ pub struct PodInput {
 #[serde(deny_unknown_fields)]
 pub struct PodView {
     pub revision: i64,
-    pub generation: i64,
     pub html: String,
 }
 
@@ -258,7 +252,6 @@ pub struct PodResponse {
 #[serde(deny_unknown_fields)]
 pub struct PodHttpInput {
     pub revision: i64,
-    pub generation: Option<i64>,
     pub request: PodRequest,
 }
 
@@ -266,7 +259,6 @@ pub struct PodHttpInput {
 #[serde(deny_unknown_fields)]
 pub struct PodHttpOutput {
     pub revision: i64,
-    pub generation: i64,
     pub response: PodResponse,
 }
 
@@ -288,7 +280,6 @@ pub struct PodRevision {
 pub enum PodManage {
     Metadata {
         revision: i64,
-        generation: i64,
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -299,21 +290,17 @@ pub enum PodManage {
     },
     Rename {
         revision: i64,
-        generation: i64,
         title: String,
     },
     Duplicate {
         revision: i64,
-        generation: i64,
         title: Option<String>,
     },
     Delete {
         revision: i64,
-        generation: i64,
     },
     Restore {
         revision: i64,
-        generation: i64,
         source_revision: i64,
     },
 }
@@ -356,7 +343,6 @@ fn allowed() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct PodBridgeInput {
     pub revision: i64,
-    pub generation: Option<i64>,
     pub request: PodRequest,
     #[serde(default)]
     pub stream: bool,
@@ -380,4 +366,16 @@ pub struct PodStreamRequest {
 pub struct PodStreamReply {
     pub done: bool,
     pub chunk: String,
+}
+
+#[test]
+fn source_revision_only() {
+    use serde_json::{from_value, json};
+    let request = json!({"revision":4,"request":{"method":"POST","path":"/api/demo"},"stream":true});
+    assert!(from_value::<PodBridgeInput>(request.clone()).unwrap().stream);
+    let mut stale = request;
+    stale["generation"] = json!(1);
+    assert!(from_value::<PodBridgeInput>(stale).is_err());
+    assert!(from_value::<PodManage>(json!({"op":"delete","revision":4})).is_ok());
+    assert!(from_value::<PodManage>(json!({"op":"delete","revision":4,"generation":1})).is_err());
 }

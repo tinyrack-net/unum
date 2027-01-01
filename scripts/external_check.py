@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["moto[server]==5.2.7", "websockets>=14", "httpx>=0.27"]
+# dependencies = ["moto[server]==5.2.7", "websockets>=14", "httpx>=0.27", "cryptography>=45"]
 # ///
 """Disposable PostgreSQL + Moto S3. Only the runner supplies a reserved stack."""
 
@@ -22,7 +22,7 @@ from verify_lock import file_lock
 from wal_probe import check_upload_crash
 
 ROOT = Path(__file__).resolve().parents[1]
-DATABASES = ('core', 'hub', 'vault')
+SCHEMAS = ('public', 'unum_hub', 'unum_vault')
 SOCKET = '/var/run/postgresql'
 OVERLAY = """services:
   core:
@@ -200,42 +200,38 @@ class Stack:
         info = self.inspect('postgres')
         require(info['Config']['Image'] == 'postgres:18.7' and info['HostConfig']['NetworkMode'] == 'none'
                 and not info['HostConfig'].get('PortBindings'), 'Expected isolated PostgreSQL 18.7')
-        for db in DATABASES:
-            restricted = self.pg("""SELECT current_user=current_database() AND inet_client_addr() IS NULL
-                AND current_setting('listen_addresses')='' AND current_setting('server_version_num')='180007'
-                AND rolcanlogin AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
-                AND NOT pg_has_role(current_user,'unum_role_admin','SET')
-                AND NOT EXISTS (SELECT FROM pg_database WHERE datname<>current_database()
-                    AND datallowconn AND has_database_privilege(current_user,oid,'CONNECT'))
-                FROM pg_roles WHERE rolname=current_user""", db)
-            require(restricted == 't', f'Expected restricted peer login for {db}')
-        require(self.pg("""SELECT has_function_privilege('unum_broker.issue(uuid)','EXECUTE')
-            AND has_function_privilege('unum_broker.fence(uuid)','EXECUTE')
-            AND NOT has_table_privilege('unum_broker.issued','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
-            AND NOT has_schema_privilege('unum_broker','CREATE')""") == 't', 'Invalid broker privileges')
+        owner = self.pg("""SELECT current_user=current_database() AND inet_client_addr() IS NULL
+            AND current_setting('listen_addresses')='' AND current_setting('server_version_num')='180007'
+            AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+            AND oid=(SELECT datdba FROM pg_database WHERE datname=current_database())
+            FROM pg_roles WHERE rolname=current_user""")
+        require(owner == 't', 'Expected ordinary database owner over peer socket')
 
-    def check_issued(self):
-        # The broker registry is deliberately invisible to the application.
-        count = self.pg("""SELECT count(*) FROM unum_broker.issued i
-            JOIN pg_roles r ON r.oid=i.role_oid
-            JOIN public.unum_capsule_stores s ON s.store_id=i.sid::text
-            WHERE s.capsule='ledger' AND s.state='active' AND NOT i.fenced AND r.rolcanlogin
-            AND r.rolname=CASE i.slot WHEN 'r' THEN s.reader WHEN 'w' THEN s.writer ELSE s.migrator END
-            AND has_database_privilege(r.oid,current_database(),'CONNECT')""", admin=True)
-        require(count == '3', 'Invalid broker role bindings')
+    def ledgers(self):
+        # Compare all successful migrations before restarting: startup could otherwise
+        # recreate a missing schema or ledger and conceal an incomplete restore.
+        ledgers = {}
+        for schema in SCHEMAS:
+            ledger = self.pg(f"""SELECT string_agg(version::text || ':' || encode(checksum,'hex'),
+                ',' ORDER BY version) FROM {schema}._sqlx_migrations HAVING bool_and(success)""")
+            require(ledger, f'Missing or failed {schema} migrations')
+            ledgers[schema] = ledger
+        return ledgers
 
     def resources(self):
-        schemas = {}
-        for db in DATABASES:
-            schemas[db] = self.pg("SELECT string_agg(nspname, ',' ORDER BY nspname) "
-                                  "FROM pg_namespace WHERE nspname !~ '^pg_'", db)
-            count = int(self.pg('SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() '
-                                "AND usename=current_user AND pid<>pg_backend_pid() "
-                                "AND client_addr IS NULL AND backend_type='client backend'", db))
-            cap = 10 if db == 'core' else 5
-            print(f'{db}: {count}/{cap} connections; schemas: {schemas[db]}', file=sys.stderr)
-            require(1 <= count <= cap, f'{db} pool outside budget')
-        return schemas
+        schemas = self.pg("SELECT string_agg(nspname, ',' ORDER BY nspname) "
+                          "FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'")
+        require(schemas == ','.join(SCHEMAS), 'Unexpected application schemas')
+        counts = self.pg("""SELECT count(*), count(*) FILTER (WHERE application_name='unum-core'),
+            count(*) FILTER (WHERE application_name='unum-hub'), count(*) FILTER (WHERE application_name='unum-vault')
+            FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND pid<>pg_backend_pid()
+            AND client_addr IS NULL AND backend_type='client backend'""")
+        total, core, hub, vault = map(int, counts.split('|'))
+        require(total == core + hub + vault, 'Unexpected pooled connections')
+        for name, count, cap in [('core', core, 10), ('hub', hub, 5), ('vault', vault, 5)]:
+            print(f'{name}: {count}/{cap} connections ({total}/20 total)', file=sys.stderr)
+            require(1 <= count <= cap, f'{name} pool outside budget')
+        return self.ledgers()
 
     def start(self, client):
         self.call('up', '-d', '--timeout', '1', '--no-deps', '--no-build', '--pull', 'never',
@@ -273,21 +269,18 @@ class Stack:
              jsonb_array_elements(background_reports::jsonb) report)""")
         require(state == '1|1|RecoveryKeep', 'Unexpected stopped-server state')
         print('Core SIGKILL confirmed (137); pending recovery state verified.', file=sys.stderr)
-        # Same cluster: keep broker role OIDs and memberships. --create preserves
-        # database ACLs and ownership; peer sameuser requires the original names.
-        execute = ('exec', '-T', '--user', 'postgres', 'postgres')
-        dumps = {}
-        for db in DATABASES:
-            dumps[db] = self.call(*execute, 'pg_dump', '-h', SOCKET, '-U', 'postgres', '--create', db)
-            require(dumps[db], 'Empty PostgreSQL dump')
-        for db, dump in dumps.items():
-            self.pg(f'ALTER DATABASE {db} ALLOW_CONNECTIONS false', 'postgres', admin=True)
-            self.pg(f'ALTER DATABASE {db} RENAME TO original_{db}', 'postgres', admin=True)
-            self.call(*execute, 'psql', '-X', '-h', SOCKET, '-U', 'postgres', '-v', 'ON_ERROR_STOP=1',
-                      '-d', 'postgres', data=dump)
+        before = self.ledgers()
+        dump = self.call('exec', '-T', '--user', '65532:65532', 'postgres', 'pg_dump',
+                         '-h', SOCKET, '-U', 'core', '--create', 'core')
+        require(dump, 'Empty PostgreSQL dump')
+        # Only the disposable cluster administrator can rename and recreate the database.
+        self.pg('ALTER DATABASE core ALLOW_CONNECTIONS false', 'postgres', admin=True)
+        self.pg('ALTER DATABASE core RENAME TO original_core', 'postgres', admin=True)
+        self.call('exec', '-T', '--user', 'postgres', 'postgres', 'psql', '-X', '-h', SOCKET,
+                  '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-d', 'postgres', data=dump)
         self.check_postgres()
-        self.check_issued()
-        print('Restored core, hub and vault; broker role bindings verified.', file=sys.stderr)
+        require(self.ledgers() == before, 'Restored migration ledgers changed')
+        print('Restored one database and all three SQLx ledgers.', file=sys.stderr)
 
 
 class API:
@@ -454,25 +447,13 @@ def connect_state(pg, keep, drop=False):
                 'Incorrect persisted Connect grants or pending invite')
 
 
-STORE = """export default {async fetch(r,{db}) {
-    switch (new URL(r.url).pathname) {
-        case '/api/setup': await db.migrate(1,'CREATE TABLE tally(n bigint primary key)'); break;
-        case '/api/write': await db.execute('INSERT INTO tally(n) VALUES($1)',[6]); break;
-        case '/api/read': return Response.json(await db.query('SELECT n FROM tally'));
-        default: return new Response(null,{status:404});
-    }
-    return Response.json(true);
-}}"""
-
-
-def store_request(admin, action, generation):
-    method = 'GET' if action == 'read' else 'POST'
-    result = admin.post('capsules/ledger/http', revision=1, generation=generation,
-                        request=dict(method=method, path='/api/' + action)).json()
-    response = result['response']
-    require(response['status'] == 200 and result['generation'] == generation + (method == 'POST')
-            and json.loads(response['body']) == ([{'n': 6}] if method == 'GET' else True),
-            f'Incorrect capsule PostgreSQL {action}')
+def stateless_request(admin):
+    # A fresh module on every POST, without a persistent storage binding.
+    for _ in range(2):
+        result = admin.post('capsules/site/http', revision=1, request=dict(method='POST', path='/api/test')).json()
+        response = result['response']
+        require(response['status'] == 200 and response['body'] == '1' and 'generation' not in result,
+                'Expected stateless capsule HTTP response')
 
 
 def seed(stack, admin):
@@ -483,36 +464,48 @@ def seed(stack, admin):
     primary = '(SELECT id FROM accounts WHERE is_primary=1)'
     stack.pg(f"""INSERT INTO model_catalog(owner_id,key,window_size,output_limit,updated_at)
         VALUES ({primary},'test-output',200000,53123,1);
-        INSERT INTO capsule_ids(owner_id,id) VALUES ({primary},'counter'),({primary},'site'),({primary},'ledger');
-        INSERT INTO capsule_projects(owner_id,id,title,code,storage) VALUES ({primary},'counter','Counter',
-        'export default async (f,c)=>{{if(f.add)await c.storage.set(''n'',6+await c.storage.get(''n''));return String(await c.storage.get(''n''))}}','{{"n":7}}')""")
-    files = json.dumps({'server.js': STORE, 'capsule.json': '{"database":true,"tools":{}}',
-                        'public/index.html': '<p>Ledger</p>'})
-    stack.pg(f"""INSERT INTO capsule_projects(owner_id,id,title,code,files,epoch)
-        VALUES ({primary},'ledger','Ledger','',$files${files}$files$,gen_random_uuid()::text)""")
-    store_request(admin, 'setup', 0)
-    store_request(admin, 'write', 1)
-    result = admin.post('capsules/counter/run', revision=1, generation=0, fields={'add': 'yes'})
-    require(result.json()['html'] == '13', 'Counter seed failed')
+        INSERT INTO capsule_ids(owner_id,id) VALUES ({primary},'counter'),({primary},'site');
+        INSERT INTO capsule_projects(owner_id,id,title,code) VALUES ({primary},'counter','Counter',
+        'export default async f=>String(7+Number(f.add||0))')""")
+    result = admin.post('capsules/counter/run', revision=1, fields={'add': '6'}).json()
+    require(result['html'] == '13' and 'generation' not in result, 'Counter seed failed')
     # Seed a prior source as an approved edit would, then exercise real owner API writes.
+    files = json.dumps({'public/index.html': '<p>Restored</p>', 'server.js': """
+        let n=0;
+        export default {fetch(r,e){
+            if ('storage' in e || 'DB' in e || 'db' in e) throw Error('Unexpected store');
+            if (r.method==='POST') return new Response(String(++n));
+            return e.ASSETS.fetch(r);
+        }}"""})
     stack.pg(f"""INSERT INTO capsule_projects(owner_id,id,title,code,files) VALUES ({primary},'site','Site','',
-        '{{"server.js":"export default {{fetch(r,e){{return e.ASSETS.fetch(r)}}}}","public/index.html":"<p>Restored</p>"}}');
+        $files${files}$files$);
         INSERT INTO capsule_history(owner_id,id,revision,title,code,files)
         SELECT owner_id,id,revision,title,code,files FROM capsule_projects WHERE owner_id={primary} AND id='counter';
         UPDATE capsule_projects SET revision=2,code='export default async ()=>0' WHERE owner_id={primary} AND id='counter'""")
+    stateless_request(admin)
     path = 'capsules/counter/manage'
-    restored = admin.post(path, op='restore', revision=2, generation=1, source_revision=1).json()
-    require(restored['revision'] == 3 and restored['generation'] == 1, 'Counter restore failed')
-    copy = admin.post(path, op='duplicate', revision=3, generation=1).json()
+    restored = admin.post(path, op='restore', revision=2, source_revision=1).json()
+    require(restored['revision'] == 3 and 'generation' not in restored, 'Counter restore failed')
+    copy = admin.post(path, op='duplicate', revision=3).json()
     ident = copy['id']
-    require(copy['generation'] == 0 and ident.isalnum(), 'Invalid duplicate')
-    admin.post(f'capsules/{ident}/manage', op='delete', revision=1, generation=0)
+    require('generation' not in copy and ident.isalnum(), 'Invalid duplicate')
+    admin.post(f'capsules/{ident}/manage', op='delete', revision=1)
     stack.pg(f"""INSERT INTO conversations(owner_id,id,title,created_at,updated_at,running)
         VALUES ({primary},'00000000-0000-4000-8000-000000000000','test',1,1,1)""")
     return probe, ident
 
 
-def verify_restore(stack, admin, member, obj, probe, ident):
+def sealed_connect_fixture(key_path):
+    # The server verifies the Connect envelope at startup. Use the real format
+    # with a random test-only pair rather than length-correct junk bytes.
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = secrets.token_bytes(12)
+    cipher = AESGCM(Path(key_path).read_bytes())
+    return (b'\x01' + nonce + cipher.encrypt(nonce, secrets.token_bytes(64),
+            b'unum-vault/system/connect/identity-and-delivery/v1')).hex()
+
+
+def verify_restore(stack, admin, member, obj, probe, ident, envelope):
     member.request('GET', 'attachments/' + probe, status=404)
     # Missing revisions must be indistinguishable from stale ones.
     for name in ('counter', 'absent'):
@@ -522,11 +515,11 @@ def verify_restore(stack, admin, member, obj, probe, ident):
     for path in ('envs', 'vault/secrets'):
         require([r['name'] for r in member.get(path)] == ['member'], f'Incorrect member {path}')
 
-    store_request(admin, 'read', 2)
+    stateless_request(admin)
     sql = stack.pg
 
-    require(stack.pg(f"SELECT count(*) FROM vault_connect_keys WHERE slot=1 AND sealed=decode('{'ba' * 93}','hex')",
-                     'vault') == '1', 'Incorrect restored Vault Connect envelope')
+    require(sql(f"""SELECT count(*) FROM unum_vault.vault_connect_keys
+        WHERE slot=1 AND sealed=decode('{envelope}','hex')""") == '1', 'Incorrect restored Vault Connect envelope')
     connect_state(sql, True)
     require([d['id'] for d in member.get('connect/devices')] == [KEEP_DEVICE],
             'Incorrect restored Connect devices')
@@ -541,13 +534,14 @@ def verify_restore(stack, admin, member, obj, probe, ident):
             [('RecoveryFail', 'failed'), ('RecoveryKeep', 'completed')], 'Unexpected recovery reports')
     require(sql("SELECT output_limit FROM model_catalog WHERE key='test-output'") == '53123', 'Lost model limit')
     require({e['name'] for e in admin.get('envs')} == {'desktop'}, 'Unlink did not persist')
-    for name, revision, html in [('counter', 3, '13'), ('site', 1, '<p>Restored</p>')]:
+    for name, revision, html in [('counter', 3, '7'), ('site', 1, '<p>Restored</p>')]:
         result = admin.post(f'capsules/{name}/run', revision=revision, fields={}).json()
-        require(result['html'] == html, f'Incorrect restored {name}')
+        require(result['html'] == html and 'generation' not in result, f'Incorrect restored {name}')
     rows = {r['id']: r for r in admin.get('capsules/-/library')}
     for name in ('counter', 'site'):
         row = rows[name]
-        require(row['has_view'] is True and row['tools'] == [] and 'agent_tools' not in row,
+        require(row['has_view'] is True and row['tools'] == [] and 'agent_tools' not in row
+                and 'generation' not in row,
                 f'Incorrect library metadata for {name}')
     require([p['revision'] for p in admin.get('capsules/counter/history')] == [3, 2, 1], 'Lost revisions')
     require(admin.get('capsules/counter/source?revision=2') == dict(
@@ -574,11 +568,12 @@ def scenario(stack, client, mock_port, moto_port):
                              connection=dict(draft_id=draft, default_model='test')).json()['token']
     baseline = stack.resources()
     obj = accounts(admin, member)
-    require(stack.resources() == baseline, 'Schemas changed after account growth')
+    require(stack.resources() == baseline, 'Migration ledgers changed after account growth')
     require(stack.pg('SELECT count(*) FROM accounts') == '11', 'Expected 11 accounts')
     for sql in connect_seed():
         stack.pg(sql)
-    stack.pg(f"INSERT INTO vault_connect_keys(slot,sealed) VALUES(1,decode('{'ba' * 93}','hex'))", 'vault')
+    envelope = sealed_connect_fixture(stack.env['VAULT_KEY_PATH'])
+    stack.pg(f"INSERT INTO unum_vault.vault_connect_keys(slot,sealed) VALUES(1,decode('{envelope}','hex'))")
     connect_state(stack.pg, True, drop=True)
     require(admin.get('connect/devices') == [], 'Shared Connect devices')
     require({d['id'] for d in member.get('connect/devices')} == {KEEP_DEVICE, DROP_DEVICE},
@@ -586,15 +581,14 @@ def scenario(stack, client, mock_port, moto_port):
     member.request('DELETE', 'connect/devices/' + DROP_DEVICE, status=204)
     connect_state(stack.pg, True)
     probe, ident = seed(stack, admin)
-    stack.check_issued()
-    seeded = stack.resources()  # Includes the intentional capsule schema.
+    require(stack.resources() == baseline, 'Capsule use changed migration ledgers')
     stack.recovery(admin.token, 'before')
     stack.restore(victim)
     replacement = stack.start(client)
     require(replacement != victim, 'Core was not recreated')
     stack.recovery(admin.token, 'after')
-    require(stack.resources() == seeded, 'Schemas changed after restore')
-    verify_restore(stack, admin, member, obj, probe, ident)
+    require(stack.resources() == baseline, 'Migration ledgers changed after restore')
+    verify_restore(stack, admin, member, obj, probe, ident, envelope)
     check_upload_crash(stack, admin, replacement, pg_id, moto_port)
 
 

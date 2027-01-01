@@ -114,19 +114,14 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
     opening = null;
   }
 
-  Future<void> load({required String name, bool? reset}) => run(() async {
+  Future<void> load({required String name, bool uninstall = false}) => run(() async {
     if (name != selected?['name']) opening = name;
-    _mutationFailed = reset != null;
-    if (reset != null) {
-      if (reset) {
-        await api.resetCapsule(name);
-      } else {
-        await api.uninstallCapsule(name);
-        if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
-        return;
-      }
+    _mutationFailed = uninstall;
+    if (uninstall) {
+      await api.uninstallCapsule(name);
+      if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
+      return;
     }
-    _mutationFailed = false;
     await _read(name);
   });
 
@@ -234,11 +229,7 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
               trailing: Icon(LucideIcons.chevronRight),
             ),
           ),
-          Section(
-            title: l.sourceData,
-            description: l.capsulesPrivateStorage('…'),
-            child: const LoadingRegion(child: LoadingRows(settings: true, widths: [.4, .5])),
-          ),
+          const LoadingRegion(child: LoadingRows(settings: true, widths: [.4])),
         ] else if (name != null) ...[
           Section.list(
             title: l.capsuleConnections,
@@ -295,21 +286,16 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
                   ),
             ],
           ),
-          Section(
-            title: l.sourceData,
-            description: l.capsulesPrivateStorage(selected!['stored_keys'].toString()),
-            child: SettingsDangerZone(
-              busy: busy,
-              actions: [
-                for (final (reset, action) in [(true, l.capsulesResetData), (false, l.capsulesUninstall)])
-                  (
-                    label: action,
-                    title: l.capsulesConfirmAction(action, name),
-                    description: reset ? l.capsulesResetWarning : l.capsulesTheCodeTestsAndPrivateDataWill,
-                    confirmed: () => load(name: name, reset: reset),
-                  ),
-              ],
-            ),
+          SettingsDangerZone(
+            busy: busy,
+            actions: [
+              (
+                label: l.capsulesUninstall,
+                title: l.capsulesConfirmAction(l.capsulesUninstall, name),
+                description: l.capsuleDeleteWarning,
+                confirmed: () => load(name: name, uninstall: true),
+              ),
+            ],
           ),
         ],
       ],

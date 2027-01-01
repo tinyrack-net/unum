@@ -34,10 +34,10 @@
       return {cat, amount:sum(entries), count:entries.length};
     }).filter(g => g.count).sort((a,b) => b.amount - a.amount);
     const n = rows.length, subtotal = sum(rows);
-    const scope = n ? `최근 ${n}건` : '내역 없음';
+    const scope = n ? `입력 ${n}건` : '내역 없음';
     document.querySelectorAll('.scope').forEach(el => el.textContent = scope);
     $('total').textContent = won(total);
-    $('recent').textContent = n ? `${scope} 합계　${won(subtotal)}` : '아직 지출이 없어요';
+    $('recent').textContent = n ? `${scope} · 최대 100건` : '아직 지출이 없어요';
     $('center').replaceChildren(node('small', '카테고리'), node('strong', groups.length + '개'));
     $('legend').replaceChildren();
     $('breakdown').replaceChildren();
@@ -87,7 +87,6 @@
     }));
     history();
     $('dashboard').hidden = false;
-    $('status').hidden = true;
     $('add').disabled = false;
   }
   function view(summary) {
@@ -113,38 +112,29 @@
     if ($('save').disabled) return;
     const form = e.currentTarget;
     for (const el of form.elements) el.disabled = true;
-    $('error').textContent = '저장 중…';
+    $('error').textContent = '계산 중…';
     try {
       const res = await fetch('/api/expenses', {
-        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({item, amount})
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+          items:[{item, amount}, ...rows.map(({item, amount}) => ({item, amount}))],
+        })
       });
-      if (!res.ok) throw Error();
+      const result = await res.json();
+      if (!res.ok) {
+        $('error').textContent = result.error || '입력값을 확인하세요.';
+        return;
+      }
       $('sort').selectedIndex = 0;
-      render(await res.json());
+      render(result);
       view(false);
       form.reset();
       dialog.close();
       $('error').textContent = '';
     } catch {
-      $('error').textContent = '저장 여부를 확인할 수 없어요. 내역을 다시 불러오세요.';
-      $('retry').hidden = false;
+      $('error').textContent = '계산하지 못했어요. 입력값을 확인하고 다시 시도하세요.';
     } finally {
       for (const el of form.elements) el.disabled = false;
     }
   };
-  async function load() {
-    $('retry').hidden = $('dashboard').hidden = $('add').disabled = true;
-    $('status').hidden = false;
-    $('status').textContent = '내역을 불러오는 중…';
-    try {
-      const res = await fetch('/api/expenses');
-      if (!res.ok) throw Error();
-      render(await res.json());
-    } catch {
-      $('status').textContent = '내역을 불러오지 못했어요.';
-      $('retry').hidden = false;
-    }
-  }
-  $('retry').onclick = load;
-  load();
+  render({total:0, items:[]});
 })();

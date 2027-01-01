@@ -52,7 +52,6 @@ struct Delivery {
     transfer: Option<(Instant, u64)>,
     id: String,
     revision: i64,
-    generation: i64,
     policy_revision: u64,
     access_revision: i64,
     part: u64,
@@ -91,9 +90,9 @@ impl Delivery {
 
     async fn check(&mut self, app: &UserScope) -> Result<()> {
         let r = &app.runtime;
-        r.check_internet(&self.id, self.revision, self.generation).await.map_err(|_| Changed)?;
+        r.check_internet(&self.id, self.revision).await.map_err(|_| Changed)?;
         ensure!(r.db.policy().await?.revision == self.policy_revision, Changed);
-        access::check_stamp(&r.db, &self.id, self.access_revision, Some(self.generation)).await?;
+        access::check_stamp(&r.db, &self.id, self.access_revision).await?;
         r.check_scope(app)
     }
 
@@ -157,12 +156,10 @@ impl Deliveries {
         session: Uuid,
         id: &str,
         revision: i64,
-        generation: i64,
         policy_revision: u64,
         access_revision: i64,
         body: impl Into<Source>,
     ) -> Result<Uuid> {
-        // Reserve before commit. The supplied generation may not yet be visible.
         app.runtime.check_scope(app)?;
         live_session(app, session).await?;
         let control = &app.runtime.control;
@@ -189,7 +186,6 @@ impl Deliveries {
             transfer,
             id: id.into(),
             revision,
-            generation,
             policy_revision,
             access_revision,
             part: 0,
@@ -322,7 +318,7 @@ mod tests {
     ) -> Result<PodStreamRequest> {
         let policy = app.store.policy().await?;
         let stamp = access::load(app, "site").await?.revision;
-        let stream = registry.insert(app, session, "site", 1, 0, policy.revision, stamp, body).await?;
+        let stream = registry.insert(app, session, "site", 1, policy.revision, stamp, body).await?;
         Ok(PodStreamRequest { stream, revision: 1, part: 0, cancel: false })
     }
 
@@ -374,7 +370,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn busy_read_counts_against_capacity_and_rechecks_generation() -> Result<()> {
+    async fn busy_read_counts_against_capacity_and_rechecks_source() -> Result<()> {
         let test = site().await?;
         let app = &test.app;
         app.runtime.control.apply(1, ResourcePolicy { fetch_streams: 1, ..Default::default() });
@@ -399,7 +395,7 @@ mod tests {
         let cursor = start(&registry, app, other, Body::empty()).await?;
         assert_eq!(registry.state.lock().unwrap().count(Uuid::new_v4(), session), 0);
         assert!(registry.pull(app, other, "site", cursor).await?.done);
-        sqlx::query("UPDATE capsule_projects SET generation=1 WHERE owner_id=$1 AND id='site'")
+        sqlx::query("UPDATE capsule_projects SET revision=revision+1 WHERE owner_id=$1 AND id='site'")
             .bind(app.owner.to_string())
             .execute(&app.runtime.db.pool)
             .await?;
@@ -421,7 +417,7 @@ mod tests {
         let policy = app.store.policy().await?;
         let stamp = access::load(app, "site").await?.revision;
         let stream =
-            registry.insert(app, session, "site", 1, 0, policy.revision, stamp + 1, Body::empty()).await?;
+            registry.insert(app, session, "site", 1, policy.revision, stamp + 1, Body::empty()).await?;
         let req = PodStreamRequest { stream, revision: 1, part: 0, cancel: false };
         assert!(registry.pull(app, session, "site", req).await.unwrap_err().is::<Changed>());
         assert!(registry.state.lock().unwrap().open.is_empty());

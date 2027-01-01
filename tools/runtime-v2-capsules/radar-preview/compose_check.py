@@ -36,9 +36,9 @@ if use_s3:
     environment:
       S3_IGNORE_SUBDOMAIN_BUCKETNAME: 'true'
 """)
-def compose(*args,sql=None):
+def compose(*args):
     cmd=['docker','--context','desktop-linux','compose','--env-file',str(empty),'-p',project,'-f','deploy/compose.yaml',*extra,'-f',str(private/'fixture.yaml'),*args]
-    proc=subprocess.run(cmd,env=env,cwd=ROOT,input=sql,encoding='utf8',capture_output=True,timeout=150)
+    proc=subprocess.run(cmd,env=env,cwd=ROOT,encoding='utf8',capture_output=True,timeout=150)
     if proc.returncode:raise RuntimeError('compose failed: '+args[0]+' '+proc.stderr[-220:].replace(setup,'[redacted]'))
     return proc.stdout.strip()
 def check_stopped(*services):
@@ -49,16 +49,14 @@ def check_stopped(*services):
     if sorted(rows)!=expected:
         raise RuntimeError(f'expected clean shutdown {expected}, got {rows}')
     print('clean shutdown:', ', '.join(rows), flush=True)
-def pg(sql):
-    return compose('exec','-T','-u','65532','postgres','psql','-XqAtw','-U','core','-d','core','-v','ON_ERROR_STOP=1',sql=sql)
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 client=build_opener(ProxyHandler({}),NoRedirect)
 token=None
-def api(path,payload=None):
+def api(path,payload=None,method=None):
     headers={'Content-Type':'application/json'}
     if token: headers['Authorization']='Bearer '+token
-    request=Request(origin+'/api/'+path,headers=headers,data=json.dumps(payload).encode() if payload else None)
+    request=Request(origin+'/api/'+path,headers=headers,method=method,data=json.dumps(payload).encode() if payload else None)
     with client.open(request,timeout=20) as response:return json.load(response)
 def ready():
     global origin
@@ -69,15 +67,34 @@ def ready():
         try:return api('status')
         except (OSError,ValueError):time.sleep(.3)
     raise RuntimeError('not ready')
-version=0
+def install():
+    files={f.relative_to(RADAR).as_posix():f.read_text(encoding='utf8') for f in RADAR.rglob('*') if f.is_file()}
+    # Import a fixture-only copy. No feed requests, even when Run allows network.
+    files['view.js']=files['server.js']
+    files['server.js']="""
+import view from './view.js';
+export default {
+  fetch(request, env) {
+    return view.fetch(request, {
+      ASSETS:env.ASSETS,
+      permissions:{network:()=>'allow'},
+      fetch:async () => new Response('<rss><channel><item><title>합성 기사</title><description>테스트</description></item></channel></rss>')
+    });
+  }
+};
+"""
+    files['capsule.json']='{"tools":{}}'
+    policy=api('settings/policy')
+    key=api('capsules/-/import',dict(format='unum-capsule-v1',title='Synthetic Radar',files=files))['id']
+    rules={**policy['rules'], f'capsule:run:{key}':'auto'}
+    api('settings/policy',dict(policy,rules=rules),method='PUT')
+    return key
+
 def bridge(raw):
-    global version
     _,method,path,body,mime=json.loads(raw)
-    assert method in ('GET','POST') and path.split('?')[0] in ('/api/setup','/api/search','/api/update')
-    req=dict(method=method,path=path)
-    if method=='POST':req.update(body=body,content_type=mime)
-    result=api('capsules/radar/http',dict(revision=1,generation=version,request=req))
-    version=result['generation'];r=result['response']
+    assert method=='POST' and path=='/api/collect' and mime=='application/json'
+    req=dict(method=method,path=path,body=body,content_type=mime)
+    r=api(f'capsules/{capsule}/http',dict(revision=1,request=req))['response']
     assert r['status']==200
     return json.dumps([r['status'],r['content_type'],r['body']])
 def verify_ui():
@@ -92,16 +109,15 @@ def verify_ui():
             page.add_script_tag(path=str(ROOT/'app/web/pod_host.js'))
             page.evaluate("assets=>{window.closePod=unumMountPod(document.querySelector('iframe'),JSON.stringify(assets),raw=>callCore(raw),()=>{})}",assets)
             f=page.frame_locator('iframe')
-            expect(f.locator('.bookmark')).to_have_count(1)
-            f.locator('.bookmark').click()
-            expect(f.locator('.bookmark')).to_have_attribute('aria-pressed','true')
-            f.locator('.actions button:not(.chip)').first.click()
-            f.locator('#tags').fill('테스트, 검증')
-            f.locator('#edit .primary').click()
-            expect(f.locator('.chip')).to_have_count(2)
-            f.locator('#saved').click()
-            expect(f.locator('#saved')).to_have_attribute('aria-pressed','true')
-            expect(f.locator('.bookmark')).to_be_enabled()
+            expect(f.locator('#count')).to_have_text('0건')
+            f.locator('#collect').click()
+            expect(f.locator('article')).to_have_count(4)
+            f.locator('#query').fill('불일치')
+            expect(f.locator('article')).to_have_count(0)
+            f.locator('#query').fill('테스트')
+            f.locator('#choices input').first.uncheck()
+            f.locator('#collect').click()
+            expect(f.locator('article')).to_have_count(3)
             page.screenshot(path=str(private/'radar-verified.png'))
         finally:browser.close()
 # Lease non-overlapping subnets like the integration runner. Preserved test
@@ -130,17 +146,9 @@ with ExitStack() as resources:
         payload=secrets.token_bytes(32768)
         with client.open(Request(origin+'/api/attachments?name=radar.bin',data=payload,headers=headers),timeout=15) as res:
             attachment=json.load(res)['id']
-        files={f.relative_to(RADAR).as_posix():f.read_text(encoding='utf8') for f in RADAR.rglob('*') if f.is_file()}
-        data=json.dumps(files,ensure_ascii=False);assert '$fixture$' not in data
-        pg(f"""BEGIN; INSERT INTO capsule_ids(owner_id,id) SELECT id,'radar' FROM accounts WHERE is_primary=1;
-        INSERT INTO capsule_projects(owner_id,id,title,code,files,epoch) SELECT id,'radar','Radar','',$fixture${data}$fixture$,gen_random_uuid()::text FROM accounts WHERE is_primary=1; COMMIT;""")
-        bridge(json.dumps([0,'POST','/api/setup','{}','application/json']))
-        ns=pg("SELECT namespace FROM unum_capsule_stores WHERE capsule='radar' AND state='active';")
-        assert re.fullmatch('c_[0-9a-f]{32}',ns)
-        pg(f"SET ROLE uc_{ns[2:]}_w; INSERT INTO {ns}.items VALUES ('sample','flutter','PostgreSQL 연결 검증','https://example.invalid','합성 데이터',false,'[]',1);")
+        capsule=install()
         verify_ui()
-        assert version==3
-        print('guest iframe -> host -> HTTP -> worker -> PG read, bookmark, tags passed',flush=True)
+        print('guest iframe -> host -> HTTP -> worker; fresh synthetic feeds passed',flush=True)
         compose('stop','-t','30','core');compose('stop','-t','30','postgres')
         check_stopped('core','postgres')
         compose('up','-d','--no-build','--wait','--wait-timeout','90')
@@ -148,9 +156,8 @@ with ExitStack() as resources:
         with client.open(Request(origin+'/api/attachments/'+attachment,headers=headers),timeout=15) as res:
             assert res.read()==payload
         print('attachment roundtrip after restart:', 'Moto S3' if use_s3 else 'local volume', flush=True)
-        rows=json.loads(json.loads(bridge(json.dumps([0,'GET','/api/search?saved=true',None,None])))[2])['items']
-        assert len(rows)==1 and rows[0]['tags']==['테스트','검증'] and rows[0]['saved']
-        print('Core + PG restart and persisted saved items verified',flush=True)
+        verify_ui()
+        print('fresh screen and independent requests after restart verified',flush=True)
     finally:
         compose('stop','-t','30')
         assert not compose('ps','-q')

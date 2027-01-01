@@ -113,8 +113,7 @@ def stack(cleanup, work, cdp, args):
     directory = cleanup.enter_context(pg.cluster(work, args.root, env))
     llm = fixture._start(cleanup, work, env, 'mock_llm', [
         sys.executable, '-B', str(ROOT / 'scripts/mock_llm.py'), '--host', HOST, '--port', '0'])
-    for role, var in zip(pg.STORES, ('DATABASE_URL', 'HUB_DATABASE_URL', 'VAULT_DATABASE_URL')):
-        env[var] = f'postgres://{role}@localhost:{pg.PORT}/{role}?host={directory}&sslmode=disable'
+    env['DATABASE_URL'] = pg.database_url(directory)
     key = work / 'vault.key'
     key.write_bytes(secrets.token_bytes(32))
     key.chmod(0o400)
@@ -207,12 +206,16 @@ async def run(pw, cleanup, work, args):
     assert sections[-1]['scope'] == 'all' and seen[2][2]['where'] == ['nexearch']
     default = await call(QUERY, [], [])
     assert [s['provider'] for s in default['sections']] == ['Google', 'DuckDuckGo'] and not default['opened']
+    # Identical input must visit both providers again, without earlier opened articles.
+    repeated = len(seen)
+    assert await call(QUERY, [], []) == default
+    assert len(seen) == repeated + 2
     for section, limit in [('blog', 1), ('news', 10)]:
         result = await call(section, [], [], engines=['naver'], naverSection=section, limit=limit)
         assert seen[-1][2]['where'] == [section]
         assert len(result['sections']) == 1 and result['sections'][0]['scope'] == section
         assert len(result['ranked']) == len(result['sections'][0]['results']) == limit
-    assert len(seen) == 18
+    assert len(seen) == 20, len(seen)
     print('PASS', len(created), 'closed page targets;', len(seen), 'fixture requests')
 
 

@@ -91,7 +91,6 @@ fn capsule_references() -> Vec<SkillFile> {
         reference!("examples"),
         reference!("frontend"),
         reference!("permissions"),
-        reference!("storage"),
         reference!("tools"),
     ]
 }

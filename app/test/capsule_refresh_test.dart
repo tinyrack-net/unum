@@ -53,7 +53,8 @@ class _Session extends AppSession {
 class _Server {
   _Server({this.browser = true, this.refresh = true, this.declared = true, this.hasBrowser = true});
   bool browser, refresh, declared, hasBrowser;
-  int revision = 1, generation = 3;
+  int revision = 1;
+  int get sales => state == 'succeeded' ? 4 : 3;
   String state = 'idle';
   int? finishedAt, lastSuccessAt;
   String? message, loginUrl;
@@ -76,7 +77,6 @@ class _Server {
     'id': 'sales',
     'title': 'Sales',
     'revision': revision,
-    'generation': generation,
     'has_view': true,
     'has_browser': hasBrowser,
     'browser': browser,
@@ -120,30 +120,24 @@ class _Server {
           'started_at': 1,
           'finished_at': finishedAt,
           'last_success_at': lastSuccessAt,
-          'generation': generation,
           'message': message,
           'login_url': loginUrl,
         };
         await hold?.future;
         return reply(answer);
       case 'browser' when r.method == 'GET':
-        return reply({'revision': revision, 'generation': generation, 'html': '<p>', 'css': '', 'js': ''});
+        return reply({'revision': revision, 'html': '<p>', 'css': '', 'js': ''});
       case 'browser':
         final input = jsonDecode(r.body) as Map<String, dynamic>;
         requests.add(input);
-        final sent = input['generation'] as int?;
-        final write = (input['request'] as Map)['method'] == 'POST';
-        if (sent == null ? write : sent != generation) {
-          return reply({'error': 'Capsule changed; reload'}, 409);
-        }
-        if (write) generation++;
+        if (!browser) return reply({'error': 'Revoked'}, 403);
+        if (input['revision'] != revision) return reply({'error': 'Capsule changed; reload'}, 409);
         return reply({
           'revision': revision,
-          'generation': generation,
-          'response': {'status': 200, 'body': '{"version":$generation}', 'content_type': 'application/json'},
+          'response': {'status': 200, 'body': '{"version":$sales}', 'content_type': 'application/json'},
         });
       case 'run':
-        return reply({'revision': revision, 'generation': generation, 'html': '<p>Version $generation</p>'});
+        return reply({'revision': revision, 'html': '<p>Version $sales</p>'});
     }
     fail('${r.method} ${r.url}');
   }
@@ -316,8 +310,8 @@ void main() {
       }),
       throwsFormatException,
     );
-    expect(() => RefreshStatus.fromJson({'state': 'other', 'generation': 1}), throwsFormatException);
-    expect(RefreshStatus.fromJson({'state': 'idle', 'generation': 1}).lastSuccessAt, isNull);
+    expect(() => RefreshStatus.fromJson({'state': 'other'}), throwsFormatException);
+    expect(RefreshStatus.fromJson({'state': 'idle'}).lastSuccessAt, isNull);
   });
 
   testWidgets('only view requests may run as long as a chat tool', (t) async {
@@ -349,7 +343,7 @@ void main() {
     PodBridge bridge(_Server server, {CapsuleRefresh? refresh}) {
       final queries = SessionQueries(server.api);
       addTearDown(queries.dispose);
-      return PodBridge(queries: queries, pod: server.pod, refresh: refresh)..generation = server.generation;
+      return PodBridge(queries: queries, pod: server.pod, refresh: refresh);
     }
 
     group('browser streams', () {
@@ -373,7 +367,6 @@ void main() {
               return http.Response(
                 jsonEncode({
                   'revision': 5,
-                  'generation': 7,
                   'stream': id,
                   'response': {'status': 201, 'body': 'ignored', 'content_type': 'text/plain'},
                 }),
@@ -397,7 +390,6 @@ void main() {
 
       test('only a live sequence and the next part can pull; UUID stays private', () async {
         expect(await view.request(open), [201, 'text/plain', '', true]);
-        expect(view.generation, 7);
         for (final packet in [
           [2, 'pull', 0],
           [1, 'pull', 1],
@@ -502,25 +494,20 @@ void main() {
       expect(server.requests.single['request'], containsPair('path', '/api/__unum/call'));
     });
 
-    test('a stale read adopts the new data; a stale write fails once and waits for a read', () async {
+    test('POST needs only source revision and is not replayed on conflict', () async {
       final server = _Server();
       final view = bridge(server);
-      server.generation = 9;
       final post = [1, 'POST', '/api/items', '{}', 'application/json'];
-      expect((await view.request(post)).first, 409);
-      expect(server.requests, hasLength(1), reason: 'a write is never repeated');
-      expect((await view.request(post)).first, 409, reason: 'the failed write did not adopt a version');
-      expect((await view.request([2, 'GET', '/api/items', null, null])).first, 200);
-      expect(server.requests.last['generation'], isNull);
       expect((await view.request(post)).first, 200);
-      expect(server.requests.last['generation'], 9);
-      expect(view.generation, 10);
+      expect(server.requests.single.keys, unorderedEquals(['revision', 'request', 'stream']));
+      server.revision++;
+      await expectLater(view.request(post), throwsA(isA<ApiException>()));
+      expect(server.requests, hasLength(2));
     });
 
     test('a changed or revoked capsule stops the view', () async {
       final server = _Server();
       final view = bridge(server);
-      server.generation++;
       server.revision++;
       await expectLater(
         view.request([1, 'POST', '/api/items', null, null]),
@@ -528,7 +515,6 @@ void main() {
       );
       final revoked = _Server();
       final other = bridge(revoked);
-      revoked.generation++;
       revoked.browser = false;
       await expectLater(other.request([1, 'POST', '/api/items', null, null]), throwsA(isA<ApiException>()));
     });
@@ -563,16 +549,15 @@ void main() {
       expect(await view.allowed(), isFalse);
     });
 
-    test('public resources name the latest version without unlocking writes', () async {
+    test('public resources require only the approved source revision', () async {
       final sent = <int?>[];
       final api = CoreApi(
         const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
         client: MockClient((r) async {
-          sent.add((jsonDecode(r.body) as Map)['generation'] as int?);
+          sent.add((jsonDecode(r.body) as Map)['revision'] as int?);
           return http.Response(
             jsonEncode({
               'revision': 1,
-              'generation': 9,
               'response': {'status': 200, 'body': '', 'content_type': 'text/plain'},
             }),
             200,
@@ -582,16 +567,15 @@ void main() {
       final queries = SessionQueries(api);
       addTearDown(queries.dispose);
       final refresh = CapsuleRefresh(api: api, id: 'sales', revision: 1)
-        ..status = const RefreshStatus(RefreshState.succeeded, generation: 9);
+        ..status = const RefreshStatus(RefreshState.succeeded);
       addTearDown(refresh.dispose);
       final view = PodBridge(
         queries: queries,
         pod: const PodSummary('sales', 'Sales', 1, hasView: true, internet: true),
         refresh: refresh,
-      )..generation = 3;
+      );
       await view.request([1, 'GET', 'https://cdn.example.org/a.js', null, null]);
-      expect(sent, [9]);
-      expect(view.generation, 3);
+      expect(sent, [1]);
     });
 
     test('pages see no run, address or profile, and cannot run in a loop', () async {
@@ -637,8 +621,7 @@ void main() {
       expect(server.reads, 1);
       server
         ..state = 'succeeded'
-        ..finishedAt = 5000
-        ..generation = 4;
+        ..finishedAt = 5000;
       await t.pump(const Duration(seconds: 1));
       await flush(t);
       expect(refresh.status!.state, RefreshState.succeeded);
@@ -781,7 +764,7 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   }, skip: Platform.isMacOS);
 
-  testWidgets('the saved view comes first, then the open page learns of new data', (t) async {
+  testWidgets('the initial view comes first, then the open page learns of new data', (t) async {
     final server = _Server();
     final shell = _Shell(t);
     await open(t, _Session(server.api));
@@ -794,13 +777,16 @@ void main() {
     expect(await shell.fetch('GET', '/api/sales'), [200, 'application/json', '{"version":3}']);
     server
       ..state = 'succeeded'
-      ..finishedAt = DateTime(2026, 5, 4, 9, 30).millisecondsSinceEpoch
-      ..generation = 4;
+      ..finishedAt = DateTime(2026, 5, 4, 9, 30).millisecondsSinceEpoch;
     await t.pump(const Duration(seconds: 1));
     await flush(t);
     expect(shell.events, ['running', 'succeeded']);
     expect(find.textContaining('Data from'), findsNothing);
-    expect((await shell.fetch('POST', '/api/sales', '{}')).first, 409);
+    expect(
+      (await shell.fetch('POST', '/api/sales', '{}')).first,
+      200,
+      reason: 'no read required after refresh',
+    );
     expect((await shell.fetch('GET', '/api/sales')).last, '{"version":4}');
     expect((await shell.fetch('POST', '/api/sales', '{}')).first, 200);
     expect(find.byType(PodBrowser), findsOneWidget);
@@ -917,7 +903,7 @@ void main() {
     }, skip: Platform.isMacOS);
   }
 
-  testWidgets('a deleted profile is never offered and saved data still opens', (t) async {
+  testWidgets('a deleted profile is never offered and the view still opens', (t) async {
     final server = _Server(refresh: false)..profileName = null;
     final shell = _Shell(t);
     await open(t, _Session(server.api));
@@ -956,8 +942,7 @@ void main() {
     expect(server.forced, [false]);
     server
       ..state = 'succeeded'
-      ..finishedAt = 5
-      ..generation = 4;
+      ..finishedAt = 5;
     await t.pump(const Duration(seconds: 1));
     await flush(t);
     await settle(t);

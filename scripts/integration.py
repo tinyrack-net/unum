@@ -50,14 +50,16 @@ def pin_engine(env):
 
 def environment(wt, run):
     excluded = ('COMPOSE_', 'LLM_', 'AWS_', 'MCP_TEST_', 'TEST_SITE_', 'MOCK_LLM_')
-    env = {k: v for k, v in os.environ.items() if not k.startswith(excluded)}
+    # Compose supplies its own core/core peer URL. Do not inherit deployment DSNs.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(excluded) and not k.endswith('_DATABASE_URL')}
     for key in ('BROWSER_SECCOMP_PROFILE', 'POSTGRES_PASSWORD', 'NET', 'BASE', 'OUT',
-                'ENVD_TOKEN', 'TEST_CDP', 'UNUM_TEST_SERVER', 'UNUM_SERVER', 'OIDC_TEST_DATABASE_URL'):
+                'ENVD_TOKEN', 'TEST_CDP', 'UNUM_TEST_SERVER', 'UNUM_SERVER'):
         env.pop(key, None)
     # Never route loopback requests (including test authentication) via host proxies.
     env.update(NO_PROXY='127.0.0.1,localhost,::1', no_proxy='127.0.0.1,localhost,::1')
     env.update(UNUM_TEST_TRANSPORT='container', STACK=f'unum-{wt}-{run}', UNUM_IMAGE_TAG=f'verify-{wt}-{run}',
-               ENV_FILE=os.devnull, DATABASE_URL='', HUB_DATABASE_URL='', VAULT_DATABASE_URL='',
+               ENV_FILE=os.devnull, DATABASE_URL='',
                UNUM_BIND='127.0.0.1', UNUM_PORT='0', PYTHONUNBUFFERED='1',
                ENVD_BIN=str((Path(env.get('CARGO_TARGET_DIR') or 'target') / 'debug' /
                              ('envd.exe' if os.name == 'nt' else 'envd')).resolve()))

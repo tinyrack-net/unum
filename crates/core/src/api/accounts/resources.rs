@@ -91,8 +91,8 @@ mod tests {
     use super::*;
     use crate::test_app::TestApp;
 
-    fn request(revision: i64, sql_calls: u64) -> Json<ResourceUpdate> {
-        let policy = ResourcePolicy { sql_calls, ..Default::default() };
+    fn request(revision: i64, tool_calls: u64) -> Json<ResourceUpdate> {
+        let policy = ResourcePolicy { tool_calls, ..Default::default() };
         let values = policy.settings().into_iter().map(|s| (s.key, s.value)).collect();
         Json(ResourceUpdate { revision, values })
     }
@@ -107,14 +107,14 @@ mod tests {
             .take(8)
             .map(|s| (s.key, s.value))
             .collect::<std::collections::BTreeMap<_, _>>();
-        values.insert("sqlCalls".into(), 32);
+        values.insert("toolCalls".into(), 32);
         values.insert("dataCalls".into(), 64);
         sqlx::query("INSERT INTO runtime_resource_history(revision,occurred_at,actor_id,values_json) VALUES(1,1,$1,$2)").bind(db.owner.to_string()).bind(serde_json::to_string(&values)?).execute(&db.pool).await?;
         let (_, policy) = load_resources(db).await?;
-        assert_eq!(policy.sql_calls, 32);
+        assert_eq!(policy.tool_calls, 32);
         assert_eq!(policy.data_calls, 64);
         assert_eq!(policy.browser_tabs, ResourcePolicy::default().browser_tabs);
-        assert_eq!(policy.settings().len(), 19);
+        assert_eq!(policy.settings().len(), 17);
         Ok(())
     }
     #[tokio::test]
@@ -169,7 +169,7 @@ mod tests {
         drop(test);
         let db = Db::connect(&url).await?;
         let (revision, policy) = load_resources(&db).await?;
-        assert_eq!((revision, policy.sql_calls), (2, 96));
+        assert_eq!((revision, policy.tool_calls), (2, 96));
         let rows: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT revision,actor_id,values_json FROM runtime_resource_history ORDER BY revision",
         )

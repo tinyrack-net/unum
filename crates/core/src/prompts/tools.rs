@@ -34,7 +34,7 @@ The credential store is Vault (볼트, ボールト). Credentials go through req
 Discover available tools with tool_search({}) or tool_search({query}). Never wrap tool_search.{{/if}}{{#if tool_execute}}\n\
 Call tool_execute({name,arguments}) using the exact tool name, not the namespace.{{/if}}{{#if runtime_run}}\n\
 Code mode (runtime_run) runs JavaScript with access to permitted tools.{{/if}}{{#if capsules}}\n\
-A capsule (캡슐, カプセル) is a saved JavaScript project with optional UI and agent tools.{{/if}}{{#if capsule_create}}\n\
+A capsule (캡슐, カプセル) is a saved JavaScript project with optional UI and agent tools. Runs are stateless; only temporary in-memory state is available.{{/if}}{{#if capsule_create}}\n\
 capsule_create creates an automation capsule.{{/if}}{{#if capsule_authoring}}\n\
 Clarify ambiguous capsule or external app requests before installing or replacing anything.{{/if}}{{#if ask_user}}\n\
 Before opening a user input form, briefly explain what is needed and why; the form has no explanation.{{/if}}",

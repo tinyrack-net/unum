@@ -143,7 +143,7 @@ impl<'a> CodeHost<'a> {
     pub(crate) async fn check_stream_access(&self) -> Result<()> {
         let app = self.runner.turn.server;
         for (id, a) in self.principal.ids.iter().zip(&self.principal.grants) {
-            access::check_stamp(&app.store.db, id, a.revision, None).await?;
+            access::check_stamp(&app.store.db, id, a.revision).await?;
         }
         Ok(())
     }

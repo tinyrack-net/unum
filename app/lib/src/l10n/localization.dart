@@ -54,8 +54,6 @@ extension LocalizedMessages on AppLocalizations {
       capsuleRefreshErrorAsk,
     "The refresh took too long and was stopped." => capsuleRefreshErrorTimeout,
     "The page is outside the sites approved for this refresh." => capsuleRefreshErrorOutside,
-    "The capsule's data changed during the refresh. The new data was kept and the result was not saved." =>
-      capsuleRefreshErrorConflict,
     "Unum is busy with other programs. Try again later." => capsuleRefreshErrorBusy,
     "A tool this refresh needs is unavailable or blocked by your permissions." => capsuleRefreshErrorTool,
     "The refresh failed. Run its tool from a chat to see details." => capsuleRefreshErrorRun,

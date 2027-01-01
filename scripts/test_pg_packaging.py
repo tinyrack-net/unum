@@ -23,16 +23,26 @@ class Packaging(unittest.TestCase):
         cls.kube = cls.root / 'kubernetes'
 
     def test_bootstrap(self):
-        broker = package.ROOT / 'crates/core/src/runtime/pg_store/broker.sql'
         for directory in (self.compose, self.kube):
-            self.assertEqual((directory / 'broker.sql').read_bytes(), broker.read_bytes())
+            self.assertFalse(list(directory.rglob('*broker*')))
+            for file in directory.rglob('*.yaml'):
+                self.assertNotRegex(file.read_text(), r'broker|CAPSULE_DB_KEY|(?:HUB|VAULT)_DATABASE_URL')
         for path in ('compose-pg/pg_hba.conf', 'compose-pg/pg_ident.conf', 'postgres-init.sql',
-                     'compose.s3.yaml', 'compose.external.yaml', 'security/seccomp.json'):
+                     'compose.s3.yaml', 'compose.external.yaml', 'compose.external-local.yaml',
+                     'compose.pg-ca.yaml', 'security/seccomp.json'):
             self.assertEqual((self.compose / path).read_bytes(), (package.DEPLOY / path).read_bytes())
         source = (self.compose / 'compose.yaml').read_text()
         self.assertNotIn('../', source)
-        self.assertIn('./broker.sql:/etc/unum-broker.sql:ro', source)
-        self.assertIn(r'\i /etc/unum-broker.sql', (self.compose / 'postgres-init.sql').read_text())
+        sql = (self.compose / 'postgres-init.sql').read_text()
+        self.assertEqual(sql.count('CREATE ROLE'), 1)
+        self.assertEqual(sql.count('CREATE DATABASE'), 1)
+        self.assertIn('CREATE DATABASE core OWNER core;', sql)
+        self.assertIn('CREATE ROLE core LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE '
+                      'NOREPLICATION NOBYPASSRLS;', sql)
+        self.assertNotIn('broker', sql)
+        ident = (self.compose / 'compose-pg/pg_ident.conf').read_text()
+        self.assertEqual([line.split() for line in ident.splitlines() if not line.startswith('#')],
+                         [['unum', 'unum_server', 'core']])
 
     def test_instructions(self):
         compose = (self.compose / 'README.md').read_text(encoding='utf-8')
@@ -42,8 +52,9 @@ class Packaging(unittest.TestCase):
             self.assertNotIn('deploy/', text)
             self.assertNotIn('crates/', text)
         for text in (compose, kube):
-            self.assertIn('broker.sql', text)
-            self.assertIn('DBA', text)
+            self.assertNotRegex(text, r'broker|CAPSULE_DB_KEY|(?:HUB|VAULT)_DATABASE_URL')
+            self.assertIn('DATABASE_URL', text)
+            self.assertIn('migrations', text)
         self.assertIn('-f compose.yaml -f compose.s3.yaml', compose)
         self.assertIn('compose.s3.yaml', template)
         self.assertIn('UNUM_BIND=127.0.0.1', template)
@@ -82,7 +93,9 @@ class Packaging(unittest.TestCase):
                                'mountPath: /data/objects'):
                     self.assertEqual(marker in yaml, pvc, marker)
                 self.assertIn('name: DATABASE_URL', yaml)
-                self.assertIn('mountPath: /run/capsule-db', yaml)
+                self.assertIn('mountPath: /run/keys', yaml)
+                self.assertIn('name: VAULT_KEY_FILE', yaml)
+                self.assertNotRegex(yaml, 'capsule-db|postgres-ca|unum-hub|unum-vault')
 
     @unittest.skipIf(os.environ.get('UNUM_LOCAL_DISCOVERY') == '1', 'requires Compose CLI')
     def test_compose_config(self):
@@ -100,8 +113,7 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(env.get('CORE_FILES_S3_BUCKET'), 'offline-bucket' if s3 else None)
                 self.assertIn('host=/var/run/postgresql', env['DATABASE_URL'])
                 mounts = {v['target']: v for v in services['postgres']['volumes']}
-                for target, source in [('/etc/unum-broker.sql', 'broker.sql'),
-                                       ('/etc/unum-pg', 'compose-pg'),
+                for target, source in [('/etc/unum-pg', 'compose-pg'),
                                        ('/docker-entrypoint-initdb.d/init.sql', 'postgres-init.sql')]:
                     self.assertTrue(mounts[target]['read_only'])
                     self.assertEqual(Path(mounts[target]['source']), self.compose / source)

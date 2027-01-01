@@ -13,12 +13,13 @@ All users must be trusted. Processes, network access, computing resources and
 browser infrastructure are shared. No per-user quotas or hostile-tenant
 security boundary are provided. An administrator can issue a reset code and
 therefore must be trusted with account recovery. Never give users shell access
-to the server host, its databases, or other users' environment directories.
+to the server host, its database, or other users' environment directories.
 
 * Setup creates the first administrator. Password sign-in requires an email
   address (ASCII, case-insensitive) and password. Email is an identifier, not
   proof of mailbox ownership. No public signup or outbound mail is required.
-* Existing installations retain their original data, credentials and sessions.
+* In-place upgrades on the supported database layout retain account data,
+  credentials and sessions. See [Storage options](#storage-options) before upgrading.
   Set `CORE_INITIAL_EMAIL` before the first upgrade to identify the original
   account; otherwise sign in as `admin@localhost.invalid` with the old password
   and edit the email under Settings → Account. Update clients together with the
@@ -60,10 +61,8 @@ to the server host, its databases, or other users' environment directories.
   each of Core, Vault and Env Hub. Creating an account writes directory and
   audit records, not databases, PostgreSQL schemas, workers or directories.
   An opaque session token resolves to an active account. Requests and jobs use
-  owner-scoped handles to the same managers. A deployment keeps the existing
-  three databases and object store. Preserve legacy file paths as well as new
-  owner-prefixed objects on restore. Upgrade with all three stores available;
-  SQLx applies each store's migrations before the API starts.
+  owner-scoped handles to the same managers. All three pools connect to the same database.
+  Preserve legacy file paths as well as owner-prefixed objects on restore.
 
 ### Recover an unbound legacy OIDC administrator
 
@@ -161,7 +160,7 @@ the new provider until a feature is explicitly enabled. Pair devices and opt
 phones in again after changing providers. An independent gateway needs its
 own authorization to deliver notifications to the installed mobile builds.
 
-Keep the existing primary and Vault databases and original Vault key together
+Keep the database and original Vault key together
 when restoring external deployments. System protection keys are sealed in a
 separate Vault table, never listed as user secrets. Missing or damaged
 key material is not repaired by silently replacing the server identity.
@@ -297,9 +296,11 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (desktop o
   The parent limits time and message size and authorizes host calls. QuickJS
   also limits memory, stack and execution time. Only approved host calls are
   available; no shell, native modules, filesystem or sockets are exposed.
-* A single server uses three PostgreSQL databases with distinct login roles:
-  Core, Env Hub and Vault. [Deployment options](#install) differ in where
-  PostgreSQL runs and where objects and encryption keys live.
+* One `DATABASE_URL` connects all modules to one dedicated PostgreSQL database
+  as its ordinary owner. Core uses `public`, Env Hub uses `unum_hub` and Vault
+  uses `unum_vault`. Each schema has its own SQLx history (`_sqlx_migrations`).
+  The server applies pending migrations automatically before serving requests.
+  See [Storage options](#storage-options) for deployment and backup details.
 * No container runtime socket is needed. Only the server's browser module
   drives Chromium. `BROWSER_BACKEND=disabled` ignores any CDP URL;
   `BROWSER_BACKEND=cdp` requires `BROWSER_CDP_URL`.
@@ -508,7 +509,7 @@ rechecks same-origin GET/HEAD destinations within the grant (maximum ten hops).
 
 ### Fresh installations
 
-Start with fresh databases and an empty object store. The server does not import old
+Start with a fresh database and an empty object store. The server does not import old
 JSON files or convert previous settings. Keep independent backups before switching.
 
 ## Environments
@@ -616,8 +617,8 @@ FormData or passed as `body: file.stream(), duplex: 'half'`. Signed uploads
 require a buffered text body. An interrupted write is never replayed.
 
 Administrator → Resource management shows the server's active limits and a catalog
-of non-editable boundaries. SQL and file/fetch operation counts have no separate cap
-by default. Zero disables only the corresponding optional counter or SQL timer;
+of non-editable boundaries. File/fetch operation counts have no separate cap
+by default. Zero disables only the corresponding optional counter;
 active execution, worker memory and live deadlines remain. Existing saved overrides
 are retained. Network first-response and connect defaults are 20 s and 5 s.
 Streaming bodies have separate 30 s read/write idle timers. A browser cursor
@@ -654,12 +655,12 @@ independent operation; it does not retry the failed one. Denials, Vault filterin
 resource enforcement and ambiguous writes are not catchable transport failures.
 
 The isolated browser bridge pulls authorized GET and local API bodies in
-bounded chunks. Local API bodies are spooled privately before commit; delivery
+bounded chunks. Local API bodies are spooled privately before delivery; a transport
 failure never authorizes a POST retry. Legacy non-stream clients, captures,
 `unum.call` and the direct tool have separate inline budgets.
 
 Capsule source maps and inline modules share a 2 MiB source budget including paths
-and entry overhead. Source review, transfer and storage budgets are independent.
+and entry overhead. Source review and transfer budgets are independent.
 
 The system prompt describes environments without embedding live device lists or
 clock readings. `device_list` reports online clients and allowed capabilities;
@@ -766,13 +767,17 @@ Shell access requires [explicit environment pairing](#environments).
 
 ### Storage options
 
+For an existing deployment, review the [single-database transition and rollback
+checklist](docs/runtime-v2/client-server.md) and rehearse on an isolated copy first.
+
 Run one server replica. The default Compose stack includes PostgreSQL 18.7
 without a profile. It accepts peer-authenticated connections over a private
-Unix socket only. On first initialization it sets up the three databases,
-restricted roles and capsule broker. Keep both `postgres18-data` (database
-cluster) and `server-data` (local objects and Vault key). Existing SQLite
-or older PostgreSQL volumes are **not** migrated automatically. Start with
-fresh volumes and retain the old data and backups separately.
+Unix socket only. On first initialization it creates database `core` owned by
+ordinary role `core`. The server never needs PostgreSQL administrator credentials.
+Keep both `postgres18-data` (database cluster) and `server-data` (local objects
+and Vault key). The startup migrations do not import SQLite or merge older
+multi-database deployments. For a new installation use fresh volumes and keep
+previous data and backups separate.
 
 For Compose, add one of these overlays after `-f deploy/compose.yaml` on
 **every** command. Switching storage does not copy data.
@@ -781,32 +786,34 @@ For Compose, add one of these overlays after `-f deploy/compose.yaml` on
   Configure the bucket, region, AWS credentials and optional endpoint as in
   [the example](deploy/.env.example). Keep both volumes for PostgreSQL and
   the Vault key.
-* `-f deploy/compose.external.yaml` uses external PostgreSQL 18.7 and S3
-  with a read-only server filesystem and no server data volumes. Supply the
-  same S3 settings and three separate URLs (`DATABASE_URL`, `HUB_DATABASE_URL`,
-  `VAULT_DATABASE_URL`). Follow the [DBA bootstrap](deploy/kubernetes/README.md#postgresql-bootstrap)
-  before startup, including installing `broker.sql` in `core`. For Compose,
-  set `PG_SSLROOTCERT_PATH` to the host CA bundle and include
-  `?sslmode=verify-full&sslrootcert=/run/secrets/pg_root_ca` in all three URLs.
-  Set `VAULT_KEY_PATH` and `CAPSULE_DB_KEY_PATH` to independent, persistent
-  files of 32 raw random bytes each, readable by UID 65532. Compose mounts
-  them read-only and sets `VAULT_KEY_FILE` and `CAPSULE_DB_KEY_FILE`.
+* `-f deploy/compose.external.yaml` uses external PostgreSQL and the same S3
+  settings with a read-only server filesystem and no server data volumes.
+* `-f deploy/compose.external-local.yaml` uses external PostgreSQL and keeps
+  objects on `server-data`.
 
-[Kubernetes](deploy/kubernetes/README.md) always requires external PostgreSQL
-18.7. The default uses S3 without a PVC; `overlays/pvc` replaces only object
-storage with the `core-objects` claim. Both variants use Secrets for the CA
-and two independent keys. Use the Kubernetes mount paths, not the Compose paths.
+For either external option set `DATABASE_URL` to the URL of a dedicated database
+with URL-encoded credentials for its ordinary owner. No superuser, role creation,
+database creation, extension installation or separate migration step is needed.
+The PostgreSQL driver handles TLS according to the URL. Prefer `sslmode=verify-full`
+for network connections. To use a private CA with Compose, add `-f deploy/compose.pg-ca.yaml`,
+set `PG_SSLROOTCERT_PATH` to the host file and include `sslrootcert=/run/secrets/pg_root_ca`
+in the URL. Set `VAULT_KEY_PATH` to a persistent file of exactly 32 raw random bytes
+(not hex or base64). Compose mounts it read-only and sets `VAULT_KEY_FILE`.
+
+[Kubernetes](deploy/kubernetes/README.md) uses external PostgreSQL. The default
+uses S3 without a PVC; `overlays/pvc` replaces only object storage with the
+`core-objects` claim. Both take `DATABASE_URL` and the Vault key from Secrets.
+Use the Kubernetes mount paths, not the Compose paths.
 
 ### Backup and restart
 
-Stop server writes for a consistent backup. Preserve all three databases,
-including role definitions and grants needed by capsule stores, and all
-objects (local volume, PVC or entire bucket, including `unum/` prefixes).
-Back up the original Vault key, any capsule database key and deployment
-secrets separately. Never regenerate keys for existing data. Restore matching
-stores and keys together, start a single server and check sign-in, a known
-file, Vault decryption, capsule access and pairings. This does not back up
-files on connected computers.
+Stop server writes for a consistent backup. Preserve the whole database,
+including all three schemas and their migration histories, and all objects
+(local volume, PVC or entire bucket, including `unum/` prefixes). Back up the
+original Vault key and deployment secrets separately. Never regenerate the key
+for existing data. Restore matching data and key together, start one server
+and check sign-in, a known file, Vault decryption, capsule access and pairings.
+This does not back up files on connected computers.
 
 On restart, unfinished turns are marked interrupted and pending approvals
 cancelled. Inspect side effects before resubmitting; no action is replayed.
@@ -953,37 +960,31 @@ description. Select a card to open a view, or inspect a tool-only automation.
 The + button starts a new conversation for building a capsule; importing a file
 does not run it. Old settings links redirect to the grid or inert management page.
 A capsule can provide a view, agent tools, or both.
-Each capsule shares SQL and KV across its entry points. The agent can inspect
-source and preview code on synthetic data, not read live storage through source
-tools. Source edits preserve private data and ID-specific rules. New code can
-see existing data; restricting access later does not erase earlier copies.
+
+Capsule execution is **stateless**. Every tool call, form submission and backend
+request starts independently. Pass all inputs explicitly and return the result
+in the response. A page can hold data in memory until it closes or reloads.
+Unum keeps capsule source revisions and permissions, not application data.
+Approved external calls can still have lasting effects.
 
 Use the card menu in **Capsules** to edit presentation, duplicate, inspect source,
-restore or delete a Capsule. The history keeps up to ten source versions including
-the current one. Restore creates a new revision with the old title and code,
-retains current SQL and KV data and keeps the same capsule ID. It is not a database
-rollback. Delete removes the Capsule and its history, retaining only a reserved ID
-so stale links and approvals cannot address another Capsule.
+restore or delete a capsule. The history keeps up to ten source versions including
+the current one. Restore creates a new revision with the old title and code under
+the same ID. Delete removes the capsule and its history, reserving the ID so stale
+links and approvals cannot address another capsule.
 
-A `capsule.json` manifest may live alongside `server.js`. The same relative
-backend modules can be imported by both. Tool handlers receive `ctx.storage`
-and `ctx.db`; the UI backend sees the same data through `env.storage` and
-`env.db`. All entries share capsule grants. Browser code receives only
-what the backend exposes, not a general tool bridge. Tool calls
-and web requests commit against the same version, rejecting stale updates.
-
-Existing capsule data is not migrated. Retire old installations separately before
-cutover. Do not reset server databases, account bindings or shared files.
+A `capsule.json` manifest may live alongside `server.js`. Both can import the same
+relative backend modules. All entries share capsule grants. Browser code receives
+only what the backend exposes, not a general tool bridge.
 
 **Export source** saves an `unum-capsule-v1` JSON document with `title` and either
 `code` or `files`. **Import capsule** and duplication create fresh IDs without
-runtime data, history or copied ID rules. Neither runs the imported code. Review source
+history or copied ID rules. Neither runs the imported code. Review source
 for embedded private information before sharing and before opening a copy.
-Sharing a file is not public hosting or a shared database.
+Sharing a file does not host the capsule publicly.
 
 Read the built-in `capsule-development` skill for a short platform checklist.
-Use `skill_read` with its `references/storage.md` for first-run SQL, or read
-only the relevant frontend, backend, debugging, permissions or example file.
+Use `skill_read` for the relevant frontend, backend, debugging, permissions or example file.
 The host ignores redundant classic `app.js` and `app.css` entry references;
 no need to include them in your body fragment. Frontend modules use classic
 scripts, not `type="module"` or import/export.
@@ -1010,44 +1011,38 @@ Each of up to 32 literal replacements must match exactly once, in order.
 No partial saves. Single-code Capsules use `view.js`. Do not combine `edits` and `changes`.
 
 The ledger uses `export default { async fetch(request, env) { ... } }`. GET `/`
-opens the form. POST `/` supplies string fields through `await request.json()`.
-GET `/api/expenses` returns the total and ten most recent entries; POST to the
-same path adds an entry and returns the updated summary. The handler has private
-PostgreSQL (`env.db`, declared with `"database": true`), KV (`env.storage`) and optionally `env.UNUM.call()`.
+opens the form. POST `/` calculates a single submitted `item` and `amount`.
+POST `/api/expenses` takes the **complete** `items` array (up to 100 entries,
+newest first) and returns the validated items and their total. The page submits
+the whole list each time. GET `/api/expenses` always returns an empty list and
+zero, even immediately after a POST.
 
-`capsule_preview` starts with empty storage and no grants. Use `steps` for native
-forms (initial HTML followed by HTML per submission) or `requests` **without**
-`steps` for ordered `responses`. For example, alongside the ledger's `files`:
+`capsule_preview` has no live grants. Use `steps` for native forms (initial HTML
+followed by HTML per submission) or `requests` **without** `steps` for ordered,
+independent `responses`. For example, alongside the ledger's `files`:
 
 ```json
 {
   "requests": [
-    {"method":"POST","path":"/api/expenses","body":"{\"item\":\"점심\",\"amount\":8500}","content_type":"application/json"},
+    {"method":"POST","path":"/api/expenses","body":"{\"items\":[{\"item\":\"Lunch\",\"amount\":8500},{\"item\":\"Tea\",\"amount\":2000}]}","content_type":"application/json"},
     {"method":"GET","path":"/api/expenses"}
   ]
 }
 ```
 
+The first response totals 10,500; the second totals 0.
+
 For a saved Capsule, authenticated `POST /api/capsules/{id}/http` takes JSON
-`{revision,generation,request:{method,path,body?,content_type?}}` and returns
-`{revision,generation,response:{status,body,content_type}}`. As in preview,
+`{revision,request:{method,path,body?,content_type?}}` and returns
+`{revision,response:{status,body,content_type}}`. As in preview,
 `method` is `GET` or `POST`, `path` is local (e.g. `/api/expenses`), `body` is
 a string and `content_type` is `application/json` or `text/plain`. This is a
 JSON envelope, not HTTP hosting. The virtual handler uses a text-only Fetch
 subset, not a full browser runtime: no arbitrary request headers,
-streaming, or external URL dispatch. Only successful POST responses (2xx) commit.
-Non-success responses discard local changes. Before the first potentially mutating
-tool call (including another capsule or a remote service), Unum atomically
-consumes the submitted generation. A concurrent submission of that generation
-cannot dispatch the same write. This reservation survives failures and cancellation;
-external effects cannot be rolled back. Use the returned generation rather than
-incrementing it locally. After a conflict, inspect the current state before resubmitting.
-
-For the installed ledger, send a separate POST with `{"action":"setup"}` to `/`
-before querying the database. Its unsaved preview uses empty KV, not installed SQL.
-GET is read-only. SQL and KV commit together after generation and permission
-checks. A host database error invalidates writes even if caught in JavaScript.
-Finish network operations before opening a transaction. Never retry an uncertain commit.
+streaming, or external URL dispatch. The source revision identifies the code to run,
+not a request or an idempotency key. If the source changes, inspect the new
+revision before proceeding. Failed or cancelled requests may already have
+changed an external service. Never replay a write with an uncertain outcome.
 
 ### Debugging Capsule layouts
 
@@ -1061,7 +1056,7 @@ The server prefers the initiating desktop, otherwise a single eligible online
 desktop. Ambiguous choices are not offered. Approval names the selected device;
 a disconnect, cancellation or opt-out stops the capture, never reroutes it.
 Only public frontend files, test actions and sandbox API replies go to the
-desktop, not the backend source or installed data. The feature is not a generic
+desktop, not the backend source. The feature is not a generic
 `device_*` tool. Without a renderer, use `capsule_preview` for backend checks.
 
 `capsule_capture` accepts unsaved `files`, or `capsule` and
@@ -1087,8 +1082,8 @@ one approval covers the batch, not future edits. Run Block wins
 even after approval. Capture never runs in scheduled,
 delegated or nested code and never saves source. Each viewport renders in a
 new browser-hub context or disposable desktop WebView (390×844, 768×1024 or 1440×900 CSS pixels; light mobile
-by default), not a physical device. Up to six synthetic `requests` seed an
-empty temporary DB/KV copied per view. Only local `/api/` GET/POST reaches the
+by default), not a physical device. Synthetic `requests` test independent backend responses;
+they do not populate the page. Use `actions` to enter data in each viewport. Only local `/api/` GET/POST reaches the
 disposable backend, up to eight calls per view. No live grants, browser state,
 CDN dependencies or Vault. Offline browser controls and network filtering are defense in
 depth, not a guarantee of zero egress; use synthetic inputs and trusted code.
@@ -1128,7 +1123,7 @@ paths resolve under `public/` without Internet. Classic scripts share a scope
 and run in document order before `app.js`; no frontend ES module imports. Local
 `fetch('/api/path', {method:'POST', headers:{'Content-Type':'application/json'},
 body: JSON.stringify(value)})` and GET requests use a bounded queue. The host
-selects the Capsule, revision and generation. Each call is independently authenticated
+selects the capsule and its source revision. Each call is independently authenticated
 and checked by the server. Only text or JSON bodies cross the bridge; no cookies,
 headers from Unum or direct capsule binding. External GETs use the restricted transport below. Close, frame
 reload or bridge failure tears down the channel. While open, the viewer polls
@@ -1139,7 +1134,7 @@ paths, but does not guarantee isolation from all network egress, including frame
 navigation. Scripts may transmit Capsule contents, including earlier private copies,
 spoof interfaces or stall the tab. Execution consent covers this risk even when `fetch` is blocked.
 There is no OS isolation or guaranteed per-frame CPU quota. Do not put secrets
-in source, user input or stored data. The fallback form renderer never executes scripts.
+in source or user input. The fallback form renderer never executes scripts.
 
 ### Capsule permissions
 
@@ -1190,9 +1185,9 @@ Run for all capsules and allow it only for `weather` in the same layer.
   It is a shared rule only, even when the caller supplies the new ID.
 * **Edit** covers saves to existing revisions, file writes, edits and
   `capsule_delete_file`. Removing a file does not delete the capsule.
-* **Delete** permanently removes the capsule, private data, history and
+* **Delete** permanently removes the capsule, history and
   ID-specific rules. `capsule_delete` requires `capsule` and the exact `revision`
-  and `generation` from `capsule_list` with `library: true`. Both `capsule_save`
+  from `capsule_list` with `library: true`. Both `capsule_save`
   and `capsule_delete` require an interactive, non-delegated owner turn.
 * **Run** gates execution, including previews, captures and saved tools.
   Owner views also check Run; unattended refresh needs standing Allow.
@@ -1215,7 +1210,7 @@ A local-only view needs no manifest.
   Vault credentials still require HTTPS and independent authorization. Redirects are manual by default.
   Plain `server.js` GETs accept any or missing Content-Type; use `.text()`,
   `.json()` or `{binary:true}` and `.bytes()`. Check status even for non-2xx responses.
-  URLs can transmit previously saved data. Browser views support approved HTTP(S)
+  URLs can transmit private data. Browser views support approved HTTP(S)
   GET in `app.js` and static classic scripts and stylesheet links in `app.html`:
   `<script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js"></script>`.
   Use exact versions and direct URLs. Standalone UTF-8 JS/CSS, text and JSON
@@ -1235,14 +1230,14 @@ through connected services. Browser scripts may also initiate POSTs on load.
 
 Never retry uncertain writes.
 Preview has no live access. Views have the same time, call and size limits as chat
-(see code mode above). A read that names no `generation` always gets the current
-data; a POST must name the exact current one.
+(see code mode above).
 
 ### Capsule-controlled UI
 
-The host owns isolation, access prompts, and launch or security failures. The capsule owns loading, cached data, errors, offline behavior, refresh controls and recovery. There is no host refresh button or data-age banner. Existing `refresh` declarations still run on open, but are optional.
+The host owns isolation, access prompts, and launch or security failures. The capsule owns loading, in-memory page data, errors, offline behavior, refresh controls and recovery. There is no host refresh button or data-age banner. Existing `refresh` declarations still run on open, but are optional.
 
-- `unum.call('lookup', {id:42})` invokes an explicitly exposed tool (`"view":true` on its own manifest definition). Only the mounted project and revision can be used. The reserved `/api/__unum/` namespace never proxies arbitrary host tools. Calls use the same authenticated POST, generation guard, worker limits, SQL/KV and applicable view permissions. Only the JSON result returns, never worker diagnostics. A missing exposure, invalid arguments or failed execution rejects with `.code`. Do not retry uncertain writes. File grants, nested capsules, browser tools and Vault credentials are not available through this API. Declared HTTP(S) GET requests remain origin/path scoped and require an approved network origin.
+- `unum.call('lookup', {id:42})` invokes an explicitly exposed tool (`"view":true` on its own manifest definition). Only the mounted project and revision can be used. The reserved `/api/__unum/` namespace never proxies arbitrary host tools. Calls use the same authenticated POST, revision check, worker limits and applicable view permissions. Only the JSON result returns, never worker diagnostics. A missing exposure, invalid arguments or failed execution rejects with `.code`. Do not retry uncertain writes. File grants, nested capsules, browser tools and Vault credentials are not available through this API. Declared HTTP(S) GET requests remain origin/path scoped and require an approved network origin.
+- Refresh status and interval coordination are local to the running server. After a restart the state is idle. A completed refresh never implicitly supplies data to a view.
 - `unum.on('refresh', callback)` subscribes and returns an unsubscribe function. Existing `unum:refresh` events remain supported. `unum.refresh()` can request a run; the response may still be running. A lost POST response triggers status reads only. Render errors and retries in the capsule, not in the host.
 - When the declared browser refresh reports `login_required`, a trusted button can request `unum.browser.signIn()`. No account, profile or URL comes from the page. The host confirms the current profile and origins, revalidates the run and opens a private viewer. A remounted page receives an idle event with `signIn.ok`: the viewer closed, not necessarily a successful login. The capsule decides what happens next. No forced retry.
 
@@ -1259,12 +1254,11 @@ conversation. Browser tools
 work only while the page, the control's destination and any navigation stay within the declared origins and profile.
 Vault logins, codes, uploads, downloads and handing over control are unavailable.
 Any website dialog during refresh, even one that disappears immediately, ends it
-as `needs_attention`. Browser refreshes stage capsule storage and SQL changes,
-including those of nested tools, until all tabs have closed without a dialog.
-This cannot undo requests already sent to websites. One
-run at a time per capsule; nothing retries by itself. Editing or deleting the capsule, revoking access or
-suspending the account stops it and closes its tabs. If a view writes meanwhile, the
-view's data stays and the refresh fails.
+as `needs_attention`. Closing tabs cannot undo requests already sent to websites.
+Only one refresh runs at a time per capsule; nothing retries by itself. Editing or
+deleting the capsule, revoking access or suspending the account stops the run and
+closes its tabs. Refresh status does not contain the tool result. To display data,
+make a separate read-only request or invoke an exposed view tool.
 
 `POST /api/capsules/{id}/refresh` with `{"revision":2,"force":false}` starts a run,
 joins a running one or returns the recent result within `minIntervalSeconds`; `force`
@@ -1627,7 +1621,7 @@ changing a host requirement, including revocation for grants with external effec
 
 Run `scripts/test accounts` for mock OIDC, the pre-account PostgreSQL upgrade,
 opaque session and envd tokens, live cross-owner isolation and idle resource
-regressions. `scripts/test --profile external` checks the three PostgreSQL pool budgets
+regressions. `scripts/test --profile external` checks PostgreSQL pool budgets
 and schema lists before/after adding users and after restoration with Moto S3.
 
 The local runner works from a native Windows, macOS or Linux worktree.
@@ -1782,7 +1776,7 @@ limits `flutter:chat_reconnect` to two goal lifecycle cases.
 | `queue vault` or `--profile native ui-files` | Explicit native selection. Repeat with `"queue*2"`. No automatic fallback. |
 | `mock-envd` | Real loopback server and env-hub protocol, in-memory fixture only. |
 | `--profile container` | Local Compose config, queue, private Chromium/CDP checks. With names, runs just those container suites. |
-| `--profile external` | Disposable PostgreSQL databases + Moto S3, crash/restart and restore. Not SQLite emulation. |
+| `--profile external` | Disposable PostgreSQL + Moto S3, crash/restart and restore. Not SQLite emulation. |
 | `--profile release` | Local regression only: host full including native clients, Compose, scripts, accounts, surfaces and external. No signing, publishing, push or deploy. Not a replacement for release CI. |
 
 `--with-docker` is the legacy explicit opt-in, including for `--full` execution.
@@ -1791,21 +1785,32 @@ limits `flutter:chat_reconnect` to two goal lifecycle cases.
 `ui-browser`, `e2e` or `external` to a mock; name their container or external
 profile. Run shell-capable suites only in a dedicated test environment.
 
+The default Compose integration fixture uses a private peer socket with role
+`core` and database `core`, never an operator's database URL. For `scripts/ui/dev.sh`
+set `UI_PG_SOCKET` and `UI_PG_PORT` for a dedicated peer fixture with the same
+role and database name.
+
 **Native lifecycle.** Build the worktree's debug server and, if needed, the
 profile web app (`lib/main.dart`, separate from release and capture outputs).
 Snapshots are copied before releasing build locks. Use a private target inside
 the worktree; external Cargo target directories are rejected for server runs.
-Each server leaf needs a **pre-provisioned, dedicated PostgreSQL 18 fixture**
-under an absolute `NATIVE_PG_ROOT/<suite-id>/` with its own `port`, three
-service databases and capsule broker. Use a peer socket or the loopback TLS
-layout in `scripts/native_stack.py`. Never use deployment credentials or
-reuse a partially migrated database. The fixture owner retains and retires
-these databases. Static leaves do not need PostgreSQL. Other scratch files
-and loopback ports are temporary; evidence and timings are recorded under
+
+Each native server leaf needs a fresh, dedicated PostgreSQL 18 fixture with
+ordinary role `unum` owning database `unum`. Write the port number to
+`NATIVE_PG_ROOT/<suite-id>/port` under an absolute root. In that directory use
+one of the following layouts (see `scripts/native_stack.py`):
+
+* A peer-authenticated `.s.PGSQL.<port>` Unix socket.
+* A `unum.password` file with a URL-safe password for loopback TCP. Add `ca.pem`
+  for verified TLS; without it the fixture uses plaintext loopback only.
+
+Never use deployment credentials or reuse a claimed fixture, even after failure.
+The fixture owner retains and retires each database. Static leaves do not need PostgreSQL.
+Other scratch files and loopback ports are temporary; evidence and timings are recorded under
 `out/runs/native-<id>/`.
 
 For workspace database tests and the separate native Vault module on Linux,
-set `UNUM_TEST_PG_ROOT` to a PostgreSQL 18 `usr` tree with `pg_trgm`. The
+set `UNUM_TEST_PG_ROOT` to a PostgreSQL 18 `usr` tree. The
 runner launches a private peer-only test cluster; this path is not a data
 directory. Container Vault and browser modules instead run their own test-only
 PostgreSQL fixture, without a host database mount. Vault uses loopback only;

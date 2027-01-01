@@ -3,7 +3,6 @@ mod accounts;
 use super::pods::Changed;
 use crate::{UserScope, db::Db};
 pub(crate) use accounts::begin_credential_edit;
-pub(super) use accounts::{clear, scope as account_scope};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use sqlx::AnyConnection;
@@ -256,12 +255,12 @@ fn stamp(epoch: &str, source: i64, raw: &Option<String>) -> Result<i64> {
 }
 // Revalidate the pinned owner, source incarnation and grant without loading
 // megabytes of capsule source on every stream read.
-pub(crate) async fn check_stamp(db: &Db, id: &str, expected: i64, generation: Option<i64>) -> Result<()> {
+pub(crate) async fn check_stamp(db: &Db, id: &str, expected: i64) -> Result<()> {
     let _guard = read_for_validation(db.owner).await;
-    let row:Option<(String,i64,i64,Option<String>)>=sqlx::query_as("SELECT p.epoch,p.revision,p.generation,s.value FROM capsule_projects p LEFT JOIN settings s ON s.owner_id=p.owner_id AND s.key=$3 WHERE p.owner_id=$1 AND p.id=$2")
+    let row:Option<(String,i64,Option<String>)>=sqlx::query_as("SELECT p.epoch,p.revision,s.value FROM capsule_projects p LEFT JOIN settings s ON s.owner_id=p.owner_id AND s.key=$3 WHERE p.owner_id=$1 AND p.id=$2")
         .bind(db.owner.to_string()).bind(id).bind(key(id)).fetch_optional(&db.pool).await?;
-    let Some((epoch, source, current, raw)) = row else { return Err(Changed.into()) };
-    ensure!(generation.is_none_or(|v| v == current) && stamp(&epoch, source, &raw)? == expected, Changed);
+    let Some((epoch, source, raw)) = row else { return Err(Changed.into()) };
+    ensure!(stamp(&epoch, source, &raw)? == expected, Changed);
     Ok(())
 }
 
@@ -318,7 +317,7 @@ async fn queued_edit_does_not_deadlock_nested_validation() -> Result<()> {
             let db = &app.store.db;
             assert!(read_for_validation(uuid::Uuid::new_v4()).await.is_some());
             assert_eq!(load_db(db, "locktest").await?.revision, revision);
-            check_stamp(db, "locktest", revision, None).await
+            check_stamp(db, "locktest", revision).await
         }),
     )
     .await??;
@@ -355,7 +354,7 @@ async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &Capsule
 
 /// Called under the capsule write lock. Removed requests must not regain consent
 /// when restored later. A broken manifest can still be saved for repair.
-pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<bool> {
+pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<()> {
     let AccessSnapshot { source_revision, files, saved, .. } = read(conn, owner, id).await?;
     if let Some(raw) = saved {
         let old: CapsuleAccess = serde_json::from_str(&raw)?;
@@ -365,11 +364,9 @@ pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Re
             ..Default::default()
         });
         let access = apply(requests, &old);
-        let switched = accounts::switch(conn, owner, id, &old, &access).await?;
         write(conn, owner, id, &access).await?;
-        return Ok(switched);
     }
-    Ok(false)
+    Ok(())
 }
 
 async fn validate_bindings(app: &UserScope, access: &CapsuleAccess) -> Result<()> {
@@ -425,12 +422,10 @@ pub(super) async fn save_checked(
         .execute(&mut *tx)
         .await?;
     ensure!(lock.rows_affected() == 1, Changed);
-    let AccessSnapshot { revision, source_revision, files, saved } = read(&mut tx, &owner, id).await?;
+    let AccessSnapshot { revision, source_revision, files, .. } = read(&mut tx, &owner, id).await?;
     ensure!(revision == change.revision && source_revision == change.source_revision, Changed);
     let requests = discover(revision, source_revision, &files)?;
     ensure!(apply(requests, &change) == change, "invalid capsule access");
-    let old: CapsuleAccess = saved.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
-    accounts::switch(&mut tx, &owner, id, &old, &change).await?;
     let revision = db.bump_policy(&mut tx).await?;
     ensure!(expected.is_none_or(|v| v.checked_add(1) == Some(revision)), Changed);
     change.revision = revision.try_into()?;
@@ -710,7 +705,7 @@ mod tests {
         r.manage("capsule_write", &edit(&[])).await?;
         r.manage("capsule_write", &edit(&["env_list"])).await?;
         assert_eq!(load(app, "demo").await?.tools["env_list"], "inherit");
-        r.remove_capsule("demo", false).await?;
+        r.remove_capsule("demo").await?;
         r.create_automation("demo", "second").await?;
         r.manage("capsule_write", &edit(&["env_list", "env_exec"])).await?;
         assert!(save(app, "demo", updated).await.unwrap_err().is::<Changed>());

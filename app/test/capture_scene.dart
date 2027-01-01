@@ -3,6 +3,7 @@ import 'package:unum_app/main.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/demo/options.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/router.dart';
 
 // Separate entry point: no live session, preferences, sign-in or demo controls.
 Widget scene(String name) {
@@ -19,6 +20,9 @@ Widget scene(String name) {
 // Keep explicit scenes (including env.loading) authoritative. Never silently
 // capture the ready state when a demo does not support a requested flag.
 Scenario? captureScenario(String name) {
+  if (name == 'capsules.tool') {
+    return Scenario(name, Routes.capsule('Dashboard 1'), (l) => l.settingsCapsules);
+  }
   final exact = Scenario.find(name);
   if (exact != null) return exact;
   final split = name.lastIndexOf('.');

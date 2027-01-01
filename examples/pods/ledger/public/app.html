@@ -12,8 +12,7 @@
     </h1>
     <button class="primary" id="add" disabled><span aria-hidden="true">＋</span> 지출 추가</button>
   </header>
-  <div id="status" role="status">내역을 불러오는 중…</div>
-  <button id="retry" hidden>다시 불러오기</button>
+  <p>이 화면에서만 계산합니다. 화면을 닫거나 새로 열면 내역이 사라집니다.</p>
   <div id="dashboard" hidden>
     <div class="overview">
       <section class="total">
@@ -29,7 +28,7 @@
             M143 113q0 20 20 20-20 0-20 20 0-20-20-20 20 0 20-20"/>
           <circle cx="59" cy="109" r="4" fill="white"/>
         </svg>
-        <h2>누적 지출</h2>
+        <h2>이번 합계</h2>
         <strong id="total" aria-live="polite"></strong>
         <div id="recent"></div>
       </section>
@@ -50,7 +49,7 @@
         <button id="summary" aria-pressed="false">소비 분석</button>
       </nav>
       <div id="records">
-        <h2>최근 지출 <small id="count"></small>
+        <h2>입력한 지출 <small id="count"></small>
           <select id="sort" aria-label="정렬 기준">
             <option>최신순</option><option>높은 금액순</option><option>낮은 금액순</option>
           </select>
@@ -74,6 +73,6 @@
     <label>금액 (원)<input id="amount" placeholder="0" inputmode="numeric" required
       pattern="[1-9][0-9]{0,8}" maxlength="9" title="1~9자리 양의 정수"></label>
     <div id="error" role="alert"></div>
-    <footer><button id="cancel" type="button">취소</button><button class="primary" id="save">저장</button></footer>
+    <footer><button id="cancel" type="button">취소</button><button class="primary" id="save">추가</button></footer>
   </form>
 </dialog>

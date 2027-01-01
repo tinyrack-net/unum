@@ -42,9 +42,9 @@ def fresh_database(template='template0'):
             AND to_regclass('public.unum_disposable') IS NOT NULL FROM pg_roles WHERE rolname=current_user""").fetchone()
         if not verified:
             raise RuntimeError('refusing non-fixture cluster')
-        admin.execute(psycopg.sql.SQL('CREATE DATABASE {} TEMPLATE {}').format(
+        admin.execute(psycopg.sql.SQL('CREATE DATABASE {} OWNER unum TEMPLATE {}').format(
             psycopg.sql.Identifier(name), psycopg.sql.Identifier(template)))
-    return psycopg.connect(CLUSTER, dbname=name, autocommit=True)
+    return psycopg.connect(CLUSTER, dbname=name, user='unum', autocommit=True)
 
 
 class ExternalTests(unittest.TestCase):
@@ -77,24 +77,27 @@ class ExternalTests(unittest.TestCase):
         self.member = 'b' * 64
         self.reports = [dict(title='RecoveryKeep', status='completed'), dict(title='RecoveryFail', status='failed')]
         self.exit_code = b'137\r\n'
-        self.connections = b'5'
+        self.connections = b'5|3|1|1'
         self.state = b'1|1|RecoveryKeep'
         self.mounts = [dict(Type='bind', RW=False), dict(Type='volume', RW=False,
                        Destination='/var/run/postgresql', Name=self.env['STACK'] + '_postgres-socket')]
         self.pg_mode = 'none'
         self.project = self.env['STACK']
-        self.broker = b't'
-        self.issued = b'3'
-        self.restricted = b't'
+        self.owner = b't'
         self.imports = []
-        self.ledger = [{'n': 6}]
+        self.schemas = b'public,unum_hub,unum_vault'
+        self.ledgers = {name: name.encode() for name in ('public', 'unum_hub', 'unum_vault')}
+        self.http_body = '1'
+        self.enterContext(patch.object(ext, 'sealed_connect_fixture', return_value='ba' * 93))
         self.wal = self.enterContext(patch.object(ext, 'check_upload_crash'))
 
     def container(self, service):
         return ('c' if service == 'postgres' else 'e' if self.restored else 'd') * 64
 
-    def connect_db(self, version=67):
+    def connect_db(self, version=None):
         db = self.enterContext(fresh_database())
+        if version is None:
+            version = max(int(path.stem.split('_', 1)[0]) for path in (CORE / 'migrations/postgres').glob('*.sql'))
         migrate(db, version)
         db.execute("""INSERT INTO sessions(id,owner_id,name,token_hash,created_at,last_seen)
                       SELECT 'parent',id,'member','invalid',1,1 FROM accounts WHERE is_primary=1""")
@@ -139,7 +142,7 @@ class ExternalTests(unittest.TestCase):
         self.commands.append((argv, input))
         output = b''
         if argv[0] == 'port':
-            self.restored = self.imports == [b'core', b'hub', b'vault']
+            self.restored = self.imports == [b'core']
             output = b'127.0.0.1:8124' if self.restored else b'127.0.0.1:8123'
         elif argv[0] == 'ps':
             output = self.container(argv[-1]).encode()
@@ -152,47 +155,45 @@ class ExternalTests(unittest.TestCase):
         elif argv[:2] == ('docker', 'wait'):
             output = self.exit_code
         elif 'pg_dump' in argv:
-            self.assertEqual(argv[2:], ('--user', 'postgres', 'postgres', 'pg_dump', '-h',
-                                        '/var/run/postgresql', '-U', 'postgres', '--create', argv[-1]))
+            self.assertEqual(argv[2:], ('--user', '65532:65532', 'postgres', 'pg_dump', '-h',
+                                        '/var/run/postgresql', '-U', 'core', '--create', 'core'))
             output = b'\xff\r\n' + argv[-1].encode()
         elif 'psql' in argv:
             self.assertIn('ON_ERROR_STOP=1', argv)
             db = argv[argv.index('-d') + 1]
-            observer = 'FROM unum_broker.issued i' in argv[-1]
-            role = 'postgres' if observer else db
+            self.assertIn(db, ('core', 'postgres'))
+            role = db
             self.assertEqual(argv[argv.index('-U') + 1], role)
             self.assertEqual(argv[2:8], ('--user', 'postgres' if role == 'postgres' else '65532:65532',
                                          'postgres', 'psql', '-X', '-h'))
             self.assertEqual(argv[8], '/var/run/postgresql')
             if input is not None:
                 self.assertEqual(db, 'postgres')
-                name = ext.DATABASES[len(self.imports)]
-                self.assertEqual(input, b'\xff\r\n' + name.encode())
-                self.assertEqual(self.commands[-3][0][-1], f'ALTER DATABASE {name} ALLOW_CONNECTIONS false')
-                self.assertEqual(self.commands[-2][0][-1], f'ALTER DATABASE {name} RENAME TO original_{name}')
-                self.imports.append(name.encode())
-                if name in ('core', 'vault'):
-                    # The Docker transport is mocked, but reads after restore must use
-                    # an independent copy, including constraints, triggers and views.
-                    attr = 'db' if name == 'core' else 'vault_db'
-                    source = getattr(self, attr)
-                    original = source.info.dbname
-                    source.close()
-                    setattr(self, attr, self.enterContext(fresh_database(original)))
+                self.assertFalse(self.imports)
+                self.assertEqual(input, b'\xff\r\ncore')
+                self.assertEqual(self.commands[-3][0][-1], 'ALTER DATABASE core ALLOW_CONNECTIONS false')
+                self.assertEqual(self.commands[-2][0][-1], 'ALTER DATABASE core RENAME TO original_core')
+                self.imports.append(b'core')
+                if hasattr(self, 'db'):
+                    # Copy both Connect schemas together, including triggers and constraints.
+                    original = self.db.info.dbname
+                    self.db.close()
+                    self.db = self.enterContext(fresh_database(original))
             else:
                 sql = argv[-1]
                 self.assertEqual(db == 'postgres', sql.startswith('ALTER DATABASE'))
-                if sql.startswith(('INSERT INTO sessions', 'UPDATE connect_identity')) and not hasattr(self, 'db'):
+                if sql.startswith('UPDATE connect_identity') and not hasattr(self, 'db'):
                     self.db = self.connect_db()
+                    migration = ext.ROOT / 'crates/vault/migrations/postgres/0007_connect_keys.sql'
+                    self.db.execute('CREATE SCHEMA unum_vault')
+                    self.db.execute('SET search_path TO unum_vault')
+                    self.db.execute(migration.read_text(encoding='utf-8'))
+                    self.db.execute('RESET search_path')
                 if sql.startswith('INSERT INTO sessions') or 'connect_' in sql or 'push_targets' in sql or 'push_subscriptions' in sql:
-                    vault = 'vault_connect_keys' in sql
-                    self.assertEqual(db, 'vault' if vault else 'core')
-                    if vault and not hasattr(self, 'vault_db'):
-                        self.assertTrue(sql.startswith('INSERT INTO vault_connect_keys'))
-                        self.vault_db = self.enterContext(fresh_database())
-                        migration = ext.ROOT / 'crates/vault/migrations/postgres/0007_connect_keys.sql'
-                        self.vault_db.execute(migration.read_text(encoding='utf-8'))
-                    cursor = (self.vault_db if vault else self.db).execute(sql)
+                    self.assertEqual(db, 'core')
+                    if 'vault_connect_keys' in sql:
+                        self.assertIn('unum_vault.vault_connect_keys', sql)
+                    cursor = self.db.execute(sql)
                     row = cursor.fetchone() if cursor.description else None
                     if row:
                         output = '|'.join(map(str, row)).encode()
@@ -200,19 +201,22 @@ class ExternalTests(unittest.TestCase):
                     name = 'member' if self.owners == 10 else f'growth{self.owners - 1}'
                     self.assertIn(f"a.email='{name}@example.test' AND c.is_main=1", sql)
                     output = f'{self.owners}|main-{self.owners}'.encode()
-                elif observer:
-                    self.assertEqual(db, 'core')
-                    output = self.issued if self.imports else b'3'
                 elif 'server_version_num' in sql:
-                    output = self.restricted
-                elif 'unum_broker.issue' in sql:
-                    output = self.broker
+                    self.assertIn('datdba', sql)
+                    self.assertIn('rolsuper', sql)
+                    output = self.owner
                 elif 'pg_namespace' in sql:
-                    output = b'public,unum_broker' if db == 'core' else b'public'
+                    output = self.schemas
+                elif '_sqlx_migrations' in sql:
+                    self.assertIn('bool_and(success)', sql)
+                    schema = re.search(r'FROM (\w+)\._sqlx_migrations', sql)[1]
+                    output = self.ledgers[schema]
                 elif 'pg_stat_activity' in sql:
                     self.assertIn('pid<>pg_backend_pid()', sql)
                     self.assertIn('client_addr IS NULL', sql)
                     self.assertIn('usename=current_user', sql)
+                    for name in ('core', 'hub', 'vault'):
+                        self.assertIn(f"application_name='unum-{name}'", sql)
                     output = self.connections
                 elif 'count(*) FROM accounts' in sql:
                     output = b'11'
@@ -276,17 +280,15 @@ class ExternalTests(unittest.TestCase):
                 response.status_code = 404
             response.content = b'member' if member else b'round-trip'
             data = None
-        elif path == 'capsules/ledger/http':
-            phase = body['generation']
-            self.assertEqual(self.restored, phase == 2)
-            self.assertEqual(body['request'], dict(method='GET' if phase == 2 else 'POST',
-                                                   path=('/api/setup', '/api/write', '/api/read')[phase]))
-            data = dict(generation=min(2, phase + 1), response=dict(status=200,
-                        body=json.dumps(self.ledger if phase == 2 else True)))
+        elif path == 'capsules/site/http':
+            self.assertEqual(body, dict(revision=1, request=dict(method='POST', path='/api/test')))
+            data = dict(revision=1, response=dict(status=200, body=self.http_body))
         elif path.endswith('/run'):
-            data = dict(html='<p>Restored</p>' if 'site' in path else '13')
+            self.assertNotIn('generation', body)
+            data = dict(html='<p>Restored</p>' if 'site' in path else ('7' if self.restored else '13'))
         elif path.endswith('/manage'):
-            data = dict(revision=3, generation=1) if body['op'] == 'restore' else dict(id='copy', generation=0)
+            self.assertNotIn('generation', body)
+            data = dict(revision=3) if body['op'] == 'restore' else dict(id='copy')
         elif path.endswith('/library'):
             data = [] if member else [dict(id=name, has_view=True, tools=[]) for name in ('counter', 'site')]
         elif path.endswith('/history'):
@@ -426,7 +428,7 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(self.popen.call_args.args[0],
                          [sys.executable, 'scripts/mock_llm.py', '--port', '0', '--host', '0.0.0.0'])
         self.assertEqual(self.env['AWS_ENDPOINT'], 'http://host.docker.internal:5001')
-        self.assertEqual(self.imports, [b'core', b'hub', b'vault'])
+        self.assertEqual(self.imports, [b'core'])
         self.assertEqual(self.source['DATABASE_URL'], 'private')
         events = [(args, data) for args, data in self.commands if args[0] == sys.executable
                   or args[:2] in (('docker', 'kill'), ('docker', 'wait')) or 'pg_dump' in args or data is not None]
@@ -434,7 +436,7 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(kill[0], ('docker', 'kill', '-s', 'SIGKILL', 'd' * 64))
         self.assertEqual(wait[0], ('docker', 'wait', 'd' * 64))
         self.assertEqual([a[-1] for a, _ in copies],
-                         ['core', 'hub', 'vault', 'postgres', 'postgres', 'postgres'])
+                         ['core', 'postgres'])
         for (args, data), phase in [(before, 'before'), (after, 'after')]:
             self.assertEqual(args[-2], phase)
             self.assertEqual(data, self.admin.encode())
@@ -476,9 +478,19 @@ class ExternalTests(unittest.TestCase):
         self.assertFalse(any('pg_dump' in args for args, _ in self.commands))
         self.cleaned()
 
+    def test_single_dump_restore(self):
+        self.env['VAULT_KEY_PATH'] = str(self.empty)
+        ext.Stack(self.root, self.env).restore('d' * 64)
+        self.assertEqual(self.imports, [b'core'])
+        self.assertEqual(sum('pg_dump' in args for args, _ in self.commands), 1)
+        queries = [args[-1] for args, _ in self.commands if '_sqlx_migrations' in args[-1]]
+        self.assertEqual(len(queries), 6)
+        for schema in self.ledgers:
+            self.assertEqual(sum(f'FROM {schema}._sqlx_migrations' in sql for sql in queries), 2)
+
     def test_failed_dump_never_restarts(self):
         def fail_dump(argv, **kwargs):
-            if 'pg_dump' in argv and argv[-1] == 'vault':
+            if 'pg_dump' in argv and argv[-1] == 'core':
                 raise subprocess.CalledProcessError(1, 'pg_dump')
             return self.command(argv, **kwargs)
 
@@ -490,16 +502,16 @@ class ExternalTests(unittest.TestCase):
         self.assertFalse(any('psql' in args and data is not None for args, data in self.commands))
         self.cleaned()
 
-    def test_failed_last_import_never_restarts(self):
+    def test_failed_import_never_restarts(self):
         def fail_import(argv, **kwargs):
-            if 'psql' in argv and kwargs['input'] == b'\xff\r\nvault':
+            if 'psql' in argv and kwargs['input'] == b'\xff\r\ncore':
                 raise subprocess.CalledProcessError(1, 'psql')
             return self.command(argv, **kwargs)
 
         self.run_cmd.side_effect = fail_import
         with self.assertRaises(subprocess.CalledProcessError):
             ext.check(self.env)
-        self.assertEqual(self.imports, [b'core', b'hub'])
+        self.assertEqual(self.imports, [])
         self.assertEqual([args[-1] for args, _ in self.commands if args[0] == 'up'], ['postgres', 'core'])
         self.cleaned()
 
@@ -516,7 +528,7 @@ class ExternalTests(unittest.TestCase):
         self.cleaned()
 
     def test_pool_budget(self):
-        self.connections = b'6'
+        self.connections = b'9|2|6|1'
         with self.assertRaisesRegex(RuntimeError, 'hub pool'):
             ext.check(self.env)
         self.cleaned()
@@ -560,36 +572,53 @@ class ExternalTests(unittest.TestCase):
         self.assertFalse(any(args[0] in ('exec', 'down') for args, _ in self.commands))
         self.assertFalse(Path(self.env['VAULT_KEY_PATH']).exists())
 
-    def test_unrestricted_peer(self):
-        self.restricted = b'f'
-        with self.assertRaisesRegex(RuntimeError, 'restricted peer'):
+    def test_not_ordinary_owner(self):
+        self.owner = b'f'
+        with self.assertRaisesRegex(RuntimeError, 'ordinary database owner'):
             ext.check(self.env)
         self.cleaned()
 
-    def test_bad_restored_broker(self):
+    def test_unexpected_schema(self):
+        self.schemas += b',extra'
+        with self.assertRaisesRegex(RuntimeError, 'application schemas'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_unidentified_pool(self):
+        self.connections = b'6|3|1|1'
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected pooled'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_missing_migrations(self):
+        self.ledgers['unum_hub'] = b''
+        with self.assertRaisesRegex(RuntimeError, 'unum_hub migrations'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_changed_ledger_before_restart(self):
         def corrupt(argv, **kwargs):
-            if len(self.imports) == 3:
-                self.broker = b'f'
+            if self.imports:
+                self.ledgers['unum_vault'] = b'changed'
             return self.command(argv, **kwargs)
 
         self.run_cmd.side_effect = corrupt
-        with self.assertRaisesRegex(RuntimeError, 'broker privileges'):
-            ext.check(self.env)
+        self.env['VAULT_KEY_PATH'] = str(self.empty)
+        with self.assertRaisesRegex(RuntimeError, 'migration ledgers changed'):
+            ext.Stack(self.root, self.env).restore('d' * 64)
+        self.assertEqual(self.imports, [b'core'])
         self.assertFalse(self.restored)
-        self.cleaned()
 
-    def test_missing_restored_role_binding(self):
-        self.issued = b'2'
-        with self.assertRaisesRegex(RuntimeError, 'broker role bindings'):
-            ext.check(self.env)
-        self.assertFalse(self.restored)
-        self.cleaned()
-
-    def test_missing_native_data(self):
-        self.ledger = []
-        with self.assertRaisesRegex(RuntimeError, 'PostgreSQL read'):
-            ext.check(self.env)
-        self.cleaned()
+    def test_stateless_http(self):
+        stack = ext.Stack(self.root, self.env)
+        stack.base = 'http://127.0.0.1:8123'
+        admin = ext.API(stack, self.client)
+        admin.token = self.admin
+        ext.stateless_request(admin)
+        self.assertEqual(self.client.request.call_count, 2)
+        self.http_body = '2'
+        with self.assertRaisesRegex(RuntimeError, 'stateless capsule'):
+            ext.stateless_request(admin)
 
     def test_wrong_socket(self):
         self.mounts[1]['Name'] = 'other_postgres-socket'

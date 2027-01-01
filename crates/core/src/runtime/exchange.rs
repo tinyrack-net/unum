@@ -80,7 +80,6 @@ pub(super) trait Host: Send {
 
 async fn answer(host: &mut impl Host, frame: Frame, data_calls: &mut usize) -> Result<Reply> {
     match &frame {
-        Frame::Db(_) => {}
         Frame::Search(query) | Frame::Permissions(query) | Frame::Net(query) => {
             host.budget().charge(query.to_string().len())?
         }

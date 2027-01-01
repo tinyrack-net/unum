@@ -1,14 +1,5 @@
 export class InputError extends Error {}
 
-export async function setup(db) {
-  await db.migrate(1, `CREATE TABLE items (
-    id text PRIMARY KEY, source text NOT NULL, title text NOT NULL,
-    link text NOT NULL, summary text NOT NULL, saved boolean NOT NULL,
-    tags jsonb NOT NULL, collected bigint NOT NULL
-  )`);
-  return {ok:true};
-}
-
 function unescapeXml(text) {
   const named = {amp:'&', lt:'<', gt:'>', quot:'"', apos:"'", nbsp:' '};
   return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-fA-F]{1,6});/g, (_, key) => {
@@ -26,6 +17,7 @@ function clip(text, size) {
 // embedded article bodies or the full XML document. Never expand external entities.
 function feedParser(source) {
   const items = new Map(), stack = [];
+  let truncated = false;
   const fields = new Set(['title','link','guid','id','summary','description','content','encoded']);
   let pending = '', endMarker = '', root = '', record, depth, field, value;
   function append(text) {
@@ -38,6 +30,7 @@ function feedParser(source) {
     const id = JSON.stringify([source, clip(key, 480)]);
     const link = /^https?:\/\//i.test(record.link) ? clip(record.link, 1024) : '';
     const summary = clip(record.summary || record.description || record.content || record.encoded || '', 640);
+    if (items.size >= 100) { truncated = true; return; }
     items.set(id, {id, source, title:title || link || key.slice(0, 100), link, summary});
   }
   function close(name) {
@@ -109,14 +102,14 @@ function feedParser(source) {
     pending = pending.slice(i);
     if (pending.length > 65536) throw Error('Oversized tag');
   }
-  return {write, finish() {
+  return {write, get truncated() { return truncated; }, finish() {
     if (!root || pending || endMarker || stack.length) throw Error('Truncated feed');
     return Array.from(items.values());
   }};
 }
 
 async function download({id, url}, fetchFeed) {
-  const result = {id, ok:false, count:0, inserted:0, bytes:0, status:0};
+  const result = {id, ok:false, count:0, bytes:0, status:0};
   try {
     const response = await fetchFeed(url);
     result.status = response.status;
@@ -135,6 +128,7 @@ async function download({id, url}, fetchFeed) {
     if (length && !response.headers.get('content-encoding') && Number(length) !== result.bytes) throw Error('Truncated');
     const items = parser.finish();
     result.count = items.length;
+    result.truncated = parser.truncated;
     result.ok = true;
     return {result, items};
   } catch {
@@ -144,54 +138,42 @@ async function download({id, url}, fetchFeed) {
 }
 
 export async function collect({sources}, ctx) {
-  if (!Array.isArray(sources) || !sources.length || sources.some(s =>
-    typeof s?.id !== 'string' || !s.id.trim() || s.id.includes('\0') ||
-    typeof s.url !== 'string' || !/^https?:\/\//i.test(s.url))) throw new InputError('Invalid sources');
-  // Finish or cancel every stream before the first SQL operation.
-  const origins = new Set(sources.map(s => new URL(s.url).origin));
+  if (!Array.isArray(sources) || !sources.length || sources.length > 4 || sources.some(s =>
+    typeof s?.id !== 'string' || !s.id.trim() || s.id.length > 64 || s.id.includes('\0') ||
+    typeof s.url !== 'string')) throw new InputError('Invalid sources');
+  const origins = new Set(sources.map(({url}) => {
+    let parsed;
+    try { parsed = new URL(url); } catch { throw new InputError('Invalid feed URL'); }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new InputError('Invalid feed URL');
+    return parsed.origin;
+  }));
   for (const origin of origins) {
     if (ctx.permissions.network(origin) === 'deny') throw Error('Feed origin denied');
   }
-  const batches = [];
-  for (const source of sources) batches.push(await download(source, ctx.fetch ?? globalThis.fetch));
-  const round = (await ctx.storage.get('round') ?? 0) + 1;
-  let inserted = 0;
-  for (const {result, items} of batches) {
-    for (const item of items) {
-      result.inserted += await ctx.db.execute(`INSERT INTO items
-        (id, source, title, link, summary, saved, tags, collected)
-        VALUES ($1,$2,$3,$4,$5,false,$6,$7) ON CONFLICT (id) DO NOTHING`,
-        [item.id, item.source, item.title, item.link, item.summary, [], round]);
+  const results = [], items = [];
+  for (const source of sources) {
+    const batch = await download(source, ctx.fetch ?? globalThis.fetch);
+    results.push(batch.result);
+    // Share the 128 KiB response budget across feeds, reserving room for metadata.
+    let remaining = 120 * 1024 / sources.length;
+    const encoder = new TextEncoder();
+    for (const item of batch.items) {
+      remaining -= encoder.encode(JSON.stringify(item)).length + 1;
+      if (remaining < 0) {
+        batch.result.truncated = true;
+        break;
+      }
+      items.push(item);
     }
-    inserted += result.inserted;
   }
-  await ctx.storage.set('round', round);
-  const results = batches.map(batch => batch.result);
-  return {ok:true, round, inserted, failed:results.filter(r => !r.ok).length, results};
+  return {ok:true, items, failed:results.filter(r => !r.ok).length, results};
 }
 
-const columns = 'id, source, title, link, summary, saved, tags';
-export async function search({q = '', saved = '', tag = ''}, ctx) {
-  const filters = [], args = [];
-  if (q) {
-    args.push('%' + q.replace(/[\\%_]/g, '\\$&') + '%');
-    filters.push('(title ILIKE $1 OR summary ILIKE $1)');
-  }
-  if (saved !== '') {
-    if (!['true','false','1','0'].includes(String(saved))) throw new InputError('Invalid saved filter');
-    filters.push(`saved = $${args.push(saved === true || saved === 'true' || saved === '1')}`);
-  }
-  if (tag) filters.push(`tags @> $${args.push([tag])}`);
-  const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
-  const items = await ctx.db.query(`SELECT ${columns} FROM items${where} ORDER BY collected DESC, id LIMIT 100`, args);
-  return {ok:true, items, round:await ctx.storage.get('round') ?? 0};
-}
-
-export async function update({id, saved, tags}, ctx) {
-  if (typeof id !== 'string' || !id || typeof saved !== 'boolean' || !Array.isArray(tags) || tags.length > 20 ||
-      tags.some(t => typeof t !== 'string' || t.length > 64 || t.includes('\0'))) throw new InputError('Invalid item');
-  const clean = [...new Set(tags.map(t => t.trim()).filter(Boolean))];
-  const changed = await ctx.db.execute('UPDATE items SET saved = $1, tags = $2 WHERE id = $3', [saved, clean, id]);
-  if (!changed) throw new InputError('Unknown item');
-  return {ok:true, item:await ctx.db.one(`SELECT ${columns} FROM items WHERE id = $1`, [id])};
+export async function search({sources, q = ''}, ctx) {
+  if (typeof q !== 'string' || q.length > 120) throw new InputError('Invalid query');
+  const batch = await collect({sources}, ctx);
+  const term = q.trim().toLowerCase();
+  batch.items = batch.items.filter(({title, summary}) =>
+    title.toLowerCase().includes(term) || summary.toLowerCase().includes(term));
+  return batch;
 }

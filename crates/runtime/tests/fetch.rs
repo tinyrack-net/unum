@@ -60,7 +60,7 @@ fn expressions_and_fetch_metadata() {
 fn server_module_uses_shared_fetch() {
     let wrapper = include_str!("../../core/src/runtime/pod_http.js");
     let req = json!({"live": true,"capsule":true,"args":{"http":{"method":"POST","path":"/in"}},
-      "code":format!("const DB = null, kv = null, UNUM = null;\n{wrapper}"),
+      "code":format!("const UNUM = null;\n{wrapper}"),
       "modules":{"server.js":r#"
         export default {async fetch(request,{vault}) {
           const body = vault.form({a:'1',b:vault.ref('demo','token')});

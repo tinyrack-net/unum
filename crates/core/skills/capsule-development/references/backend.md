@@ -1,11 +1,11 @@
-Use relative .js imports outside public/ for backend modules. Match new URL(request.url).pathname and request.method. Validate await request.json() before writing. Return Response.json(data,{status:400}) for invalid input. Serve static assets with env.ASSETS.fetch(request). Keep initial loading read-only. Source limit: 2 MiB total including paths and entry overhead.
+Use relative .js imports outside public/ for backend modules. Match new URL(request.url).pathname and request.method. Validate the shape, types and bounds of `await request.json()` before use. Return Response.json(data,{status:400}) for invalid input. Serve static assets with env.ASSETS.fetch(request). Keep initial loading read-only. Source limit: 2 MiB total including paths and entry overhead.
 
 For large upstream responses use `fetch(url)` with `for await (const chunk of response.body)` when the body is present. Consume bytes incrementally; break cancels. Decode split UTF-8 using `TextDecoder.decode` on an instance with `{stream:true}`, then flush. Return a small result, not the stream. This does not change frontend bridge limits.
 
 
 - Native forms: GET `/` opens, POST `/` submits named fields as JSON. Return escaped text/html (h1, h2, p, ul/li, strong, form, named text/hidden input and buttons). For form-only Capsules use `code` instead of files: `export default async (fields,ctx)=>htmlString`.
 
-- A GET without a generation always reads current data, also after a refresh or tool stored new data. A POST needs the exact current generation; reload after a conflict and never repeat an uncertain write. Backend calls share the chat limits (256 calls, 600 s).
+- Requests are independent. Send the full list to total, the text to transform or the query to look up on each call. Return the answer in that response. A later GET cannot recover a previous POST result. Never repeat an uncertain external write. Backend calls share the chat limits (256 calls, 600 s).
 
 ## TCP sockets
 

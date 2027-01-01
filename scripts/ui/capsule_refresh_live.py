@@ -7,6 +7,7 @@
 uv run scripts/ui/capsule_refresh_live.py [out/capsule-refresh-live] [--no-build]
 uv run scripts/ui/capsule_refresh_live.py --no-build --dom-search  # debug server only, no Flutter
 
+Requires a fresh NATIVE_PG_ROOT/ui-capsule-refresh fixture (see scripts/native_stack.py).
 Builds the server and web app, then starts both with temporary data, a scripted model
 and a synthetic phone-carrier site. The site is a real https origin: the server's own
 disposable Chromium maps carrier.test to loopback and trusts that one throwaway key.
@@ -40,7 +41,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from loopback_http import ThreadingHTTPServer  # noqa: E402
 from native_build import prepare  # noqa: E402
 from native_integration import environment  # noqa: E402
-from native_stack import HOST, _environment, _start  # noqa: E402
+from native_stack import HOST, _environment, _postgres, _start, vault_key  # noqa: E402
 from setup_fixture import setup  # noqa: E402
 from verify_lock import lease  # noqa: E402
 
@@ -250,70 +251,63 @@ async def chromium(pw, port, pin):
     return browser, f'http://{HOST}:{cdp}'
 
 
-COLLECT = '''export default async (_, {tools, storage}) => {
-  let page = await tools.call('browser_open', {profile:'PROFILE_ID', url:'%(site)s/usage'});
+COLLECT = '''export default async (_, {tools}) => {
+  let page = await tools.call('browser_open', {profile:'carrier', url:'%(site)s/usage'});
   if (page.includes('URL: %(site)s/login')) throw Error('LOGIN_REQUIRED %(site)s/login');
   const rows = [];
   for (const line of %(lines)s) {
     const ref = Number(page.match(/^\\[(\\d+)\\] combobox "Line"/m)[1]);
-    await tools.call('browser_select', {profile:'PROFILE_ID', ref, value:line});
-    page = await tools.call('browser_wait', {profile:'PROFILE_ID', text:'GB', gone:'Loading usage', timeout_ms:20000});
-    const layer = (await tools.call('browser_blockers', {profile:'PROFILE_ID'})).blockers.find(x => x.blocking);
+    await tools.call('browser_select', {profile:'carrier', ref, value:line});
+    page = await tools.call('browser_wait', {profile:'carrier', text:'GB', gone:'Loading usage', timeout_ms:20000});
+    const layer = (await tools.call('browser_blockers', {profile:'carrier'})).blockers.find(x => x.blocking);
     if (layer?.actions.length === 1) {
-      await tools.call('browser_resolve', {profile:'PROFILE_ID', id:layer.id, ref:layer.actions[0].ref});
+      await tools.call('browser_resolve', {profile:'carrier', id:layer.id, ref:layer.actions[0].ref});
       throw Error('Never treat a dismissal as a successful refresh');
     }
     if (!page.startsWith('Matched: true')) throw Error('still loading');
     if (page.match(/combobox "Line" selected: "(.*)"/)[1] !== line) throw Error('wrong line');
     rows.push([line, Number(page.replace(/\\s+/g, ' ').match(/Used (\\d+) GB/)[1])]);
   }
-  await storage.set('rows', rows);
+  if (rows.some(([, used], i) => !(used > 0 && used === rows[0][1] + i))) throw Error('inconsistent usage');
+  return rows; // Refresh publishes status, not these private values.
 };''' % dict(site=SITE, lines=json.dumps(LINES))
 SERVER = '''export default {async fetch(request, env) {
-  const path = new URL(request.url).pathname;
-  if (request.method === 'POST') await env.storage.set(path === '/api/seed' ? 'rows' : 'note', await request.json());
-  return Response.json({rows:await env.storage.get('rows') ?? [], note:await env.storage.get('note') ?? ''});
+  if ('db' in env || 'storage' in env) throw Error('unexpected persistent API');
+  return Response.json({note:request.method === 'POST' ? await request.json() : ''});
 }};'''
 VIEW_JS = '''
-      const show = ({rows, note}) => {
-        document.querySelector('#rows').replaceChildren(...rows.map(([line, used]) => {
-          const row = document.createElement('li');
-          row.append(line, Object.assign(document.createElement('strong'), {textContent:used + ' GB'}));
-          return row;
-        }));
-        document.querySelector('#note').textContent = note;
-      };
-      const load = async () => { const r = await fetch('/api/data'); if (r.ok) show(await r.json()); };
-      document.querySelector('#save').onclick = async () => {
-        const r = await fetch('/api/note', {method:'POST', headers:{'content-type':'application/json'}, body:'"메모 보관됨"'});
-        if (r.ok) show(await r.json()); else document.querySelector('#note').textContent = 'failed ' + r.status;
+      const note = document.querySelector('#note');
+      document.querySelector('#echo').onclick = async () => {
+        const r = await fetch('/api/note', {method:'POST', headers:{'content-type':'application/json'}, body:'"임시 메모"'});
+        note.textContent = (await r.json()).note;
       };
 '''
 FILES = {
     'capsule.json': json.dumps({
-        'tools': {'local': {'view': True, 'description': 'Read the cached rows', 'entry': 'local.js', 'inputSchema': {'type':'object'}},
+        'permissions': {'profiles': ['carrier']},
+        'tools': {'local': {'view': True, 'description': 'Measure text', 'entry': 'local.js',
+                            'inputSchema': {'type':'object', 'properties': {'text': {'type':'string'}}, 'required':['text']}},
                   'collect': {'description': 'Read each line', 'entry': 'collect.js', 'inputSchema': {'type': 'object'},
                               'calls': ['browser_open', 'browser_select', 'browser_wait', 'browser_blockers', 'browser_resolve']}},
-        'refresh': {'tool': 'collect', 'minIntervalSeconds': 300, 'browser': {'profile': 'PROFILE_ID', 'origins': [SITE],
+        'refresh': {'tool': 'collect', 'minIntervalSeconds': 300, 'browser': {'profile': 'carrier', 'origins': [SITE],
             'blockers': [{'type': 'modal', 'message': 'Sample usage unavailable', 'button': 'OK',
                           'action': 'dismiss', 'onResolved': 'report_error'}]}},
     }),
-    'local.js': "export default async (_, {storage}) => (await storage.get('rows') ?? []).length",
+    'local.js': "export default async ({text},ctx) => 'storage' in ctx || 'db' in ctx ? -1 : text.length",
     'collect.js': COLLECT,
     'server.js': SERVER,
     'public/app.html': (
-        '<main><h2>이번 달 데이터</h2><p id="status" role="status"></p><ul id="rows"></ul>'
+        '<main><h2>통신사 사용량 확인</h2><p id="status" role="status"></p>'
         '<button id="refresh">새로고침</button> <button id="login" hidden>다시 로그인</button> '
-        '<button id="save">메모 저장</button><p id="note"></p></main>'),
+        '<button id="echo">임시 메모</button><button id="measure">길이 확인</button><p id="note"></p></main>'),
     'public/app.css': ':root{color-scheme:light dark}body{margin:0;font:16px system-ui;background:light-dark(#f5f7fb,#12151c);'
-                      'color:light-dark(#1b2437,#e6eaf4)}main{max-width:560px;margin:auto;padding:28px 20px}ul{list-style:none;padding:0}'
-                      'li{display:flex;justify-content:space-between;padding:16px 0;border-top:1px solid light-dark(#d6dceb,#2c3344)}'
-                      'button{font:inherit;padding:10px 16px}',
+                      'color:light-dark(#1b2437,#e6eaf4)}main{max-width:560px;margin:auto;padding:28px 20px}'
+                      'button{font:inherit;margin:4px;padding:10px 16px}',
     'public/app.js': VIEW_JS + '''
       const refresh = document.querySelector('#refresh');
       const login = document.querySelector('#login');
       const progress = document.querySelector('#status');
-      const labels = {running:'사용량 조회 중', succeeded:'사용량 업데이트 완료', login_required:'통신사 로그인이 필요합니다',
+      const labels = {running:'사용량 조회 중', succeeded:'사용량 확인 완료', login_required:'통신사 로그인이 필요합니다',
                       needs_attention:'통신사 사이트 확인이 필요합니다', failed:'사용량을 업데이트하지 못했습니다'};
       unum.on('refresh', ({state, signIn}) => {
         progress.dataset.state = state;
@@ -321,28 +315,33 @@ FILES = {
         login.hidden = state !== 'login_required';
         refresh.disabled = state === 'running';
         refresh.textContent = ['failed', 'needs_attention'].includes(state) ? '다시 시도' : '새로고침';
-        if (state === 'succeeded') load();
       });
       refresh.onclick = () => unum.refresh();
-      document.querySelector('#rows').ondblclick = async () => { progress.dataset.local = String(await unum.call('local', {})); };
-      login.onclick = () => unum.browser.signIn();
-      load();''',
+      document.querySelector('#measure').onclick = async () => {
+        progress.dataset.local = String(await unum.call('local', {text:note.textContent}));
+      };
+      login.onclick = () => unum.browser.signIn();''',
 }
-OLD = [[line, 1] for line in LINES]
 
 
 class Capsule:
     def __init__(self, api, title, *, view_only=False):
         self.api, self.title = api, title
         self.profile = api.get('/api/browser/profiles').raise_for_status().json()[0]
-        files = {path: text.replace('PROFILE_ID', self.profile['id']) for path, text in FILES.items()}
+        files = FILES.copy()
         if view_only:
             files = {path: text for path, text in files.items() if path == 'server.js' or path.startswith('public/')}
-            files['public/app.js'] = VIEW_JS + 'load();'
+            files['public/app.js'] = VIEW_JS
+            files['public/app.html'] = '<main><button id="echo">임시 메모</button><p id="note"></p></main>'
         export = dict(format='unum-capsule-v1', title=title, files=files)
         self.id = api.post('/api/capsules/-/import', json=export).raise_for_status().json()['id']
-        body = dict(method='POST', path='/api/seed', body=json.dumps(OLD), content_type='application/json')
-        api.post(f'/api/capsules/{self.id}/http', json=dict(revision=1, generation=0, request=body)).raise_for_status()
+        if not view_only:
+            path = f'/api/capsules/{self.id}/access'
+            access = api.get(path).raise_for_status().json()
+            assert access['profiles'] == {'carrier': None}
+            access['profiles']['carrier'] = self.profile['id']
+            access['tools'].update(dict.fromkeys(json.loads(files['capsule.json'])['tools']['collect']['calls'], 'allow'))
+            api.put(path, json=access).raise_for_status()
 
     def summary(self):
         rows = self.api.get('/api/capsules/-/library').raise_for_status().json()
@@ -363,7 +362,7 @@ class Capsule:
     def data(self):
         body = dict(method='GET', path='/api/data', body=None, content_type=None)
         out = self.api.post(f'/api/capsules/{self.id}/http', json=dict(
-            revision=self.summary()['revision'], generation=None, request=body)).raise_for_status().json()
+            revision=self.summary()['revision'], request=body)).raise_for_status().json()
         return json.loads(out['response']['body'])
 
 
@@ -407,9 +406,8 @@ class App:
         await self.button('뒤로').last.click()
         await expect(self.page.locator('iframe')).to_have_count(0)
 
-    async def shows(self, rows, timeout=20000):
-        await expect(self.frame.locator('#rows li')).to_have_text(
-            [f'{line}{used} GB' for line, used in rows], timeout=timeout)
+    async def note(self, value=''):
+        await expect(self.frame.locator('#note')).to_have_text(value, timeout=20000)
 
     async def notice(self, text, timeout=20000):
         found = self.host.get_by_text(text).or_(self.host.get_by_label(text)).first
@@ -481,10 +479,6 @@ class App:
         await self.page.context.close()
 
 
-def fresh(carrier):
-    return [[line, carrier.used(i)] for i, line in enumerate(LINES)]
-
-
 async def ask_view(app, api):
     capsule = Capsule(api, f'화면 실행 승인 {app.device}', view_only=True)
     policy = api.get('/api/settings/policy').raise_for_status().json()
@@ -498,7 +492,8 @@ async def ask_view(app, api):
           'Run Ask waits for view consent even with fetch allowed')
     await expect(app.page.locator('iframe')).to_have_count(0)
     await app.button('허용하고 열기').click()
-    await app.shows(OLD)
+    await app.frame.locator('#echo').click()
+    await app.note('임시 메모')
     check(capsule.summary()['browser'], 'Run Ask allows the approved view revision')
     await app.leave()
 
@@ -510,7 +505,7 @@ async def journey(app, api, carrier):
     await app.library()
     await app.launch(capsule)
     # Only waiting from here: no click until the new data is on screen.
-    await app.shows(OLD)
+    await app.note()
     card = capsule.summary()
     check(card['refresh'] and card['browser'] and card['revision'] == 1,
           f'{where} global Auto renders JavaScript and refreshes without a revision change')
@@ -519,27 +514,29 @@ async def journey(app, api, carrier):
         if capsule.status()['state'] == 'running':
             break
         await asyncio.sleep(.05)
-    check(capsule.status()['state'] == 'running', f'{where} saved data shows while the refresh runs')
-    await app.shot('02-saved-while-refreshing')
-    await app.shows(fresh(carrier))
+    check(capsule.status()['state'] == 'running', f'{where} refresh starts automatically')
+    await app.shot('02-refreshing')
     await app.state('succeeded')
     first = await capsule.finished()
-    check(first['state'] == 'succeeded', f'{where} all three lines updated without a click')
+    check(first['state'] == 'succeeded' and 'result' not in first and 'generation' not in first
+          and not any(line in json.dumps(first) for line in LINES) and capsule.data() == {'note': ''},
+          f'{where} all lines validated without publishing or storing collected rows')
     await app.shot('03-updated')
-    await app.frame.locator('#rows').dispatch_event('dblclick')
-    await expect(app.frame.locator('#status')).to_have_attribute('data-local', str(len(LINES)))
-    check(True, f'{where} explicit view tool sees shared storage')
+    await app.frame.locator('#echo').click()
+    await app.note('임시 메모')
+    await app.frame.locator('#measure').click()
+    await expect(app.frame.locator('#status')).to_have_attribute('data-local', str(len('임시 메모')))
+    check(capsule.data() == {'note': ''}, f'{where} view tool uses explicit input only')
 
     carrier.sessions.clear()
-    known = fresh(carrier)
     carrier.month += 1
     await app.refresh()
     lost = await capsule.finished(first['run'])
-    check((lost['state'], lost['login_url'], lost['last_success_at'], lost['generation'])
-          == ('login_required', SITE + '/login', first['last_success_at'], first['generation'] + 1),
-          f'{where} an expired sign-in keeps the old data and its time')
+    check((lost['state'], lost['login_url'], lost['last_success_at'])
+          == ('login_required', SITE + '/login', first['last_success_at']),
+          f'{where} an expired sign-in keeps the last successful check time')
     await app.state('login_required')
-    await app.shows(known)
+    await app.note('임시 메모')
     before = len(carrier.sessions)
     await app.sign_in(carrier)
     for _ in range(100):
@@ -552,12 +549,12 @@ async def journey(app, api, carrier):
     # The remounted view receives the sign-in result, not proof of authentication.
     await app.state('idle')
     await expect(app.frame.locator('#status')).to_contain_text('사용량을 새로고침하세요')
-    await app.shows(known)
+    await app.note()
     check(capsule.status()['run'] == lost['run'], f'{where} closing sign-in does not force a refresh')
     await app.refresh()
     again = await capsule.finished(lost['run'])
     check(again['state'] == 'succeeded', f'{where} the refresh after signing in succeeds ({again["state"]})')
-    await app.shows(fresh(carrier))
+    await app.note()
     await app.state('succeeded')
     return capsule
 
@@ -568,7 +565,7 @@ async def edges(app, api, carrier, capsule):
     await app.leave()
     await app.library()
     await app.launch(capsule)
-    await app.shows(fresh(carrier))
+    await app.note()
     await app.page.wait_for_timeout(2000)
     check(capsule.status()['run'] == last['run'] and carrier.loads == loads,
           'reopening within the minimum interval does not visit the site')
@@ -581,7 +578,7 @@ async def edges(app, api, carrier, capsule):
 
     carrier.month += 1
     await app.refresh()
-    await app.shows(fresh(carrier))
+    await app.note()
     forced = await capsule.finished(last['run'])
     check(forced['state'] == 'succeeded', 'the capsule button refreshes within the interval')
 
@@ -598,7 +595,7 @@ async def edges(app, api, carrier, capsule):
     # A late JavaScript alert after selecting the second line used to block
     # Page.getFrameTree. It must not publish partial rows or an error message
     # from the site. A later, explicit run must still be able to use the profile.
-    prior = capsule.data()
+    prior = {'note': ''}
     carrier.interrupt = True
     try:
         await begin(forced['run'])
@@ -606,11 +603,11 @@ async def edges(app, api, carrier, capsule):
         check(interrupted['state'] == 'needs_attention' and capsule.data() == prior
               and interrupted['last_success_at'] == forced['last_success_at']
               and 'Synthetic carrier notice' not in json.dumps(interrupted),
-              'late dialog stops collection promptly and preserves the last complete result')
+              'late dialog stops collection promptly and preserves the last success time')
     finally:
         carrier.interrupt = False
     await app.state('needs_attention')
-    await app.shows(prior['rows'])
+    await app.note()
     after = interrupted['run']
     for message, count in [('Unexpected question', 0), ('Sample usage unavailable', 1)]:
         carrier.popup = message
@@ -622,42 +619,40 @@ async def edges(app, api, carrier, capsule):
                   and carrier.dismissals == count,
                   f'only the exact approved popup can be dismissed; no partial rows ({blocked["state"]}, {carrier.dismissals})')
             await app.state('needs_attention')
-            await app.shows(prior['rows'])
+            await app.note()
             after = blocked['run']
         finally:
             carrier.popup = None
     running = await begin(after)
     await app.leave()
     done = await capsule.finished(after)
-    check(done['run'] == running['run'] and done['state'] == 'succeeded' and capsule.data()['rows'] == fresh(carrier),
-          'closing the view does not stop the run')
+    check(done['run'] == running['run'] and done['state'] == 'succeeded' and capsule.data() == prior,
+          'closing the view does not stop collection or retain its output')
     await app.library()
     await app.launch(capsule)
-    await app.shows(fresh(carrier))
+    await app.note()
 
-    known = fresh(carrier)
     carrier.month += 1
     await begin(done['run'])
-    await app.frame.locator('#save').click()
-    await expect(app.frame.locator('#note')).to_have_text('메모 보관됨', timeout=10000)
-    clash = await capsule.finished(done['run'])
-    check(clash['state'] == 'failed' and 'data changed during the refresh' in clash['message']
-          and capsule.data() == {'rows': known, 'note': '메모 보관됨'},
-          'a page POST during a refresh is kept and the refresh result dropped')
-    await app.state('failed')
-    await app.shows(known)
+    await app.frame.locator('#echo').click()
+    await app.note('임시 메모')
+    overlap = await capsule.finished(done['run'])
+    check(overlap['state'] == 'succeeded' and capsule.data() == prior,
+          'an independent POST during refresh cannot conflict with it or persist data')
+    await app.state('succeeded')
+    await app.note('임시 메모')
 
-    await begin(clash['run'])
+    await begin(overlap['run'])
     await asyncio.sleep(1)
     summary = capsule.summary()
-    # Ask blocks unattended execution but still allows the owner to inspect saved data.
+    # Ask blocks unattended execution even while the view is open.
     policy = api.get('/api/settings/policy').raise_for_status().json()
     rules = {**policy['rules'], f'capsule:run:{capsule.id}': 'ask'}
     api.put('/api/settings/policy', json={**policy, 'rules': rules}).raise_for_status()
     loads = carrier.loads
     await asyncio.sleep(6)
     check(not capsule.summary()['refresh'] and carrier.loads <= loads + 1
-          and capsule.data() == {'rows': known, 'note': '메모 보관됨'}, 'revoking unattended execution stops the run and stores nothing')
+          and capsule.data() == prior, 'revoking unattended execution stops the run and stores nothing')
     revoked = api.post(f'/api/capsules/{capsule.id}/refresh', json=dict(revision=summary['revision'], force=True))
     check(revoked.status_code == 403, 'a revoked capsule cannot refresh')
 
@@ -813,6 +808,7 @@ async def run(cleanup, work, out, built, *, search=False):
         settings = dict(service, CORE_SETUP_CODE='DEV-SETUP', LLM_API_KEY='mock', LLM_MODEL='mock-model',
                         LLM_BASE_URL=f'http://{HOST}:{llm}/v1', BROWSER_BACKEND='cdp', BROWSER_CDP_URL=cdp,
                         RUST_LOG='unum_server=info')
+        settings.update(_postgres(os.environ, 'ui-capsule-refresh'), VAULT_KEY_FILE=vault_key(work))
         argv = [built['UNUM_TEST_SERVER'], '--listen', f'{HOST}:0', '--data-dir', str(work / 'data')]
         if not search:
             argv.extend(['--web-dir', built['UNUM_TEST_WEB']])

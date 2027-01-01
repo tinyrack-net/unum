@@ -587,7 +587,6 @@ class DemoBackend implements LocalBackend {
         if (raw['enabled'] == false && _checked.contains('$env/$name')) 'tool_names': _localTools(name),
       },
   ];
-  final _counters = <String, ({int count, int generation})>{};
   static const _dashboards = [
     (
       icon: 'wallet',
@@ -749,8 +748,6 @@ class DemoBackend implements LocalBackend {
           ('activeSeconds', 30, 1, 3600, 's'),
           ('wallSeconds', 600, 1, 86400, 's'),
           ('workers', 4, 1, 128, 'count'),
-          ('sqlCalls', 0, 0, 9007199254740991, 'count'),
-          ('sqlMillis', 2000, 0, 9007199254740991, 'ms'),
           ('dataCalls', 0, 0, 9007199254740991, 'count'),
           ('toolCalls', 256, 0, 9007199254740991, 'count'),
           ('fetchSeconds', 20, 1, 3600, 's'),
@@ -1141,7 +1138,6 @@ class DemoBackend implements LocalBackend {
       return reply({
         'name': name,
         ..._dashboard(fixtures.capsules.indexOf(name), name),
-        'stored_keys': 0,
         'source_id': name,
         'revision': 1,
         'script': {'code': 'return {};', 'tests': ''},
@@ -1171,7 +1167,6 @@ class DemoBackend implements LocalBackend {
         if (method == 'GET') return reply(capsuleRefresh.bundle());
         return reply({
           'revision': pod['revision'],
-          'generation': capsuleRefresh.generation,
           'response': {
             'status': 200,
             'content_type': 'application/json',
@@ -1184,27 +1179,20 @@ class DemoBackend implements LocalBackend {
       if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown capsule'}, 404);
       final input = body();
       final fields = input['fields'] as Map;
-      var state = _counters[id] ?? (count: 3, generation: 0);
       final revision = _pods.firstWhere((p) => p['id'] == id)['revision'];
-      if (input['revision'] != revision || fields.isNotEmpty && input['generation'] != state.generation) {
-        return reply({'error': 'Capsule changed'}, 409);
-      }
+      if (input['revision'] != revision) return reply({'error': 'Capsule changed'}, 409);
+      var count = int.tryParse(fields['count'] as String? ?? '') ?? 3;
       if (fields.isNotEmpty) {
         final step = int.tryParse(fields['Step'] as String) ?? 1;
-        state = (
-          count: state.count + (fields['action'] == 'add' ? step : -step),
-          generation: state.generation + 1,
-        );
-        _counters[id] = state;
+        count += fields['action'] == 'add' ? step : -step;
       }
       return reply({
         'revision': revision,
-        'generation': state.generation,
         'html':
             '''
-<h1>Count: ${state.count}</h1>
+<h1>Count: $count</h1>
 <p>Choose a <strong>step</strong> to adjust the counter.</p>
-<form><input type="text" name="Step" value="1">
+<form><input type="hidden" name="count" value="$count"><input type="text" name="Step" value="1">
 <button name="action" value="add">Add</button>
 <button name="action" value="subtract">Subtract</button></form>''',
       });

@@ -11,21 +11,13 @@ static SLOTS: Semaphore = Semaphore::const_new(2);
 #[derive(Default, Clone)]
 struct Sandbox {
     control: Arc<crate::runtime::Control>,
-    storage: BTreeMap<String, Value>,
     calls: Vec<Value>,
 }
 impl Sandbox {
-    async fn request(&mut self, files: &Files, request: PodRequest) -> Result<PodResponse> {
-        let write = request.method == "POST";
-        let run = execution(String::new(), files.clone(), Action::Http(request), self.storage.clone())?;
+    async fn request(&self, files: &Files, request: PodRequest) -> Result<PodResponse> {
+        let run = execution(String::new(), files.clone(), Action::Http(request))?;
         let out = execute(run, &self.control).await?;
         let response = checked_response(&out)?;
-        if !write {
-            ensure!(out.storage == self.storage, "GET is read-only");
-        } else if (200..300).contains(&response.status) {
-            crate::runtime::catalog::storage(serde_json::to_vec(&out.storage)?.len())?;
-            self.storage = out.storage;
-        }
         Ok(response)
     }
     async fn respond(&mut self, files: &Files, packet: String) -> Result<String> {
@@ -78,7 +70,7 @@ pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<b
 }
 
 fn offline_bundle(files: &Files, actions: Option<&Value>) -> Result<Value> {
-    let mut bundle = json!(browser_bundle(files.clone(), 0, 0)?);
+    let mut bundle = json!(browser_bundle(files.clone(), 0)?);
     bundle["internet"] = json!(false);
     if let Some(actions) = actions {
         bundle["actions"] = actions.clone();
@@ -122,13 +114,16 @@ pub(in crate::runtime) async fn run(
     check(turn, args).await?;
     let bundle = offline_bundle(&files, args.get("actions"))?;
     let files = Arc::new(files);
-    let mut seed = Sandbox { control: turn.runtime.control.clone(), ..Default::default() };
+    let sandbox = Sandbox { control: turn.runtime.control.clone(), ..Default::default() };
     if let Some(requests) = args.get("requests") {
         let requests: Vec<PodRequest> = serde_json::from_value(requests.clone())?;
-        ensure!(requests.len() <= 6, "too many seed requests");
+        ensure!(requests.len() <= 6, "too many test requests");
         for (i, request) in requests.into_iter().enumerate() {
-            let r = seed.request(&files, request).await.with_context(|| format!("seed {} failed", i + 1))?;
-            ensure!((200..300).contains(&r.status), "seed {} returned {}", i + 1, r.status);
+            let r = sandbox
+                .request(&files, request)
+                .await
+                .with_context(|| format!("request {} failed", i + 1))?;
+            ensure!((200..300).contains(&r.status), "request {} returned {}", i + 1, r.status);
         }
     }
     let views = args.get("viewports").cloned().unwrap_or_else(|| json!(["mobile"]));
@@ -144,7 +139,7 @@ pub(in crate::runtime) async fn run(
             _ => bail!("unknown viewport"),
         };
         check(turn, args).await?;
-        let state = Arc::new(Mutex::new(seed.clone()));
+        let state = Arc::new(Mutex::new(sandbox.clone()));
         let backend = state.clone();
         let sources = files.clone();
         let callback = move |packet| {
@@ -215,7 +210,7 @@ mod tests {
             offline_bundle(&files, Some(&actions))?,
             json!({
                 "html":"view", "css":"style", "js":"script", "assets":{"lib/a.js":"library"},
-                "actions":actions,"internet":false,"revision":0,"generation":0
+                "actions":actions,"internet":false,"revision":0
             })
         );
         Ok(())

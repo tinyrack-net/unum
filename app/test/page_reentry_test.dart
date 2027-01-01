@@ -76,7 +76,6 @@ class _Api implements CoreApi {
       'manifest': {
         'tools': {title: <String, dynamic>{}},
       },
-      'stored_keys': 1,
     };
   }
 

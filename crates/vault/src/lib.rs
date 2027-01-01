@@ -134,11 +134,11 @@ impl Vault {
         let url = database_url
             .filter(|v| v.starts_with("postgres://") || v.starts_with("postgresql://"))
             .ok_or_else(|| anyhow::anyhow!("Vault requires PostgreSQL"))?;
-        let sealer = match &key_file {
-            Some(path) => Sealer::from_key_file(path, false)?,
-            None => Sealer::from_key_file(&data_dir.join("master.key"), true)?,
-        };
-        let store = Store::connect(&url, sealer).await?;
+        let store = Store::open_with_key(&url, |pristine| match &key_file {
+            Some(path) => Sealer::from_key_file(path, false),
+            None => Sealer::from_key_file(&data_dir.join("master.key"), pristine),
+        })
+        .await?;
         let app = Arc::new(App {
             store,
             http: reqwest::Client::builder()

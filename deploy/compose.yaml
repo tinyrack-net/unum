@@ -18,8 +18,6 @@ services:
     env_file: ${ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgres://core@localhost/core?host=/var/run/postgresql&sslmode=disable
-      HUB_DATABASE_URL: postgres://hub@localhost/hub?host=/var/run/postgresql&sslmode=disable
-      VAULT_DATABASE_URL: postgres://vault@localhost/vault?host=/var/run/postgresql&sslmode=disable
       BROWSER_BACKEND: cdp
       BROWSER_CDP_URL: http://browser:9222
     depends_on:
@@ -66,14 +64,17 @@ services:
       - postgres-socket:/var/run/postgresql
       - ./compose-pg:/etc/unum-pg:ro
       - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-      - ../crates/core/src/runtime/pg_store/broker.sql:/etc/unum-broker.sql:ro
     healthcheck:
       # Never signal ready on the temporary init server or a partial bootstrap.
       test:
         - CMD-SHELL
         - >-
           test "$$(head -n1 "$$PGDATA/postmaster.pid")" = 1 &&
-          gosu postgres psql -XqAt -d core -c "SELECT 'unum_broker.issue(uuid)'::regprocedure" >/dev/null
+          gosu postgres psql -XwqAt -d core -c
+          "SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+          WHERE d.datname = 'core' AND r.rolname = 'core' AND r.rolcanlogin
+          AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolbypassrls OR r.rolreplication)"
+          | grep -qx 1
       interval: 2s
       timeout: 5s
       retries: 30

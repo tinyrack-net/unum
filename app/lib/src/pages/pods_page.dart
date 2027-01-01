@@ -74,7 +74,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       final next = await widget.session.api.runPod(pod!.id, revision: current!.revision);
       if (mounted && current == refresher && view != null && !_edited && !busy) setState(() => view = next);
     } on Exception {
-      // Keep the saved view.
+      // Keep the current view.
     }
   }
 
@@ -510,7 +510,6 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       view = await widget.session.api.runPod(
         pod!.id,
         revision: previous?.revision ?? pod!.revision,
-        generation: previous?.generation,
         fields: fields,
       );
     } on ApiException catch (e) {

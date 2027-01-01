@@ -38,11 +38,11 @@ def child(command, **kwargs):
 
 
 @contextlib.contextmanager
-def stores():
+def private_database():
     # Never pick up deployment URLs. Each scenario owns a fresh private cluster.
     sys.path.insert(0, str(ROOT / 'tools/pg-capsule-fixture'))
     try:
-        from server import PORT, STORES, cluster
+        from pg_cluster import cluster, database_url
     finally:
         sys.path.pop(0)
     root = Path(os.environ['UNUM_TEST_PG_ROOT']).resolve(strict=True)
@@ -53,10 +53,7 @@ def stores():
         key = base / 'vault.key'
         key.write_bytes(secrets.token_bytes(32))
         key.chmod(0o400)
-        config = {'VAULT_KEY_FILE': str(key)}
-        for name, var in zip(STORES, ('DATABASE_URL', 'HUB_DATABASE_URL', 'VAULT_DATABASE_URL')):
-            config[var] = f'postgres://{name}@localhost:{PORT}/{name}?host={directory}&sslmode=disable'
-        yield base / 'data', config
+        yield base / 'data', dict(VAULT_KEY_FILE=str(key), DATABASE_URL=database_url(directory))
 
 
 @contextlib.contextmanager
@@ -107,13 +104,20 @@ def resources(data, pid, config):
     files = {p.relative_to(root) for p in root.rglob('*')}
     assert not any(p.suffix == '.db' for p in files)
     # Shared pools may grow on demand, but never beyond one pool per store.
-    schemas = {}
-    for var, limit in [('DATABASE_URL', 10), ('HUB_DATABASE_URL', 5), ('VAULT_DATABASE_URL', 5)]:
-        with psycopg.connect(config[var]) as db:
-            count, = db.execute("""SELECT count(*) FROM pg_stat_activity
-                WHERE datname=current_database() AND pid<>pg_backend_pid() AND usename=current_user""").fetchone()
-            assert 1 <= count <= limit, (var, count)
-            schemas[var] = db.execute('SELECT nspname FROM pg_namespace ORDER BY nspname').fetchall()
+    with psycopg.connect(config['DATABASE_URL']) as db:
+        pools = dict(db.execute("""SELECT application_name, count(*) FROM pg_stat_activity
+            WHERE datname=current_database() AND pid<>pg_backend_pid() AND usename=current_user
+            GROUP BY application_name"""))
+        for name, limit in [('unum-core', 10), ('unum-hub', 5), ('unum-vault', 5)]:
+            count = pools.pop(name, 0)
+            assert 1 <= count <= limit, (name, count)
+        assert not pools, pools
+        schemas = db.execute('SELECT nspname FROM pg_namespace ORDER BY nspname').fetchall()
+        for schema in ('public', 'unum_hub', 'unum_vault'):
+            ledger = db.execute(f'SELECT version, success FROM {schema}._sqlx_migrations ORDER BY version').fetchall()
+            assert ledger and all(success for _, success in ledger), schema
+            if schema == 'public':
+                assert [v for v, _ in ledger if v <= 67] == list(range(1, 68))
     proc = Path('/proc') / str(pid)
     if proc.exists():
         for children in proc.glob('task/*/children'):
@@ -170,7 +174,8 @@ def upgrade(data, config):
     email = 'legacy@example.test'
     before_restart = None
     for initial in (email, 'ignored@example.test'):
-        with server(data, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial, **config) as (addr, _):
+        directory = data.parent / 'restart' if before_restart else data
+        with server(directory, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial, **config) as (addr, _):
             api = client(addr)
             me = api('me', token)
             assert me['role'] == 'admin' and me['email'] == email
@@ -327,6 +332,11 @@ def check(data, config, mock):
         api('auth/reset', body=payload, status=400)
         api('me', b, status=401)
         b = login()
+    # Reattach only the persistent object volume; all other local state is fresh.
+    restart = data.parent / 'restart'
+    restart.mkdir()
+    (data / 'objects').rename(restart / 'objects')
+    data = restart
     with server(data, code, **config) as (addr, pid):
         api = client(addr)
         assert api('me', b)['id'] == account['id']
@@ -354,9 +364,9 @@ if __name__ == '__main__':
     os.umask(0o077)
 
     AccountResources().test_shared_workers()
-    with stores() as (data, config):
+    with private_database() as (data, config):
         upgrade(data, config)
-    with stores() as (data, config), Server(('127.0.0.1', 0), Handler) as mock:
+    with private_database() as (data, config), Server(('127.0.0.1', 0), Handler) as mock:
         thread = threading.Thread(target=mock.serve_forever, daemon=True)
         thread.start()
         try:

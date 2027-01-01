@@ -31,12 +31,12 @@ fn run_tests(code: &str, tests: &str) -> Value {
 #[test]
 fn isolated_js() {
     let o = run(
-        r#"const x=await (await fetch('https://example.org/')).json();await files.writeText('b',await files.readText('a'));await storage.set('x',x);return [typeof process,typeof require,typeof Deno,x]"#,
+        r#"const x=await (await fetch('https://example.org/')).json();await files.writeText('b',await files.readText('a'));return [typeof process,typeof require,typeof Deno,x]"#,
     );
     let v = o;
     assert_eq!(v["result"], json!(["undefined", "undefined", "undefined", 42]));
     assert_eq!(v["files"]["b"], "ok");
-    assert_eq!(v["storage"]["x"], 42);
+    assert!(v.get("storage").is_none());
 }
 #[test]
 fn denies_ambient_access() {
