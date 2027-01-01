@@ -646,7 +646,7 @@ class _AppearancePickerState extends State<_AppearancePicker> {
         final capacity = box.maxWidth ~/ ProductLayout.capsuleMark(large: false);
         final columns = capacity >= 8 ? 8 : 4;
         return Column(
-          spacing: TRLayoutGap.caption,
+          spacing: AppGap.of(context).caption,
           children: [
             for (var i = 0; i < entries.length; i += columns)
               Row(

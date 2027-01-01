@@ -227,47 +227,40 @@ void main() {
     });
   }
 
-  testWidgets('split settings headers share resting bounds and title centre', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(
-          body: TRAdaptiveLayoutScope(
-            widthClass: TRAdaptiveWidthClass.expanded,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: TRUiDensityScope(
-                    controlSize: TRUiSize.lg,
+  for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
+    testWidgets('split settings headers share resting bounds and title centre on $platform', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light().copyWith(platform: platform),
+          builder: (_, child) => AppDensity(child: child!),
+          home: Scaffold(
+            body: TRAdaptiveLayoutScope(
+              widthClass: TRAdaptiveWidthClass.expanded,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
                     child: TRFloatingPane(
                       header: TRPaneHeader.standard(title: TRPaneTitle.text('Settings')),
                       body: const SizedBox.shrink(),
                     ),
                   ),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: TRUiDensityScope(
-                    controlSize: TRUiSize.md,
-                    child: ModelSettings(session: _Session()),
-                  ),
-                ),
-              ],
+                  Expanded(flex: 2, child: ModelSettings(session: _Session())),
+                ],
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final headers = find.byType(TRPaneHeader);
-    expect(tester.getBottomLeft(headers.last).dy, tester.getBottomLeft(headers.first).dy);
-    expect(tester.getCenter(find.text('Language model')).dy, tester.getCenter(find.text('Settings')).dy);
-  });
-
+      );
+      await tester.pumpAndSettle();
+      final headers = find.byType(TRPaneHeader);
+      expect(tester.getBottomLeft(headers.last).dy, tester.getBottomLeft(headers.first).dy);
+      expect(tester.getCenter(find.text('Language model')).dy, tester.getCenter(find.text('Settings')).dy);
+    });
+  }
   testWidgets('two saves share one write and back cannot dismiss a pending save', (t) async {
     final session = _Session();
     addTearDown(session.queries.dispose);

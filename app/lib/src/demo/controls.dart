@@ -22,6 +22,7 @@ class _DemoControlsState extends State<DemoControls> {
     final gate = widget.backend.gate;
     final available = availableFlags(widget.backend.scenario);
     Widget choice(String title, Map<DemoFlag, String> options) => TRSelect<String>.controlled(
+      presentation: TRSelectPresentation.adaptive(context),
       inlineValue: true,
       label: title,
       width: double.infinity,
@@ -56,6 +57,7 @@ class _DemoControlsState extends State<DemoControls> {
                     TRNavigationRow(disclosure: false, onPressed: gate.resume, label: Text(l.demoResume))
                   else
                     TRSelect<NextResult>.controlled(
+                      presentation: TRSelectPresentation.adaptive(context),
                       inlineValue: true,
                       label: l.demoNextRequest,
                       width: double.infinity,

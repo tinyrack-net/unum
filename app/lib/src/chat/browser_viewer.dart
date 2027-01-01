@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -14,6 +16,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../action_roles.dart';
 import '../core_client.dart';
 import '../text_roles.dart';
+import '../ui_policy.dart';
 import '../widgets.dart';
 import '../l10n/localization.dart';
 import 'browser_input.dart';
@@ -162,8 +165,13 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
 
   /// Phones and tablets get the site's touch layout. Touch and mouse input
   /// both work either way, whatever is plugged in.
-  final bool _touchLayout =
-      defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+  late bool _touchLayout;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _touchLayout = AppUiPolicy.of(context).touch;
+  }
 
   final _fingers = <int, Offset>{};
   bool _gestureOver = false;
@@ -574,7 +582,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     if (!covered) _fit(Size(width, height));
     final hidden = height - c.maxHeight;
     final lift = covered && hidden > 0 && _page.field != null
-        ? (_page.field!.$2 * height + TRLayoutGap.group - c.maxHeight).clamp(0.0, hidden)
+        ? (_page.field!.$2 * height + AppGap.of(context).group - c.maxHeight).clamp(0.0, hidden)
         : 0.0;
     return ClipRect(
       child: CustomSingleChildLayout(
@@ -676,10 +684,10 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     if (_image == null && _link != BrowserLink.live) {
       return Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(TRLayoutGap.surface),
+          padding: EdgeInsets.all(AppGap.of(context).surface),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: TRLayoutGap.section,
+            spacing: AppGap.of(context).section,
             children: [
               IconTheme.merge(
                 data: IconThemeData(color: context.tinyrackTheme.textMuted),
@@ -695,7 +703,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
     return Align(
       alignment: Alignment.topCenter,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(TRLayoutGap.group),
+        padding: EdgeInsets.all(AppGap.of(context).group),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
           child: TRAlert(
@@ -814,9 +822,9 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                       children: [
                         if (_direct && !_signIn)
                           Padding(
-                            padding: const EdgeInsets.all(TRLayoutGap.inline),
+                            padding: EdgeInsets.all(AppGap.of(context).inline),
                             child: Row(
-                              spacing: TRLayoutGap.inline,
+                              spacing: AppGap.of(context).inline,
                               children: [
                                 Flexible(child: Text(l.browserServiceWorkers)),
                                 TRSwitch(
@@ -831,9 +839,9 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                           ),
                         if (!_direct)
                           Padding(
-                            padding: const EdgeInsets.all(TRLayoutGap.inline),
+                            padding: EdgeInsets.all(AppGap.of(context).inline),
                             child: Row(
-                              spacing: TRLayoutGap.inline,
+                              spacing: AppGap.of(context).inline,
                               children: [
                                 Expanded(child: address),
                                 command(l.directBrowserGo, LucideIcons.arrowRight, _navigate),
@@ -849,7 +857,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                                 Align(
                                   alignment: Alignment.topCenter,
                                   child: SingleChildScrollView(
-                                    padding: const EdgeInsets.all(TRLayoutGap.group),
+                                    padding: EdgeInsets.all(AppGap.of(context).group),
                                     child: ConstrainedBox(
                                       constraints: const BoxConstraints(
                                         maxWidth: TRMeasurements.overlayWidthMd,
@@ -879,7 +887,7 @@ class _BrowserViewerState extends State<BrowserViewer> with WidgetsBindingObserv
                                 Align(
                                   alignment: Alignment.topCenter,
                                   child: Padding(
-                                    padding: const EdgeInsets.all(TRLayoutGap.group),
+                                    padding: EdgeInsets.all(AppGap.of(context).group),
                                     child: InlineError(l.directBrowserBlocked),
                                   ),
                                 ),
@@ -975,7 +983,7 @@ class _SiteDialogState extends State<_SiteDialog> {
     };
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(TRLayoutGap.surface),
+        padding: EdgeInsets.all(AppGap.of(context).surface),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
           child: TRCard(
@@ -1011,8 +1019,8 @@ class _SiteDialogState extends State<_SiteDialog> {
                   ),
                 Wrap(
                   alignment: WrapAlignment.end,
-                  spacing: TRLayoutGap.action,
-                  runSpacing: TRLayoutGap.action,
+                  spacing: AppGap.of(context).action,
+                  runSpacing: AppGap.of(context).action,
                   children: [
                     TRButton(
                       appearance: accept == null ? AppAction.submit : AppAction.cancel,

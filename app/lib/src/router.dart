@@ -1,3 +1,4 @@
+import 'ui_policy.dart';
 import 'action_roles.dart';
 import 'connection_pill.dart';
 import 'connect/pair_flow.dart';
@@ -154,12 +155,14 @@ class _BootLoading extends StatelessWidget {
       );
     }
     final path = Uri.tryParse(destination ?? '/')?.path ?? '/';
+    final policy = AppUiPolicy.of(context);
     final segments = Uri.parse(path).pathSegments;
     final settings = path == Routes.settings || path.startsWith('${Routes.settings}/');
     return TRSurface.page(
       child: TRAppShell(
         chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
-        breakpoint: TRAppShellBreakpoint.sm,
+        breakpoint: policy.shellBreakpoint,
+        sidebarWidth: policy.sidebarWidth,
         layout: TRAppShellLayout.sidebarFirst,
         sidebar: TRAppShellSidebar(
           width: TRMeasurements.sidebarCompactWidth,

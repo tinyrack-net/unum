@@ -87,11 +87,11 @@ class _DocumentHeader extends StatelessWidget {
         );
         return TRDocumentToolbar(
           title: Row(
-            spacing: TRLayoutGap.toolbar,
+            spacing: AppGap.of(context).toolbar,
             children: [
               Expanded(
                 child: Row(
-                  spacing: TRLayoutGap.inline,
+                  spacing: AppGap.of(context).inline,
                   children: [
                     if (picker)
                       Flexible(
@@ -246,7 +246,7 @@ class _DocumentSource extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = draft._current;
     final c = d.code;
-    final touch = TRUiDensityScope.of(context) == TRUiDensity.comfortable;
+    final touch = AppUiPolicy.of(context).touch;
     final l = context.l10n;
     final js = ext == 'js' || ext == 'mjs';
     final language = markdown
@@ -405,7 +405,7 @@ class _DocumentSource extends StatelessWidget {
 
     Widget status(BuildContext context) => Row(
       mainAxisSize: MainAxisSize.min,
-      spacing: TRLayoutGap.group,
+      spacing: AppGap.of(context).group,
       children: [
         AppText.caption(language),
         TRViewerReadout(

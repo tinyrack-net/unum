@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -80,10 +81,11 @@ class ViewerFindBar extends StatelessWidget {
             );
             final commands = [...navigation, cancel];
             final compact =
-                box.maxWidth < commands.length * (control + TRLayoutGap.toolbar) + TRMeasurements.measureSm;
+                box.maxWidth <
+                commands.length * (control + AppGap.of(context).toolbar) + TRMeasurements.measureSm;
             final value = count > 0 ? '${index + 1} / $count${partial ? '+' : ''}' : '';
             return Row(
-              spacing: TRLayoutGap.toolbar,
+              spacing: AppGap.of(context).toolbar,
               children: [
                 Expanded(
                   child: TRTextField(
@@ -286,7 +288,7 @@ class _DocumentMatchesState extends State<DocumentMatches> {
     if (pos < end) spans.add(TextSpan(text: source.substring(pos, end)));
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRLayoutGap.group,
+      spacing: AppGap.of(context).group,
       children: [
         AppText.lineNumber('${search.blocks.lines[i]}'),
         Expanded(
@@ -361,7 +363,7 @@ class _ViewerPageFieldState extends State<ViewerPageField> {
       child: CallbackShortcuts(
         bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.close},
         child: Row(
-          spacing: TRLayoutGap.toolbar,
+          spacing: AppGap.of(context).toolbar,
           children: [
             Expanded(
               child: TRTextField(

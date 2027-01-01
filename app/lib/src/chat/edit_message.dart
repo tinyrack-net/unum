@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -37,7 +38,7 @@ Future<({String text, List<String> keepAttachments})?> editMessage(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRLayoutGap.inline,
+              spacing: AppGap.of(context).inline,
               children: [
                 Text(l.chatEditWarning),
                 TRTextField(
@@ -54,7 +55,7 @@ Future<({String text, List<String> keepAttachments})?> editMessage(
                     children: [
                       for (final file in available)
                         Row(
-                          spacing: TRLayoutGap.inline,
+                          spacing: AppGap.of(context).inline,
                           children: [
                             TRCheckbox(
                               semanticLabel: file.name,

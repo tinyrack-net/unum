@@ -49,9 +49,9 @@ class SurfaceAudit {
         final card = testerRect(find.descendant(of: scope, matching: find.byWidget(body)).evaluate().first);
         expect(card.left, closeTo(frame.left, .01), reason: reason);
         expect(card.right, closeTo(frame.right, .01), reason: reason);
-        expect(card.top - bottom, closeTo(TRLayoutGap.heading, .01), reason: reason);
+        expect(card.top - bottom, closeTo(TRSpacing.of(element).sm, .01), reason: reason);
       } else {
-        expect(frame.bottom - bottom, closeTo(TRLayoutGap.heading, .01), reason: reason);
+        expect(frame.bottom - bottom, closeTo(TRSpacing.of(element).sm, .01), reason: reason);
       }
       headings++;
     }

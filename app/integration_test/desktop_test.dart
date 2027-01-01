@@ -193,6 +193,14 @@ for line in sys.stdin:
       await t.pumpAndSettle();
       await t.tap(fixture.hitTestable());
       await t.pumpAndSettle();
+      // Service details list the tool count; names live on the Tools route.
+      final tools = find.text('Tools');
+      await _until(t, () => tools.evaluate().isNotEmpty, seconds: 6);
+      await t.ensureVisible(tools);
+      await t.pumpAndSettle();
+      await t.tap(tools.hitTestable());
+      await _until(t, () => find.text('demo_tool').evaluate().isNotEmpty, seconds: 6);
+      await t.pumpAndSettle();
       expect(find.text('demo_tool'), findsOneWidget);
       final removed = await _patch('/api/envs/$name/mcp', token, {
         'remove': ['desktop-fixture'],
@@ -388,7 +396,8 @@ for line in sys.stdin:
     for (final f in [find.byType(EditableText).at(1), find.byType(EditableText).last]) {
       await t.enterText(f, 'desktop-test-only');
     }
-    for (final label in ['Continue', 'Finish setup']) {
+    // No model connection is selected during the local-only onboarding check.
+    for (final label in ['Continue', 'Set up later']) {
       await t.ensureVisible(find.text(label));
       await t.pumpAndSettle();
       await t.tap(find.text(label));

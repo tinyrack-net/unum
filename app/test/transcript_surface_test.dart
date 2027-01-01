@@ -158,14 +158,12 @@ void main() {
       expect(rect(copyResult).center.dy, closeTo(rect(text('Results')).center.dy, 1));
       final next = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Next');
       if (width < 600) {
-        expect(next, findsNothing);
-        expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Previous'), findsNothing);
-        expect(text('1 / 2'), findsNothing);
-        await t.binding.handlePopRoute();
+        expect(next, findsOneWidget);
+        expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Previous'), findsOneWidget);
+        expect(text('1 / 2'), findsOneWidget);
+        await t.tap(next);
         await t.pumpAndSettle();
-        await t.tap(tools.last);
-        await t.pumpAndSettle();
-        expect(text('2 / 2'), findsNothing);
+        expect(text('2 / 2'), findsOneWidget);
       } else {
         expect(next, findsNothing);
         await t.tapAt(rect(tools.first).topLeft + const Offset(40, 14));

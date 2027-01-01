@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -523,9 +525,9 @@ class _AttachmentTileState extends State<_AttachmentTile> {
         ),
         if (!image || status != null)
           Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: TRLayoutGap.inline,
-              vertical: TRLayoutGap.caption,
+            padding: EdgeInsets.symmetric(
+              horizontal: AppGap.of(context).inline,
+              vertical: AppGap.of(context).caption,
             ),
             child: AppText.tag(status ?? file.name, truncate: true),
           ),

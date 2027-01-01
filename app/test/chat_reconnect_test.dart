@@ -342,6 +342,8 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 844);
       addTearDown(tester.view.reset);
+      debugDefaultTargetPlatformOverride = width == 390 ? TargetPlatform.android : TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final socket = (await _mount(tester, adaptive: true)).sockets.single;
       socket.snapshot(const [UserItem('initial')], running: false);
       socket.frames.add(
@@ -355,7 +357,7 @@ void main() {
       final deleteButton = find.descendant(of: row, matching: action('Delete 1'));
       final pause = action('Pause queue');
       final actionHeight = width == 390 ? 48.0 : 32.0;
-      expect(tester.getSize(_queuePill).height, width == 390 ? 40.0 : 32.0);
+      expect(tester.getSize(_queuePill).height, width == 390 ? 48.0 : 32.0);
       expect(tester.getSize(pause), Size.square(actionHeight));
       expect(tester.getSize(deleteButton), Size.square(actionHeight));
       final grip = tester.getRect(handle);

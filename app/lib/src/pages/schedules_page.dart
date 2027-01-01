@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../command_lane.dart';
 import '../action_roles.dart';
 import '../live_resources.dart';
@@ -151,10 +152,10 @@ Widget _scheduleRows({
         ),
       SliverList.builder(
         itemCount: (count + size - 1) ~/ size,
-        itemBuilder: (_, i) => Padding(
+        itemBuilder: (context, i) => Padding(
           padding: i == 0 && (header.isEmpty || title != null)
               ? EdgeInsets.zero
-              : const EdgeInsets.only(top: TRLayoutGap.pageGroup),
+              : EdgeInsets.only(top: AppGap.of(context).pageGroup),
           child: group(i * size, ((i + 1) * size).clamp(0, count)),
         ),
       ),

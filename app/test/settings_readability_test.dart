@@ -31,7 +31,9 @@ void main() {
         MaterialApp.router(
           routerConfig: router,
           localizationsDelegates: appDelegates,
-          theme: TinyrackTheme.light(),
+          theme: TinyrackTheme.light().copyWith(
+            platform: width == 390 ? TargetPlatform.android : TargetPlatform.windows,
+          ),
           builder: (_, child) => AppDensity(child: child!),
         ),
       );
@@ -48,8 +50,10 @@ void main() {
         final card = t.getRect(find.descendant(of: group, matching: find.byType(TRSettingsForm)).first);
         expect(card.left, header.left);
         expect(card.right, header.right);
-        expect(card.top - last.bottom, closeTo(TRLayoutGap.heading, .01));
-        if (previous != null) expect(header.top - previous.bottom, closeTo(TRLayoutGap.pageGroup, .01));
+        expect(card.top - last.bottom, closeTo(TRSpacing.of(t.element(group)).sm, .01));
+        if (previous != null) {
+          expect(header.top - previous.bottom, closeTo(TRSpacing.of(t.element(group)).xl, .01));
+        }
         previous = card;
       }
     });

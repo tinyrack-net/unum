@@ -1,3 +1,5 @@
+import '../ui_policy.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -79,7 +81,7 @@ class _DesktopFrameState extends State<DesktopFrame> {
   @override
   Widget build(BuildContext context) {
     if (_mac) {
-      final compact = TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
+      final compact = AppUiPolicy.of(context).drawer;
       // Narrow windows use a drawer; keep its close button and nested pages
       // below the system controls without remounting the navigator on resize.
       return _MacFrame(

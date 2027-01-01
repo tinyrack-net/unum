@@ -314,10 +314,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       size: TRDialogSize.large,
       title: _StepPanelTitle(panel),
       contentBuilder: (_) => _StepPanelBody(panel, _details),
-      // Sheets already have a close button in the header.
-      actionsBuilder: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
-          ? null
-          : (_) => _StepPanelActions(panel),
+      // A sheet owns dismissal but still needs previous/next navigation.
+      actionsBuilder: (_) => _StepPanelActions(panel),
     );
     if (_panel == panel) _panel = null;
   }
@@ -371,7 +369,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       widget.actions?.call(turn, text, calls, total, latest: latest) ??
       TRChatInset.actions(
         child: Row(
-          spacing: TRLayoutGap.toolbar,
+          spacing: AppGap.of(context).toolbar,
           mainAxisSize: MainAxisSize.min,
           children: [
             if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
@@ -517,7 +515,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
     if (widget.leading case final leading?) {
       children.add(() => leading);
-      gap(TRLayoutGap.group);
+      gap(AppGap.of(context).group);
     }
     final sources = <int, _Item>{};
     final rowKeys = <int, Key>{};
@@ -594,6 +592,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       joinBefore: _compact(tail),
     );
     final padding = ChatLayout.transcriptInsets(
+      context,
       top: TRFloatingPane.topInsetOf(context),
       bottom: widget.bottomInset,
     );
@@ -699,7 +698,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       // result after both and outside the collapsible tool history.
       final followingItem = i + 1 < items.length ? items[i + 1] : null;
       if (savedPods.isNotEmpty && followingItem is! _RequestItem && !_isStep(followingItem)) {
-        gap(TRLayoutGap.group);
+        gap(AppGap.of(context).group);
         final pods = savedPods.values.toList();
         children.add(
           () => TRNavigationGroup(
@@ -792,7 +791,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       builder: (context, constraints) {
         final available = constraints.deflate(padding).maxHeight;
         final width = constraints.maxWidth.clamp(1.0, TRChatTypography.columnWidth).toDouble();
-        final font = MediaQuery.textScalerOf(context).scale(TRChatTypography.body.fontSize!);
+        final font = MediaQuery.textScalerOf(context).scale(AppText.transcriptBody(context).fontSize!);
         final layout = (width, font, grouped);
         if (_layout != layout) {
           _layout = layout;
@@ -961,7 +960,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
               onAttach: item == widget.rejected || item == widget.sending ? null : widget.onAttach,
             ),
           ),
-        if (files.isNotEmpty && text.isNotEmpty) const SizedBox(height: TRLayoutGap.inline),
+        if (files.isNotEmpty && text.isNotEmpty) SizedBox(height: AppGap.of(context).inline),
         if (text.isNotEmpty) TRChatInset(child: _userBubble(Text(text))),
         if (userActions != null || text.isNotEmpty)
           TRChatInset.actions(
@@ -1302,7 +1301,7 @@ class _ToolHistoryState extends State<_ToolHistory> {
   @override
   Widget build(BuildContext context) {
     final rows = widget.rows;
-    final pitch = TRControlMetrics.heightOf(UnumSize.desktopChrome);
+    final pitch = TRControlMetrics.heightOf(UnumSize.secondary(context));
     return _HistoryWindow(
       position: Scrollable.of(context).position,
       child: SliverList(
@@ -1477,7 +1476,7 @@ class _StepRow extends StatelessWidget {
     final label = thinking ? l.chatThinking : _stepLabel(l, item);
     final status = running ? TRChatToolStatus.running : _stepStatus(item);
     final statusLabel = running ? l.chatRunning : _stepStatusLabel(l, item);
-    if (item is! _RunItem && !TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)) {
+    if (item is! _RunItem && !AppUiPolicy.of(context).drawer) {
       return TRChatToolDisclosure(
         compact: true,
         nested: nested,

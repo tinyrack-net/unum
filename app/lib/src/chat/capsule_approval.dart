@@ -100,7 +100,7 @@ extension on _ApprovalCard {
         : LucideIcons.box;
     if (!pending) {
       return Row(
-        spacing: TRLayoutGap.inline,
+        spacing: AppGap.of(context).inline,
         children: [
           Expanded(
             child: TRChatRequestCard(
@@ -189,8 +189,8 @@ extension on _ApprovalCard {
       for (final grant in grants.toSet()) AppText.detail(grant),
       if (hasFiles)
         Wrap(
-          spacing: TRLayoutGap.inline,
-          runSpacing: TRLayoutGap.inline,
+          spacing: AppGap.of(context).inline,
+          runSpacing: AppGap.of(context).inline,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             AppText.support(
@@ -222,7 +222,7 @@ extension on _ApprovalCard {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
-              spacing: TRLayoutGap.inline,
+              spacing: AppGap.of(context).inline,
               children: body,
             ),
       secondaryActions: [

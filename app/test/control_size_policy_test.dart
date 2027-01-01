@@ -6,11 +6,54 @@ import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _ControlSizes extends RecursiveAstVisitor<void> {
-  _ControlSizes(this.report);
+  _ControlSizes(this.report, this.path);
+  final String path;
+  String get file => path.replaceAll('\\', '/').split('/').last;
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    final constructor = node.constructorName;
+    final type = constructor.type.name.lexeme;
+    if (type == 'TRUiDensityScope' && file != 'widgets.dart') {
+      report(node, 'Only AppDensity can override UI density.');
+    }
+    if ((type == 'TRSelectPresentation' && constructor.name?.name == 'sheet') ||
+        (type == 'sheet' && constructor.type.importPrefix?.name.lexeme == 'TRSelectPresentation')) {
+      report(node, 'Use TRSelectPresentation.adaptive instead of a forced sheet.');
+    }
+    super.visitInstanceCreationExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (name == 'sheet' && node.realTarget?.toSource().split('.').last == 'TRSelectPresentation') {
+      report(node, 'Use an adaptive select.');
+    }
+    if (name == 'TRUiDensityScope' && file != 'widgets.dart') {
+      report(node, 'Only AppDensity can override the global UI density.');
+    }
+    if (const {'showTRDrawer', 'showModalBottomSheet', 'showBottomSheet'}.contains(name) &&
+        file != 'editor.dart') {
+      report(node, 'Choose an adaptive surface instead of a direct sheet.');
+    }
+    super.visitMethodInvocation(node);
+  }
+
   final void Function(AstNode, String) report;
 
   void _member(Expression? target, SimpleIdentifier member) {
     final owner = target?.unParenthesized;
+    if (owner is Identifier) {
+      final type = owner.endToken.lexeme;
+      if (type == 'TRAppShellBreakpoint' && file != 'ui_policy.dart') {
+        report(owner, 'Use AppUiPolicy for shell layout.');
+      }
+      if ((type == 'TRUiDensity' || (type == 'UnumSize' && member.name.startsWith('desktop'))) &&
+          file != 'widgets.dart') {
+        report(owner, 'Use a semantic role instead of a platform or density value.');
+      }
+    }
     if (owner is Identifier &&
         owner.endToken.lexeme == 'TRUiSize' &&
         const {'md', 'lg', 'xl', 'values'}.contains(member.name)) {
@@ -70,12 +113,27 @@ List<String> _check(String source, String path) {
     _ControlSizes((node, message) {
       final pos = parsed.lineInfo.getLocation(node.offset);
       issues.add('$path:${pos.lineNumber}:${pos.columnNumber} $message');
-    }),
+    }, path),
   );
   return issues;
 }
 
 void main() {
+  test('features cannot infer interaction from shell layout or reset density', () {
+    for (final bad in [
+      'TRUiDensityScope(child: pane)',
+      'const ui.TRUiDensityScope(child: pane)',
+      'const TRSelectPresentation.sheet()',
+      'TRSelectPresentation.sheet()',
+      'ui.TRAppShellBreakpoint.sm',
+      'UnumSize.desktopForm',
+      'TRUiDensity.standard',
+      'showTRDrawer(context: context)',
+      'showModalBottomSheet(context: context)',
+    ]) {
+      expect(_check('build() => $bad;', 'feature.dart'), isNotEmpty, reason: bad);
+    }
+  });
   test('direct control sizes and values lookups cannot bypass semantic sizing', () {
     for (final prefix in ['', 'ui.']) {
       for (final member in ['md', 'lg', 'xl', 'values[1]', 'values.byName(name)']) {
@@ -110,8 +168,8 @@ void main() {
       build(context) => [
         // ui.TRUiSize.xl
         'TRUiSize.lg TRUiSize.values TRGeneratedControlMetrics.height',
-        TRVisualSize.sm, ui.TRAppShellBreakpoint.sm,
-        UnumSize.desktopChrome, ui.TRUiDensityScope.resolveSize(context, UnumSize.desktopChrome),
+        TRVisualSize.sm, AppUiPolicy.shellBreakpoint,
+        UnumSize.secondary(context), ui.TRUiDensityScope.resolveSize(context, null),
       ];
     ''';
     expect(_check(source, 'valid.dart'), isEmpty);

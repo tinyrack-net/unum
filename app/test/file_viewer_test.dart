@@ -16,6 +16,37 @@ import 'package:unum_app/src/files/viewer_find.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 void main() {
+  testWidgets('short touch landscape gives the file the full workspace, not a second pane', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(844, 390);
+    addTearDown(t.view.reset);
+    final file = FileSource.memory('report.csv', utf8.encode('name,id\nrow,1'));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light().copyWith(platform: TargetPlatform.android),
+        home: Scaffold(
+          body: FileWorkspace(
+            child: Builder(
+              builder: (c) => Center(
+                child: TRButton(onPressed: () => viewFile(c, file), child: const Text('open')),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    expect(find.byType(TRTable), findsOneWidget);
+    expect(find.byType(TRSplitView), findsNothing);
+    expect(find.text('open'), findsNothing);
+    t.view.physicalSize = const Size(1024, 768);
+    await t.pumpAndSettle();
+    expect(find.byType(TRSplitView), findsOneWidget);
+    expect(find.byType(TRTable), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
   testWidgets('HTML without scripts still offers Run and asks for consent', (t) async {
     final preview = await loadPreview(FileSource.memory('demo.html', utf8.encode('<p>Static</p>')));
     await t.pumpWidget(

@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../collection_viewport.dart';
 import '../queries.dart';
 
@@ -505,11 +506,11 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
                               child: Row(
                                 children: [
                                   if (fold || atHome && chain.length > 1)
-                                    const Row(
+                                    Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         arrow,
-                                        SizedBox(width: TRLayoutGap.inline),
+                                        SizedBox(width: AppGap.of(context).inline),
                                       ],
                                     ),
                                   TRBreadcrumbs(
@@ -673,7 +674,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
       mainAxisSize: MainAxisSize.min,
       children: [
         row,
-        const SizedBox(height: TRLayoutGap.caption),
+        SizedBox(height: AppGap.of(context).caption),
       ],
     );
     Widget item(BuildContext context, int i) =>
@@ -775,7 +776,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
       mainAxisSize: MainAxisSize.max,
       children: [
         Row(
-          spacing: TRLayoutGap.inline,
+          spacing: AppGap.of(context).inline,
           children: [
             if (phone)
               TRIconButton(
@@ -886,7 +887,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
           else
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
-              spacing: TRLayoutGap.group,
+              spacing: AppGap.of(context).group,
               children: [
                 TRButton(
                   appearance: AppAction.cancel,

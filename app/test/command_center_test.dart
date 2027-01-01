@@ -229,9 +229,9 @@ void main() {
       final all = find.descendant(of: tabs, matching: find.text('All'));
       final notes = find.descendant(of: tabs, matching: find.text('Notes'));
       final files = find.descendant(of: tabs, matching: find.text('Files'));
-      expect(t.getRect(files).right, lessThanOrEqualTo(t.getRect(tabs).right));
+      if (!mobile) expect(t.getRect(files).right, lessThanOrEqualTo(t.getRect(tabs).right));
       final last = t.widget<TRTabs>(tabs).tabs.last;
-      expect(last.value, mobile ? 'file' : 'project');
+      expect(last.value, mobile ? 'note' : 'project');
       final edge = find.byKey(ValueKey('tr-tabs-tab-${last.value}'));
       expect(t.getRect(edge).right, lessThanOrEqualTo(t.getRect(tabs).right));
       await t.tap(notes);
@@ -246,6 +246,7 @@ void main() {
       final more = find.byWidgetPredicate((w) => w is TRMenu && w.label == 'Search filters');
       await t.tap(more);
       await frames(t);
+      if (mobile) expect(find.widgetWithText(TRMenuItem, 'Files'), findsOneWidget);
       await t.tap(find.widgetWithText(TRMenuItem, 'Skills').last);
       await frames(t);
       expect(t.widget<TRTabs>(tabs).value, 'skill');

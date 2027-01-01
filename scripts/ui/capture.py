@@ -29,6 +29,9 @@ from loopback_http import ThreadingHTTPServer
 APP = Path("app").resolve()
 WEB = APP / "build/capture"
 DEVICES = {"desktop": (1280, 800), "mobile": (390, 844)}
+# Existing interaction scripts import DEVICES. Opt the visual matrix into a
+# separate tablet without silently changing unrelated interaction suites.
+CAPTURE_DEVICES = {**DEVICES, "tablet": (820, 1180)}
 
 
 def flutter():
@@ -170,7 +173,7 @@ async def render(browser, url, spec, clock_ms=None):
         viewport={k: spec[k] for k in ["width", "height"]},
         color_scheme=spec["theme"],
         locale="en-US",
-        has_touch=spec["width"] < 600,
+        has_touch=spec.get("touch", spec["width"] < 600),
         service_workers="block",
     )
     errors = []
@@ -264,6 +267,9 @@ def validate_baseline(before, specs, clock_ms):
         old = screens.get(name, {})
         if any(old.get(k) != spec[k] for k in ("scene", "width", "height", "theme")):
             raise SystemExit(f"Missing or incompatible baseline screen: {name}")
+        legacy_touch = old["pointer"] == "coarse" if "pointer" in old else old["width"] < 600
+        if "touch" in spec and old.get("touch", legacy_touch) != spec["touch"]:
+            raise SystemExit(f"Baseline pointer mismatch: {name}")
         if not (before / name).is_file():
             raise SystemExit(f"Missing baseline image: {name}")
 
@@ -279,12 +285,13 @@ def capture(args, browser_url=None):
     for scene in args.scenes:
         for theme in args.theme:
             for device in args.device:
-                w, h = DEVICES[device]
+                w, h = CAPTURE_DEVICES[device]
                 file = out / f"{scene}-{device}-{theme}.png"
                 specs.append(
                     {
                         "scene": scene,
                         "theme": theme,
+                        "touch": device in ("mobile", "tablet"),
                         "width": w,
                         "height": h,
                         "file": str(file.resolve()),
@@ -504,7 +511,7 @@ def parse_args(argv=None):
         p.error("--check-pixels and --clock-ms are unsupported with --watch or --widget")
     if args.check_pixels and not args.before:
         p.error("--check-pixels requires --before")
-    for name, choices in [("device", DEVICES), ("theme", ("light", "dark"))]:
+    for name, choices in [("device", CAPTURE_DEVICES), ("theme", ("light", "dark"))]:
         raw = getattr(args, name)
         values = list(choices) if raw is None else raw.split(",")
         if set(values) - set(choices):

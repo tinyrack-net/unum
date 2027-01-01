@@ -130,7 +130,7 @@ class _StepPanelActions extends StatelessWidget {
       final index = panel.index, count = panel.steps.length;
       return Row(
         mainAxisSize: MainAxisSize.min,
-        spacing: TRLayoutGap.action,
+        spacing: AppGap.of(context).action,
         children: [
           TRIconButton(
             appearance: AppAction.auxiliary,

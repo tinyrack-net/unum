@@ -835,39 +835,66 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
     );
     // Keep infrequent scopes reachable without scrolling through a long strip.
     // A selected secondary scope gets its own pill until the user switches.
-    final primary = ['all', 'chat', 'note', 'file', if (!widget.mobile) 'project'];
-    final size = UnumSize.searchTabs(mobile: widget.mobile);
-    final tabs = Row(
-      spacing: TRLayoutGap.inline,
-      children: [
-        Expanded(
-          child: TRTabs.pills(
-            value: _scope,
-            uiSize: size,
-            semanticLabel: l.searchFilters,
-            onValueChange: _selectScope,
-            tabs: [
-              for (final key in <String>{...primary, _scope}) TRTabsTab(value: key, label: names[key]!),
-            ],
-          ),
-        ),
-        TRMenu.icon(
-          icon: const Icon(LucideIcons.ellipsis),
-          label: l.searchFilters,
-          uiSize: size,
-          menuChildren: [
-            for (final e in names.entries)
-              if (!primary.contains(e.key))
-                TRMenuRadioItem<String>(
-                  groupValue: _scope,
-                  value: e.key,
-                  onChanged: (_) => _selectScope(e.key),
-                  closeOnActivate: true,
-                  child: Text(e.value),
-                ),
+    final size = UnumSize.searchTabs(context);
+    final tabs = LayoutBuilder(
+      builder: (context, box) {
+        // Keep the active filter and All reachable. Move the remaining filters
+        // into the same menu instead of clipping a tab or shrinking its target.
+        final primary = ['all', 'chat', 'note', 'file', if (!widget.mobile) 'project'];
+        final gap = AppGap.of(context).inline;
+        final room = box.maxWidth - TRControlMetrics.heightOf(size) - gap;
+        final painter = TextPainter(
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        );
+        final style = TRControlMetrics.labelStyleOf(size);
+        double measure(String name) {
+          painter.text = TextSpan(text: names[name]!, style: style);
+          painter.layout();
+          return painter.width.ceilToDouble() + 2 * TRControlMetrics.inlinePaddingOf(size);
+        }
+
+        final widths = {
+          for (final name in {...primary, _scope}) name: measure(name),
+        };
+        painter.dispose();
+        final visible = <String>{...primary, _scope};
+        while (visible.length > 1 && visible.fold<double>(-gap, (n, key) => n + widths[key]! + gap) > room) {
+          final remove = visible.lastWhere((key) => key != _scope);
+          visible.remove(remove);
+          primary.remove(remove);
+        }
+        return Row(
+          spacing: AppGap.of(context).inline,
+          children: [
+            Expanded(
+              child: TRTabs.pills(
+                value: _scope,
+                uiSize: size,
+                semanticLabel: l.searchFilters,
+                onValueChange: _selectScope,
+                tabs: [for (final key in visible) TRTabsTab(value: key, label: names[key]!)],
+              ),
+            ),
+            TRMenu.icon(
+              icon: const Icon(LucideIcons.ellipsis),
+              label: l.searchFilters,
+              uiSize: size,
+              menuChildren: [
+                for (final e in names.entries)
+                  if (!primary.contains(e.key))
+                    TRMenuRadioItem<String>(
+                      groupValue: _scope,
+                      value: e.key,
+                      onChanged: (_) => _selectScope(e.key),
+                      closeOnActivate: true,
+                      child: Text(e.value),
+                    ),
+              ],
+            ),
           ],
-        ),
-      ],
+        );
+      },
     );
     final results = CollectionContinuation(
       controller: _scroll,
@@ -881,7 +908,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
         slivers: [
           SliverPadding(
             padding: widget.mobile
-                ? const EdgeInsets.symmetric(horizontal: TRLayoutGap.group)
+                ? EdgeInsets.symmetric(horizontal: AppGap.of(context).group)
                 : EdgeInsets.zero,
             sliver: standalone
                 ? SliverFillRemaining(hasScrollBody: false, child: Center(child: footer))
@@ -894,7 +921,7 @@ class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
                       if (slot == group.slot) return group.heading;
                       final i = slot - group.slot - 1;
                       return Padding(
-                        padding: i == 0 ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.caption),
+                        padding: i == 0 ? EdgeInsets.zero : EdgeInsets.only(top: AppGap.of(context).caption),
                         child: TRNavigationGroup(children: [group.build(i)]),
                       );
                     },

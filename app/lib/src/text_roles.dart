@@ -61,6 +61,7 @@ enum AppText {
   static TRText dangerAction(String text) => TRText.inherit(text, color: TRTextColor.danger);
   static Widget selectableCode(String text) => TRText.selectable(text, variant: code._variant);
   static Widget selectableDetail(String text) => TRText.selectable(text, variant: detail._variant);
+  static TextStyle transcriptBody(BuildContext context) => TRChatTypography.bodyOf(context);
   static TextStyle codeStyle(BuildContext context) => TRTypography.resolve(context, code._variant);
   static TextStyle loginCode(BuildContext context) =>
       TRTypography.resolve(context, TRTextVariant.display).copyWith(

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/density_preferences.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/notifications/settings_section.dart';
 import 'package:unum_app/src/pages/chat_settings_page.dart';
@@ -58,6 +59,44 @@ void main() {
       session.activity.alerts.supported ? findsOneWidget : findsNothing,
     );
     expect(find.text(l.chatPageTurns), findsNothing);
+  });
+
+  testWidgets('General changes density immediately and remembers it on this device', (t) async {
+    SharedPreferences.setMockInitialValues({'appearance.density': 'unknown'});
+    final prefs = await SharedPreferences.getInstance();
+    final density = DensityPreferences(prefs);
+    addTearDown(density.dispose);
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      DensityPreferencesScope(
+        notifier: density,
+        child: _app(GeneralSettings(session: session)),
+      ),
+    );
+    await t.pumpAndSettle();
+    final context = t.element(find.byType(GeneralSettings));
+    final l = context.l10n;
+    expect(find.text(l.settingsDensity), findsOneWidget);
+    expect(DensityPreferencesScope.modeOf(context), DensityMode.auto);
+    var current = l.settingsDensityAuto;
+    for (final (mode, label) in [
+      (DensityMode.standard, l.settingsDensityStandard),
+      (DensityMode.comfortable, l.settingsDensityComfortable),
+      (DensityMode.auto, l.settingsDensityAuto),
+    ]) {
+      await t.tap(find.text(current));
+      await t.pumpAndSettle();
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+      expect(DensityPreferencesScope.modeOf(context), mode);
+      await prefs.reload();
+      final restored = DensityPreferences(prefs);
+      expect(restored.value, mode);
+      restored.dispose();
+      current = label;
+    }
+    expect(prefs.containsKey('appearance.density'), isFalse);
   });
 
   testWidgets('mobile alerts follow availability; retry only checks status', (t) async {

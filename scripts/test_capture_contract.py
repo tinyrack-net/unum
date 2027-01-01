@@ -79,6 +79,16 @@ class CaptureContract(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaisesRegex(SystemExit, 'screen'):
                     check({**spec, key: 'different'})
 
+    def test_tablet_touch_is_independent_of_width(self):
+        self.assertIn('tablet', capture.parse_args(['chat']).device)
+        for touch in (True, False):
+            browser = AsyncMock()
+            browser.new_page.return_value.on = Mock()
+            width, height = capture.CAPTURE_DEVICES['tablet']
+            spec = dict(scene='chat', width=width, height=height, theme='dark', file='a.png', touch=touch)
+            asyncio.run(capture.render(browser, 'http://localhost', spec))
+            self.assertEqual(browser.new_page.await_args.kwargs['has_touch'], touch)
+
     def test_fixed_before_navigation(self):
         browser = AsyncMock()
         page = browser.new_page.return_value
@@ -157,7 +167,10 @@ class CaptureWeb(unittest.TestCase):
         self.assertEqual(cmd, [self.launcher, 'test', 'test/capture_widget.dart'])
         options = self.run_command.call_args.kwargs
         self.assertEqual(options['cwd'], capture.APP)
-        self.assertEqual(len(json.loads(options['env']['CAPTURE_SPECS'])), 4)
+        specs = json.loads(options['env']['CAPTURE_SPECS'])
+        self.assertEqual(len(specs), 6)
+        self.assertEqual({(s['width'], s['touch']) for s in specs},
+                         {(390, True), (820, True), (1280, False)})
 
     def test_windows_watch(self):
         url = 'http://127.0.0.1:1234'

@@ -64,7 +64,10 @@ class Android(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'APK'):
                 android.build(app, '18033', 'android-arm64', {})
         self.assertEqual(props.read_text(), 'original')
-        self.assertIn('android.builder.sdkDownload=false', (app / 'android/gradle.properties').read_text())
+        snapshot = (app / 'android/gradle.properties').read_text()
+        self.assertIn('android.builder.sdkDownload=false', snapshot)
+        self.assertIn('org.gradle.daemon=false', snapshot)
+        self.assertIn('kotlin.compiler.execution.strategy=in-process', snapshot)
         self.assertEqual(self.run_mock.call_args.kwargs['cwd'], app)
         self.assertEqual(self.run_mock.call_args.args[0], [
             'flutter', 'build', 'apk', '--no-pub', '--flavor', 'play', '--debug', '--target-platform',
@@ -125,6 +128,25 @@ class Android(unittest.TestCase):
             device.permissions()
         device.permissions()
 
+    def test_unset_handwriting_requires_visible_gboard_off(self):
+        package = 'com.google.android.inputmethod.latin'
+        xml = (f'<hierarchy><node class="android.widget.LinearLayout">'
+               f'<node text="Use stylus to write in text fields" package="{package}" enabled="true"/>'
+               f'<node class="android.widget.Switch" package="{package}" enabled="true" '
+               'checkable="true" checked="false"/></node></hierarchy>')
+        for page in [xml, '', '<broken></hierarchy>', xml.replace('false', 'true'),
+                     xml.replace(package, 'other'), xml.replace('Use stylus', 'Other'),
+                     xml.replace('</hierarchy>', '<node checkable="true"/></hierarchy>')]:
+            device = object.__new__(android.Emulator)
+            device.shell = Mock(side_effect=['1', '1', '0', 'true', 'null', package + '/ime', 'x86_64'])
+            device.run = Mock(return_value=page.encode())
+            if page == xml:
+                self.assertEqual(device.ready(), 'android-x64')
+            else:
+                with self.assertRaisesRegex(RuntimeError, 'stylus'):
+                    device.ready()
+            device.run.assert_called_once_with('exec-out', 'uiautomator', 'dump', '/dev/tty')
+
     def test_no_auto_grant_or_launch_without_permission(self):
         device = Mock()
         device.run.return_value = b'Success\r\n'
@@ -166,6 +188,7 @@ class Android(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 android.capture(device, path)
         self.assertFalse(path.exists())
+        device.shell.assert_called_with('dumpsys', 'window', 'displays')
         self.assertEqual(device.run.call_count, 1)
         device.run.assert_called_with('exec-out', 'screencap', '-p')
 

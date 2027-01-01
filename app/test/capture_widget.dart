@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride, TargetPlatform;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,11 @@ void main() {
   setUpAll(loadCaptureFonts);
   for (final spec in jsonDecode(Platform.environment['CAPTURE_SPECS']!) as List) {
     testWidgets(spec['file'], (tester) async {
+      final previous = debugDefaultTargetPlatformOverride;
+      if (spec['touch'] case final bool touch) {
+        debugDefaultTargetPlatformOverride = touch ? TargetPlatform.android : TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = previous);
+      }
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(spec['width'].toDouble(), spec['height'].toDouble());
       tester.platformDispatcher.platformBrightnessTestValue = spec['theme'] == 'dark'

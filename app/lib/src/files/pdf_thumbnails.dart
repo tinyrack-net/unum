@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -131,7 +133,7 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
                       decoration: BoxDecoration(color: colors.surface),
                     ),
                   ),
-                  const SizedBox(height: TRLayoutGap.caption),
+                  SizedBox(height: AppGap.of(context).caption),
                   FittedBox(fit: BoxFit.scaleDown, child: AppText.label('$number', maxLines: 1)),
                 ],
               ),

@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -76,7 +78,7 @@ class _ResponseInfo extends StatelessWidget {
     if (measured > 0 && measured < calls.length) partial = true;
 
     Widget metric(String label, String value) => Row(
-      spacing: TRLayoutGap.inline,
+      spacing: AppGap.of(context).inline,
       children: [
         Expanded(child: AppText.support(label)),
         AppText.label(value),
@@ -105,7 +107,7 @@ class _ResponseInfo extends StatelessWidget {
       };
       return TRCollapsible(
         trigger: Row(
-          spacing: TRLayoutGap.inline,
+          spacing: AppGap.of(context).inline,
           children: [
             Expanded(child: Text(l.chatConversationTotal)),
             AppText.support(tokens == null ? l.chatNotReported : l.chatTokenCount(numbers.format(tokens))),
@@ -114,7 +116,7 @@ class _ResponseInfo extends StatelessWidget {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRLayoutGap.inline,
+          spacing: AppGap.of(context).inline,
           children: [
             metric(l.chatResponseCount, l.chatUsageCount(numbers.format(usage.responses))),
             ...metrics(usage, tokens),
@@ -144,7 +146,7 @@ class _ResponseInfo extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRLayoutGap.inline,
+      spacing: AppGap.of(context).inline,
       children: [
         AppText.label(calls.map((call) => call.model).toSet().join(' · ')),
         if (calls.length > 1) metric(l.chatModelCalls, l.chatUsageCount(numbers.format(calls.length))),

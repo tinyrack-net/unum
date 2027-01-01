@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'package:go_router/go_router.dart';
 
 import '../router.dart' show Routes;
@@ -425,7 +427,7 @@ class _EnvironmentSettingsPageState extends _EnvironmentState<EnvironmentSetting
 
   TRNavigationRow _info(String label, String value) => TRNavigationRow.staticContent(
     label: Row(
-      spacing: TRLayoutGap.action,
+      spacing: AppGap.of(context).action,
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Flexible(child: Text(label)),

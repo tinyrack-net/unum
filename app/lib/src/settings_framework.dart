@@ -13,7 +13,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'core_client.dart';
 import 'editor.dart' show confirmDiscard, confirmDanger;
-import 'control_sizes.dart';
 import 'l10n/localization.dart';
 import 'session.dart';
 import 'loading.dart';
@@ -323,31 +322,11 @@ class SettingsPage extends StatelessWidget {
           leading: leading == null ? null : TRPaneLeading.custom(leading!),
           paneActions: pattern.actions,
         );
-    final compact =
-        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
-            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
-        TRAdaptiveWidthClass.compact;
-    if (viewport case final content?) {
-      final pane = pagePane(header: header, body: content);
-      return compact
-          ? pane
-          : TRUiDensityScope(
-              controlSize: UnumSize.desktopForm,
-              popupSize: UnumSize.desktopChrome,
-              child: pane,
-            );
-    }
+    if (viewport case final content?) return pagePane(header: header, body: content);
     final body = document
         ? Column(
             children: [
-              if (compact)
-                header
-              else
-                TRUiDensityScope(
-                  controlSize: UnumSize.desktopForm,
-                  popupSize: UnumSize.desktopChrome,
-                  child: header,
-                ),
+              header,
               Expanded(
                 child: TRDocumentLayout(
                   page: true,

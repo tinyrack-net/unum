@@ -1,8 +1,10 @@
+import '../product_layout.dart' show AppGap;
 import '../collection_viewport.dart';
 import '../command_lane.dart';
 import '../action_roles.dart';
 import '../shell_layout.dart';
 import '../control_sizes.dart';
+import '../ui_policy.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
@@ -360,16 +362,15 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
   Widget build(BuildContext context) {
     final settings = widget.settings != null;
     final settingsPane = widget.settings ?? _leavingSettings;
-    const breakpoint = TRAppShellBreakpoint.sm;
-    final mobile = breakpoint.isMobile(MediaQuery.sizeOf(context).width);
+    final policy = AppUiPolicy.of(context);
+    final mobile = policy.drawer;
     final visible = ModalRoute.isCurrentOf(context) ?? true;
     final chat = TRAppShell(
       swipeMobileDrawer: _swipeBlocks.isEmpty,
       loadingLabel: context.l10n.homeLoadingPage,
       controller: _shell,
-      // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
-      breakpoint: breakpoint,
-      sidebarWidth: mobile ? double.infinity : TRMeasurements.sidebarCompactWidth,
+      breakpoint: policy.shellBreakpoint,
+      sidebarWidth: policy.sidebarWidth,
       onMobileOpenChanged: (open) {
         if (open) FocusManager.instance.primaryFocus?.unfocus();
       },
@@ -454,7 +455,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources, CommandLane {
   }
 }
 
-bool _mobile(BuildContext context) => TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
+bool _mobile(BuildContext context) => AppUiPolicy.of(context).drawer;
 
 // A swipe preview and its replacement route can coexist during layout.
 // Share the saved offset via PageStorage, but give each pane one position.
@@ -647,7 +648,7 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mobile = _mobile(context);
+    final policy = AppUiPolicy.of(context);
     final projects = session.projects ?? const <Project>[];
     final directory = shell._directory..update(session);
     final projectIndices = directory.projectIndices;
@@ -694,7 +695,6 @@ class _Sidebar extends StatelessWidget {
     Widget chats(String? id, List<ConversationSummary> rows) {
       return _NavigationRun(
         key: ValueKey(('chats', id)),
-        mobile: mobile,
         nested: id != null,
         count: rows.length + (session.hasMoreConversations(id) ? 1 : 0),
         indexOf: (key) => directory.scopes[key] == id ? directory.chatIndices[key] : null,
@@ -725,7 +725,6 @@ class _Sidebar extends StatelessWidget {
         final base = start;
         yield _NavigationRun(
           key: ValueKey(('folders', base == 0 ? null : projects[base - 1].id)),
-          mobile: mobile,
           folders: true,
           firstGap: base != 0,
           count: end - base + 1,
@@ -789,22 +788,22 @@ class _Sidebar extends StatelessWidget {
                                 children: [
                                   TRNavigationSection.heading(
                                     label: Text(context.l10n.homeProjects),
-                                    action: !mobile && projects.isEmpty
+                                    action: !policy.drawer && projects.isEmpty
                                         ? null
                                         : TRIconButton(
                                             icon: const Icon(LucideIcons.folderPlus),
                                             label: context.l10n.homeNewProject,
                                             appearance: AppAction.auxiliary,
-                                            uiSize: UnumSize.navigation(mobile: mobile),
+                                            uiSize: UnumSize.navigation(context),
                                             onPressed: () => _newProject(context),
                                           ),
                                   ),
                                   TRNavigationGroup(
                                     children: [
-                                      if (!mobile && projects.isEmpty)
+                                      if (!policy.drawer && projects.isEmpty)
                                         TRNavigationRow(
                                           compact: true,
-                                          uiSize: UnumSize.desktopChrome,
+                                          uiSize: UnumSize.navigation(context),
                                           leading: const Icon(LucideIcons.folderPlus),
                                           label: Text(context.l10n.homeNewProject),
                                           disclosure: false,
@@ -822,7 +821,7 @@ class _Sidebar extends StatelessWidget {
                                   children: [
                                     TRNavigationRow(
                                       compact: true,
-                                      uiSize: UnumSize.navigation(mobile: mobile),
+                                      uiSize: UnumSize.navigation(context),
                                       leading: const Icon(LucideIcons.listPlus),
                                       label: Text(context.l10n.commonLoadMore),
                                       disclosure: false,
@@ -850,7 +849,7 @@ class _Sidebar extends StatelessWidget {
                             if (global.isEmpty && !session.hasMoreConversations(null))
                               SliverToBoxAdapter(
                                 child: Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: TRLayoutGap.group),
+                                  padding: EdgeInsets.symmetric(horizontal: AppGap.of(context).group),
                                   child: AppText.support(context.l10n.homeNoConversationsYet),
                                 ),
                               )
@@ -870,14 +869,14 @@ class _Sidebar extends StatelessWidget {
           padding: ShellLayout.sidebarFooter,
           child: TRNavigationGroup(
             children: [
-              if (mobile)
+              if (policy.drawer)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     TRIconButton(
                       icon: const Icon(LucideIcons.settings),
                       label: context.l10n.settingsTitle,
-                      uiSize: UnumSize.touch,
+                      uiSize: UnumSize.navigation(context),
                       onPressed: () => onGo(Routes.settings),
                     ),
                     TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
@@ -889,7 +888,7 @@ class _Sidebar extends StatelessWidget {
                   label: Text(context.l10n.settingsTitle),
                   disclosure: false,
                   selected: inSettings,
-                  trailing: AppText.hintLabel(_settingsKey.label),
+                  trailing: policy.touch ? null : AppText.hintLabel(_settingsKey.label),
                   onPressed: () => onGo(Routes.settings),
                 ),
             ],
@@ -940,7 +939,7 @@ class _LibraryNavigation extends StatelessWidget {
           onPressed: onSearch,
           trailing: mainId == null && unmatched != null
               ? _ActivityMarker(unmatched!)
-              : _mobile(context)
+              : AppUiPolicy.of(context).touch
               ? null
               : AppText.hintLabel(_paletteKey.label),
         ),
@@ -1018,16 +1017,25 @@ class _LoadingConversations extends StatelessWidget {
   const _LoadingConversations();
   @override
   Widget build(BuildContext context) {
-    final mobile = _mobile(context);
-    final size = UnumSize.navigation(mobile: mobile);
-    const slot = TRSkeleton.iconAction(uiSize: UnumSize.desktopChrome, animate: false);
+    final policy = AppUiPolicy.of(context);
+    final size = UnumSize.navigation(context);
+    final slot = TRSkeleton.iconAction(uiSize: size, animate: false);
     Widget row(double width) => TRNavigationRow(
       compact: true,
       uiSize: size,
       disclosure: false,
       label: LoadingLine(width),
-      revealActions: !mobile,
-      trailing: mobile ? null : slot,
+      revealActions: !policy.touch,
+      trailing: policy.useSheet ? null : slot,
+    );
+    // Match _NavigationRun: each sliver row owns a single navigation group,
+    // with density-aware spacing between rows, including the first child.
+    Widget run(List<Widget> rows) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: AppGap.of(context).caption,
+      children: [
+        for (final row in rows) TRNavigationGroup(children: [row]),
+      ],
     );
     return LoadingRegion(
       child: Column(
@@ -1037,35 +1045,29 @@ class _LoadingConversations extends StatelessWidget {
             label: Text(context.l10n.homeProjects),
             action: TRSkeleton.iconAction(uiSize: size, animate: false),
           ),
-          TRNavigationGroup(
-            children: [
-              TRNavigationRow(
-                compact: true,
-                uiSize: UnumSize.project(mobile: mobile),
-                leading: const Icon(LucideIcons.folder),
-                label: const LoadingLine(.58),
-                description: const LoadingLine(.32),
-                revealActions: !mobile,
-                trailing: mobile
-                    ? null
-                    : const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: TRLayoutGap.toolbar,
-                        children: [slot, slot],
-                      ),
-              ),
-              Padding(
-                padding: ShellLayout.projectChildren,
-                child: TRNavigationGroup(children: [row(.75), row(.46)]),
-              ),
-            ],
-          ),
+          run([
+            TRNavigationRow(
+              compact: true,
+              uiSize: UnumSize.project(context),
+              leading: const Icon(LucideIcons.folder),
+              label: const LoadingLine(.58),
+              description: const LoadingLine(.32),
+              revealActions: !policy.touch,
+              trailing: policy.useSheet
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: AppGap.of(context).toolbar,
+                      children: [slot, slot],
+                    ),
+            ),
+            for (final width in const [.75, .46])
+              Padding(padding: ShellLayout.projectChildren, child: row(width)),
+          ]),
           TRNavigationSection.heading(label: Text(context.l10n.homeConversations)),
-          TRNavigationGroup(
-            children: [
-              for (final w in const [.78, .63, .84, .53, .72]) row(w),
-            ],
-          ),
+          run([
+            for (final w in const [.78, .63, .84, .53, .72]) row(w),
+          ]),
         ],
       ),
     );
@@ -1078,7 +1080,6 @@ class _LoadingConversations extends StatelessWidget {
 class _NavigationRun extends StatelessWidget {
   const _NavigationRun({
     super.key,
-    required this.mobile,
     required this.count,
     required this.indexOf,
     required this.idAt,
@@ -1088,7 +1089,7 @@ class _NavigationRun extends StatelessWidget {
     this.firstGap = false,
   });
 
-  final bool mobile, nested, folders, firstGap;
+  final bool nested, folders, firstGap;
   final int count;
   final int? Function(String) indexOf;
   final String Function(int) idAt;
@@ -1098,6 +1099,7 @@ class _NavigationRun extends StatelessWidget {
   Widget build(BuildContext context) {
     if (count == 0) return const SliverToBoxAdapter(child: SizedBox.shrink());
     // The very first project and global chat directly follow their heading.
+    final policy = AppUiPolicy.of(context);
     final skip = nested || firstGap ? 0 : 1;
     Widget slot(Widget child, {Key? key, bool gap = true}) {
       Widget row = TRNavigationGroup(children: [child]);
@@ -1109,7 +1111,7 @@ class _NavigationRun extends StatelessWidget {
       }
       return Padding(
         key: key,
-        padding: gap ? const EdgeInsets.only(top: TRLayoutGap.caption) : EdgeInsets.zero,
+        padding: gap ? EdgeInsets.only(top: AppGap.of(context).caption) : EdgeInsets.zero,
         child: row,
       );
     }
@@ -1131,13 +1133,13 @@ class _NavigationRun extends StatelessWidget {
               prototypeItem: slot(
                 TRNavigationRow(
                   compact: true,
-                  uiSize: folders ? UnumSize.project(mobile: mobile) : UnumSize.navigation(mobile: mobile),
+                  uiSize: folders ? UnumSize.project(context) : UnumSize.navigation(context),
                   label: const Text(' '),
                   description: folders ? const Text(' ') : null,
                   leading: folders ? const Icon(LucideIcons.folder) : null,
-                  trailing: mobile
+                  trailing: policy.useSheet
                       ? null
-                      : const TRSkeleton.iconAction(uiSize: UnumSize.desktopChrome, animate: false),
+                      : TRSkeleton.iconAction(uiSize: UnumSize.navigation(context), animate: false),
                 ),
               ),
               itemCount: count - skip,
@@ -1194,7 +1196,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
   @override
   Widget build(BuildContext context) {
     final p = widget.project;
-    final mobile = _mobile(context);
+    final policy = AppUiPolicy.of(context);
     final l = context.l10n;
     void newChat() => widget.onGo(Routes.project(p.id));
     final signal = _Signal.highest([
@@ -1230,44 +1232,44 @@ class _ProjectGroupState extends State<_ProjectGroup> {
         expanded: widget.expanded,
         child: TRNavigationRow(
           compact: true,
-          revealActions: !mobile,
-          uiSize: UnumSize.project(mobile: mobile),
+          revealActions: !policy.touch,
+          uiSize: UnumSize.project(context),
           leading: Icon(widget.expanded ? LucideIcons.folderOpen : LucideIcons.folder),
           keepActionsVisible: _menuOpen,
           // The folder has two actions. Use only the end (menu) slot for activity.
-          actionPlaceholder: mobile
+          actionPlaceholder: policy.touch
               ? null
               : signal == null
               ? const SizedBox.shrink()
               : Align(
                   alignment: AlignmentDirectional.centerEnd,
                   child: SizedBox.square(
-                    dimension: TRControlMetrics.heightOf(UnumSize.desktopChrome),
+                    dimension: TRControlMetrics.heightOf(UnumSize.navigation(context)),
                     child: Center(child: _ActivityMarker(signal)),
                   ),
                 ),
-          label: _ActivityTitle(p.name, mobile ? signal : null),
+          label: _ActivityTitle(p.name, policy.touch ? signal : null),
           description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
           disclosure: false,
           onPressed: widget.onToggle,
           selected: widget.active && (widget.newChatOpen || !widget.expanded),
-          trailing: mobile
+          trailing: policy.useSheet
               ? null
               : Row(
-                  spacing: TRLayoutGap.toolbar,
+                  spacing: AppGap.of(context).toolbar,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     TRIconButton(
                       label: l.projectNewChat(p.name),
                       appearance: AppAction.auxiliary,
-                      uiSize: UnumSize.desktopChrome,
+                      uiSize: UnumSize.navigation(context),
                       icon: const Icon(LucideIcons.plus),
                       onPressed: newChat,
                     ),
                     TRMenu.icon(
                       icon: const Icon(LucideIcons.ellipsis),
                       label: l.projectOptions(p.name),
-                      uiSize: UnumSize.desktopChrome,
+                      uiSize: UnumSize.navigation(context),
                       menuChildren: actions,
                       onOpen: () => _setMenuOpen(true),
                       onClose: () => _setMenuOpen(false),
@@ -1282,7 +1284,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
 
 Widget _loadMore(BuildContext context, AppSession session, String? project) => TRNavigationRow(
   compact: true,
-  uiSize: UnumSize.navigation(mobile: _mobile(context)),
+  uiSize: UnumSize.navigation(context),
   leading: const Icon(LucideIcons.listPlus),
   label: Text(context.l10n.commonLoadMore),
   disclosure: false,
@@ -1308,13 +1310,14 @@ class _ItemActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // Use the same secondary-click target even in a narrow desktop window.
-    // Compact touch gestures still open the labelled action sheet.
+    // TRContextMenu anchors touch long presses at the pointer by default.
+    // Only phones override that gesture with a labelled sheet.
     return TRContextMenu(
       skipTraversal: true,
       menuChildren: actions,
       onOpen: () => onMenuChanged?.call(true),
       onClose: () => onMenuChanged?.call(false),
-      child: _mobile(context)
+      child: AppUiPolicy.of(context).useSheet
           ? GestureDetector(
               onLongPress: () {
                 HapticFeedback.selectionClick();
@@ -1353,7 +1356,7 @@ class _ConversationRowState extends State<_ConversationRow> {
   bool _menuOpen = false;
   // The sidebar receives progress for every conversation. Reuse this row's
   // subtree until its presentation changes. Actions read the latest widget.
-  (String, _Signal?, TurnPhase?, bool, bool, bool, bool, AppLocalizations)? _presentation;
+  (String, _Signal?, TurnPhase?, bool, bool, bool, bool, bool, TRUiSize, AppLocalizations)? _presentation;
   Widget? _row;
 
   void _setMenuOpen(bool open) {
@@ -1365,7 +1368,7 @@ class _ConversationRowState extends State<_ConversationRow> {
     final conversation = widget.conversation;
     final activity = widget.activity;
     final signal = _Signal.of(activity);
-    final mobile = _mobile(context);
+    final policy = AppUiPolicy.of(context);
     final l = context.l10n;
     final presentation = (
       conversation.title,
@@ -1374,7 +1377,9 @@ class _ConversationRowState extends State<_ConversationRow> {
       widget.selected,
       widget.onArchive != null,
       _menuOpen,
-      mobile,
+      policy.touch,
+      policy.useSheet,
+      UnumSize.navigation(context),
       l,
     );
     if (_presentation == presentation) return _row!;
@@ -1398,25 +1403,25 @@ class _ConversationRowState extends State<_ConversationRow> {
       onMenuChanged: _setMenuOpen,
       child: TRNavigationRow(
         compact: true,
-        revealActions: !mobile,
-        uiSize: UnumSize.navigation(mobile: mobile),
+        revealActions: !policy.touch,
+        uiSize: UnumSize.navigation(context),
         keepActionsVisible: _menuOpen,
         // Keep the menu mounted when activity starts or finishes.
-        actionPlaceholder: mobile
+        actionPlaceholder: policy.touch
             ? null
             : signal == null
             ? const SizedBox.shrink()
             : _ActivityMarker(signal, phase: activity?.phase),
-        label: _ActivityTitle(conversation.title, mobile ? signal : null, phase: activity?.phase),
+        label: _ActivityTitle(conversation.title, policy.touch ? signal : null, phase: activity?.phase),
         selected: widget.selected,
         disclosure: false,
         onPressed: () => widget.onOpen(),
-        trailing: mobile
+        trailing: policy.useSheet
             ? null
             : TRMenu.icon(
                 icon: const Icon(LucideIcons.ellipsis),
                 label: label,
-                uiSize: UnumSize.desktopChrome,
+                uiSize: UnumSize.navigation(context),
                 menuChildren: actions,
                 onOpen: () => _setMenuOpen(true),
                 onClose: () => _setMenuOpen(false),
@@ -1501,7 +1506,7 @@ class _ActivityTitle extends StatelessWidget {
     final status = signal;
     if (status == null) return text;
     return Row(
-      spacing: TRLayoutGap.caption,
+      spacing: AppGap.of(context).caption,
       children: [
         Expanded(child: text),
         _ActivityMarker(status, phase: phase),

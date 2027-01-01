@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
@@ -71,10 +72,16 @@ class ChatMarkdown extends StatelessWidget {
 
   MarkdownStyleSheet _styleSheet(BuildContext context) {
     final colors = context.tinyrackTheme;
-    TextStyle role(TRTextVariant v, TextStyle reading) =>
-        (transcript ? reading : TRTypography.resolve(context, v)).copyWith(
-          color: muted ? colors.textMuted : colors.text,
-        );
+    final scale = TRChatTypography.bodyOf(context).fontSize! / TRChatTypography.body.fontSize!;
+    TextStyle role(TRTextVariant v, TextStyle reading) {
+      final style = !transcript
+          ? TRTypography.resolve(context, v)
+          : v == TRTextVariant.code
+          ? TRChatTypography.codeOf(context)
+          : reading.copyWith(fontSize: reading.fontSize! * scale);
+      return style.copyWith(color: muted ? colors.textMuted : colors.text);
+    }
+
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
     final body = role(TRTextVariant.body, TRChatTypography.body);
@@ -91,9 +98,9 @@ class ChatMarkdown extends StatelessWidget {
       h6: strong,
       // Transcript blocks already get the reading gap, including across
       // streamed chunks. A leading heading must start on the message edge.
-      h1Padding: transcript ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.heading),
-      h2Padding: transcript ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.heading),
-      h3Padding: transcript ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.caption),
+      h1Padding: transcript ? EdgeInsets.zero : EdgeInsets.only(top: AppGap.of(context).heading),
+      h2Padding: transcript ? EdgeInsets.zero : EdgeInsets.only(top: AppGap.of(context).heading),
+      h3Padding: transcript ? EdgeInsets.zero : EdgeInsets.only(top: AppGap.of(context).caption),
       em: body.copyWith(fontStyle: FontStyle.italic),
       strong: strong,
       del: body.copyWith(decoration: TextDecoration.lineThrough),
@@ -104,7 +111,7 @@ class ChatMarkdown extends StatelessWidget {
       ).copyWith(backgroundColor: colors.text.withValues(alpha: 0.08)),
       listBullet: body,
       listIndent: transcript ? TRChatTypography.listIndent : ChatLayout.listIndent(compact: compact),
-      blockSpacing: transcript ? TRChatTypography.blockSpacing : TRLayoutGap.inline,
+      blockSpacing: transcript ? TRChatTypography.blockSpacing : AppGap.of(context).inline,
       blockquote: body.copyWith(color: colors.textMuted),
       blockquotePadding: ChatLayout.quoteInsets,
       blockquoteDecoration: BoxDecoration(

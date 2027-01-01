@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -37,7 +39,7 @@ class _ContextMeterState extends State<ContextMeter> {
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: TRLayoutGap.inline,
+        spacing: AppGap.of(context).inline,
         children: [
           TRText(u.model),
           TRText(_totals(l, u, numbers)),

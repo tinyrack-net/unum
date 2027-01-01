@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 from verify_host import native
 from verify_lock import file_lock
@@ -79,7 +80,10 @@ def build(app, port, abi, env):
     if apk.exists():
         raise RuntimeError('APK already present in source snapshot')
     with (app / 'android/gradle.properties').open('a', encoding='utf-8') as props:
-        props.write('\nandroid.builder.sdkDownload=false\n')
+        # A shared daemon can retain java.io.tmpdir from a previous, already
+        # expired isolated run. Scope both compilers to this snapshot only.
+        props.write('\nandroid.builder.sdkDownload=false\norg.gradle.daemon=false\n'
+                    'kotlin.compiler.execution.strategy=in-process\n')
     for args in [
         ['pub', 'get', '--enforce-lockfile'],
         ['build', 'apk', '--no-pub', '--flavor', 'play', '--debug', '--target-platform', abi,
@@ -129,6 +133,31 @@ class Emulator:
     def shell(self, *args):
         return self.run('shell', *args).decode(errors='replace').strip()
 
+    def _gboard_handwriting_off(self):
+        # On API 36 the secure key can remain unset when Gboard's own switch
+        # changes. Require positive evidence on the visible settings page at
+        # both preflights; an unset key or an editor capability is not proof.
+        package = 'com.google.android.inputmethod.latin'
+        if self.shell('settings', 'get', 'secure', 'default_input_method').split('/')[0] != package:
+            return False
+        raw = self.run('exec-out', 'uiautomator', 'dump', '/dev/tty')
+        xml, end, _ = raw.partition(b'</hierarchy>')
+        if not end:
+            return False
+        try:
+            root = ET.fromstring(xml + end)
+        except ET.ParseError:
+            return False
+        labels = root.findall(".//node[@text='Use stylus to write in text fields']")
+        switches = root.findall(".//node[@checkable='true']")
+        if len(labels) != 1 or len(switches) != 1:
+            return False
+        label, switch = labels[0], switches[0]
+        return (all(n.get('package') == package and n.get('enabled') == 'true' for n in (label, switch))
+                and switch.get('class') == 'android.widget.Switch' and switch.get('checked') == 'false'
+                and any(label in list(row.iter()) and switch in list(row.iter())
+                        for row in root.findall(".//node[@class='android.widget.LinearLayout']")))
+
     def ready(self):
         if (self.shell('getprop', 'ro.kernel.qemu') != '1' or
                 self.shell('getprop', 'sys.boot_completed') != '1' or
@@ -136,8 +165,10 @@ class Emulator:
             raise RuntimeError('Boot and unlock unum_test with its primary test profile (user 0)')
         if self.shell('cmd', 'location', 'is-location-enabled') != 'true':
             raise RuntimeError('Enable location manually on unum_test before testing')
-        if self.shell('settings', 'get', 'secure', 'stylus_handwriting_enabled') != '0':
-            raise RuntimeError('Select a docked keyboard and disable stylus handwriting manually on unum_test')
+        handwriting = self.shell('settings', 'get', 'secure', 'stylus_handwriting_enabled')
+        if handwriting != '0' and not (handwriting == 'null' and self._gboard_handwriting_off()):
+            raise RuntimeError('Dock keyboard and disable stylus handwriting on unum_test; '
+                               'if the system key is unset keep Gboard Write in text fields open')
         abi = self.shell('getprop', 'ro.product.cpu.abi')
         if abi not in ('arm64-v8a', 'x86_64'):
             raise RuntimeError('Use an arm64 or x86_64 unum_test AVD')
@@ -152,7 +183,8 @@ class Emulator:
 
 
 def focus(device):
-    window = device.shell('dumpsys', 'window')
+    # Query the display focus only, not every window and its debug state.
+    window = device.shell('dumpsys', 'window', 'displays')
     lines = [line for line in window.splitlines() if 'mCurrentFocus=' in line]
     if any('permissioncontroller' in line or 'com.google.android.gms' in line for line in lines):
         raise RuntimeError('Resolve the system prompt manually on unum_test and rerun')
