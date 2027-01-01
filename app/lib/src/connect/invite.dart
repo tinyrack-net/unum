@@ -187,6 +187,10 @@ String _id(Object? value) {
 // Check raw authority before Uri can normalize dot segments, escapes or empty userinfo.
 final _https = RegExp(r'^https://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?/?$', caseSensitive: false);
 final _label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$', caseSensitive: false);
+
+/// Apply the same strict HTTPS authority checks to provider settings and invitations.
+Uri parseConnectOrigin(Object? value) => _origin(value);
+
 Uri _origin(Object? value) {
   if (value is! String || value.length > 270) _invalid();
   final match = _https.firstMatch(value);

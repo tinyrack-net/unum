@@ -1,5 +1,6 @@
 //! The sole runtime selection point. No automatic fallback in either direction.
 use super::{ServerIdentity, identity, protection, registration::Central, valid_origin};
+use crate::store::connect::{delivery::DeliveryProtector, settings::POLICY};
 use anyhow::{Result, anyhow, ensure};
 use sqlx::AnyPool;
 use std::{
@@ -22,6 +23,47 @@ pub(crate) async fn startup_with_storage(
             None
         }
     }
+}
+
+/// Installation-managed external storage. Never fall back to local or supplied keys.
+pub(crate) async fn startup_with_vault(
+    pool: &AnyPool,
+    vault: &vault::Vault,
+    origin: &str,
+    remote: bool,
+    mobile: bool,
+) -> Result<ServerIdentity> {
+    ensure!(valid_origin(origin) && (remote || mobile), "invalid Connect consent");
+    ensure!(!mobile || super::controller::push_supported(), "unsupported Connect Push");
+    let mut tx = pool.begin().await?;
+    let allow_create = identity::allow_key_creation(&mut tx).await?;
+    sqlx::query(
+        "SELECT slot FROM connect_settings WHERE slot=1 AND enabled=1 AND origin=$1
+        AND policy=$2 AND remote_access_enabled=$3 AND mobile_notifications_enabled=$4",
+    )
+    .bind(origin)
+    .bind(POLICY)
+    .bind(i64::from(remote))
+    .bind(i64::from(mobile))
+    .fetch_one(&mut *tx)
+    .await?;
+    let (protector, delivery) = vault
+        .with_connect_keys(allow_create, |identity_key, delivery_key| {
+            Ok((identity::IdentityProtector::new(identity_key)?, DeliveryProtector::new(delivery_key)?))
+        })
+        .await?;
+    let prepared = identity::prepare_locked(&mut tx, &protector).await?;
+    tx.commit().await?;
+    Ok(ServerIdentity {
+        server_id: prepared.server_id,
+        fingerprint: prepared.fingerprint,
+        tls: prepared.tls,
+        direct_url: None,
+        relay_url: Some(origin.trim_end_matches('/').to_owned()),
+        registration: Some(Arc::new(Central::new(protector, remote, mobile))),
+        relay: None,
+        protection: Some(Arc::new(delivery)),
+    })
 }
 
 fn flag(value: Option<OsString>) -> Result<bool> {
@@ -209,6 +251,45 @@ mod tests {
 
     async fn boot(db: &Db, settings: &Settings, vault: &Path) -> Option<Arc<ServerIdentity>> {
         startup(&db.pool, |k| settings.get(k).cloned(), vault).await
+    }
+
+    #[tokio::test]
+    async fn external_keys_require_consent_and_survive_a_new_filesystem() -> Result<()> {
+        const ORIGIN: &str = "https://central.invalid";
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect("sqlite::memory:").await?;
+        let pool = &db.pool;
+        let vault_url = unum_proto::sqlite::url(&dir.path().join("vault.db"));
+        let key = dir.path().join("mounted");
+        fs::write(&key, [7; 32])?;
+        let unused = dir.path().join("unused");
+        let open = |url: String| vault::Vault::open(unused.clone(), Some(url), Some(key.clone()));
+        let (vault, _) = open(vault_url.clone()).await?;
+        assert!(startup_with_vault(pool, &vault, ORIGIN, true, false).await.is_err());
+        assert!(vault.with_connect_keys(false, |_, _| Ok(())).await.is_err());
+        sqlx::query(
+            "UPDATE connect_settings SET enabled=1,remote_access_enabled=1,origin=$1,policy=$2,revision=1",
+        )
+        .bind(ORIGIN)
+        .bind(POLICY)
+        .execute(pool)
+        .await?;
+        assert!(startup_with_vault(pool, &vault, ORIGIN, true, true).await.is_err());
+        assert!(vault.with_connect_keys(false, |_, _| Ok(())).await.is_err());
+        let first = startup_with_vault(pool, &vault, ORIGIN, true, false).await?;
+        assert!(first.protection.is_some() && !first.mobile_enabled());
+        assert!(vault.list().await?.is_empty());
+        drop(vault);
+        let (missing, _) = open("sqlite::memory:".into()).await?;
+        assert!(startup_with_vault(pool, &missing, ORIGIN, true, false).await.is_err());
+        assert!(missing.with_connect_keys(false, |_, _| Ok(())).await.is_err());
+        let other = dir.path().join("fresh");
+        let (restored, _) = vault::Vault::open(other.clone(), Some(vault_url), Some(key)).await?;
+        let next = startup_with_vault(pool, &restored, ORIGIN, true, false).await?;
+        assert_eq!(first.server_id, next.server_id);
+        assert_eq!(first.fingerprint, next.fingerprint);
+        assert!(!unused.exists() && !other.exists());
+        Ok(())
     }
 
     #[tokio::test]

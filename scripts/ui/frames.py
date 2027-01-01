@@ -17,6 +17,8 @@ import sys
 from PIL import Image, ImageChops
 from playwright.async_api import async_playwright
 
+from setup_ui import setup_server_defaults
+
 
 def opt(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
@@ -36,17 +38,7 @@ async def main():
         await page.wait_for_timeout(800)
         sem = page.locator("flt-semantics-host")
         if code := opt("--setup"):
-            await sem.get_by_role("textbox").first.click()
-            await page.keyboard.press("ControlOrMeta+a")
-            await page.keyboard.type(code)
-            await sem.get_by_role("button", name="Continue").click()
-            await page.wait_for_timeout(1500)
-            for i in range(2):
-                await sem.get_by_role("textbox").nth(i).click()
-                await page.keyboard.type("frames-password-1")
-            for name in ("Continue", "Finish setup"):
-                await sem.get_by_role("button", name=name).click()
-                await page.wait_for_timeout(1200)
+            await setup_server_defaults(page, code, "frames-password-1")
             await page.wait_for_timeout(1500)
         if text := opt("--send"):
             await sem.get_by_role("textbox").last.click()

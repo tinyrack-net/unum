@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -8,6 +9,7 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../loading.dart';
 import '../pages/settings_page.dart';
+import '../router.dart';
 import '../settings_framework.dart';
 
 class ConnectSettings extends StatefulWidget {
@@ -126,6 +128,13 @@ class _ConnectSettingsState extends State<ConnectSettings> {
     }
   }
 
+  Future<void> editProvider(ConnectServiceSettings reviewed) async {
+    if (reviewed != service || !reviewed.canChangeOrigin || uncertain) return;
+    await context.push<void>(Routes.child(context, 'origin'), extra: reviewed);
+    // A discarded draft may follow a lost response. Never reuse stale consent.
+    if (mounted) await read();
+  }
+
   Widget options(AppLocalizations l, ConnectServiceSettings value) {
     final status = switch (value.state) {
       ConnectServiceState.unavailable => l.connectUnavailable,
@@ -158,6 +167,13 @@ class _ConnectSettingsState extends State<ConnectSettings> {
             onCheckedChange: (_) => run(() => change(value, notifications: true)),
           ),
         ),
+        if (value.canChangeOrigin)
+          TRNavigationRow(
+            label: Text(l.connectProvider),
+            description: Text(value.origin!, textDirection: TextDirection.ltr),
+            trailing: Text(value.official ? l.connectOfficial : l.connectCustom),
+            onPressed: disabled ? null : () => run(() => editProvider(value)),
+          ),
         TRDisclosureRow(
           label: Text(l.linkLearn),
           description: Text(l.connectAdminInfo),
@@ -169,7 +185,7 @@ class _ConnectSettingsState extends State<ConnectSettings> {
             children: [
               TRNavigationRow.staticContent(
                 label: Text(status),
-                description: value.origin == null
+                description: value.canChangeOrigin || value.origin == null
                     ? null
                     : Text(value.origin!, textDirection: TextDirection.ltr),
               ),
@@ -216,6 +232,7 @@ class _ConnectSettingsState extends State<ConnectSettings> {
                   description: LoadingLine(.75),
                   trailing: loadingSwitch,
                 ),
+                TRNavigationRow.staticContent(label: LoadingLine(.35), description: LoadingLine(.75)),
                 TRDisclosureRow.placeholder(label: LoadingLine(.3), description: LoadingLine(.75)),
               ],
             ),

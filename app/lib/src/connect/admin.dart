@@ -55,6 +55,21 @@ extension ConnectAdmin on CoreApi {
     return result;
   }
 
+  Future<ConnectServiceSettings> changeConnectOrigin(ConnectServiceSettings reviewed, String origin) async {
+    final result = _parseSettings(
+      await _connectRequest('PUT', 'origin', change: reviewed.changeOrigin(origin)),
+    );
+    if (result.remote ||
+        result.mobile ||
+        result.state != ConnectServiceState.disabled ||
+        result.revision <= reviewed.revision ||
+        result.origin != origin ||
+        !result.canChangeOrigin) {
+      throw ApiException(0, currentMessages.errorResponse);
+    }
+    return result;
+  }
+
   Future<IssuedConnectInvite> issueConnectInvite({
     required bool push,
     required bool remote,

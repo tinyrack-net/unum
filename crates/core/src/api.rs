@@ -427,11 +427,15 @@ async fn configured(store: &Store) -> Result<bool, ApiError> {
 }
 
 async fn status(Extension(app): Extension<AppState>) -> ApiResult<ServerStatus> {
+    let configured = configured(&app.store).await?;
+    let offer = if configured { None } else { app.args.connect.setup_offer() };
     Ok(Json(ServerStatus {
+        setup_connect_origin: offer.map(|(origin, _)| origin.to_owned()),
+        setup_mobile_supported: offer.map(|(_, push)| push),
         auth: app.auth.status.clone(),
         name: app.args.server_name.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
-        configured: configured(&app.store).await?,
+        configured,
         llm_defaults: LlmDefaults {
             presets: crate::store::presets(),
             base_url: app.args.llm_base_url.clone(),
@@ -498,6 +502,11 @@ async fn complete_setup(app: &UserScope, req: SetupRequest) -> ApiResult<AuthRes
     }
     check_setup_code(app, &req.setup_code)?;
     let identity = app.auth.check_setup(req.setup_ticket.as_deref())?;
+    if let Some(c) = &req.external_services
+        && !app.args.connect.accepts_setup(c)
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid external service selection"));
+    }
     let email = identity.as_ref().map_or(req.email.trim(), |profile| profile.email.as_str());
     if !accounts::valid_email(email) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid email"));
@@ -520,6 +529,7 @@ async fn complete_setup(app: &UserScope, req: SetupRequest) -> ApiResult<AuthRes
                 identity.is_none().then_some(req.password.as_str()),
                 &llm,
                 req.permission_mode,
+                req.external_services.as_ref(),
             )
             .await
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
@@ -537,6 +547,12 @@ async fn complete_setup(app: &UserScope, req: SetupRequest) -> ApiResult<AuthRes
     }
     app.drafts.clear(app).await;
     app.auth.finish_setup();
+    if req.external_services.is_some() {
+        let controller = app.args.connect.clone();
+        tokio::spawn(async move {
+            controller.activate_setup().await;
+        });
+    }
     let (session, token) = app.store.create_session(&req.device_name, identity.map(|p| p.key)).await?;
     info!(device = %session.name, "first-run setup completed");
     let view = session_view(&session, session.id);

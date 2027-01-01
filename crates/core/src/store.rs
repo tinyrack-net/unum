@@ -271,6 +271,7 @@ impl Store {
         password: Option<&str>,
         llm: &Connections,
         mode: Option<crate::policy::Mode>,
+        services: Option<&unum_proto::connect::SetupExternalServices>,
     ) -> Result<()> {
         anyhow::ensure!(self.db.owner == crate::PRIMARY, "only the primary account can run setup");
         llm.validate()?;
@@ -325,6 +326,16 @@ impl Store {
             .await?;
         if let Some(hash) = hash {
             write_password(&mut tx, self.db.owner, &hash).await?;
+        }
+        // Consent is committed with the initial administrator. A failed setup
+        // or a competing bootstrap attempt cannot publish a partial policy.
+        if let Some(c) = services {
+            let result=sqlx::query("UPDATE connect_settings SET enabled=$1,origin=$2,policy=$3,revision=1,
+                remote_access_enabled=$4,mobile_notifications_enabled=$5 WHERE slot=1 AND revision=0 AND enabled=0 AND origin IS NULL")
+              .bind(i64::from(c.remote_access_enabled || c.mobile_notifications_enabled))
+              .bind(&c.origin).bind(c.policy).bind(i64::from(c.remote_access_enabled)).bind(i64::from(c.mobile_notifications_enabled))
+              .execute(&mut *tx).await?;
+            anyhow::ensure!(result.rows_affected() == 1, "external settings changed");
         }
         tx.commit().await?;
         for key in ["policy", "providers", "settings"] {

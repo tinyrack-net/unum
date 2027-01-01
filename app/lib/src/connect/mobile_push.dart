@@ -224,10 +224,23 @@ final class MobilePush extends ChangeNotifier {
       return;
     }
     final binding = (serverId: status.serverId, sessionId: status.sessionId);
-    if ((_binding ?? expected ?? binding) != binding) {
+    final prior = _binding ?? expected;
+    if (prior != null && prior != binding) {
       _active = null;
+      _grant = null;
       _supported = false;
-      return;
+      // A provider change rotates the server identity, not the direct login.
+      // A QR identity or different session must never be rebound this way.
+      if (expected != null ||
+          prior.sessionId != binding.sessionId ||
+          status.deviceId != null ||
+          status.pending) {
+        return;
+      }
+      if (await _consented()) await _clear();
+      if (api != _api) return;
+      _reset = false;
+      _registration = PushRegistration.inactive;
     }
     _binding = binding;
     _supported = status.available;

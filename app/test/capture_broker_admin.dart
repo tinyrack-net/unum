@@ -10,7 +10,7 @@ import 'package:unum_app/src/connect/settings.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'capture_fonts.dart';
-import 'settings_connect_test.dart' show AdminFixture;
+import 'settings_connect_test.dart' show AdminFixture, adminApp, providerSave;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -22,18 +22,13 @@ void main() {
         t.view.devicePixelRatio = 1;
         t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 800);
         final key = GlobalKey();
-        final f = AdminFixture();
+        final f = AdminFixture()
+          ..mobile = true
+          ..remote = true;
         await t.pumpWidget(
           RepaintBoundary(
             key: key,
-            child: MaterialApp(
-              debugShowCheckedModeBanner: false,
-              locale: const Locale('ko'),
-              supportedLocales: AppLocalizations.supportedLocales,
-              localizationsDelegates: appDelegates,
-              theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
-              home: Scaffold(body: ConnectSettings(api: f.api)),
-            ),
+            child: adminApp(f, locale: const Locale('ko'), dark: dark),
           ),
         );
         await t.pumpAndSettle();
@@ -45,7 +40,7 @@ void main() {
             final image = await boundary.toImage();
             final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
             image.dispose();
-            final file = File('../out/captures/v156-admin/$state-$tag.png');
+            final file = File('../out/captures/provider/$state-$tag.png');
             await file.parent.create(recursive: true);
             await file.writeAsBytes(bytes!.buffer.asUint8List());
           });
@@ -58,22 +53,18 @@ void main() {
         }
 
         await snap('01-options');
-        await t.tap(find.byType(TRSwitch).last);
+        await tap(l.connectProvider);
+        await t.enterText(find.byType(TRTextField), 'https://relay.example.com');
         await t.pumpAndSettle();
-        await snap('02-mobile-consent');
-        await tap(l.connectAgree);
+        await snap('02-edit');
+        await t.tap(providerSave(l));
+        await t.pumpAndSettle();
+        await snap('03-warning');
+        await tap(l.connectProviderChange);
         expect(f.writes, hasLength(1));
-        expect(f.remote, isFalse);
-        expect(f.mobile, isTrue);
-        await snap('03-mobile-only');
-        await t.tap(find.byType(TRSwitch).first);
-        await t.pumpAndSettle();
-        await snap('04-remote-consent');
-        await tap(l.connectAgree);
-        expect(f.writes, hasLength(2));
-        expect(f.remote && f.mobile, isTrue);
-        await tap(l.linkLearn);
-        await snap('05-details');
+        expect(f.remote || f.mobile, isFalse);
+        expect(find.text(l.connectCustom), findsOneWidget);
+        await snap('04-saved');
         await t.pumpWidget(const SizedBox.shrink());
       });
     }

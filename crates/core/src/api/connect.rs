@@ -27,6 +27,7 @@ pub(super) fn routes() -> Router {
         )
         .route("/connect/capabilities", get(capabilities))
         .route("/connect/settings", get(settings).put(update_settings))
+        .route("/connect/origin", axum::routing::put(change_origin))
         .route("/connect/devices", get(devices))
         .route("/connect/devices/{id}", delete(revoke).patch(patch_device))
         .route("/connect/invites", post(issue))
@@ -64,6 +65,34 @@ async fn settings(
 ) -> Result<Json<ConnectSettings>, StatusCode> {
     super::accounts::authorize_direct(&app, actor, true).await?;
     app.args.connect.settings().await.map(Json).map_err(unavailable)
+}
+
+async fn change_origin(
+    Extension(app): Extension<AppState>,
+    Authed(actor): Authed,
+    Json(body): Json<unum_proto::connect::ChangeConnectOrigin>,
+) -> Result<Json<ConnectSettings>, StatusCode> {
+    let requester = (actor.owner, actor.id);
+    super::accounts::authorize_direct(&app, actor, true).await?;
+    if !crate::connect::valid_origin(&body.origin)
+        || body.policy != crate::store::connect::settings::POLICY
+        || body.revision < 0
+        || body.revision == i64::MAX
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let controller = app.args.connect.clone();
+    if controller.setup_offer().is_none() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    tokio::spawn(async move {
+        controller.change_origin(body.revision, body.origin.trim_end_matches('/'), requester).await
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(unavailable)?
+    .map(Json)
+    .ok_or(StatusCode::CONFLICT)
 }
 
 fn check_update(current: &ConnectSettings, body: &UpdateConnectSettings) -> Result<(), StatusCode> {
@@ -310,6 +339,7 @@ mod tests {
             mobile_notifications_enabled: false,
             remote_access_enabled: false,
             origin: Some(origin.clone()),
+            default_origin: Some(origin.clone()),
             enabled: false,
             revision: 4,
         };

@@ -142,16 +142,41 @@ failed dispatch, run **Prepare next Unum version** on `main`. For a minor or
 major release, set the desired version in both manifests and refresh the lockfile
 before building; keep the Android build number greater than the published one.
 
+### Optional external services
+
+No extra Connect variables, secret volumes or writable container paths are
+required for a normal server installation. The last step of first-run setup
+proposes **Unum Connect** and **Mobile notifications** independently. Neither
+is activated until the administrator finishes setup. Both can be turned off;
+clients that omit the selection leave both off. Installing an update alone
+never opts an existing server in.
+
+A directly signed-in administrator can change both switches in **Settings →
+Server administration → External services**. The provider defaults to
+`https://connect.unum.tinyrack.net`. Only use a trusted, compatible HTTPS
+origin. Changing it retires the old identity, invalidates outstanding QR
+codes and clears old delivery and relay registrations locally. It does not
+transfer consent or credentials: both switches turn off. No requests go to
+the new provider until a feature is explicitly enabled. Pair devices and opt
+phones in again after changing providers. An independent gateway needs its
+own authorization to deliver notifications to the installed mobile builds.
+
+Keep the existing primary and Vault databases and original Vault key together
+when restoring external deployments. System protection keys are sealed in a
+separate Vault table, never listed as user secrets. Default local SQLite
+installations keep their existing protected key bundle. Missing or damaged
+key material is not repaired by silently replacing the server identity.
+Explicit legacy Connect environment configuration remains operator-managed
+and takes precedence over interactive settings.
+
 ### Optional Connect release capabilities
 
-Only `tinyrack-net/unum` uses these GitHub Actions variables. Leave them unset
-for the standard release. Set them before main CI and keep them consistent
-through tag builds and retries; a release reuses the already-built server images.
+The server includes the official origin and notification capability by
+default; neither implies runtime consent. A distributor may override the
+build default with `UNUM_CONNECT_ORIGIN` or disable notification support
+with `UNUM_CONNECT_PUSH=0`. Official mobile builds use the following
+GitHub Actions settings. Keep them consistent across CI and release builds.
 
-- `UNUM_CONNECT_ORIGIN`: trusted public HTTPS origin (`https://connect.unum.tinyrack.net`).
-  With this set, `UNUM_CONNECT_PUSH=1` compiles mobile notification support into
-  the server images and native desktop servers. This does not enable runtime
-  registration, user consent, or delivery by itself.
 - `UNUM_ANDROID_FCM=1`: build `githubFcm` instead of `github`. Supply only the
   Android Firebase client JSON as the `UNUM_FIREBASE_ANDROID_CLIENT_JSON`
   Actions secret. The build requires `unum-connect-production` and one matching

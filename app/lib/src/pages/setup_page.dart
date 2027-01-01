@@ -13,7 +13,7 @@ import '../widgets.dart';
 import '../chat/chat_markdown.dart';
 import 'provider_flow.dart';
 
-/// First-run setup: proof of ownership, local credentials only without OIDC, and optional model.
+/// First-run setup: proof of ownership, local credentials only without OIDC, optional model and external services.
 class SetupPage extends StatefulWidget {
   const SetupPage({
     required this.config,
@@ -39,7 +39,12 @@ class SetupPage extends StatefulWidget {
 class _SetupPageState extends State<SetupPage> with CommandLane {
   bool get _oidc => widget.status.oidcSetup;
   late int _step = _steps.first;
-  late final _steps = [if (widget.localCode == null) 0, if (!_oidc) 1, 2];
+  // Bind the disclosure and submission to the same advertised destination.
+  late final _origin = widget.status.configured ? null : widget.status.setupConnectOrigin;
+  late final _mobileSupported = widget.status.setupMobileSupported;
+  bool _remote = true;
+  late bool _mobile = _mobileSupported;
+  late final _steps = [if (widget.localCode == null) 0, if (!_oidc) 1, 2, if (_origin != null) 3];
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
   late final _code = TextEditingController(
@@ -60,7 +65,10 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     needsModel: true,
     setupCode: () => _code.text,
     unauthorized: () async {},
-    save: (draft, name, model) => _submit((draftId: draft.id, name: name, defaultModel: model!)),
+    save: (draft, name, model) {
+      if (_origin != null && !_confirming) return _showServices();
+      return _submit((draftId: draft.id, name: name, defaultModel: model!));
+    },
   );
 
   /// The model of the server environment. Without a key, the built-in default
@@ -79,6 +87,7 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     context.l10n.setupWelcome,
     context.l10n.setupPassword,
     context.l10n.setupModel,
+    context.l10n.setupServices,
   ];
 
   void _clearError(String _) {
@@ -134,8 +143,16 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     }
   }
 
+  bool get _confirming => _step == 3 && commandBusy;
+
+  Future<void> _showServices() async {
+    if (_step == 2) setState(() => _step = 3);
+  }
+
   Future<void> _submit([({String draftId, String? name, String defaultModel})? connection]) async {
+    final origin = _origin;
     final token = await _api.setup(
+      externalServices: origin == null ? null : (origin: origin, remote: _remote, mobile: _mobile),
       setupCode: _code.text,
       email: _oidc ? '' : _email.text.trim(),
       password: _oidc ? '' : _password.text,
@@ -145,8 +162,14 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     if (mounted) widget.onDone(token);
   }
 
-  Future<void> _skip() async {
+  Future<void> _finish() async {
     await runCommand(() async {
+      // Reuse the verified draft and ConnectionFlow's field/expiry handling.
+      if (_flow.stage == ConnectionStage.model) {
+        await _flow.finish();
+        if (mounted && _flow.issue != null) setState(() => _step = 2);
+        return;
+      }
       try {
         await _submit();
       } on ApiException catch (e) {
@@ -195,17 +218,17 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
             TRButton(
               appearance: AppAction.alternative,
               loading: commandBusy,
-              onPressed: busy || checking ? null : _skip,
+              onPressed: busy || checking ? null : (_origin == null ? _finish : _showServices),
               child: Text(l.setupLater),
             )
           else if (connecting)
-            connectionAction(l, _flow, finish: l.setupFinish)
+            connectionAction(l, _flow, finish: _origin == null ? l.setupFinish : l.commonContinue)
           else
             TRButton(
               intent: AppAction.commit,
               loading: commandBusy,
-              onPressed: commandBusy ? null : _next,
-              child: Text(l.commonContinue),
+              onPressed: commandBusy ? null : (_step == 3 ? _finish : _next),
+              child: Text(_step == 3 ? l.setupFinish : l.commonContinue),
             ),
         ],
       ),
@@ -233,6 +256,7 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
     context.l10n.setupWelcomeHint,
     context.l10n.setupPasswordHint,
     context.l10n.setupProviderHint,
+    context.l10n.setupServicesHint,
   ];
 
   List<Widget> _body() => switch (_step) {
@@ -288,6 +312,7 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
         onSubmitted: (_) => _next(),
       ),
     ],
+    3 => _services(context.l10n),
     _ => [
       if (_flow.stage == ConnectionStage.pick)
         ConnectionPicker(flow: _flow, presets: widget.status.llmDefaults.presets, serverModel: _serverModel)
@@ -295,4 +320,34 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
         ConnectionStep(flow: _flow),
     ],
   };
+
+  List<Widget> _services(AppLocalizations l) => [
+    AppText.secondary(l.setupServicesServer(_origin!)),
+    TRListCard(
+      children: [
+        TRNavigationRow.toggle(
+          label: Text(l.connectAdminRemote),
+          description: Text(l.setupRemoteHint),
+          checked: _remote,
+          onChanged: commandBusy ? null : (value) => setState(() => _remote = value),
+        ),
+        if (_mobileSupported)
+          TRNavigationRow.toggle(
+            label: Text(l.setupMobile),
+            description: Text(l.setupMobileHint),
+            checked: _mobile,
+            onChanged: commandBusy ? null : (value) => setState(() => _mobile = value),
+          ),
+      ],
+    ),
+    TRDisclosureButton(
+      label: Text(l.setupServicesDetails),
+      content: TRFlowColumn.related(
+        children: [
+          AppText.detail(l.setupRemoteDetails),
+          if (_mobileSupported) AppText.detail(l.setupMobileDetails),
+        ],
+      ),
+    ),
+  ];
 }

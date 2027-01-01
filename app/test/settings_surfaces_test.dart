@@ -81,6 +81,7 @@ final _details = [
   'archive/browse',
 ];
 final _editors = [
+  'connect/origin',
   'users/:id',
   'agents/instructions/global',
   'agents/:id',
@@ -265,6 +266,7 @@ void main() {
       'vault_editor': 'Select',
       '../editor': 'Dialog Drawer Danger AlertDialog',
       '../connect/settings': 'Danger Editor',
+      '../connect/origin_editor': 'Danger',
       '../connect/login_invite': 'Editor',
       '../settings_framework': 'Menu Danger Danger Select Select',
       '../device/updates': 'AlertDialog AlertDialog',
@@ -296,6 +298,7 @@ void main() {
       'chat/browser_dock': 'Viewer Dialog',
       'chat/request_approval': 'Menu',
       'chat/request_forms': 'Select',
+      'chat/response_info': 'Panel',
       'chat/subagent_inspector': 'Select',
       'demo/controls': 'Select Select',
       'notifications/settings_section': 'Danger Select',

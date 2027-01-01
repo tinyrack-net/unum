@@ -1093,6 +1093,10 @@ pub enum OidcResult {
 /// `GET /api/status` (public).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_connect_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_mobile_supported: Option<bool>,
     pub auth: AuthStatus,
     pub name: String,
     pub version: String,
@@ -1430,6 +1434,8 @@ pub struct SetupConnection {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_services: Option<crate::connect::SetupExternalServices>,
     pub email: String,
     pub permission_mode: Option<crate::policy::Mode>,
     pub setup_ticket: Option<String>,
