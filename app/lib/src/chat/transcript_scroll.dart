@@ -40,7 +40,7 @@ class TranscriptController extends ScrollController {
   }
 
   double historyVisibility(double gap) {
-    if (!hasClients || !position.hasContentDimensions) return 1;
+    if (positions.length != 1 || !position.hasContentDimensions) return 1;
     return ((promptOffset - offset) / gap).clamp(0.0, 1.0);
   }
 

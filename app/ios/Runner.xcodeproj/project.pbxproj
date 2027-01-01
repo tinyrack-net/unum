@@ -657,7 +657,8 @@
 					"-framework",
 					CoreFoundation,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = net.tinyrack.unum;
+				UNUM_APP_ID = net.tinyrack.unum;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(UNUM_APP_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
@@ -720,7 +721,12 @@
 			baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = ConnectNotification/ConnectNotification.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(UNUM_ENTITLEMENTS_$(UNUM_APNS))";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(UNUM_CONDITION_$(UNUM_APNS))";
+				UNUM_APNS = NO;
+				UNUM_CONDITION_YES = UNUM_APNS;
+				UNUM_ENTITLEMENTS_NO = ConnectNotification/ConnectNotification.entitlements;
+				UNUM_ENTITLEMENTS_YES = ConnectNotification/Production.entitlements;
 				INFOPLIST_FILE = ConnectNotification/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -728,7 +734,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = net.tinyrack.unum.ConnectNotification;
+				UNUM_APP_ID = net.tinyrack.unum;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(UNUM_APP_ID).ConnectNotification";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -871,7 +878,8 @@
 					"-framework",
 					CoreFoundation,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = net.tinyrack.unum;
+				UNUM_APP_ID = net.tinyrack.unum;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(UNUM_APP_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -888,7 +896,12 @@
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
-				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(UNUM_ENTITLEMENTS_$(UNUM_APNS))";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(UNUM_CONDITION_$(UNUM_APNS))";
+				UNUM_APNS = NO;
+				UNUM_CONDITION_YES = UNUM_APNS;
+				UNUM_ENTITLEMENTS_NO = Runner/Runner.entitlements;
+				UNUM_ENTITLEMENTS_YES = Runner/Production.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -903,7 +916,8 @@
 					"-framework",
 					CoreFoundation,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = net.tinyrack.unum;
+				UNUM_APP_ID = net.tinyrack.unum;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(UNUM_APP_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
@@ -924,7 +938,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = net.tinyrack.unum.ConnectNotification;
+				UNUM_APP_ID = net.tinyrack.unum;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(UNUM_APP_ID).ConnectNotification";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -944,7 +959,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = net.tinyrack.unum.ConnectNotification;
+				UNUM_APP_ID = net.tinyrack.unum;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(UNUM_APP_ID).ConnectNotification";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;

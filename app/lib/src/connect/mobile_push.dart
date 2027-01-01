@@ -343,7 +343,10 @@ final class MobilePush extends ChangeNotifier {
       final prepared = await _channel
           .invokeMapMethod<String, dynamic>('prepareBroker', {..._fields, 'consent': _consent})
           .timeout(const Duration(seconds: 45));
-      token = prepared?['token'] as Uint8List?;
+      // Platform-channel data may be an unmodifiable view. Wipe our own
+      // mutable copy without turning a successful PUT into a failed handoff.
+      final received = prepared?['token'] as Uint8List?;
+      if (received != null && received.length <= 4096) token = Uint8List.fromList(received);
       if (!current()) return;
       if (prepared == null ||
           token == null ||

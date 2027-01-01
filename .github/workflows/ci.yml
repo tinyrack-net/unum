@@ -233,7 +233,8 @@ jobs:
         env:
           REVISION: ${{ github.sha }}
           EXPORT_IMAGES: ${{ needs.version.outputs.package }}
-          UNUM_CONNECT_ORIGIN: ${{ vars.UNUM_CONNECT_ORIGIN }}
+          UNUM_CONNECT_ORIGIN: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_CONNECT_ORIGIN || '' }}
+          UNUM_CONNECT_PUSH: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_CONNECT_ORIGIN != '' && vars.UNUM_CONNECT_PUSH == '1' && '1' || '' }}
         run: bash scripts/release/images.sh build ${{ matrix.arch }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: needs.version.outputs.package == 'true'

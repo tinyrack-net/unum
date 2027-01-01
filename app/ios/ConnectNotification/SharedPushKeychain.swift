@@ -23,10 +23,15 @@ struct SharedPushItem: Codable, Equatable, CustomStringConvertible {
 enum SharedPushKeychain {
     enum Failure: Error { case unavailable }
     private static var group: String? {
-        guard let name = Bundle.main.object(forInfoDictionaryKey: "ConnectPushKeychainGroup") as? String,
+        #if os(iOS) && UNUM_APNS && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+        guard Bundle.main.object(forInfoDictionaryKey: "ConnectPushCondition") as? String == "UNUM_APNS",
+              let name = Bundle.main.object(forInfoDictionaryKey: "ConnectPushKeychainGroup") as? String,
               name.range(of: #"\A[A-Z0-9]{10}\.net\.tinyrack\.unum\.push\z"#, options: .regularExpression) != nil
         else { return nil }
         return name
+        #else
+        return nil
+        #endif
     }
     static var available: Bool { group != nil }
 

@@ -263,6 +263,8 @@ jobs:
       platform: android
       version: ${{ needs.version.outputs.version }}
       flutter: ${{ needs.version.outputs.flutter }}
+    secrets:
+      UNUM_FIREBASE_ANDROID_CLIENT_JSON: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_ANDROID_FCM == '1' && secrets.UNUM_FIREBASE_ANDROID_CLIENT_JSON || '' }}
 
   sign-android:
     needs: [version, android]

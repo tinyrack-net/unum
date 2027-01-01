@@ -5,7 +5,6 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)net.tinyrack.unum.ConnectNotification</string>
-		<string>$(AppIdentifierPrefix)net.tinyrack.unum.push</string>
 	</array>
 </dict>
 </plist>

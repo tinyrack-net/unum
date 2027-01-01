@@ -5,6 +5,8 @@ on:
       platform: { type: string, required: true }
       version: { type: string, required: true }
       flutter: { type: string, required: true }
+    secrets:
+      UNUM_FIREBASE_ANDROID_CLIENT_JSON: { required: false }
 permissions:
   contents: read
 
@@ -14,6 +16,7 @@ jobs:
     timeout-minutes: 45
     env:
       VERSION: ${{ inputs.version }}
+      ANDROID_FCM: ${{ inputs.platform == 'android' && github.repository == 'tinyrack-net/unum' && vars.UNUM_ANDROID_FCM == '1' && '1' || '0' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -35,9 +38,24 @@ jobs:
       - working-directory: app
         run: flutter pub get --enforce-lockfile
       # Let release builds regenerate plugin registrants without dev-only plugins.
+      - name: Prepare Android client resources (no provider credentials)
+        if: env.ANDROID_FCM == '1'
+        env:
+          UNUM_FIREBASE_ANDROID_CLIENT_JSON: ${{ secrets.UNUM_FIREBASE_ANDROID_CLIENT_JSON }}
+        run: python3 scripts/release/android_fcm.py
       - if: inputs.platform == 'android'
         working-directory: app
-        run: flutter build apk --release --flavor github --dart-define=UNUM_DISTRIBUTION=github
+        run: |
+          flavor=github
+          options=()
+          if [[ $ANDROID_FCM == 1 ]]; then
+            options+=(--android-project-arg=unumFcm=true)
+            flavor=githubFcm
+          fi
+          flutter build apk --release --pub --flavor "$flavor" "${options[@]}" --dart-define=UNUM_DISTRIBUTION=github
+      - name: Verify FCM variant and normalize the unsigned signing input
+        if: env.ANDROID_FCM == '1'
+        run: python3 scripts/release/android_fcm.py normalize
       - name: Prepare Connect TLS for the offline Xcode build phase
         if: inputs.platform == 'ios'
         working-directory: app/ios/UnumConnectTLS
@@ -46,10 +64,14 @@ jobs:
           cargo fetch --locked --target aarch64-apple-ios
       - if: inputs.platform == 'ios'
         working-directory: app
+        env:
+          FLUTTER_XCODE_UNUM_APNS: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_IOS_APNS == '1' && 'YES' || 'NO' }}
         run: flutter build ios --release --no-codesign
       - run: git diff --exit-code -- app/pubspec.lock
       - name: Package unsigned iOS device build for re-signing
         if: inputs.platform == 'ios'
+        env:
+          FLUTTER_XCODE_UNUM_APNS: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_IOS_APNS == '1' && 'YES' || 'NO' }}
         run: bash scripts/release/ios.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: inputs.platform == 'android'

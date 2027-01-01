@@ -120,8 +120,14 @@ protecting outputs in the same tree.
   testing is requested, start it if stopped or reuse the running instance.
   Check for a pending boot first; never launch a duplicate, reset or wipe
   the AVD, or fall back to a physical device. Never change system settings
-  or accept OS prompts on the user's behalf. Debug builds include
-  Marionette; release builds do not.
+  or accept OS prompts on the user's behalf, with one narrow exception:
+  for explicitly requested notification tests, the agent may use CUA to
+  choose Allow or Don't allow on the Android POST_NOTIFICATIONS dialog
+  for the testOnly net.tinyrack.unum app on unum_test (user 0). Before
+  each choice, verify the pinned ADB transport, AVD, user, requesting app
+  and visible permission dialog. Stop if any target is uncertain. No other
+  permissions, devices, settings changes or shell permission grants are
+  authorized. Debug builds include Marionette; release builds do not.
 
 ## Visual feedback, not deployment
 

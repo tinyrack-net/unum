@@ -27,6 +27,7 @@ struct NotificationRenderer {
     }
 
     static func fromExtension() -> Self {
+        guard SharedPushKeychain.available else { return Self(verifier: nil) }
         do {
             let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                    appropriateFor: nil, create: true)

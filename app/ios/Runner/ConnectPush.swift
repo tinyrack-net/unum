@@ -138,6 +138,7 @@ final class PushProvider {
   // UIKit and the APNs callbacks run on main. No token cache or background HTTP.
   private var pending: (UUID, (Data?) -> Void)?
   func request(_ attempt: UUID, complete: @escaping (Data?) -> Void) {
+    guard Self.configured else { complete(nil); return }
     pending?.1(nil)
     pending = (attempt, complete)
     UIApplication.shared.registerForRemoteNotifications()

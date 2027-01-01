@@ -276,6 +276,19 @@ void main() {
     }),
   );
   tearDown(() => f.dispose());
+  test('immutable native channel bytes still commit a successful registration', () async {
+    f = BrokerFixture();
+    f.messenger.setMockMessageHandler(channel.name, (message) async {
+      final call = channel.codec.decodeMethodCall(message);
+      final response = await f.handle(call);
+      return channel.codec.encodeSuccessEnvelope(response).asUnmodifiableView();
+    });
+    await f.enable();
+    expect(f.push.enabled, isTrue);
+    expect(f.puts, hasLength(1));
+    expect(f.actions, contains('commitBroker'));
+    expect(f.actions, isNot(contains('clearBroker')));
+  });
   test('direct login attaches a broker without switching config, token, origin or route', () async {
     f = BrokerFixture();
     final app = _Login(f.api)

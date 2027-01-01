@@ -16,7 +16,7 @@ import UserNotifications
   @discardableResult
   static func captureConnectTap(_ response: UNNotificationResponse) -> Bool {
     let request = response.notification.request
-    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+    guard PushProvider.configured, response.actionIdentifier == UNNotificationDefaultActionIdentifier,
           request.trigger is UNPushNotificationTrigger,
           let id = PushTap.reference(request.content.userInfo) else { return false }
     ConnectTapInbox.shared.offer(id)

@@ -4,10 +4,65 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from android_fcm import normalize, prepare
 
 from next_version import advance
 from verify_published import verify
 from select_run import MAC, NOT_ACQUIRED, REQUIRED, choose, confirm, eligible
+
+
+class AndroidFcmTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / 'client.xml'
+        self.client = {
+            'client_info': {'android_client_info': {'package_name': 'net.tinyrack.unum'},
+                            'mobilesdk_app_id': '1:123:android:abcdef'},
+            'api_key': [{'current_key': 'AIza' + 'x' * 35}],
+        }
+        self.config = {'project_info': {'project_id': 'unum-connect-production', 'project_number': '123'},
+                       'client': [self.client]}
+
+    def test_client_resources_only(self):
+        self.client['services'] = {'unused': 'ignored'}
+        prepare(json.dumps(self.config), self.xml)
+        self.assertEqual({r.attrib['name']: r.text for r in ET.parse(self.xml).getroot()}, {
+            'google_app_id': '1:123:android:abcdef', 'google_api_key': 'AIza' + 'x' * 35,
+            'gcm_defaultSenderId': '123', 'project_id': 'unum-connect-production',
+        })
+
+    def test_invalid_config_never_echoes_input_or_writes_resources(self):
+        raw = json.dumps(self.config)
+        for invalid in ['', '{', 'null', '{"type":"service_account"}', raw.replace('production', 'dev'),
+                        raw.replace('123:android', '321:android'), raw.replace('net.tinyrack.unum', 'other'),
+                        raw.replace('AIza', '<bad>'), json.dumps(dict(self.config, client=[self.client] * 2))]:
+            with self.assertRaises(SystemExit) as error:
+                prepare(invalid, self.xml)
+            self.assertEqual(str(error.exception), 'Missing or invalid production Android client configuration')
+            self.assertFalse(self.xml.exists())
+
+    @patch('android_fcm.subprocess.check_output')
+    def test_signing_input_requires_fcm(self, analyze):
+        apk = self.root / 'app-githubfcm-release.apk'
+        target = self.root / 'app-github-release.apk'
+        apk.write_bytes(b'synthetic')
+        analyze.return_value = b'<manifest><application/></manifest>'
+        with self.assertRaises(SystemExit):
+            normalize(self.root)
+        analyze.return_value = (b'<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                                b'<application><service android:name="net.tinyrack.unum.push.UnumMessagingService"/>'
+                                b'</application></manifest>')
+        normalize(self.root)
+        self.assertEqual(target.read_bytes(), b'synthetic')
+        apk.write_bytes(b'conflict')
+        with self.assertRaises(SystemExit):
+            normalize(self.root)
+        self.assertEqual(target.read_bytes(), b'synthetic')
 
 
 class ReleaseTests(unittest.TestCase):

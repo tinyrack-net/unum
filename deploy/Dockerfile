@@ -16,6 +16,7 @@ COPY crates ./crates
 FROM rust-source AS builder
 # Public https origin only. No runtime credentials or implicit consent.
 ARG UNUM_CONNECT_ORIGIN=""
+ARG UNUM_CONNECT_PUSH=""
 COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
 # Worktrees share this target cache, and a checkout's mtimes say nothing about
 # what the cache last compiled. Compare content with the inputs of the last

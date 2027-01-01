@@ -16,3 +16,6 @@ key.properties
 
 # Gradle reports are generated, not Android source changes.
 /build/
+
+# Generated at release time only.
+/app/src/fcm/res/values/unum_firebase.xml

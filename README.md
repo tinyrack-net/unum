@@ -142,6 +142,28 @@ failed dispatch, run **Prepare next Unum version** on `main`. For a minor or
 major release, set the desired version in both manifests and refresh the lockfile
 before building; keep the Android build number greater than the published one.
 
+### Optional Connect release capabilities
+
+Only `tinyrack-net/unum` uses these GitHub Actions variables. Leave them unset
+for the standard release. Set them before main CI and keep them consistent
+through tag builds and retries; a release reuses the already-built server images.
+
+- `UNUM_CONNECT_ORIGIN`: trusted public HTTPS origin (`https://connect.unum.tinyrack.net`).
+  With this set, `UNUM_CONNECT_PUSH=1` compiles mobile notification support into
+  the server images and native desktop servers. This does not enable runtime
+  registration, user consent, or delivery by itself.
+- `UNUM_ANDROID_FCM=1`: build `githubFcm` instead of `github`. Supply only the
+  Android Firebase client JSON as the `UNUM_FIREBASE_ANDROID_CLIENT_JSON`
+  Actions secret. The build requires `unum-connect-production` and one matching
+  `net.tinyrack.unum` client. Four public resource values ship in the APK;
+  the raw document is not packaged. Missing or invalid configuration fails the
+  opted-in build rather than silently publishing a non-FCM APK.
+- `UNUM_IOS_APNS=1`: opt into APNs at build and packaging time. The IPA is
+  still unsigned and needs appropriate signing and provisioning.
+
+Enable each provider only when its central gateway is ready. Never put provider
+sending credentials in these workflows, client configuration, or artifacts.
+
 ### Desktop installation and updates
 
 - Apple Silicon macOS: `brew install --cask tinyrack-net/tap/unum`
@@ -1757,6 +1779,13 @@ location, precise app permission and a docked keyboard with handwriting off
 manually. A missing prerequisite or system dialog stops the test; the runner
 never grants permissions, accepts dialogs, clears logcat, changes OS settings
 or falls back to a physical device. Evidence goes under the suite's `OUT`.
+
+Separate from the runner, the agent may use CUA during an explicitly
+requested notification test to allow or deny only the visible Android
+notification permission prompt for the `testOnly` `net.tinyrack.unum` app.
+Verify the pinned transport, `unum_test` AVD, user 0, requesting app and
+prompt before each choice. Stop on ambiguity. This does not authorize
+other permission dialogs, shell grants, settings changes or real devices.
 
 `browser` builds `deploy/compose.module-test.yaml` only for that suite. The
 Python driver talks over stdin/stdout to an unprivileged, disposable Rust
