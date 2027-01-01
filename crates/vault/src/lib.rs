@@ -9,7 +9,7 @@ pub use connectors::{
     fetch::Http,
     net::Sockets,
     origin::{credential_origin, tls_origin},
-    proxy::llm_stream_client,
+    proxy::{ProviderPart, llm_stream_client},
 };
 use connectors::{oauth, provider, proxy};
 use domain::{expression, seal, store};

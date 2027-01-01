@@ -16,7 +16,7 @@ String connectionKindLabel(AppLocalizations l, ConnectionKind kind) => switch (k
   ConnectionKind.custom => l.providerCustom,
 };
 
-enum ConnectionField { key, address, callback, model }
+enum ConnectionField { key, address, callback, model, options }
 
 /// A failure and the field it belongs to. Without a field it concerns the
 /// whole form. [retry] marks failures the same input can recover from.
@@ -102,7 +102,10 @@ class ConnectionForm {
   final ProviderOptions options;
   late final url = TextEditingController(text: initialUrl);
   final key = TextEditingController(), callback = TextEditingController();
-  final keyFocus = FocusNode();
+  final keyFocus = FocusNode(),
+      addressFocus = FocusNode(),
+      callbackFocus = FocusNode(),
+      nameFocus = FocusNode();
   final headers = <ProviderHeader>[];
   bool removeCredentials = false;
 
@@ -110,12 +113,17 @@ class ConnectionForm {
   bool replacingKey = false;
   Uri? signIn;
 
+  bool get requiresKey =>
+      kind == ConnectionKind.apiKey || (kind == ConnectionKind.custom && options.usesApiKey);
+  bool get showsKey => kind != ConnectionKind.custom || options.auth != 'none' || requiresKey;
   bool get hasKey => saved != null && saved!.keySource != 'none';
   bool get hasSecrets => hasKey || (saved?.headerNames.isNotEmpty ?? false);
-  bool get replacing => key.text.trim().isNotEmpty || headers.isNotEmpty;
+  bool get replacing =>
+      (showsKey && key.text.trim().isNotEmpty) || headers.any((h) => h.value.text.isNotEmpty);
   bool get addressChanged => url.text.trim() != initialUrl;
   bool get secretsUnbound => hasSecrets && (addressChanged || options.authChanged);
-  bool get keepCredentials => hasSecrets && !replacing && !removeCredentials;
+  bool get keepCredentials =>
+      hasSecrets && !removeCredentials && !secretsUnbound && (kind == ConnectionKind.custom || !replacing);
 
   bool get edited =>
       addressChanged || options.changed || replacing || removeCredentials || callback.text.isNotEmpty;
@@ -143,7 +151,7 @@ class ConnectionForm {
 
   LlmConnection connection(AppLocalizations l) {
     final address = url.text.trim();
-    final secret = key.text.trim();
+    final secret = showsKey ? key.text.trim() : '';
     if (kind == ConnectionKind.account) {
       final result = callback.text.trim();
       if (result.isEmpty) throw ConnectionIssue(l.providerSignInMissing, field: ConnectionField.callback);
@@ -156,11 +164,13 @@ class ConnectionForm {
         throw ConnectionIssue(l.authInvalidAddress, field: ConnectionField.address);
       }
     }
-    if (kind == ConnectionKind.apiKey && secret.isEmpty && !keepCredentials) {
+    if (requiresKey && secret.isEmpty && !(keepCredentials && hasKey)) {
       throw ConnectionIssue(l.providerKeyMissing, field: ConnectionField.key);
     }
-    if ((keepCredentials && secretsUnbound) ||
-        (!removeCredentials && hasKey && headers.isNotEmpty && secret.isEmpty)) {
+    if (!removeCredentials &&
+        hasSecrets &&
+        !keepCredentials &&
+        (!replacing || (hasKey && headers.isNotEmpty && secret.isEmpty))) {
       throw ConnectionIssue(l.providerCredentialsRequired);
     }
     if (kind != ConnectionKind.custom) {
@@ -178,15 +188,22 @@ class ConnectionForm {
         keptHeaders: keepCredentials ? saved!.headerNames : const [],
       );
     } on ApiException catch (e) {
-      throw ConnectionIssue(e.message);
+      throw ConnectionIssue(e.message, field: ConnectionField.options);
     }
   }
 
-  /// Lets a refused key be corrected without reaching for the pointer.
+  /// Reveal a field only on submission, never while correcting its contents.
   void focusIssue(ConnectionIssue? issue) {
-    if (issue?.field != ConnectionField.key) return;
+    if (issue?.field == ConnectionField.options) options.revealIssue();
+    final focus = switch (issue?.field) {
+      ConnectionField.key => keyFocus,
+      ConnectionField.address => addressFocus,
+      ConnectionField.callback => callbackFocus,
+      _ => null,
+    };
+    if (focus == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_disposed && keyFocus.context != null) keyFocus.requestFocus();
+      if (!_disposed && focus.context != null) focus.requestFocus();
     });
   }
 
@@ -208,7 +225,9 @@ class ConnectionForm {
     for (final c in [url, key, callback]) {
       c.dispose();
     }
-    keyFocus.dispose();
+    for (final focus in [keyFocus, addressFocus, callbackFocus, nameFocus]) {
+      focus.dispose();
+    }
     for (final h in headers) {
       h.dispose();
     }
@@ -222,10 +241,8 @@ ConnectionIssue connectionIssue(AppLocalizations l, ConnectionForm? form, ApiExc
     l.providerSignInFailed,
     field: ConnectionField.callback,
   ),
-  'key_rejected' when form != null && form.options.auth != 'none' => ConnectionIssue(
-    l.providerKeyRejected,
-    field: ConnectionField.key,
-  ),
+  'key_rejected' when form != null && form.showsKey && (form.options.auth != 'none' || form.requiresKey) =>
+    ConnectionIssue(l.providerKeyRejected, field: ConnectionField.key),
   'key_rejected' => ConnectionIssue(l.providerAccessRejected),
   'unreachable' => ConnectionIssue(l.providerUnreachable, retry: true),
   'sign_in_failed' => ConnectionIssue(l.providerSignInFailed, field: ConnectionField.callback),
@@ -255,7 +272,7 @@ class _ConnectionIssueAlertState extends State<ConnectionIssueAlert> {
   @override
   void didUpdateWidget(ConnectionIssueAlert old) {
     super.didUpdateWidget(old);
-    if (old.issue != widget.issue) _reveal();
+    if (old.issue.message != widget.issue.message) _reveal();
   }
 
   @override
@@ -273,6 +290,8 @@ class ConnectionFields extends StatelessWidget {
     required this.busy,
     required this.onChanged,
     required this.onSubmit,
+    required this.showErrors,
+    required this.onRename,
     this.name,
     this.issue,
     this.onSwitch,
@@ -281,7 +300,8 @@ class ConnectionFields extends StatelessWidget {
     super.key,
   });
   final ConnectionForm form;
-  final bool busy;
+  final bool busy, showErrors;
+  final VoidCallback onRename;
   final VoidCallback onChanged, onSubmit;
 
   /// Shown first when the connection can be named here.
@@ -303,15 +323,19 @@ class ConnectionFields extends StatelessWidget {
           inlineValue: true,
           label: l.providerName,
           controller: name,
-          errorText: form.saved != null && name!.text.trim().isEmpty
+          focusNode: form.nameFocus,
+          reserveErrorSpace: form.saved != null,
+          errorText: showErrors && form.saved != null && name!.text.trim().isEmpty
               ? l.requestRequiredField(l.providerName)
               : null,
           enabled: !busy,
-          textInputAction: TextInputAction.next,
+          textInputAction: TextInputAction.done,
+          onChanged: (_) => onRename(),
+          onSubmitted: (_) => onSubmit(),
         );
 
   Widget _key(AppLocalizations l) {
-    final optional = form.kind != ConnectionKind.apiKey;
+    final optional = !form.requiresKey;
     if (form.hasKey && !form.replacingKey && !form.secretsUnbound && form.kind != ConnectionKind.custom) {
       return TRNavigationRow(
         key: const ValueKey('provider-replace-key'),
@@ -339,6 +363,7 @@ class ConnectionFields extends StatelessWidget {
       obscureText: true,
       maxLines: 1,
       autofillHints: const [],
+      reserveErrorSpace: true,
       errorText: _error(ConnectionField.key),
       placeholder: form.hasKey && !form.secretsUnbound && !form.removeCredentials ? l.providerSavedKey : null,
       trailingAction: form.replacingKey
@@ -362,10 +387,13 @@ class ConnectionFields extends StatelessWidget {
     key: const ValueKey('provider-address'),
     label: label,
     controller: form.url,
+    focusNode: form.addressFocus,
     enabled: !busy,
+    reserveErrorSpace: true,
     errorText: _error(ConnectionField.address),
     keyboardType: TextInputType.url,
-    textInputAction: TextInputAction.next,
+    textInputAction: TextInputAction.done,
+    onSubmitted: (_) => onSubmit(),
     onChanged: (_) => _destinationChanged(),
   );
 
@@ -414,10 +442,12 @@ class ConnectionFields extends StatelessWidget {
                         key: const ValueKey('provider-callback'),
                         label: l.accountProviderCallback,
                         controller: form.callback,
+                        focusNode: form.callbackFocus,
                         enabled: !busy,
                         obscureText: true,
                         maxLines: 1,
                         autofillHints: const [],
+                        reserveErrorSpace: true,
                         errorText: _error(ConnectionField.callback),
                         textInputAction: TextInputAction.done,
                         onChanged: (_) => onChanged(),
@@ -468,24 +498,15 @@ class ConnectionFields extends StatelessWidget {
                       context,
                       options: form.options,
                       busy: busy,
+                      showErrors: showErrors,
+                      onSubmit: onSubmit,
                       onAuthChanged: _destinationChanged,
                     ),
-                    if (form.options.auth != 'none') _key(l),
+                    if (form.showsKey) _key(l),
                     if (offerRemoval) _remove(l),
                   ],
                 ),
-                if (form.hasKey &&
-                    form.keepCredentials &&
-                    !form.secretsUnbound &&
-                    form.saved!.headerNames.isEmpty &&
-                    form.options.auth != 'none')
-                  AppText.support(l.providerKeeping),
-                if (form.hasSecrets && (form.saved!.headerNames.isNotEmpty || form.headers.isNotEmpty))
-                  AppText.support(
-                    l.providerSecretsWarning(
-                      [if (form.hasKey) l.modelKey, ...form.saved!.headerNames].join(', '),
-                    ),
-                  ),
+                if (form.hasKey && form.keepCredentials && form.showsKey) AppText.support(l.providerKeeping),
               ],
             ),
             Section.list(
@@ -495,7 +516,9 @@ class ConnectionFields extends StatelessWidget {
                 context,
                 options: form.options,
                 headers: form.headers,
-                keptSecretCount: form.keepCredentials ? form.saved!.headerNames.length : 0,
+                keptHeaders: form.keepCredentials ? form.saved!.headerNames : const [],
+                showErrors: showErrors,
+                onSubmit: onSubmit,
                 busy: busy,
                 onChanged: onChanged,
               ),

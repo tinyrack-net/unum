@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -14,6 +15,54 @@ const _patch = 'PATCH /api/settings/providers/p';
 void main() {
   final l = lookupAppLocalizations(const Locale('en'));
   Finder field(String label) => find.byWidgetPredicate((w) => w is TRTextField && w.label == label);
+
+  testWidgets('a blank name is validated on shortcut, corrected in place and submitted by Enter', (t) async {
+    final server = await openProvider(t, presetProvider());
+    final name = field(l.providerName);
+    await type(t, name, ' ');
+    final position = t.getTopLeft(input(name));
+    expect(errorOf(t, name), isNull);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    expect(errorOf(t, name), l.requestRequiredField(l.providerName));
+    expect(t.getTopLeft(input(name)), position);
+    expect(server.sent(_patch), isEmpty);
+    expect(server.sent(_check), isEmpty);
+    await type(t, name, 'Updated');
+    expect(errorOf(t, name), isNull);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(server.sent(_patch), [
+      {'name': 'Updated'},
+    ]);
+  });
+
+  testWidgets('manual authentication requires a referenced key and focuses it only on submit', (t) async {
+    final server = await openProvider(
+      t,
+      providerJson(
+        'p',
+        name: 'Mine',
+        extra: {
+          'auth': 'none',
+          'header_templates': {'x-custom': r'${API_KEY}'},
+        },
+      ),
+    );
+    expect(t.widget<TRTextField>(keyField).label, l.modelKey);
+    await type(t, addressField, 'https://changed.test');
+    expect(errorOf(t, keyField), isNull);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(errorOf(t, keyField), l.providerKeyMissing);
+    expect(t.widget<EditableText>(input(keyField)).focusNode.hasFocus, isTrue);
+    expect(server.sent(_check), isEmpty);
+    expect(server.sent(_patch), isEmpty);
+    await type(t, keyField, 'sample');
+    expect(errorOf(t, keyField), isNull);
+  });
 
   testWidgets('a name is saved without checking the connection', (t) async {
     final server = await openProvider(t, presetProvider());
@@ -61,8 +110,10 @@ void main() {
     expect(find.text(l.providerSwitchCustom), findsNothing);
     expect(textOf(t, addressField), 'https://example.test');
     await type(t, addressField, 'https://other.test');
-    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
+    expect(find.text(l.providerCredentialsRequired), findsNothing);
+    await press(t, 'Save');
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    expect(server.sent(_patch), isEmpty);
     expect(server.sent(_check), isEmpty);
     await type(t, addressField, 'https://example.test');
     await press(t, 'Save');
@@ -105,8 +156,10 @@ void main() {
       providerJson('p', name: 'Mine', kind: 'local', preset: 'ollama', key: 'vault'),
     );
     await type(t, addressField, 'http://10.0.0.2/v1');
-    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
+    expect(find.text(l.providerCredentialsRequired), findsNothing);
+    await press(t, 'Save');
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    expect(server.sent(_patch), isEmpty);
     await press(t, l.providerRemoveCredentials);
     await press(t, 'Save');
     expect(server.sent(_check).single, {
@@ -130,7 +183,9 @@ void main() {
     expect(callbackField, findsNothing);
     for (final code in ['bad', 'good']) {
       await press(t, l.mcpSignInAgain);
-      expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
+      expect(errorOf(t, callbackField), isNull);
+      await press(t, 'Save');
+      expect(server.sent(_check), hasLength(code == 'bad' ? 0 : 1));
       expect(errorOf(t, callbackField), l.providerSignInMissing);
       await type(t, callbackField, code);
       await press(t, 'Save');
@@ -161,10 +216,13 @@ void main() {
         },
       ),
     );
+    await press(t, l.mcpHeader);
     expect(find.textContaining('x-private', findRichText: true), findsOneWidget);
     await type(t, find.byKey(const ValueKey('provider-auth-header')), 'x-new');
-    expect(t.widget<TRIconButton>(headerAction('Save')).onPressed, isNull);
+    expect(find.text(l.providerCredentialsRequired), findsNothing);
+    await press(t, 'Save');
     expect(find.text(l.providerCredentialsRequired), findsOneWidget);
+    expect(server.sent(_patch), isEmpty);
     await type(t, find.byKey(const ValueKey('provider-auth-header')), 'x-api-key');
     await press(t, l.providerBody);
     await type(t, find.byKey(const ValueKey('provider-extra-body')), '{"a":2}');

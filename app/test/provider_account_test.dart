@@ -67,7 +67,8 @@ void main() {
     expect(find.text('https://opencode.ai/inference/go/openai/v1'), findsOneWidget);
     expect(addressField, findsNothing);
     expect(modelId, findsNothing);
-    expect(t.widget<TRIconButton>(headerAction('Connect')).onPressed, isNull);
+    expect(errorOf(t, keyField), isNull);
+    await press(t, 'Connect');
     expect(errorOf(t, keyField), l.providerKeyMissing);
     expect(server.sent(_check), isEmpty);
 
@@ -109,8 +110,10 @@ void main() {
     await _open(t, server);
     await choose(t, 'bifrost');
     expect(textOf(t, addressField), isEmpty);
-    expect(t.widget<TRIconButton>(headerAction('Connect')).onPressed, isNull);
+    expect(errorOf(t, addressField), isNull);
+    await press(t, 'Connect');
     expect(errorOf(t, addressField), l.setupNoUrl);
+    expect(server.sent(_check), isEmpty);
     await type(t, addressField, 'http://127.0.0.1:8080/v1');
     await press(t, 'Connect');
     expect(find.text(l.providerUnreachable), findsOneWidget);
@@ -138,7 +141,9 @@ void main() {
     expect(find.text(l.providerConnected('Groq')), findsOneWidget);
     expect(server.sent(_save), isEmpty);
     expect(keyField, findsNothing);
-    expect(t.widget<TRIconButton>(headerAction('Done')).onPressed, isNull);
+    expect(_models(t).errorText, isNull);
+    await press(t, 'Done');
+    expect(server.sent(_save), isEmpty);
     expect(_models(t).errorText, l.modelMissing);
     final list = _models(t);
     expect(list.items.map((i) => i.label), ['alpha', 'beta', 'Enter a model not in the list']);
@@ -202,8 +207,10 @@ void main() {
     expect(find.textContaining('nofficial'), findsNothing);
     expect(find.text(l.accountProviderCodexHint), findsOneWidget);
     expect(find.text(l.providerSwitchCustom), findsNothing);
-    expect(t.widget<TRIconButton>(headerAction('Connect')).onPressed, isNull);
+    expect(errorOf(t, callbackField), isNull);
+    await press(t, 'Connect');
     expect(errorOf(t, callbackField), l.providerSignInMissing);
+    expect(server.sent(_check), isEmpty);
     await press(t, l.providerOpenSignIn);
     expect(links, ['https://auth.openai.com/oauth']);
     expect(t.widget<TRTextField>(callbackField).obscureText, isTrue);
@@ -283,7 +290,8 @@ void main() {
     await type(t, keyField, 'proxy-key');
     await press(t, l.providerBody);
     await type(t, find.byKey(const ValueKey('provider-extra-body')), '[]');
-    expect(t.widget<TRIconButton>(headerAction('Connect')).onPressed, isNull);
+    expect(find.text(l.providerBodyInvalid), findsNothing);
+    await press(t, 'Connect');
     expect(find.text(l.providerBodyInvalid), findsOneWidget);
     expect(server.sent(_check), isEmpty);
     await type(t, find.byKey(const ValueKey('provider-extra-body')), '{"temperature":0.5}');

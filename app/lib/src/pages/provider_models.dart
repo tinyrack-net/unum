@@ -122,7 +122,7 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
   late final output = TextEditingController(text: widget.outputs[widget.model]?.toString());
   bool typing = false, manual = false;
   List<String>? models;
-  bool failed = false;
+  bool failed = false, showErrors = false;
 
   bool get editing => widget.model != null;
   String get id => model.text.trim();
@@ -193,14 +193,20 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
     effort: effort,
   );
 
-  bool get valid =>
-      id.isNotEmpty &&
-      (editing || !configured) &&
-      ![input, output, if (typing) tokens].any(_invalid) &&
-      (editing || value.window != null || value.input != null || value.output != null || effort != null);
+  bool get hasSetting =>
+      editing || value.window != null || value.input != null || value.output != null || effort != null;
+  bool get invalidLimits => [input, output, if (typing) tokens].any(_invalid);
+
+  bool get valid => id.isNotEmpty && (editing || !configured) && !invalidLimits && hasSetting;
+
+  void revealErrors() {
+    if (!mounted || !dirty || valid || ModalRoute.isCurrentOf(context) != true) return;
+    setState(() => showErrors = true);
+  }
 
   void apply() {
-    if (!mounted || !valid || !dirty || ModalRoute.isCurrentOf(context) != true) return;
+    if (!mounted || !dirty || ModalRoute.isCurrentOf(context) != true) return;
+    if (!valid) return revealErrors();
     Navigator.pop<ModelTuning>(context, value);
   }
 
@@ -218,11 +224,20 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
       controller: field,
       keyboardType: TextInputType.number,
       textInputAction: TextInputAction.done,
-      errorText: _invalid(field) ? (field == output ? l.providerOutputRange : l.providerWindowRange) : null,
+      reserveErrorSpace: true,
+      errorText: showErrors && _invalid(field)
+          ? (field == output ? l.providerOutputRange : l.providerWindowRange)
+          : null,
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => apply(),
     );
-    final duplicate = !editing && configured;
+    final modelError = !showErrors
+        ? null
+        : id.isEmpty
+        ? l.modelMissing
+        : configured
+        ? l.providerModelDuplicate
+        : null;
     String size(int count) => l.providerWindowCount(numbers.format(count));
     return PopScope<ModelTuning>(
       canPop: !dirty,
@@ -245,7 +260,14 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
           editing ? widget.model! : l.providerModelSettings,
           readingColumn: true,
         ),
-        pattern: Editing(label: l.commonApply, dirty: dirty, valid: valid, save: apply, busy: false),
+        pattern: Editing(
+          label: l.commonApply,
+          dirty: dirty,
+          valid: valid,
+          onInvalidSubmit: revealErrors,
+          save: apply,
+          busy: false,
+        ),
         children: [
           ModelOptionsBuilder(
             session: widget.session,
@@ -264,7 +286,7 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
                           manual: manual,
                           enabled: true,
                           canList: failed || (models?.isNotEmpty ?? true),
-                          errorText: duplicate ? l.providerModelDuplicate : null,
+                          errorText: modelError,
                           onManual: (value) => setState(() {
                             manual = value;
                             model.clear();
@@ -330,7 +352,8 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
                             controller: tokens,
                             keyboardType: TextInputType.number,
                             textInputAction: TextInputAction.done,
-                            errorText: _invalid(tokens) ? l.providerWindowRange : null,
+                            reserveErrorSpace: true,
+                            errorText: showErrors && _invalid(tokens) ? l.providerWindowRange : null,
                             onChanged: (_) => setState(() {}),
                             onSubmitted: (_) => apply(),
                           ),
@@ -347,6 +370,8 @@ class _ModelTuningEditorState extends State<ModelTuningEditor> with SettingsEdit
                       ],
                     ],
                   ),
+                  if (showErrors && modelError == null && !invalidLimits && !hasSetting)
+                    Semantics(liveRegion: true, child: AppText.error(l.providerModelSettingRequired)),
                   if (automatic != null)
                     AppText.support(
                       [

@@ -37,12 +37,16 @@ pub fn llm_stream_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
+mod model;
+pub use model::ProviderPart;
+
 /// Opens the secret, checks where it may go, and sends the request.
 async fn proxied(
     mcp: bool,
     app: &App,
     http: &reqwest::Client,
     req: ProxyRequest,
+    model: Option<&mut model::Headers>,
 ) -> Result<reqwest::Response, ApiError> {
     let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
     let Some(mut secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
@@ -59,6 +63,9 @@ async fn proxied(
             StatusCode::FORBIDDEN,
             format!("this secret is bound to {} and cannot be sent to {target}", secret.registration),
         ));
+    }
+    if let Some(headers) = model {
+        return headers.send(app, http, req, &secret).await;
     }
     let mut secret_headers = req.secret_headers.clone();
     if secret.kind == SecretKind::OAuth {
@@ -158,7 +165,7 @@ impl ProxyClient<'_> {
         req: &ProxyRequest,
         mcp: bool,
     ) -> Result<(ProxyResponse, reqwest::Response), ApiError> {
-        let resp = proxied(mcp, self.0, http, req.clone()).await?;
+        let resp = proxied(mcp, self.0, http, req.clone(), None).await?;
         let status = resp.status().as_u16();
         let headers: BTreeMap<String, String> = resp
             .headers()

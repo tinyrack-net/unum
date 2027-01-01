@@ -254,6 +254,7 @@ void main() {
       'pods_page': 'Danger Viewer Danger Menu',
       'policy_page': 'Select Danger',
       'provider_options': 'Select Select',
+      'provider_headers': 'Dialog Dialog', // Insert a reference or enter a new write-only value.
       'provider_dialog': 'Danger',
       'provider_models': 'Select',
       'schedules_page': 'Select Zone AccessChoice',
@@ -296,6 +297,7 @@ void main() {
       'chat/browser_dock': 'Viewer Dialog',
       'chat/request_approval': 'Menu',
       'chat/request_forms': 'Select',
+      'chat/response_info': 'Panel',
       'chat/subagent_inspector': 'Select',
       'demo/controls': 'Select Select',
       'notifications/settings_section': 'Danger Select',

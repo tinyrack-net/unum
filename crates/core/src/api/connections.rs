@@ -11,7 +11,7 @@ use crate::{
 };
 use reqwest::header::{HeaderName, HeaderValue};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Mutex,
     time::Instant,
 };
@@ -338,20 +338,9 @@ async fn check_connection(
                 if let Config::Custom(new) = &mut prepared.config {
                     new.bifrost |= endpoint.bifrost && endpoint.base_url == new.base_url;
                 }
-                if keep {
-                    prepared.keep(old)?;
-                }
             }
-            let fresh = match &prepared.secret {
-                Some(secret) => Some(
-                    app.vault
-                        .proxy_client()
-                        .create_connection_draft(secret, &prepared.config.endpoint().base_url)
-                        .await?,
-                ),
-                None => None,
-            };
-            let credential = fresh.or(previous.as_ref().filter(|_| keep).and_then(|p| p.credential));
+            let old = previous.as_ref().filter(|_| keep);
+            let (credential, fresh) = prepared.seal(app, old).await?;
             let Prepared { config, bearer, header_names, .. } = prepared;
             (build(config, credential, bearer, header_names, previous.as_ref()), fresh)
         }
@@ -486,25 +475,86 @@ fn automatic_name(c: &Connections, config: &Config) -> String {
 
 struct Prepared {
     config: Config,
-    secret: Option<PutSecret>,
+    fields: BTreeMap<String, String>,
     bearer: bool,
     header_names: Vec<String>,
 }
 
 impl Prepared {
-    /// Reuses the saved secret set. It must keep going to the same place in
-    /// the same way.
-    fn keep(&mut self, old: &Provider) -> Result<(), ApiError> {
+    async fn seal(
+        &mut self,
+        app: &UserScope,
+        old: Option<&Provider>,
+    ) -> Result<(Option<Uuid>, Option<Uuid>), ApiError> {
         let endpoint = self.config.endpoint();
-        if self.secret.is_some() || !endpoint.accepts_credentials_of(&old.endpoint()) {
-            return Err(invalid("replace credentials when changing authentication or endpoint"));
+        let mut retained = BTreeSet::new();
+        if let Some(old) = old {
+            if !endpoint.accepts_credentials_of(&old.endpoint())
+                || (!self.fields.is_empty() && !matches!(self.config, Config::Custom(_)))
+            {
+                return Err(invalid("replace credentials when changing authentication or endpoint"));
+            }
+            if crate::llm::legacy_slot(old) {
+                return Err(invalid("replace credentials containing legacy reserved header names"));
+            }
+            retained.extend(old.header_names.iter().cloned());
+            if old.bearer {
+                retained.insert("token".into());
+            }
         }
-        if old.header_names.iter().any(|key| endpoint.header_templates.contains_key(key)) {
-            return Err(invalid("public header conflicts with a saved credential"));
+        let original = retained.clone();
+        let mut required = BTreeSet::new();
+        for template in endpoint.header_templates.values() {
+            required
+                .extend(crate::llm::header_fields(template).map_err(|_| invalid("invalid header template"))?);
         }
-        self.bearer = old.bearer;
-        self.header_names.clone_from(&old.header_names);
-        Ok(())
+        let needs_reference =
+            |name: &str| crate::llm::slot(name) || (name == "token" && endpoint.auth == "none");
+        retained.retain(|key| !needs_reference(key) || required.contains(key));
+        for (key, value) in &self.fields {
+            let replaced = retained.remove(key);
+            if value.is_empty() && (!replaced || crate::llm::slot(key)) {
+                return Err(invalid("invalid header removal"));
+            }
+            if needs_reference(key) && !required.contains(key) {
+                return Err(invalid("unused provider secret"));
+            }
+        }
+        self.fields.retain(|_, v| !v.is_empty());
+        let mut names = retained.clone();
+        names.extend(self.fields.keys().cloned());
+        if !required.is_subset(&names) || names.iter().any(|k| endpoint.header_templates.contains_key(k)) {
+            return Err(invalid("missing or conflicting provider credential"));
+        }
+        self.bearer = names.remove("token");
+        self.header_names = names.into_iter().collect();
+        let prior = old.and_then(|p| p.credential);
+        if self.fields.is_empty() && retained == original {
+            return Ok((prior, None));
+        }
+        if self.fields.is_empty() && retained.is_empty() {
+            return Ok((None, None));
+        }
+        let changes = PutSecret {
+            kind: SecretKind::ApiToken,
+            name: "LLM connection".into(),
+            origins: vec![endpoint.base_url.clone()],
+            fields: std::mem::take(&mut self.fields),
+        };
+        let vault = app.vault.proxy_client();
+        let id = if retained.is_empty() {
+            vault.create_connection_draft(&changes, &endpoint.base_url).await?
+        } else {
+            vault
+                .derive_connection_draft(
+                    prior.ok_or_else(|| invalid("missing provider credential"))?,
+                    changes,
+                    &endpoint.base_url,
+                    &retained.into_iter().collect::<Vec<_>>(),
+                )
+                .await?
+        };
+        Ok((Some(id), Some(id)))
     }
 }
 
@@ -589,7 +639,13 @@ fn custom(
         return Err(invalid("unknown protocol"));
     }
     let auth_header = match auth.as_str() {
-        "header" => header_name(auth_header)?,
+        "header" => {
+            let key = header_name(auth_header)?;
+            if crate::llm::slot(&key) || key == "authorization" {
+                return Err(invalid("reserved key header"));
+            }
+            key
+        }
         "bearer" | "none" if auth_header.is_empty() => String::new(),
         _ => return Err(invalid("invalid authentication or key header")),
     };
@@ -599,9 +655,12 @@ fn custom(
     let mut header_templates = BTreeMap::new();
     for (key, value) in templates {
         let key = header_name(&key)?;
+        let refs = crate::llm::header_fields(&value).map_err(|_| invalid("invalid header template"))?;
         if key == auth_header
-            || matches!(key.as_str(), "x-api-key" | "x-goog-api-key" | "cookie")
-            || !crate::llm::validate_header_template(&value)
+            || crate::llm::slot(&key)
+            || (key == "authorization" && auth != "none")
+            || (matches!(key.as_str(), "authorization" | "x-api-key" | "x-goog-api-key" | "cookie")
+                && refs.is_empty())
             || header_templates.insert(key, value).is_some()
         {
             return Err(invalid("reserved, duplicate or invalid public header"));
@@ -628,32 +687,23 @@ fn sealed(
     for (key, value) in headers {
         let key = header_name(&key)?;
         if key == endpoint.auth_header
-            || endpoint.header_templates.contains_key(&key)
-            || value.trim().is_empty()
+            || (key == "authorization" && endpoint.auth != "none")
+            || (!value.is_empty() && value.trim().is_empty())
+            || value.len() > 8192
             || HeaderValue::from_str(&value).is_err()
             || fields.insert(key, value).is_some()
         {
             return Err(invalid("reserved, duplicate or invalid header"));
         }
     }
-    let header_names = fields.keys().cloned().collect();
-    let token = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let Some(token) = token {
-        if endpoint.auth == "none" {
-            return Err(invalid("API key requires authentication"));
+    if let Some(token) = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if token.len() > 8192 {
+            return Err(invalid("invalid API key"));
         }
         HeaderValue::from_str(token).map_err(|_| invalid("invalid API key"))?;
         fields.insert("token".into(), token.into());
     }
-    let bearer = token.is_some();
-    let secret = (!fields.is_empty()).then(|| PutSecret {
-        origins: vec![endpoint.base_url],
-        kind: SecretKind::ApiToken,
-        name: "LLM connection".into(),
-
-        fields,
-    });
-    Ok(Prepared { config, secret, bearer, header_names })
+    Ok(Prepared { config, fields, bearer: false, header_names: vec![] })
 }
 
 fn header_name(raw: &str) -> Result<String, ApiError> {
@@ -662,7 +712,6 @@ fn header_name(raw: &str) -> Result<String, ApiError> {
         key.as_str(),
         "token"
             | "host"
-            | "authorization"
             | "content-type"
             | "content-length"
             | "connection"

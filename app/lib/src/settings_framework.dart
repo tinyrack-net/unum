@@ -79,12 +79,17 @@ final class Editing extends SettingsPattern {
   const Editing({
     required this.label,
     required VoidCallback? save,
+    VoidCallback? onInvalidSubmit,
     required this.dirty,
     required this.valid,
     required this.busy,
     this.showSaveProgress = true,
     this.saveIcon = LucideIcons.save,
-  }) : save = dirty && valid && !busy ? save : null;
+  }) : save = dirty && valid && !busy ? save : null,
+       _invalidSubmit = dirty && !valid && !busy ? onInvalidSubmit : null;
+
+  // Opt-in: an invalid draft can reveal errors, never run the mutation.
+  final VoidCallback? _invalidSubmit;
   final String label;
   final bool dirty;
   final bool valid;
@@ -94,7 +99,7 @@ final class Editing extends SettingsPattern {
   final IconData saveIcon;
 
   /// Shared by the ordinary header, the searchable header and Ctrl/Cmd+S.
-  VoidCallback? get onSave => save;
+  VoidCallback? get onSave => save ?? _invalidSubmit;
   bool get loading => busy && showSaveProgress;
 
   @override

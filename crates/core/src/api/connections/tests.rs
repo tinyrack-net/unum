@@ -50,6 +50,20 @@ async fn upstream() -> Upstream {
                     (StatusCode::from_u16(status).unwrap(), Json(json!({"error":{"message":SECRET}})))
                 };
                 match case.as_str() {
+                    "inline" => {
+                        let valid = !headers.contains_key("um-secret-1")
+                            && match key {
+                                "" => !headers.contains_key("x-old"),
+                                _ if key == format!("Basic {SECRET}-key:{SECRET}-slot") => {
+                                    headers.get("x-old").is_some_and(|v| v == "static-value")
+                                }
+                                _ if key == format!("Basic {SECRET}-new:{SECRET}-slot") => {
+                                    headers.get("x-old").is_some_and(|v| v == "static-value" || v == "public")
+                                }
+                                _ => false,
+                            };
+                        if valid { (StatusCode::OK, Json(list())) } else { failed(401) }
+                    }
                     "ok" => (StatusCode::OK, Json(list())),
                     "keyed" if key == format!("Bearer {SECRET}-key") => (StatusCode::OK, Json(list())),
                     "keyed" => failed(401),
@@ -273,6 +287,16 @@ async fn invalid_connections_are_refused_before_any_request() {
         json!({"auth":"header","auth_header":"x-key","headers":{"X-Key":"v"}}),
         json!({"api_key":"a\nb"}),
         json!({"header_templates":{"Authorization":"v"}}),
+        json!({"header_templates":{"Authorization":"Bearer $API_KEY"}}),
+        json!({"auth":"none","header_templates":{"Authorization":"public"},"api_key":null}),
+        json!({"auth":"none","header_templates":{"Authorization":"$API_KEY"},"api_key":null}),
+        json!({"header_templates":{"cookie":"$$API_KEY"}}),
+        json!({"header_templates":{"x-data":"$SECRET_1"}}),
+        json!({"header_templates":{"x-data":"$SECRET_1A"}}),
+        json!({"header_templates":{"Um-Secret-1":"$API_KEY"}}),
+        json!({"headers":{"um-secret-1":"orphan"}}),
+        json!({"auth":"header","auth_header":"um-secret-1"}),
+        json!({"auth":"header","auth_header":"x-key","header_templates":{"X-Key":"$API_KEY"}}),
         json!({"header_templates":{"X-Data":"$UNKNOWN"}}),
         json!({"header_templates":{"X-A":"1","x-a":"2"}}),
         json!({"header_templates":{"X-A":"1"},"headers":{"x-a":"2"}}),
@@ -773,5 +797,48 @@ async fn codex_version_is_per_connection_and_survives_reauthentication() {
     let reset = s.ok("PATCH", &path, &token, json!({"codex_version":""})).await;
     assert_eq!(reset["providers"][0].get("codex_version"), Some(&Value::Null));
     assert_eq!(s.ok("GET", &format!("{path}/models"), &token, Value::Null).await, json!(["account-model"]));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn inline_credentials_are_derived_only_for_the_same_connection() {
+    let s = Server::new().await;
+    let token = s.setup().await;
+    let mut custom = s.custom("inline");
+    custom["auth"] = json!("none");
+    custom["header_templates"] = json!({"Authorization":"Basic ${API_KEY}:$SECRET_1"});
+    custom["headers"] = json!({"um-secret-1":format!("{SECRET}-slot"),"x-old":"static-value"});
+    let checked = s.check(&token, custom.clone()).await;
+    let saved = s.ok("POST", PROVIDERS, &token, json!({"draft_id":checked["draft_id"]})).await;
+    let provider = &saved["providers"][0];
+    assert_eq!(provider["key_source"], "vault");
+    assert_eq!(provider["header_names"], json!(["um-secret-1", "x-old"]));
+    let id = provider["id"].as_str().unwrap();
+    let edit = |connection: &Value| json!({"connection":connection,"replace":id,"keep_credentials":true});
+    let save = async |conn: &Value| {
+        let draft = s.ok("POST", CHECK, &token, edit(conn)).await;
+        s.ok("PATCH", &format!("{PROVIDERS}/{id}"), &token, json!({"draft_id":draft["draft_id"]})).await
+    };
+    let original = s.credentials().await;
+    custom["api_key"] = Value::Null;
+    custom["headers"] = json!({});
+    save(&custom).await;
+    assert_eq!(original, s.credentials().await);
+    custom["api_key"] = json!(format!("{SECRET}-new"));
+    let mut changed = custom.clone();
+    changed["base_url"] = json!(format!("{}/ok", s.up.base));
+    s.fails("POST", CHECK, &token, edit(&changed), 400, "invalid").await;
+    save(&custom).await;
+    assert_ne!(original, s.credentials().await);
+    custom["api_key"] = Value::Null;
+    custom["headers"] = json!({"x-old":""});
+    custom["header_templates"]["x-old"] = json!("public");
+    let result = save(&custom).await;
+    assert_eq!(result["providers"][0]["header_names"], json!(["um-secret-1"]));
+    custom["header_templates"] = json!({});
+    custom["headers"] = json!({});
+    let result = save(&custom).await;
+    assert_eq!(result["providers"][0]["key_source"], "none");
+    assert!(s.credentials().await.is_empty());
     s.finish().await;
 }

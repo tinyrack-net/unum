@@ -26,7 +26,7 @@ impl Protocol {
     }
 }
 mod templates;
-pub(crate) use templates::validate_header_template;
+pub(crate) use templates::{header_fields, legacy_slot, slot};
 mod transport;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

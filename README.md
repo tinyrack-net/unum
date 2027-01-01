@@ -786,9 +786,15 @@ others, including OpenAI over Chat Completions, become Custom with the same
 behavior. Unrecognized data stops startup and is left unchanged. Older server
 versions cannot read the converted settings.
 
-API keys and secret header values go to Vault and are never interpolated.
-Public headers and extra JSON are visible in settings. Never put credentials
-there. Public header values accept `$SESSION_ID` (conversation), `$RUN_ID`
+Presets keep their short forms. Switch to Custom to edit request headers.
+Use Insert in a header value to reference the provider API key, add a secret,
+reuse a secret belonging to this connection, or insert a request variable.
+For example, with automatic authentication off, set `Authorization` to
+`Bearer ${API_KEY}`. For ordinary Bearer authentication just choose Bearer;
+do not also add an Authorization header. API keys and secret values stay in
+Vault; only the reference is shown and the value is not reinterpreted as a
+template. Literal header text and extra JSON are visible in settings. Never
+type credentials there. Header values also accept `$SESSION_ID` (conversation), `$RUN_ID`
 (agent execution), `$MESSAGE_ID` (input batch), `$REQUEST_ID` (HTTP attempt)
 and `$MODEL_ID`. Use `${SESSION_ID}` before a suffix or `$$` for a literal `$`.
 For example, OpenCode Go supplies `x-opencode-session: $SESSION_ID`. Discovery
@@ -797,8 +803,9 @@ options only; Unum owns messages, tools, model selection and streaming.
 
 Choose None for unauthenticated servers. Editing the name or per-model settings needs
 no check. Changing the endpoint can keep the saved credentials only if the address and
-authentication stay the same; replacing credentials replaces the entire set. The
-server default is offered during setup only and sends the environment key only to the
+authentication stay the same. Custom connections can keep unchanged secrets while
+replacing others. Removing the last reference to an inserted secret removes it
+from the new credential set when saved. The server default is offered during setup only and sends the environment key only to the
 configured endpoint. Bifrost requests an
 empty gateway MCP selection so Unum owns its tools.
 

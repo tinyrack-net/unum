@@ -6,6 +6,7 @@ use crate::{
 use reqwest::{Client, RequestBuilder, header::HeaderMap, redirect::Policy};
 use std::time::Duration;
 use unum_proto::vault::ProxyRequest;
+use vault::ProviderPart;
 
 #[derive(Clone)]
 pub(super) struct Transport {
@@ -17,6 +18,7 @@ pub(super) struct Transport {
     pub(super) context: super::templates::Context,
     templates: std::collections::BTreeMap<String, String>,
     extra: serde_json::Map<String, serde_json::Value>,
+    legacy_slot: bool,
     proxy: Option<(Vault, uuid::Uuid, std::collections::BTreeMap<String, String>)>,
 }
 
@@ -41,6 +43,7 @@ impl Transport {
             inference: vault::llm_stream_client().expect("LLM streaming client"),
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
             headers,
+            legacy_slot: false,
             proxy: None,
             context: super::templates::Context::new(uuid::Uuid::new_v4(), String::new()),
             templates: Default::default(),
@@ -61,6 +64,7 @@ impl Transport {
         } else {
             Self::new(endpoint.base_url, HeaderMap::new(), None)
         };
+        t.legacy_slot = super::legacy_slot(p);
         t.templates = endpoint.header_templates;
         t.context = super::templates::Context::new(session, model);
         t.extra = endpoint.extra_body;
@@ -68,11 +72,13 @@ impl Transport {
             let mut templates = std::collections::BTreeMap::new();
             if p.bearer && endpoint.auth == "header" {
                 templates.insert(endpoint.auth_header, "{token}".into());
-            } else if p.bearer {
+            } else if p.bearer && endpoint.auth == "bearer" {
                 templates.insert("authorization".into(), "Bearer {token}".into());
             }
             for name in &p.header_names {
-                templates.insert(name.clone(), format!("{{{name}}}"));
+                if !super::slot(name) {
+                    templates.insert(name.clone(), format!("{{{name}}}"));
+                }
             }
             t.proxy = Some((vault.clone(), id, templates));
         }
@@ -88,11 +94,24 @@ impl Transport {
     }
 
     async fn dispatch(&self, builder: RequestBuilder, inference: bool) -> anyhow::Result<reqwest::Response> {
+        anyhow::ensure!(
+            !self.legacy_slot,
+            "Replace provider credentials containing legacy reserved header names"
+        );
         let mut req = builder.build()?;
         let request = uuid::Uuid::new_v4();
+        let mut secret = std::collections::BTreeMap::new();
         for (name, template) in &self.templates {
             let value = self.context.render(template, request)?;
-            req.headers_mut().insert(reqwest::header::HeaderName::try_from(name.as_str())?, value);
+            if let [ProviderPart::Literal(public)] = value.as_slice() {
+                req.headers_mut()
+                    .insert(reqwest::header::HeaderName::try_from(name.as_str())?, public.parse()?);
+            } else {
+                anyhow::ensure!(
+                    self.proxy.is_some() && secret.insert(name.clone(), value).is_none(),
+                    "Invalid provider credentials"
+                );
+            }
         }
         let Some((vault, id, templates)) = &self.proxy else {
             let client = if inference { &self.inference } else { &self.http };
@@ -118,6 +137,11 @@ impl Transport {
             secret_headers: templates.clone(),
             body,
         };
+        // Only inline secrets opt into the strict reflected-value filter. A
+        // short local preset key could otherwise match ordinary JSON or SSE.
+        if !secret.is_empty() {
+            return Ok(vault.proxy_client().provider_response(request, secret, inference).await?);
+        }
         let (head, rest) = if inference {
             vault.proxy_client().proxy_llm_stream(&request).await?
         } else {

@@ -53,6 +53,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
   late final windows = {...saved.modelOverrides};
   late final efforts = {...saved.modelEfforts};
   ConnectionIssue? issue;
+  bool showErrors = false;
 
   /// Verified but not saved yet, so a failed save can be retried as it is.
   ConnectionDraft? draft;
@@ -61,7 +62,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
 
   @override
   bool get saving => busy;
-  bool get _connectionDirty => form.edited || draft != null;
+  bool get _connectionDirty => form.edited || draft != null || form.signIn != null;
   bool get _needsCheck => draft == null && (form.changed || form.signIn != null);
   ConnectionIssue? get _validation => _needsCheck ? form.validate(context.l10n) : null;
   bool get valid => name.text.trim().isNotEmpty && !invalidVersion && _validation == null;
@@ -80,10 +81,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
   void initState() {
     super.initState();
     protect(widget.session, SettingsDraft.provider);
-    name.addListener(_rename);
   }
-
-  void _rename() => setState(() {});
 
   @override
   void dispose() {
@@ -102,6 +100,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
     final old = form;
     setState(() {
       form = ConnectionForm.saved(saved, custom: custom);
+      showErrors = false;
       issue = null;
       draft = null;
     });
@@ -174,8 +173,25 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
     form.focusIssue(issue);
   }
 
+  void revealErrors() {
+    if (!mounted || busy || commandBusy || !dirty || valid) return;
+    setState(() {
+      showErrors = true;
+      issue = null;
+    });
+    if (name.text.trim().isEmpty) {
+      form.nameFocus.requestFocus();
+    } else {
+      form.focusIssue(_validation);
+    }
+  }
+
   Future<void> save() async {
-    if (!mounted || _closing || commandBusy || !dirty || !valid) return;
+    if (!mounted || _closing || commandBusy || !dirty) return;
+    if (!valid) {
+      revealErrors();
+      return;
+    }
     final codexVersion = versionDefault == null || version.text == (saved.codexVersion ?? '')
         ? null
         : version.text;
@@ -186,9 +202,8 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
     if (_needsCheck) {
       try {
         connection = form.connection(l);
-      } on ConnectionIssue catch (e) {
-        setState(() => issue = e);
-        form.focusIssue(e);
+      } on ConnectionIssue {
+        revealErrors();
         return;
       }
     }
@@ -200,6 +215,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
         try {
           if (connection != null) {
             draft = await api.checkConnection(connection, replace: providerId, keepCredentials: keep);
+            if (mounted) form.clearSecrets();
           }
         } on ApiException catch (e) {
           return _failed(e);
@@ -232,6 +248,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
       key: _mutation,
       onStart: () {
         _removing = false;
+        showErrors = false;
         issue = null;
       },
     );
@@ -288,6 +305,7 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
           label: issue?.retry ?? false ? l.routerRetry : l.commonSave,
           dirty: dirty,
           valid: valid,
+          onInvalidSubmit: revealErrors,
           busy: busy || commandActive(_signIn),
           showSaveProgress: !_removing && !commandActive(_signIn),
           save: save,
@@ -298,7 +316,9 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
             form: form,
             name: name,
             busy: busy,
-            issue: issue ?? (busy ? null : _validation),
+            issue: issue ?? (showErrors ? _validation : null),
+            showErrors: showErrors,
+            onRename: () => setState(() => issue = null),
             onChanged: _changed,
             onSubmit: save,
             onSignIn: signIn,
@@ -314,7 +334,8 @@ class _ProviderEditorState extends State<ProviderEditor> with CommandLane, Setti
                   enabled: !busy,
                   placeholder: defaultValue,
                   inlineValue: true,
-                  errorText: invalidVersion ? l.providerCodexVersionInvalid : null,
+                  reserveErrorSpace: true,
+                  errorText: showErrors && invalidVersion ? l.providerCodexVersionInvalid : null,
                   textInputAction: TextInputAction.done,
                   onChanged: (_) => setState(() => issue = null),
                   onSubmitted: (_) => save(),

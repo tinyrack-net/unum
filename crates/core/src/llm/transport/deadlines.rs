@@ -27,7 +27,7 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
                     kind: SecretKind::ApiToken,
                     name: "test".into(),
 
-                    fields: [("token".into(), "fixture".into())].into(),
+                    fields: [("token".into(), "x".into())].into(),
                 },
                 &origin,
             )
@@ -58,7 +58,7 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
         while !request.windows(4).any(|s| s == b"\r\n\r\n") {
             assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
         }
-        assert_eq!(String::from_utf8(request).unwrap().contains("Bearer fixture"), authenticated);
+        assert_eq!(String::from_utf8(request).unwrap().contains("Bearer x"), authenticated);
         socket
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
@@ -82,6 +82,7 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
         Scenario::Heartbeats => (20, 300), // 4000s, well beyond the old 30 minute cap
         Scenario::Discovery => (0, if authenticated { 120 } else { 300 }),
     };
+    // The short local preset key also occurs in unrelated SSE payloads.
     let payload = if matches!(scenario, Scenario::Heartbeats) { ": alive\n\n" } else { "data: x\n\n" };
     let frame = format!("{:x}\r\n{payload}\r\n", payload.len());
     for _ in 0..chunks {

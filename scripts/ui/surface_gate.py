@@ -92,10 +92,13 @@ def check(page, origin, folder):
     # the browser's editable semantics extend outside the visual bounds.
     # Rows can start on half pixels. Rasterize the logical
     # rectangle outwards, while checking the exact logical target height.
+    # One reserved feedback line: 12 label + 17/19 control + 18 support,
+    # plus 16 vertical padding and two 4px gaps. Both fields use this rail.
+    field_height = 73 if page.viewport_size['width'] == 390 else 71
     url_y = bounds(url)[1]
-    if (top, bottom) != (floor(url_y), ceil(url_y + 56)):
-        raise AssertionError(f'URL row should be 56px, got {url_paint}')
-    next_y = url_y + 56 + 1
+    if (top, bottom) != (floor(url_y), ceil(url_y + field_height)):
+        raise AssertionError(f'URL row should be {field_height}px, got {url_paint}')
+    next_y = url_y + field_height + 1
     heading = page.get_by_role('heading', name='인증', exact=True)
     heading_y = bounds(heading)[1]
     if '비워 두면 기존 키를 유지합니다.' not in page.locator('body').aria_snapshot():
@@ -156,10 +159,10 @@ def check(page, origin, folder):
     # Exclude the two rounded end caps from the vertical sample. Verify the
     # full horizontal span separately along the straight center line.
     key_paint = diff.crop((inner_left, 0, inner_right, idle.height)).getbbox()
-    center = floor(next_y + 28)
+    center = floor(next_y + field_height/2)
     span = diff.crop((0, center, idle.width, center+1)).getbbox()
-    if key_paint != (0, floor(next_y), inner_right-inner_left, ceil(next_y+56)) or span != (left,0,right,1):
-        raise AssertionError(f'Key must keep guidance outside its 56px target: {key_paint}')
+    if key_paint != (0, floor(next_y), inner_right-inner_left, ceil(next_y+field_height)) or span != (left,0,right,1):
+        raise AssertionError(f'Key must keep guidance outside its {field_height}px target: {key_paint}')
     print(folder.name, 'URL and key', url_paint, key_paint, flush=True)
     protocol = button('API 프로토콜')
     x, y, _, _ = bounds(protocol)

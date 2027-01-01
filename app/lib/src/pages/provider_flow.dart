@@ -37,7 +37,20 @@ class ConnectionFlow extends ChangeNotifier {
   ConnectionForm? form;
   LlmPreset? _preset;
   ConnectionDraft? draft;
+  // Server feedback is independent from live validation after a failed submit.
   ConnectionIssue? issue;
+  bool showErrors = false;
+
+  void revealErrors() {
+    if (busy || signingIn) return;
+    final error = validate(currentMessages);
+    if (error == null) return;
+    issue = null;
+    showErrors = true;
+    form?.focusIssue(error);
+    notifyListeners();
+  }
+
   final name = TextEditingController(), model = TextEditingController();
   bool manual = false;
   String connectedTo = '';
@@ -78,6 +91,7 @@ class ConnectionFlow extends ChangeNotifier {
   void _replace(ConnectionForm? next) {
     final old = form;
     form = next;
+    showErrors = false;
     issue = null;
     draft = null;
     _choosing = false;
@@ -188,10 +202,8 @@ class ConnectionFlow extends ChangeNotifier {
     final LlmConnection connection;
     try {
       connection = current.connection(currentMessages);
-    } on ConnectionIssue catch (e) {
-      issue = e;
-      current.focusIssue(e);
-      notifyListeners();
+    } on ConnectionIssue {
+      revealErrors();
       return;
     }
     if (current.kind == ConnectionKind.account) {
@@ -208,6 +220,7 @@ class ConnectionFlow extends ChangeNotifier {
     final generation = ++_generation;
     bool current() => !_disposed && generation == _generation;
     checking = true;
+    showErrors = false;
     issue = null;
     notifyListeners();
     try {
@@ -238,8 +251,7 @@ class ConnectionFlow extends ChangeNotifier {
   Future<void> finish() async {
     if (busy || !_choosing || unlisted || draft == null) return;
     if (model.text.trim().isEmpty) {
-      issue = ConnectionIssue(currentMessages.modelMissing, field: ConnectionField.model);
-      notifyListeners();
+      revealErrors();
       return;
     }
     await _save();
@@ -249,6 +261,7 @@ class ConnectionFlow extends ChangeNotifier {
     final pending = draft!;
     final typed = name.text.trim();
     saving = true;
+    showErrors = false;
     issue = null;
     notifyListeners();
     try {
@@ -285,7 +298,7 @@ class ConnectionFlow extends ChangeNotifier {
     notifyListeners();
   }
 
-  void modelChanged() {
+  void metadataChanged() {
     issue = null;
     notifyListeners();
   }
@@ -413,7 +426,7 @@ class ConnectionStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final issue = flow.issue ?? (flow.busy ? null : flow.validate(l));
+    final issue = flow.issue ?? (flow.showErrors ? flow.validate(l) : null);
     if (flow.stage == ConnectionStage.connect) {
       final form = flow.form!;
       return ConnectionFields(
@@ -421,7 +434,9 @@ class ConnectionStep extends StatelessWidget {
         name: form.kind == ConnectionKind.custom ? flow.name : null,
         busy: flow.busy,
         issue: issue,
+        showErrors: flow.showErrors,
         onChanged: flow.changed,
+        onRename: flow.metadataChanged,
         onSubmit: flow.connect,
         onSignIn: flow.signIn,
         signingIn: flow.signingIn,
@@ -450,7 +465,7 @@ class ConnectionStep extends StatelessWidget {
               enabled: !flow.busy,
               errorText: wrong,
               onManual: flow.setManual,
-              onChanged: flow.modelChanged,
+              onChanged: flow.metadataChanged,
               onSubmitted: flow.finish,
             ),
           ),
@@ -465,7 +480,7 @@ TRButton connectionAction(AppLocalizations l, ConnectionFlow flow, {String? fini
   return TRButton(
     intent: AppAction.commit,
     loading: flow.busy,
-    onPressed: flow.busy || flow.signingIn || flow.validate(l) != null
+    onPressed: flow.busy || flow.signingIn
         ? null
         : (flow.unlisted
               ? flow.relist
@@ -502,9 +517,8 @@ class _AddConnectionPageState extends State<AddConnectionPage> with SettingsEdit
   @override
   bool get saving => flow.saving;
   @override
-  // Picking a preset with a usable default endpoint is itself enough to connect.
-  bool get dirty =>
-      flow.dirty || (flow.stage == ConnectionStage.connect && flow.validate(context.l10n) == null);
+  // Selecting a provider starts a new draft, even if the key is still missing.
+  bool get dirty => flow.stage == ConnectionStage.connect || flow.dirty;
 
   @override
   Future<bool> confirmExit() => flow.dirty || saving ? super.confirmExit() : Future.value(true);
@@ -574,6 +588,7 @@ class _AddConnectionPageState extends State<AddConnectionPage> with SettingsEdit
                 : l.requestConnect,
             dirty: dirty,
             valid: flow.validate(l) == null,
+            onInvalidSubmit: flow.revealErrors,
             busy: flow.busy || flow.signingIn,
             showSaveProgress: !flow.signingIn,
             save: flow.unlisted

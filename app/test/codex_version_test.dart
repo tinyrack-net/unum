@@ -64,12 +64,16 @@ void main() {
     final server = await openProvider(t, _account());
     for (final bad in ['1.2', '1.2.3.4', '00.1.2', '1.02.3', '1.2.03', '1.2.100000', 'v1.2.3', '1.2.-3']) {
       await type(t, field, bad);
+      if (bad == '1.2') {
+        expect(errorOf(t, field), isNull);
+        await press(t, l.commonSave);
+      }
       expect(errorOf(t, field), l.providerCodexVersionInvalid, reason: bad);
     }
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
     expect(server.sent(_patch), isEmpty);
-    expect(t.widget<TRIconButton>(headerAction(l.commonSave)).onPressed, isNull);
+    expect(t.widget<TRIconButton>(headerAction(l.commonSave)).onPressed, isNotNull);
     await type(t, field, '99999.0.10000');
     expect(errorOf(t, field), isNull);
     await press(t, l.commonSave);

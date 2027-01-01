@@ -54,7 +54,8 @@ void main() {
     await press(t, l.providerWindowCustom);
     final tokens = find.byKey(const ValueKey('provider-window-tokens'));
     await type(t, tokens, '1023');
-    expect(apply().onPressed, isNull);
+    expect(errorOf(t, tokens), isNull);
+    await press(t, 'Apply');
     expect(errorOf(t, tokens), l.providerWindowRange);
     await type(t, tokens, '64000');
     await press(t, l.modelEffort);
@@ -100,7 +101,7 @@ void main() {
     for (final (input, output) in [('1023', '0'), ('100000001', '100000001'), ('1.5', 'a')]) {
       await type(t, maxInput, input);
       await type(t, maxOutput, output);
-      expect(t.widget<TRIconButton>(headerAction('Apply')).onPressed, isNull);
+      await press(t, 'Apply');
       expect(errorOf(t, maxInput), l.providerWindowRange);
       expect(errorOf(t, maxOutput), l.providerOutputRange);
     }
@@ -132,10 +133,11 @@ void main() {
     expect(apply().onPressed, isNull);
     for (final text in ['0', '0256', '256']) {
       await type(t, maxOutput, text);
-      expect(apply().onPressed, isNull);
+      expect(apply().onPressed, text == '0' ? isNotNull : isNull);
       await t.testTextInput.receiveAction(TextInputAction.done);
       await t.pumpAndSettle();
       expect(maxOutput, findsOneWidget);
+      expect(errorOf(t, maxOutput), text == '0' ? l.providerOutputRange : null);
     }
     await type(t, maxOutput, '512');
     final submit = apply().onPressed!;
@@ -179,6 +181,9 @@ void main() {
     await t.pumpAndSettle();
     await press(t, 'Enter a model not in the list');
     await type(t, modelId, 'typed');
+    expect(find.text(l.providerModelSettingRequired), findsNothing);
+    await press(t, 'Apply');
+    expect(find.text(l.providerModelSettingRequired), findsOneWidget);
     await press(t, l.modelEffort);
     await press(t, 'High');
     await press(t, 'Apply');
