@@ -22,6 +22,8 @@ import sys
 
 from playwright.async_api import Page, async_playwright
 
+from setup_ui import finish_setup
+
 BASE = sys.argv[1].rstrip("/")
 # Scripted for scripts/mock_llm.py: a slow reply that runs until stopped.
 ESSAY = "Write a long essay about the history of computing @slow 0.05 computing*600"
@@ -104,12 +106,10 @@ async def setup(page: Page):
     await button(page, "Continue")
     await button(page, "Continue")
     check(not discovery, "setup code verification does not query a model provider")
-    if PART == "phone":
-        await button(page, "Set up later")
-    else:
+    if PART != "phone":
         await button(page, "Server defaults")
         check(await wait_text(page, "Connected to Server defaults.", 10), "the server connection lists its models")
-        await button(page, "Finish setup")
+    await finish_setup(page, skip_model=PART == "phone")
     await page.wait_for_timeout(2000)
     check(path(page) == "/", f"setup lands on the chat ({path(page)})")
     if PART == "phone":

@@ -128,6 +128,46 @@ pub(super) async fn record_manual(pool: &AnyPool) -> Result<()> {
     Ok(())
 }
 
+/// An explicit address change may retire the identity but must retain the original
+/// protection keys. Only revoked, push-blocked device records may survive it.
+async fn fresh_key_policy(conn: &mut sqlx::AnyConnection) -> Result<bool> {
+    let restore: i64 = sqlx::query_scalar(
+        "SELECT s.restore_keys FROM connect_settings s CROSS JOIN connect_registration r
+        WHERE s.slot=1 AND r.slot=1 AND r.origin_revision=s.origin_revision
+        AND (s.restore_keys=0 OR (s.custom_origin=1 AND s.origin_revision>0))
+        AND r.generation='' AND length(r.sealed)=0
+        AND NOT EXISTS (SELECT 1 FROM connect_devices
+            WHERE s.restore_keys<>1 OR push<>0 OR remote<>0 OR push_blocked<>1)
+        AND NOT EXISTS (SELECT 1 FROM push_targets)
+        AND NOT EXISTS (SELECT 1 FROM push_subscriptions)
+        AND NOT EXISTS (SELECT 1 FROM connect_invites)
+        AND NOT EXISTS (SELECT 1 FROM connect_delivery_targets)
+        AND NOT EXISTS (SELECT 1 FROM connect_deliveries)
+        AND NOT EXISTS (SELECT 1 FROM connect_remote_targets)
+        AND NOT EXISTS (SELECT 1 FROM connect_remotes)",
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(invalid)?;
+    Ok(restore == 0)
+}
+
+/// Hold the Core writer lock across provisioning. Neither a missing singleton nor a
+/// legacy or damaged installation is evidence of first use.
+pub(super) async fn allow_key_creation(conn: &mut sqlx::AnyConnection) -> Result<bool> {
+    sqlx::query("UPDATE connect_identity SET state='fresh' WHERE slot=1 AND state='fresh'")
+        .execute(&mut *conn)
+        .await?;
+    let state: String = sqlx::query_scalar(
+        "SELECT i.state FROM connect_identity i CROSS JOIN connect_registration r
+        CROSS JOIN connect_settings s WHERE s.slot=1 AND i.slot=1 AND r.slot=1
+        AND i.origin_revision=s.origin_revision AND r.origin_revision=s.origin_revision AND ((i.state='fresh' AND length(i.sealed)=0)
+        OR (i.state='ready' AND length(i.sealed) BETWEEN 30 AND 8192
+            AND ((r.generation='' AND length(r.sealed)=0) OR (length(r.generation)=36 AND length(r.sealed)=60))))",
+    ).fetch_optional(&mut *conn).await?.ok_or_else(invalid)?;
+    if state == "fresh" { fresh_key_policy(conn).await } else { Ok(false) }
+}
+
 /// `None` leaves disabled and manual modes untouched. Reject even partial
 /// manual settings; the caller must also rule out unrecorded manual history.
 pub(crate) async fn prepare(
@@ -143,46 +183,50 @@ pub(crate) async fn prepare(
     sqlx::query("UPDATE connect_identity SET state='fresh' WHERE slot=1 AND state='fresh'")
         .execute(&mut *tx)
         .await?;
+    let identity = prepare_locked(&mut tx, protector).await?;
+    tx.commit().await?;
+    Ok(Some(identity))
+}
+
+/// Keep the consent check, key selection and identity publication in one Core transaction.
+pub(super) async fn prepare_locked(
+    conn: &mut sqlx::AnyConnection,
+    protector: &IdentityProtector,
+) -> Result<Prepared> {
     let (state, sealed): (String, Vec<u8>) =
-        sqlx::query_as("SELECT state,sealed FROM connect_identity WHERE slot=1").fetch_one(&mut *tx).await?;
+        sqlx::query_as("SELECT state,sealed FROM connect_identity WHERE slot=1")
+            .fetch_one(&mut *conn)
+            .await?;
     let identity = match state.as_str() {
         "ready" => {
             let restored = protector.restore(sealed)?;
             let conflict = sqlx::query(
                 "SELECT 1 WHERE EXISTS (SELECT 1 FROM connect_delivery_targets WHERE server_id <> $1)
-                OR EXISTS (SELECT 1 FROM connect_remote_targets WHERE server_id <> $1)",
+                OR EXISTS (SELECT 1 FROM connect_remote_targets WHERE server_id <> $1)
+                OR EXISTS (SELECT 1 FROM push_targets WHERE server_id <> $1)",
             )
             .bind(restored.server_id.to_string())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await?;
             ensure!(conflict.is_none(), "Connect targets reference a different server identity");
             restored
         }
         "fresh" if sealed.is_empty() => {
-            let existing = sqlx::query(
-                "SELECT 1 WHERE EXISTS (SELECT 1 FROM connect_devices)
-                OR EXISTS (SELECT 1 FROM connect_invites)
-                OR EXISTS (SELECT 1 FROM connect_delivery_targets)
-                OR EXISTS (SELECT 1 FROM connect_remote_targets)",
-            )
-            .fetch_optional(&mut *tx)
-            .await?;
-            ensure!(existing.is_none(), "existing Connect state requires original manual identity");
+            fresh_key_policy(conn).await?;
             let sealed = protector.generate()?;
             let identity = protector.restore(sealed.clone())?;
             let written = sqlx::query(
                 "UPDATE connect_identity SET state='ready', sealed=$1 WHERE slot=1 AND state='fresh'",
             )
             .bind(sealed)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
             ensure!(written.rows_affected() == 1, invalid());
             identity
         }
         _ => return Err(invalid()),
     };
-    tx.commit().await?;
-    Ok(Some(identity))
+    Ok(identity)
 }
 
 #[cfg(test)]

@@ -393,7 +393,12 @@ class SettingsCategoryList extends StatelessWidget {
     final keywords = switch (c) {
       SettingsCategory.account => [if (account?.hasOidc == true) 'OIDC'],
       SettingsCategory.users => [if (session.status?.oidcOnly == false) l.accountCreate],
-      SettingsCategory.connect => [l.connectAdminRemote, l.connectAdminMobile],
+      SettingsCategory.connect => [
+        l.connectAdminRemote,
+        l.connectAdminMobile,
+        l.connectProvider,
+        l.connectRemote,
+      ],
       SettingsCategory.thisDevice => [l.mcpLocalLink],
       SettingsCategory.general || SettingsCategory.files || SettingsCategory.about => <String>[],
       SettingsCategory.model => [l.modelKey, l.modelProvider],

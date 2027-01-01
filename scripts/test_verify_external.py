@@ -68,8 +68,9 @@ class ExternalTests(unittest.TestCase):
                          '0057_connect_identity.sql', '0058_connect_registration.sql',
                          '0059_connect_settings.sql', '0060_connect_platform.sql',
                          '0061_connect_push_control.sql', '0062_push_subscriptions.sql', '0063_push_only.sql',
-                         '0064_connect_capabilities.sql'):
+                         '0064_connect_capabilities.sql', '0065_connect_origin.sql'):
                 db.executescript((migrations / name).read_text(encoding='utf-8'))
+            db.executescript((ext.ROOT / 'crates/vault/migrations/sqlite/0007_connect_keys.sql').read_text())
         return db
 
     def spawn(self, argv, **kwargs):
@@ -128,7 +129,8 @@ class ExternalTests(unittest.TestCase):
                 if sql.startswith(('INSERT INTO sessions', 'UPDATE connect_identity')) and not hasattr(self, 'db'):
                     self.db = self.connect_db(False)
                 if sql.startswith('INSERT INTO sessions') or 'connect_' in sql or 'push_targets' in sql or 'push_subscriptions' in sql:
-                    self.assertEqual(argv[argv.index('-d') + 1], 'restored_unum' if self.restored else 'unum')
+                    target = 'vault' if 'vault_connect_keys' in sql else 'unum'
+                    self.assertEqual(argv[argv.index('-d') + 1], ('restored_' if self.restored else '') + target)
                     row = self.db.execute(sql).fetchone()
                     if row:
                         output = '|'.join(map(str, row)).encode()
@@ -270,6 +272,8 @@ class ExternalTests(unittest.TestCase):
         db.execute('DELETE FROM sessions WHERE id IN (?,?)', (ext.KEEP_DEVICE, ext.DROP_DEVICE))
         for change in ['DELETE FROM connect_registration',
                        'UPDATE connect_registration SET sealed=zeroblob(60)',
+                       "UPDATE connect_registration SET generation='',sealed=zeroblob(0),origin_revision=2",
+                       "UPDATE connect_identity SET state='fresh',sealed=zeroblob(0),origin_revision=2",
                        "UPDATE connect_registration SET generation='',sealed=zeroblob(0)"]:
             with self.subTest(change=change), self.assertRaises(sqlite3.IntegrityError):
                 db.execute(change)
@@ -302,11 +306,12 @@ class ExternalTests(unittest.TestCase):
 
     def test_connect_settings_are_disabled_on_upgrade_and_verified_on_restore(self):
         db = self.connect_db(False)
-        self.assertEqual(db.execute('SELECT enabled,origin,policy,revision FROM connect_settings').fetchall(),
-                         [(0, None, 0, 0)])
+        self.assertEqual(db.execute('SELECT enabled,origin,policy,revision,custom_origin,restore_keys,origin_revision FROM connect_settings').fetchall(),
+                         [(0, None, 0, 0, 0, 0, 0)])
         for sql in ext.connect_seed():
             db.execute(sql)
-        for change in ['enabled=1,remote_access_enabled=1', 'enabled=1,mobile_notifications_enabled=1', 'revision=1', 'policy=2', "origin='https://other.invalid'"]:
+        for change in ['enabled=1,remote_access_enabled=1', 'enabled=1,mobile_notifications_enabled=1',
+                       'custom_origin=0', 'restore_keys=0', 'origin_revision=2', 'revision=1', 'policy=2', "origin='https://other.invalid'"]:
             with self.subTest(change=change):
                 db.execute('SAVEPOINT consent')
                 db.execute('UPDATE connect_settings SET ' + change)

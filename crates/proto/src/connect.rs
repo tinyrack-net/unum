@@ -593,9 +593,28 @@ pub struct ConnectSettings {
     pub mobile_notifications_enabled: bool,
     pub revision: i64,
     pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_origin: Option<String>,
 }
 
-/// The server compares the echoed origin against its own build configuration.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupExternalServices {
+    pub origin: String,
+    pub policy: i64,
+    pub remote_access_enabled: bool,
+    pub mobile_notifications_enabled: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeConnectOrigin {
+    pub revision: i64,
+    pub origin: String,
+    pub policy: i64,
+}
+
+/// The server compares the echoed origin against its own saved configuration.
 /// This field is never a target for network requests.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -632,6 +651,7 @@ mod settings_tests {
                 enabled: false,
                 revision: 7,
                 origin: None,
+                default_origin: None,
             };
             assert_eq!(
                 to_value(data).unwrap(),

@@ -290,13 +290,23 @@ def connect_targets(ident):
 
 def connect_seed():
     # Opaque synthetic bytes only. This test covers dump/restore, not key access.
+    yield f"""UPDATE connect_identity SET state='ready',sealed=decode('{'ac' * 64}','hex')
+        WHERE slot=1 AND state='fresh' AND length(sealed)=0"""
+    yield f"""UPDATE connect_registration SET generation='00000000-0000-4000-8000-000000000065',
+        sealed=decode('{'ab' * 60}','hex') WHERE slot=1 AND generation='' AND length(sealed)=0"""
+    # Exercise the one-time origin transition on both database engines.
+    yield """UPDATE connect_settings SET custom_origin=1,restore_keys=1,origin_revision=1,
+        origin='https://relay.invalid',policy=1,revision=1
+        WHERE slot=1 AND enabled=0 AND revision=0 AND origin IS NULL AND custom_origin=0 AND restore_keys=0"""
+    yield "UPDATE connect_registration SET generation='',sealed=decode('','hex'),origin_revision=1 WHERE slot=1"
+    yield "UPDATE connect_identity SET state='fresh',sealed=decode('','hex'),origin_revision=1 WHERE slot=1"
     yield f"""UPDATE connect_identity SET state='ready',sealed=decode('{'cd' * 64}','hex')
         WHERE slot=1 AND state='fresh' AND length(sealed)=0"""
     yield f"""UPDATE connect_registration SET generation='00000000-0000-4000-8000-000000000058',
         sealed=decode('{'ef' * 60}','hex') WHERE slot=1 AND generation='' AND length(sealed)=0"""
     # Keep this isolated restore scenario explicitly disabled, even after restart.
     yield """UPDATE connect_settings SET enabled=0,origin='https://relay.invalid',policy=1,revision=2
-        WHERE slot=1 AND enabled=0 AND remote_access_enabled=0 AND mobile_notifications_enabled=0 AND policy=0 AND revision=0 AND origin IS NULL"""
+        WHERE slot=1 AND enabled=0 AND remote_access_enabled=0 AND mobile_notifications_enabled=0 AND policy=1 AND revision=1 AND origin_revision=1"""
     # A direct login remains an ordinary session, with no connect_devices row.
     yield f"""INSERT INTO push_targets(owner_id,server_id,device_id,delete_after)
         SELECT owner_id,'{CONNECT_SERVER}','00000000-0000-4000-8000-000000000062',0
@@ -326,14 +336,14 @@ def connect_seed():
 
 
 def connect_state(pg, keep, drop=False):
-    identity = pg(f"""SELECT count(*) FROM connect_identity WHERE slot=1 AND state='ready'
+    identity = pg(f"""SELECT count(*) FROM connect_identity WHERE slot=1 AND state='ready' AND origin_revision=1
         AND sealed=decode('{'cd' * 64}','hex')""")
     require(identity == '1', 'Incorrect restored Connect identity')
-    registration = pg(f"""SELECT count(*) FROM connect_registration WHERE slot=1
+    registration = pg(f"""SELECT count(*) FROM connect_registration WHERE slot=1 AND origin_revision=1
         AND generation='00000000-0000-4000-8000-000000000058' AND sealed=decode('{'ef' * 60}','hex')""")
     require(registration == '1', 'Incorrect restored Connect registration')
     settings = pg("""SELECT count(*) FROM connect_settings WHERE slot=1 AND enabled=0 AND remote_access_enabled=0 AND mobile_notifications_enabled=0
-        AND origin='https://relay.invalid' AND policy=1 AND revision=2""")
+        AND origin='https://relay.invalid' AND policy=1 AND revision=2 AND custom_origin=1 AND restore_keys=1 AND origin_revision=1""")
     require(settings == '1', 'Incorrect restored Connect consent')
     direct = pg(f"""SELECT count(*) FROM push_subscriptions p JOIN sessions s
         ON s.owner_id=p.owner_id AND s.id=p.session_id
@@ -417,6 +427,8 @@ def verify_restore(stack, admin, member, obj, probe, ident):
     def sql(query):
         return stack.pg(query, 'restored_unum')
 
+    require(stack.pg(f"SELECT count(*) FROM vault_connect_keys WHERE slot=1 AND sealed=decode('{'ba' * 93}','hex')",
+                     'restored_vault') == '1', 'Incorrect restored Vault Connect envelope')
     connect_state(sql, True)
     require([d['id'] for d in member.get('connect/devices')] == [KEEP_DEVICE],
             'Incorrect restored Connect devices')
@@ -466,6 +478,7 @@ def scenario(stack, client, mock_port):
     require(stack.pg('SELECT count(*) FROM accounts') == '11', 'Expected 11 accounts')
     for sql in connect_seed():
         stack.pg(sql)
+    stack.pg(f"INSERT INTO vault_connect_keys(slot,sealed) VALUES(1,decode('{'ba' * 93}','hex'))", 'vault')
     connect_state(stack.pg, True, drop=True)
     require(admin.get('connect/devices') == [], 'Shared Connect devices')
     require({d['id'] for d in member.get('connect/devices')} == {KEEP_DEVICE, DROP_DEVICE},

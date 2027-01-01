@@ -30,6 +30,7 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 
 /// One guard per nested settings editor, not one shared flag across routes.
 enum SettingsDraft {
+  connectOrigin,
   browserProfile,
   skill,
   note,

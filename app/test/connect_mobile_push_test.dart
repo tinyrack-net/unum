@@ -126,6 +126,7 @@ class BrokerFixture {
       prepare = true,
       uncertain = false;
   String? local, remote;
+  String providerServer = server;
   int revision = 3;
   Object? tap;
   void Function()? onRead;
@@ -151,7 +152,7 @@ class BrokerFixture {
         200,
         {
           'available': available,
-          'server_id': server,
+          'server_id': providerServer,
           'account_id': account,
           'session_id': login,
           'pending': pending,
@@ -397,6 +398,27 @@ void main() {
         List.filled(3, link ? '/api/events?sparse=true' : direct.activityStream().toString()),
       );
       expect(f.puts, hasLength(1));
+    });
+  }
+  for (final paired in [false, true]) {
+    test('provider switch requires new consent and never rebinds a QR session (paired=$paired)', () async {
+      f = BrokerFixture(connect: paired);
+      await f.enable();
+      f.providerServer = '98765432-1234-4234-8234-123456789abc';
+      f.remote = null;
+      await f.push.refresh();
+      expect(f.push.enabled, isFalse);
+      expect(f.push.canEnable, !paired);
+      await f.signal('brokerTokenChanged');
+      expect(f.puts, hasLength(1));
+      expect(f.actions, isNot(contains('DELETE')));
+      if (!paired) {
+        expect(f.local, isNull);
+        expect(await f.push.requestPermission(), isTrue);
+        await f.push.setEnabled(true);
+        expect(f.push.enabled, isTrue);
+        expect(f.puts.last['previous'], isNull);
+      }
     });
   }
   test('no prompts for unavailable servers or missing plugins', () async {

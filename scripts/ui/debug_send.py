@@ -12,6 +12,8 @@ import sys
 
 from playwright.async_api import async_playwright
 
+from setup_ui import setup_server_defaults
+
 BASE, CODE = sys.argv[1], sys.argv[2]
 
 
@@ -26,16 +28,7 @@ async def main():
         await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
         await page.wait_for_timeout(500)
         sem = page.locator("flt-semantics-host")
-        await sem.get_by_role("textbox").first.click()
-        await page.keyboard.type(CODE)
-        await sem.get_by_role("button", name="Continue").click()
-        await page.wait_for_timeout(1500)
-        for i in range(2):
-            await sem.get_by_role("textbox").nth(i).click()
-            await page.keyboard.type("debug-password-1")
-        for name in ("Continue", "Finish setup"):
-            await sem.get_by_role("button", name=name).click()
-            await page.wait_for_timeout(1200)
+        await setup_server_defaults(page, CODE, "debug-password-1")
         await page.wait_for_timeout(1500)
         box = sem.get_by_role("textbox").last
         await box.click()

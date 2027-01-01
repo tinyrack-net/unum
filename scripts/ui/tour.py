@@ -29,6 +29,8 @@ import sys
 
 from PIL import Image
 from playwright.async_api import Page, async_playwright
+
+from setup_ui import finish_setup
 from setup_fixture import setup
 
 BASE, CODE, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
@@ -552,7 +554,7 @@ async def main():
             await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
             await page.wait_for_timeout(400)
         await shot(page, "03c-setup-model")
-        await click(page, "Finish setup")
+        await finish_setup(page)
         await page.wait_for_timeout(2500)
         await shot(page, "05-chat-empty")
         for size, (w, h) in SIZES.items():

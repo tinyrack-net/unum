@@ -186,7 +186,7 @@ impl ServerIdentity {
     }
 }
 
-fn valid_origin(value: &str) -> bool {
+pub(crate) fn valid_origin(value: &str) -> bool {
     let Ok(url) = Url::parse(value) else { return false };
     value.len() <= 270
         && url.scheme() == "https"

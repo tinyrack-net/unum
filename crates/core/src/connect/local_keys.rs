@@ -29,34 +29,10 @@ pub(super) async fn load(pool: &AnyPool, dir: &Path, vault: &Path) -> Result<Key
 async fn provision(pool: &AnyPool, dir: &Path, vault: &Path) -> Result<Keys> {
     let mut tx = pool.begin().await?;
     ensure!(tx.backend_name() == "SQLite");
-    // As in identity::prepare, serialize the filesystem decision with all
-    // Connect writers, including another process racing the first startup.
-    sqlx::query("UPDATE connect_identity SET state='fresh' WHERE slot=1 AND state='fresh'")
-        .execute(&mut *tx)
-        .await?;
-    let fresh = sqlx::query(
-        "SELECT 1 FROM connect_identity i CROSS JOIN connect_registration r
-        WHERE i.slot=1 AND i.state='fresh' AND length(i.sealed)=0
-        AND r.slot=1 AND r.generation='' AND length(r.sealed)=0
-        AND NOT EXISTS (SELECT 1 FROM connect_devices)
-        AND NOT EXISTS (SELECT 1 FROM connect_invites)
-        AND NOT EXISTS (SELECT 1 FROM connect_delivery_targets)
-        AND NOT EXISTS (SELECT 1 FROM connect_deliveries)
-        AND NOT EXISTS (SELECT 1 FROM connect_remote_targets)
-        AND NOT EXISTS (SELECT 1 FROM connect_remotes)",
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .is_some();
-    if !fresh {
-        ensure!(sqlx::query("SELECT 1 FROM connect_identity i CROSS JOIN connect_registration r
-            WHERE i.slot=1 AND i.state='ready' AND length(i.sealed) BETWEEN 30 AND 8192 AND r.slot=1
-            AND ((r.generation='' AND length(r.sealed)=0) OR (length(r.generation)=36 AND length(r.sealed)=60))")
-            .fetch_optional(&mut *tx).await?.is_some());
-    }
+    let allow_create = super::identity::allow_key_creation(&mut tx).await?;
     // Synchronous and bounded: cancellation cannot release the writer lock
     // while a detached filesystem worker is still publishing a bundle.
-    let keys = open_or_create(dir, vault, fresh)?;
+    let keys = open_or_create(dir, vault, allow_create)?;
     tx.commit().await?;
     Ok(keys)
 }

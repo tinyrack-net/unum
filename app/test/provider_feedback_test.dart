@@ -20,6 +20,8 @@ const _access = {'setup_code': 'CODE', 'setup_ticket': 'ticket'};
 Future<(ConnectionServer, List<String>)> _open(
   WidgetTester t, {
   bool key = true,
+  String? origin,
+  bool mobile = true,
   String url = 'https://server.test/v1',
 }) async {
   final server = ConnectionServer();
@@ -32,6 +34,8 @@ Future<(ConnectionServer, List<String>)> _open(
         'name': 'Unum',
         'version': 'test',
         'configured': false,
+        'setup_connect_origin': ?origin,
+        'setup_mobile_supported': mobile,
         'auth': {'mode': 'oidc'},
         'llm_defaults': {
           'base_url': url,
@@ -61,6 +65,79 @@ class _Backend implements LocalBackend {
 void main() {
   final l = lookupAppLocalizations(const Locale('en'));
 
+  const origin = 'https://relay.example';
+  List<bool?> switches(WidgetTester t) =>
+      t.widgetList<TRSwitch>(find.byType(TRSwitch)).map((s) => s.checked).toList();
+
+  testWidgets('services stay local through Back and can both be declined after skipping the model', (
+    t,
+  ) async {
+    final (server, tokens) = await _open(t, origin: origin);
+    final before = server.calls.length;
+    await press(t, l.setupLater);
+    expect(find.text(l.setupServicesServer(origin)), findsOneWidget);
+    expect(switches(t), [true, true]);
+    await press(t, l.setupServicesDetails);
+    expect(find.text(l.setupMobileDetails, findRichText: true), findsOneWidget);
+    await press(t, l.setupMobile);
+    expect(switches(t), [true, false]);
+    await press(t, l.connectAdminRemote);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await press(t, l.setupLater);
+    expect(switches(t), [false, false]);
+    expect(server.calls, hasLength(before));
+    expect(tokens, isEmpty);
+    await press(t, l.setupFinish);
+    final body = server.sent(_setup).single;
+    expect(body, isNot(contains('connection')));
+    expect(body['external_services'], {
+      'origin': origin,
+      'remote_access_enabled': false,
+      'mobile_notifications_enabled': false,
+      'policy': 1,
+    });
+    expect(tokens, ['token']);
+  });
+
+  testWidgets('OIDC and the verified model survive Back, with mobile only', (t) async {
+    final (server, tokens) = await _open(t, origin: origin);
+    await press(t, l.setupDefaults);
+    await press(t, l.commonContinue);
+    await press(t, l.connectAdminRemote);
+    await press(t, l.commonBack);
+    expect(t.widget<TRSelect<String>>(modelSelect).value, 'server-model');
+    await press(t, l.commonContinue);
+    expect(switches(t), [false, true]);
+    expect(server.sent(_check), hasLength(1));
+    expect(server.sent(_setup), isEmpty);
+    await press(t, l.setupFinish);
+    final body = server.sent(_setup).single;
+    expect(body['setup_ticket'], 'ticket');
+    expect(body['connection'], {'draft_id': 'draft-1', 'default_model': 'server-model'});
+    expect(body['external_services'], {
+      'origin': origin,
+      'remote_access_enabled': false,
+      'mobile_notifications_enabled': true,
+      'policy': 1,
+    });
+    expect(tokens, ['token']);
+  });
+
+  testWidgets('unsupported mobile is neither offered nor enabled', (t) async {
+    final (server, _) = await _open(t, origin: origin, mobile: false);
+    await press(t, l.setupLater);
+    expect(switches(t), [true]);
+    expect(find.text(l.setupMobile), findsNothing);
+    await press(t, l.setupFinish);
+    expect(server.sent(_setup).single['external_services'], {
+      'origin': origin,
+      'remote_access_enabled': true,
+      'mobile_notifications_enabled': false,
+      'policy': 1,
+    });
+  });
+
   testWidgets('the server default connects with its own model preselected', (t) async {
     final (server, tokens) = await _open(t);
     await press(t, l.setupDefaults);
@@ -77,6 +154,7 @@ void main() {
       'default_model': 'server-model',
     });
     expect(server.sent(_setup).single, isNot(contains('provider')));
+    expect(server.sent(_setup).single, isNot(contains('external_services')));
     expect(tokens, ['token']);
   });
 

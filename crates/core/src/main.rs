@@ -232,13 +232,13 @@ async fn serve() -> Result<()> {
         && args.vault_database_url.is_none()
         && args.vault_key_file.is_none())
     .then_some(args.data_dir.as_path());
-    args.connect = connect::Controller::configure(&db.pool, &vault_key, local_dir).await;
-    let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    let hub =
-        Environments::open(args.data_dir.join("environments"), args.hub_database_url.as_deref()).await?;
     let (vault, browser_vault) =
         Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
             .await?;
+    args.connect = connect::Controller::configure(&db.pool, &vault_key, local_dir, &vault).await;
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    let hub =
+        Environments::open(args.data_dir.join("environments"), args.hub_database_url.as_deref()).await?;
     store.migrate_llm().await?;
     api::connections::recover(&store, &vault).await?;
     // Migrate delegation before the notes API can replace the old feature settings.

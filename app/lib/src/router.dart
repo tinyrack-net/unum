@@ -33,6 +33,8 @@ import 'pages/instructions_page.dart';
 import 'pages/prompts_page.dart';
 import 'pages/system_prompts_page.dart';
 import 'session.dart';
+import 'core_client.dart' show ConnectServiceSettings;
+import 'connect/origin_editor.dart';
 import 'settings_framework.dart';
 import 'shell_layout.dart';
 import 'widgets.dart';
@@ -486,6 +488,20 @@ GoRoute _categoryRoute(
             draft: child == SettingsCategory.instructions ? SettingsDraft.instructions : null,
           ),
         _agentEditor(session),
+      ],
+      SettingsCategory.connect => [
+        _detail(
+          session,
+          'origin',
+          (s) => ConnectOriginEditor(
+            session: session,
+            reviewed: s.extra is ConnectServiceSettings ? s.extra as ConnectServiceSettings : null,
+          ),
+          redirect: (_, state) => state.extra is ConnectServiceSettings
+              ? null
+              : Routes.settingsCategory(SettingsCategory.connect),
+          draft: SettingsDraft.connectOrigin,
+        ),
       ],
       SettingsCategory.model => [
         _detail(

@@ -1,10 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/connect/origin_editor.dart';
+import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/connect/read_client.dart';
 import 'package:unum_app/src/connect/settings.dart';
 import 'package:unum_app/src/core_client.dart';
@@ -15,12 +18,15 @@ class AdminFixture {
   bool remote = false, mobile = false, supported = true, legacy = false;
   int revision = 4, reads = 0, getStatus = 200, putStatus = 200;
   String? state;
+  bool provider = true;
+  String origin = ConnectServiceSettings.officialOrigin;
   bool lost = false;
   final writes = <Map<String, dynamic>>[];
   Map<String, dynamic> get snapshot => {
     'state': state ?? (remote || mobile ? 'active' : 'disabled'),
     'push_supported': supported,
-    'origin': 'https://connect.unum.tinyrack.net',
+    'origin': origin,
+    if (provider) 'default_origin': ConnectServiceSettings.officialOrigin,
     'revision': revision,
     'enabled': remote || mobile,
     if (!legacy) 'remote_access_enabled': remote,
@@ -42,9 +48,11 @@ class AdminFixture {
         200,
       );
     }
-    expect(r.url.path, '/api/connect/settings');
+    final changingOrigin = r.url.path == '/api/connect/origin';
+    if (!changingOrigin) expect(r.url.path, '/api/connect/settings');
     expect(r.followRedirects, isFalse);
     if (r.method == 'GET') {
+      expect(changingOrigin, isFalse);
       reads++;
       return http.Response(jsonEncode(snapshot), getStatus);
     }
@@ -53,20 +61,60 @@ class AdminFixture {
     writes.add(body);
     if (putStatus != 200) return http.Response('', putStatus);
     revision++;
-    remote = body['remote_access_enabled'] as bool;
-    mobile = body['mobile_notifications_enabled'] as bool;
+    if (changingOrigin) {
+      origin = body['origin'] as String;
+      remote = mobile = false;
+    } else {
+      remote = body['remote_access_enabled'] as bool;
+      mobile = body['mobile_notifications_enabled'] as bool;
+    }
     return http.Response(lost ? '{}' : jsonEncode(snapshot), 200);
   }
 }
 
-Future<AppLocalizations> openAdmin(WidgetTester t, AdminFixture f) async {
-  await t.pumpWidget(
-    MaterialApp(
-      localizationsDelegates: appDelegates,
-      theme: TinyrackTheme.light(),
-      home: Scaffold(body: ConnectSettings(api: f.api)),
-    ),
+class _AdminSession extends AppSession {
+  _AdminSession(this.api) : super.demo();
+  @override
+  final CoreApi api;
+}
+
+Widget adminApp(AdminFixture f, {Locale? locale, bool dark = false}) {
+  final session = _AdminSession(f.api);
+  final router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/settings',
+        builder: (_, _) => Scaffold(body: ConnectSettings(api: f.api)),
+        routes: [
+          GoRoute(
+            path: 'origin',
+            builder: (_, state) => Scaffold(
+              body: ConnectOriginEditor(session: session, reviewed: state.extra as ConnectServiceSettings),
+            ),
+            onExit: (_, _) => session.settingsExits.check(SettingsDraft.connectOrigin),
+          ),
+        ],
+      ),
+    ],
+    initialLocation: '/settings',
   );
+  addTearDown(session.dispose);
+  addTearDown(router.dispose);
+  return MaterialApp.router(
+    routerConfig: router,
+    debugShowCheckedModeBanner: false,
+    locale: locale,
+    supportedLocales: AppLocalizations.supportedLocales,
+    localizationsDelegates: appDelegates,
+    theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
+  );
+}
+
+Finder providerSave(AppLocalizations l) =>
+    find.byWidgetPredicate((w) => w is TRIconButton && w.label == l.commonSave);
+
+Future<AppLocalizations> openAdmin(WidgetTester t, AdminFixture f) async {
+  await t.pumpWidget(adminApp(f));
   await t.pumpAndSettle();
   return AppLocalizations.of(t.element(find.byType(ConnectSettings)));
 }
@@ -75,6 +123,114 @@ void main() {
   Future<void> tap(WidgetTester t, String label) async {
     await t.tap(find.text(label).last);
     await t.pumpAndSettle();
+  }
+
+  testWidgets('Older server keeps switches without provider editing', (t) async {
+    final f = AdminFixture()..provider = false;
+    final l = await openAdmin(t, f);
+    expect(find.byType(TRSwitch), findsNWidgets(2));
+    expect(find.text(l.connectProvider), findsNothing);
+    expect(
+      () => ConnectServiceSettings.fromJson(f.snapshot).changeOrigin('https://other.invalid'),
+      throwsStateError,
+    );
+  });
+
+  testWidgets('Provider validates HTTPS, confirms both origins and clears both consents', (t) async {
+    final f = AdminFixture()
+      ..remote = true
+      ..mobile = true;
+    final l = await openAdmin(t, f);
+    await tap(t, l.connectProvider);
+    final save = providerSave(l);
+    expect(t.widget<TRIconButton>(save).onPressed, isNull);
+    for (final invalid in [
+      '',
+      'http://example.invalid',
+      'https://name@other.invalid',
+      'https://bad.invalid/path',
+      'https://x.invalid/.',
+      'https://bad.invalid?',
+      'https://bad.invalid#',
+      'https://bad.invalid:0',
+      'https://127.1',
+      'https://bad.invalid:65536',
+    ]) {
+      await t.enterText(find.byType(TRTextField), invalid);
+      await t.pumpAndSettle();
+      expect(find.text(l.connectProviderInvalid), findsOneWidget, reason: invalid);
+      expect(t.widget<TRIconButton>(save).onPressed, isNull);
+    }
+    const next = 'https://other.invalid:8443';
+    await t.enterText(find.byType(TRTextField), '$next/');
+    await t.pumpAndSettle();
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    final warning = t.widget<Text>(find.textContaining(l.connectProviderWarning));
+    expect(warning.data, contains(f.origin));
+    expect(warning.data, contains(next));
+    expect(find.textContaining(l.connectProviderWarning), findsOneWidget);
+    await tap(t, l.commonCancel);
+    expect(f.writes, isEmpty);
+    await t.tap(save);
+    await t.pumpAndSettle();
+    await tap(t, l.connectProviderChange);
+    expect(f.writes, [
+      {'revision': 4, 'origin': next, 'policy': 1},
+    ]);
+    expect(find.text(l.connectCustom), findsOneWidget);
+    expect(t.widgetList<TRSwitch>(find.byType(TRSwitch)).map((s) => s.checked), [false, false]);
+    await t.tap(find.byType(TRSwitch).first);
+    await t.pumpAndSettle();
+    expect(find.text(l.connectAdminRemoteConsent), findsOneWidget);
+    expect(find.text(next), findsWidgets);
+    expect(f.writes, hasLength(1));
+    await tap(t, l.connectAgree);
+    expect(f.writes.last['origin'], next);
+    expect(f.writes.last['revision'], 5);
+    expect(f.remote, isTrue);
+    expect(f.mobile, isFalse);
+  });
+
+  testWidgets('Restore is a guarded draft, not an immediate write', (t) async {
+    final f = AdminFixture()..origin = 'https://custom.invalid';
+    final l = await openAdmin(t, f);
+    await tap(t, l.connectProvider);
+    await tap(t, l.promptRestore);
+    expect(
+      t.widget<TRTextField>(find.byType(TRTextField)).controller!.text,
+      ConnectServiceSettings.officialOrigin,
+    );
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await tap(t, l.commonDiscard);
+    expect(find.text(l.connectCustom), findsOneWidget);
+    expect(f.writes, isEmpty);
+  });
+
+  for (final status in [200, 409]) {
+    testWidgets('Lost provider response $status retains draft and never replays PUT', (t) async {
+      final f = AdminFixture()
+        ..putStatus = status
+        ..lost = true
+        ..origin = 'https://custom.invalid';
+      final l = await openAdmin(t, f);
+      await tap(t, l.connectProvider);
+      await tap(t, l.promptRestore);
+      await t.tap(providerSave(l));
+      await t.pumpAndSettle();
+      await tap(t, l.connectProviderChange);
+      expect(find.text(l.connectUncertain), findsOneWidget);
+      expect(t.widget<TRIconButton>(providerSave(l)).onPressed, isNull);
+      await tap(t, l.routerRetry);
+      expect(f.writes, hasLength(1));
+      expect(f.reads, 2);
+      expect(
+        t.widget<TRTextField>(find.byType(TRTextField)).controller!.text,
+        ConnectServiceSettings.officialOrigin,
+      );
+      expect(t.widget<TRIconButton>(providerSave(l)).onPressed, status == 200 ? isNull : isNotNull);
+    });
   }
 
   testWidgets('Remote session never opens a management request', (t) async {

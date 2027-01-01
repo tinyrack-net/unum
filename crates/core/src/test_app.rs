@@ -23,7 +23,7 @@ impl TestApp {
     }
 
     pub(crate) async fn open(database: &str, cdp: Option<String>) -> Result<Self> {
-        Self::build(tempfile::tempdir()?, database, cdp).await
+        Self::build(tempfile::tempdir()?, database, cdp, None).await
     }
 
     /// A file, as in production. An in-memory database is lost with its only
@@ -31,10 +31,21 @@ impl TestApp {
     pub(crate) async fn on_disk(cdp: Option<String>) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let database = unum_proto::sqlite::url(&dir.path().join("core.db"));
-        Self::build(dir, &database, cdp).await
+        Self::build(dir, &database, cdp, None).await
     }
 
-    async fn build(dir: tempfile::TempDir, database: &str, cdp: Option<String>) -> Result<Self> {
+    pub(crate) async fn external_setup(port: u16) -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let database = unum_proto::sqlite::url(&dir.path().join("core.db"));
+        Self::build(dir, &database, None, Some(port)).await
+    }
+
+    async fn build(
+        dir: tempfile::TempDir,
+        database: &str,
+        cdp: Option<String>,
+        connect_port: Option<u16>,
+    ) -> Result<Self> {
         let data = dir.path();
         let db = crate::db::Db::connect(database).await?;
         let store = crate::store::Store::new(db.clone());
@@ -42,6 +53,10 @@ impl TestApp {
         let (vault, browser_vault) = vault::Vault::open(data.join("vault"), None, None).await?;
         let runtime =
             Arc::new(crate::runtime::Resources::new(data, db.clone(), browser_vault.clone()).await?);
+        let mut args = Args::parse_from(["unum-server"]);
+        if let Some(port) = connect_port {
+            args.connect = crate::connect::Controller::test_external(&vault, port);
+        }
         let root = Arc::new(App {
             accounts: crate::Accounts::load(&store, &auth).await?,
             diagnostics: Default::default(),
@@ -59,7 +74,7 @@ impl TestApp {
             devices: Default::default(),
             browsers: browsers(cdp, browser_vault.clone()),
             setup_code: "TEST".into(),
-            args: Arc::new(Args::parse_from(["unum-server"])),
+            args: Arc::new(args),
         });
         Ok(Self { app: root.for_owner(PRIMARY), root, browser_vault, _dir: dir })
     }

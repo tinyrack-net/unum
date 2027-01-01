@@ -150,6 +150,16 @@ impl Vault {
         });
         Ok((Self(app.clone()), BrowserVault(app, None)))
     }
+    /// Installation-only Connect initialization. The caller verifies consent and
+    /// authorizes creation only for a pristine Core database. No master-key access.
+    pub async fn with_connect_keys<T>(
+        &self,
+        allow_create: bool,
+        initialize: impl FnOnce(&[u8; 32], &[u8; 32]) -> Result<T>,
+    ) -> Result<T> {
+        self.0.store.with_connect_keys(allow_create, initialize).await
+    }
+
     pub async fn list(&self) -> Result<Vec<SecretInfo>, ApiError> {
         Ok(self.0.store.list().await?)
     }

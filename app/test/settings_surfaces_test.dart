@@ -81,6 +81,7 @@ final _details = [
   'archive/browse',
 ];
 final _editors = [
+  'connect/origin',
   'users/:id',
   'agents/instructions/global',
   'agents/:id',
@@ -266,6 +267,7 @@ void main() {
       'vault_editor': 'Select',
       '../editor': 'Dialog Drawer Danger AlertDialog',
       '../connect/settings': 'Danger Editor',
+      '../connect/origin_editor': 'Danger',
       '../connect/login_invite': 'Editor',
       '../settings_framework': 'Menu Danger Danger Select Select',
       '../device/updates': 'AlertDialog AlertDialog',

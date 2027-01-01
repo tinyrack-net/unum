@@ -13,7 +13,13 @@ use unum_proto::connect::{ConnectCapabilities, ConnectSettings, ConnectSettingsS
 use uuid::Uuid;
 
 pub(super) fn push_supported() -> bool {
-    cfg!(test) || option_env!("UNUM_CONNECT_PUSH") == Some("1")
+    !matches!(option_env!("UNUM_CONNECT_PUSH"), Some("0"))
+}
+
+const OFFICIAL: &str = "https://connect.unum.tinyrack.net";
+
+fn default_origin() -> &'static str {
+    option_env!("UNUM_CONNECT_ORIGIN").filter(|s| !s.is_empty()).unwrap_or(OFFICIAL).trim_end_matches('/')
 }
 
 #[derive(Default)]
@@ -23,7 +29,7 @@ enum Mode {
     Managed(Option<Arc<ServerIdentity>>),
     Local {
         origin: String,
-        dir: PathBuf,
+        dir: Option<PathBuf>,
     },
 }
 
@@ -38,6 +44,7 @@ struct Runtime {
 #[derive(Default)]
 pub(crate) struct Controller {
     mode: Mode,
+    system_vault: Option<vault::Vault>,
     runtime: RwLock<Runtime>,
     #[cfg(test)]
     loopback: Option<u16>,
@@ -50,7 +57,12 @@ impl std::fmt::Debug for Controller {
 }
 
 impl Controller {
-    pub(crate) async fn configure(pool: &sqlx::AnyPool, vault: &Path, local: Option<&Path>) -> Arc<Self> {
+    pub(crate) async fn configure(
+        pool: &sqlx::AnyPool,
+        vault: &Path,
+        local: Option<&Path>,
+        system_vault: &vault::Vault,
+    ) -> Arc<Self> {
         // Even an explicit false, malformed value or lone manual key opts out
         // of interactive control. Never enumerate unrelated environment values.
         let explicit = [
@@ -74,18 +86,44 @@ impl Controller {
         let mode = if explicit {
             Mode::Managed(startup_with_storage(pool, |key| std::env::var_os(key), vault, local).await)
         } else {
-            Self::local_mode(
-                local.filter(|_| std::env::var_os("CORE_FILES_S3_BUCKET").is_none()),
-                option_env!("UNUM_CONNECT_ORIGIN"),
-            )
+            let dir = local.filter(|_| std::env::var_os("CORE_FILES_S3_BUCKET").is_none());
+            if valid_origin(default_origin()) {
+                Mode::Local { origin: default_origin().to_owned(), dir: dir.map(Path::to_owned) }
+            } else {
+                Mode::Unavailable
+            }
         };
-        Arc::new(Self { mode, ..Default::default() })
+        Arc::new(Self { mode, system_vault: Some(system_vault.clone()), ..Default::default() })
     }
 
+    pub(crate) fn setup_offer(&self) -> Option<(&str, bool)> {
+        match &self.mode {
+            Mode::Local { origin, .. } => Some((origin, push_supported())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn accepts_setup(&self, c: &unum_proto::connect::SetupExternalServices) -> bool {
+        self.setup_offer().is_some_and(|(origin, mobile)| {
+            c.policy == POLICY && c.origin == origin && (!c.mobile_notifications_enabled || mobile)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_external(vault: &vault::Vault, port: u16) -> Arc<Self> {
+        Arc::new(Self {
+            mode: Mode::Local { origin: OFFICIAL.into(), dir: None },
+            system_vault: Some(vault.clone()),
+            loopback: Some(port),
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
     fn local_mode(local: Option<&Path>, origin: Option<&str>) -> Mode {
         match (local, origin.filter(|v| valid_origin(v))) {
             (Some(dir), Some(origin)) => {
-                Mode::Local { origin: origin.trim_end_matches('/').to_owned(), dir: dir.to_owned() }
+                Mode::Local { origin: origin.trim_end_matches('/').to_owned(), dir: Some(dir.to_owned()) }
             }
             _ => Mode::Unavailable,
         }
@@ -116,22 +154,39 @@ impl Controller {
         runtime.root = Arc::downgrade(app);
         match &self.mode {
             Mode::Managed(Some(identity)) => runtime.launch(app, identity.clone()),
-            Mode::Local { origin, dir } => match app.store.connect_settings().await {
-                Ok(saved) if saved.enabled_for(origin) => {
-                    self.activate(
-                        &mut runtime,
-                        app,
-                        origin,
-                        dir,
-                        saved.remote_access_enabled,
-                        saved.mobile_notifications_enabled,
-                    )
-                    .await
-                }
-                Err(_) => tracing::warn!("Connect disabled: cannot verify stored consent"),
-                _ => (),
-            },
+            Mode::Local { .. } => self.restore(&mut runtime, app).await,
             _ => (),
+        }
+    }
+
+    // Read the durable policy again under the writer lock: an intervening
+    // opt-out or origin change must win over the deferred setup task.
+    pub(crate) async fn activate_setup(&self) {
+        let mut runtime = self.runtime.write().await;
+        if runtime.identity.is_none()
+            && let Ok(app) = runtime.app()
+        {
+            self.restore(&mut runtime, &app).await;
+        }
+    }
+
+    async fn restore(&self, runtime: &mut Runtime, app: &Arc<App>) {
+        let Mode::Local { origin, dir } = &self.mode else { return };
+        let Ok(saved) = app.store.connect_settings().await else {
+            tracing::warn!("Connect disabled: cannot verify stored consent");
+            return;
+        };
+        let origin = if saved.custom_origin { saved.origin.as_deref().unwrap_or_default() } else { origin };
+        if valid_origin(origin) && saved.enabled_for(origin) {
+            self.activate(
+                runtime,
+                app,
+                origin,
+                dir.as_deref(),
+                saved.remote_access_enabled,
+                saved.mobile_notifications_enabled,
+            )
+            .await;
         }
     }
 
@@ -140,7 +195,7 @@ impl Controller {
         runtime: &mut Runtime,
         app: &Arc<App>,
         origin: &str,
-        dir: &Path,
+        dir: Option<&Path>,
         remote: bool,
         mobile: bool,
     ) {
@@ -154,9 +209,21 @@ impl Controller {
             "CORE_CONNECT_PUSH_ONLY" if !remote => Some("true".into()),
             _ => None,
         };
-        if let Some(identity) =
+        let identity = if let Some(dir) = dir {
             startup_with_storage(&app.store.db.pool, get, &dir.join("vault/master.key"), Some(dir)).await
-        {
+        } else if let Some(vault) = &self.system_vault {
+            match super::startup::startup_with_vault(&app.store.db.pool, vault, origin, remote, mobile).await
+            {
+                Ok(identity) => Some(Arc::new(identity)),
+                Err(_) => {
+                    tracing::warn!("Connect disabled: check persistent system keys and stored identity");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(identity) = identity {
             #[cfg(test)]
             {
                 let Some(port) = self.loopback else { return };
@@ -193,6 +260,15 @@ impl Controller {
             Mode::Local { origin, .. } => {
                 let app = runtime.app()?;
                 let saved = app.store.connect_settings().await?;
+                let origin = if saved.custom_origin {
+                    saved
+                        .origin
+                        .as_deref()
+                        .filter(|s| valid_origin(s))
+                        .ok_or_else(|| anyhow!("invalid stored service origin"))?
+                } else {
+                    origin
+                };
                 let valid = saved.enabled_for(origin);
                 return Ok(runtime.view(
                     origin,
@@ -209,6 +285,7 @@ impl Controller {
             mobile_notifications_enabled: mobile,
             revision: 0,
             origin: None,
+            default_origin: None,
             push_supported: false,
         })
     }
@@ -237,13 +314,41 @@ impl Controller {
         if mobile && !push_supported() {
             return Ok(None);
         }
-        let Mode::Local { origin: pinned, .. } = &self.mode else { return Ok(None) };
-        if revision < 0 || revision == i64::MAX || policy != POLICY || &origin != pinned {
+        if revision < 0 || revision == i64::MAX || policy != POLICY || !valid_origin(&origin) {
             return Ok(None);
         }
         // Do not strand a committed change or detach workers on HTTP cancellation.
         let controller = self.clone();
-        tokio::spawn(async move { controller.transition(remote, revision, actor, mobile).await }).await?
+        tokio::spawn(async move { controller.transition(remote, revision, actor, mobile, &origin).await })
+            .await?
+    }
+
+    pub(crate) async fn change_origin(
+        &self,
+        revision: i64,
+        origin: &str,
+        actor: (Uuid, Uuid),
+    ) -> Result<Option<ConnectSettings>> {
+        let Mode::Local { origin: default, .. } = &self.mode else { return Ok(None) };
+        if !valid_origin(origin) || origin.ends_with('/') || !(0..i64::MAX).contains(&revision) {
+            return Ok(None);
+        }
+        let mut runtime = self.runtime.write().await;
+        let app = runtime.app()?;
+        let saved = app.store.connect_settings().await?;
+        if saved.revision != revision || saved.origin.as_deref().unwrap_or(default) == origin {
+            return Ok(None);
+        }
+        let central = runtime.identity.as_ref().and_then(|id| id.registration.clone());
+        let _lease = match &central {
+            Some(c) => Some(c.enrollment.write().await),
+            None => None,
+        };
+        if !app.store.change_connect_origin(revision, origin, actor).await? {
+            return Ok(None);
+        }
+        runtime.stop().await;
+        Ok(Some(runtime.view(origin, false, revision + 1, false)))
     }
 
     async fn transition(
@@ -252,12 +357,14 @@ impl Controller {
         revision: i64,
         actor: (Uuid, Uuid),
         mobile: bool,
+        reviewed: &str,
     ) -> Result<Option<ConnectSettings>> {
         let Mode::Local { origin, dir } = &self.mode else { return Ok(None) };
         let mut runtime = self.runtime.write().await;
         let app = runtime.app()?;
         let saved = app.store.connect_settings().await?;
-        if saved.revision != revision {
+        let origin = if saved.custom_origin { saved.origin.as_deref().unwrap_or_default() } else { origin };
+        if saved.revision != revision || reviewed != origin {
             return Ok(None);
         }
         let central = runtime.identity.as_ref().and_then(|id| id.registration.clone());
@@ -273,7 +380,7 @@ impl Controller {
         if !remote && !mobile {
             runtime.stop().await;
         } else if !saved.enabled_for(origin) {
-            self.activate(&mut runtime, &app, origin, dir, remote, mobile).await;
+            self.activate(&mut runtime, &app, origin, dir.as_deref(), remote, mobile).await;
         } else if let (Some(central), Some(workers)) = (&central, &runtime.workers) {
             workers
                 .configure(
@@ -326,6 +433,7 @@ impl Runtime {
             enabled,
             revision,
             origin: Some(origin.to_owned()),
+            default_origin: Some(default_origin().to_owned()),
             remote_access_enabled: remote,
             mobile_notifications_enabled: mobile,
             push_supported: push_supported(),
@@ -365,6 +473,107 @@ mod tests {
             Ok(())
         })
         .await?
+    }
+
+    #[tokio::test]
+    async fn setup_consent_is_atomic_and_switching_provider_retires_credentials() -> Result<()> {
+        use axum::{
+            body::{Body, to_bytes},
+            handler::Handler,
+            http::Request,
+            routing::any_service,
+        };
+        use serde_json::{Value, json};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let service = Router::new().route(
+            "/v1/registrations/{server}",
+            any(move |method: Method, uri: axum::http::Uri| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send((method, uri.path().to_owned()));
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        for opt_in in [false, true] {
+            let test = TestApp::external_setup(port).await?;
+            let controller = &test.root.args.connect;
+            controller.start(&test.root).await;
+            let api = crate::api::router(test.root.clone());
+            let send = |method: &str, path: &str, body: Value, bearer: Option<&str>| {
+                let mut req =
+                    Request::builder().method(method).uri(path).header("content-type", "application/json");
+                if let Some(credential) = bearer {
+                    req = req.header("authorization", format!("Bearer {credential}"));
+                }
+                any_service(api.clone()).call(req.body(Body::from(body.to_string())).unwrap(), ())
+            };
+            let status = send("GET", "/api/status", Value::Null, None).await;
+            let info: Value = serde_json::from_slice(&to_bytes(status.into_body(), 131072).await?)?;
+            assert_eq!(info["setup_connect_origin"], OFFICIAL);
+            assert_eq!(info["setup_mobile_supported"], true);
+            let setup = |origin: &str| json!({"setup_code":"TEST","device_name":"laptop","email":"demo@example.invalid","password":"synthetic-password","external_services":{"remote_access_enabled":opt_in,"mobile_notifications_enabled":opt_in,"origin":origin,"policy":1}});
+            assert_eq!(send("POST", "/api/setup", setup(ORIGIN), None).await.status(), 400);
+            assert_eq!(controller.settings().await?.revision, 0);
+            assert!(test.root.vault.with_connect_keys(false, |_, _| Ok(())).await.is_err());
+            assert!(rx.try_recv().is_err());
+            let response = send("POST", "/api/setup", setup(OFFICIAL), None).await;
+            assert_eq!(response.status(), 200);
+            let account: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+            let token = account["token"].as_str().unwrap();
+            let intent = controller.settings().await?;
+            assert_eq!((intent.revision, intent.enabled), (1, opt_in));
+            assert_eq!(send("POST", "/api/setup", setup(OFFICIAL), None).await.status(), 409);
+            if !opt_in {
+                controller.activate_setup().await;
+                assert!(rx.try_recv().is_err() && controller.identity().await.is_none());
+                assert!(test.root.vault.with_connect_keys(false, |_, _| Ok(())).await.is_err());
+            } else {
+                wait(controller, State::Active).await?;
+                let (method, first) = rx.recv().await.unwrap();
+                assert_eq!(method, Method::PUT);
+                assert!(controller.capabilities().await.mobile_notifications_enabled);
+                let change = |revision, origin: &str| {
+                    send(
+                        "PUT",
+                        "/api/connect/origin",
+                        json!({"origin":origin,"revision":revision,"policy":1}),
+                        Some(token),
+                    )
+                };
+                assert_eq!(change(0, ORIGIN).await.status(), 409);
+                assert_eq!(change(1, "http://invalid.test").await.status(), 400);
+                assert_eq!(change(1, ORIGIN).await.status(), 200);
+                let next = controller.settings().await?;
+                assert_eq!(next.origin.as_deref(), Some(ORIGIN));
+                assert!(!next.enabled);
+                assert!(controller.identity().await.is_none() && rx.try_recv().is_err());
+                let actor = test.root.store.resolve(token).await?.unwrap();
+                assert!(
+                    controller
+                        .update(true, 2, OFFICIAL.into(), POLICY, (actor.owner, actor.id))
+                        .await?
+                        .is_none()
+                );
+                assert!(
+                    controller
+                        .update(true, 2, ORIGIN.into(), POLICY, (actor.owner, actor.id))
+                        .await?
+                        .is_some()
+                );
+                wait(controller, State::Active).await?;
+                let (method, second) = rx.recv().await.unwrap();
+                assert_eq!(method, Method::PUT);
+                assert_ne!(first, second);
+                assert!(!controller.capabilities().await.mobile_notifications_enabled);
+            }
+            controller.shutdown().await;
+        }
+        server.abort();
+        Ok(())
     }
 
     #[tokio::test]

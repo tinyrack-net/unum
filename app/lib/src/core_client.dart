@@ -133,6 +133,8 @@ class ServerStatus {
     : name = j['name'] as String,
       version = j['version'] as String,
       configured = j['configured'] as bool,
+      setupConnectOrigin = j['setup_connect_origin'] as String?,
+      setupMobileSupported = j['setup_mobile_supported'] == true,
       authMode = j['auth']['mode'] as String,
       oidcName = j['auth']['display_name'] as String?,
       llmDefaults = LlmDefaults.fromJson(j['llm_defaults'] as Map<String, dynamic>);
@@ -141,11 +143,15 @@ class ServerStatus {
   final String version;
   ServerStatus.afterSetup(ServerStatus original)
     : configured = true,
+      setupConnectOrigin = null,
+      setupMobileSupported = false,
       name = original.name,
       version = original.version,
       authMode = original.authMode,
       oidcName = original.oidcName,
       llmDefaults = original.llmDefaults;
+  final String? setupConnectOrigin;
+  final bool setupMobileSupported;
   final bool configured;
   final String authMode;
   final String? oidcName;
@@ -1677,6 +1683,7 @@ class CoreApi {
 
   /// Returns the session token.
   Future<String> setup({
+    ({String origin, bool remote, bool mobile})? externalServices,
     String permissionMode = 'auto',
     required String setupCode,
     required String email,
@@ -1690,6 +1697,13 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({
           'setup_code': setupCode,
+          if (externalServices case final service?)
+            'external_services': {
+              'origin': service.origin,
+              'remote_access_enabled': service.remote,
+              'mobile_notifications_enabled': service.mobile,
+              'policy': 1,
+            },
           'email': email,
           'permission_mode': permissionMode,
           'setup_ticket': ?setupTicket,

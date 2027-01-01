@@ -1,3 +1,5 @@
+import 'invite.dart' show parseConnectOrigin;
+
 /// One entry in GET /api/connect/devices. The ID is the session ID.
 final class ConnectDeviceView {
   final String id;
@@ -83,7 +85,8 @@ enum ConnectServiceState { unavailable, disabled, starting, active, failed, mana
 /// A server snapshot, not a client preference. Keep the exact reviewed origin.
 final class ConnectServiceSettings {
   final ConnectServiceState state;
-  final String? origin;
+  static const officialOrigin = 'https://connect.unum.tinyrack.net';
+  final String? origin, defaultOrigin;
   final int revision;
   final bool enabled;
   final bool remote, mobile, pushSupported;
@@ -92,6 +95,7 @@ final class ConnectServiceSettings {
   ConnectServiceSettings.fromJson(Map<String, dynamic> json)
     : state = ConnectServiceState.values.byName(json['state'] as String),
       origin = json['origin'] as String?,
+      defaultOrigin = json['default_origin'] as String?,
       revision = json['revision'] as int,
       legacy =
           !json.containsKey('remote_access_enabled') && !json.containsKey('mobile_notifications_enabled'),
@@ -110,20 +114,20 @@ final class ConnectServiceSettings {
         ((state == ConnectServiceState.active || state == ConnectServiceState.starting) && !enabled)) {
       throw const FormatException('Invalid Connect settings');
     }
-    if (value != null) {
-      final uri = Uri.tryParse(value);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty ||
-          uri.hasQuery ||
-          uri.hasFragment ||
-          (uri.path.isNotEmpty && uri.path != '/') ||
-          value.contains('@') ||
-          RegExp(r'[\s\\]').hasMatch(value)) {
-        throw const FormatException('Invalid Connect origin');
-      }
+    if (value != null) parseConnectOrigin(value);
+    if (defaultOrigin != null) parseConnectOrigin(defaultOrigin);
+  }
+
+  bool get canChangeOrigin => editable && defaultOrigin != null;
+  bool get official => origin != null && parseConnectOrigin(origin).origin == officialOrigin;
+
+  Map<String, dynamic> changeOrigin(String next) {
+    if (!canChangeOrigin ||
+        next != parseConnectOrigin(next).origin ||
+        next == parseConnectOrigin(origin).origin) {
+      throw StateError('Select a different Connect origin');
     }
+    return {'revision': revision, 'origin': next, 'policy': 1};
   }
 
   bool get editable =>

@@ -27,6 +27,7 @@ pub struct Store {
     pub(crate) on_change: Arc<OnceLock<Notify>>,
     pub(crate) pool: AnyPool,
     sealer: Arc<Sealer>,
+    system_access: bool,
 }
 
 /// An opened secret. Values are wiped from memory on drop.
@@ -159,11 +160,54 @@ impl Store {
             sqlx::migrate!("./migrations/postgres")
         };
         migrator.run(&pool).await?;
-        Ok(Self { owner: PRIMARY, pool, sealer: Arc::new(sealer), on_change: Default::default() })
+        Ok(Self {
+            owner: PRIMARY,
+            pool,
+            system_access: true,
+            sealer: Arc::new(sealer),
+            on_change: Default::default(),
+        })
     }
 
     pub(crate) fn scoped(&self, owner: Uuid) -> Self {
-        Self { owner, ..self.clone() }
+        Self { owner, system_access: false, ..self.clone() }
+    }
+
+    pub(crate) async fn with_connect_keys<T>(
+        &self,
+        allow_create: bool,
+        initialize: impl FnOnce(&[u8; 32], &[u8; 32]) -> Result<T>,
+    ) -> Result<T> {
+        use rand::{RngCore, rngs::OsRng};
+        const AAD: &[u8] = b"unum-vault/system/connect/identity-and-delivery/v1";
+        anyhow::ensure!(self.system_access, "installation Vault required");
+        let load = || sqlx::query_scalar::<_, Vec<u8>>("SELECT sealed FROM vault_connect_keys WHERE slot=1");
+        let sealed = match load().fetch_optional(&self.pool).await? {
+            Some(sealed) => sealed,
+            None if allow_create => {
+                let mut pair = Zeroizing::new([0u8; 64]);
+                OsRng.try_fill_bytes(&mut pair[..])?;
+                let sealed = self.sealer.seal(&pair[..], AAD)?;
+                // A concurrent first use may win. Never overwrite or use an uncommitted pair.
+                sqlx::query(
+                    "INSERT INTO vault_connect_keys(slot,sealed) VALUES (1,$1) ON CONFLICT(slot) DO NOTHING",
+                )
+                .bind(sealed)
+                .execute(&self.pool)
+                .await?;
+                load().fetch_one(&self.pool).await?
+            }
+            None => anyhow::bail!("restore original Connect protection keys"),
+        };
+        let pair = self.sealer.open(&sealed, AAD)?;
+        anyhow::ensure!(pair.len() == 64, "invalid Connect protection keys");
+        let identity: &[u8; 32] = pair[..32].try_into()?;
+        let delivery: &[u8; 32] = pair[32..].try_into()?;
+        anyhow::ensure!(
+            identity != delivery && *identity != [0; 32] && *delivery != [0; 32],
+            "invalid Connect protection keys"
+        );
+        initialize(identity, delivery)
     }
 
     pub async fn list(&self) -> Result<Vec<SecretInfo>> {
@@ -597,6 +641,40 @@ mod accounts {
     use super::*;
     use crate::Vault;
     use unum_proto::browser::{BrowserState, FillRequest, SiteState};
+
+    #[tokio::test]
+    async fn connect_protection_is_system_only_and_never_repairs_a_damaged_pair() -> Result<()> {
+        let store = Store::connect("sqlite::memory:", Sealer::new([1; 32])).await?;
+        assert!(store.scoped(PRIMARY).with_connect_keys(true, |_, _| Ok(())).await.is_err());
+        assert!(store.with_connect_keys(false, |_, _| Ok(())).await.is_err());
+        let pair = store
+            .with_connect_keys(true, |a, b| {
+                assert!(a != b && a != &[1; 32] && b != &[1; 32]);
+                Ok(Zeroizing::new([*a, *b]))
+            })
+            .await?;
+        assert!(store.list().await?.is_empty());
+        assert!(store.scoped(Uuid::new_v4()).with_connect_keys(false, |_, _| Ok(())).await.is_err());
+        let mut blob: Vec<u8> =
+            sqlx::query_scalar("SELECT sealed FROM vault_connect_keys").fetch_one(&store.pool).await?;
+        assert!(!blob.windows(32).any(|w| w == pair[0] || w == pair[1]));
+        assert!(store.sealer.open(&blob, &aad(PRIMARY, Uuid::nil(), SecretKind::ApiToken)).is_err());
+        let wrong = Store { sealer: Arc::new(Sealer::new([2; 32])), ..store.clone() };
+        assert!(wrong.with_connect_keys(true, |_, _| Ok(())).await.is_err());
+        store
+            .with_connect_keys(false, |a, b| {
+                assert!(*a == pair[0] && *b == pair[1]);
+                Ok(())
+            })
+            .await?;
+        blob[13] ^= 1;
+        sqlx::query("UPDATE vault_connect_keys SET sealed=$1").bind(&blob).execute(&store.pool).await?;
+        assert!(store.with_connect_keys(true, |_, _| Ok(())).await.is_err());
+        let after: Vec<u8> =
+            sqlx::query_scalar("SELECT sealed FROM vault_connect_keys").fetch_one(&store.pool).await?;
+        assert!(after == blob);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn credential_edits_are_scoped_and_serialized() -> Result<()> {
