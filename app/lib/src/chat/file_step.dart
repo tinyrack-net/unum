@@ -61,7 +61,7 @@ extension _FileSteps on _ConversationTranscriptState {
     return TRFlowColumn.group(
       children: [
         Row(
-          spacing: TRLayoutGap.inline,
+          spacing: AppGap.of(context).inline,
           children: [
             Icon(
               media

@@ -223,7 +223,7 @@ def check_sizes(origin, output, sizes):
             for theme in ['dark', 'light']:
                 folder = output / f'{width}-{theme}'
                 folder.mkdir(parents=True, exist_ok=True)
-                page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme,
+                page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme, has_touch=width == 390,
                                         service_workers='block')
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))

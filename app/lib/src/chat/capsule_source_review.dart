@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 
 import 'dart:typed_data';
@@ -90,7 +91,7 @@ class _ReviewState extends State<_Review> {
     final l = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRLayoutGap.group,
+      spacing: AppGap.of(context).group,
       children: [
         if (widget.comparison)
           SingleChildScrollView(
@@ -139,11 +140,11 @@ class _ReviewState extends State<_Review> {
     final compare = widget.comparison && widget.before[path] != widget.after[path];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRLayoutGap.inline,
+      spacing: AppGap.of(context).inline,
       children: [
         if (!compact)
           Row(
-            spacing: TRLayoutGap.inline,
+            spacing: AppGap.of(context).inline,
             children: [
               Expanded(child: AppText.selectableCode(path)),
               if (widget.comparison) status(path),
@@ -208,7 +209,7 @@ class _ReviewState extends State<_Review> {
                   ),
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.all(TRLayoutGap.group),
+                      padding: EdgeInsets.all(AppGap.of(context).group),
                       child: reading ? code(path, true) : files(true),
                     ),
                   ),
@@ -233,7 +234,7 @@ class _ReviewState extends State<_Review> {
               insetDivider: true,
               ratio: ratio,
               onRatioChanged: (value) => setState(() => ratio = value),
-              minFirstExtent: TRMeasurements.splitPaneMinExtent + TRLayoutGap.surface * 2,
+              minFirstExtent: TRMeasurements.splitPaneMinExtent + AppGap.of(context).surface * 2,
               minSecondExtent: TRMeasurements.overlayWidthSm,
               separatorLabel: l.viewerResize,
               first: files(false),
@@ -420,7 +421,7 @@ class _CodeState extends State<_Code> {
           : colors.surface,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: TRLayoutGap.group,
+        spacing: AppGap.of(context).group,
         children: [
           SelectionContainer.disabled(
             child: Text(
@@ -450,13 +451,13 @@ class _CodeState extends State<_Code> {
     final length = matches?.length ?? count;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRLayoutGap.inline,
+      spacing: AppGap.of(context).inline,
       children: [
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: TRLayoutGap.action,
-          runSpacing: TRLayoutGap.action,
+          spacing: AppGap.of(context).action,
+          runSpacing: AppGap.of(context).action,
           children: [
             if (widget.compare) _choice(l.reviewSourceDiff, l.reviewSourceCode, widget.diff, widget.onDiff),
             Row(

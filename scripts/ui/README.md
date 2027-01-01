@@ -19,7 +19,7 @@ Use IDs from Scenario.all in app/lib/src/demo/demo_panel.dart (including
 settings.<category-slug>). For example chat.approval, chat.markdown,
 chat.attachments, env.default, auth.setup, settings.scheduled-tasks.
 Use a separate argument per scenario; device and theme accept comma lists.
-Default: desktop 1280×800 and mobile 390×844 in light and dark. Inspect the
+Default: desktop 1280×800 (fine), tablet 820×1180 and mobile 390×844 (coarse) in light and dark. Inspect the
 PNGs, then share out/captures/<id>/overview.png. The manifest records dimensions,
 mode, elapsed seconds and optional pixel-change bounds. Compare images show
 before, after and absolute difference in that order. Compare like-for-like;
@@ -274,10 +274,19 @@ provider removal excludes save). Never replay a mutation from page retry.
 
 The only owner of explicit control sizes is `app/lib/src/control_sizes.dart`.
 Omit `uiSize` on normal controls. For a secondary action use
-`UnumSize.secondary(context)` (32 desktop / 48 comfortable). Drawer rows
-use `navigation` and `project` at the shell breakpoint. The composer/queue
-and search tabs have a nested toolbar role (32 desktop / 40 on phones).
-Base sizes are minimums for scaled text, not fixed outer constraints.
+`UnumSize.secondary(context)` (32 desktop / 48 comfortable). Drawer rows use `navigation(context)` and `project(context)` independently
+of drawer visibility. The composer uses a smaller painted face with a full
+Comfortable hit target. Base sizes are minimums for scaled text.
+
+`AppUiPolicy` separates input, density and viewport. Auto uses Android/iOS
+or the initial primary Web pointer; changing the per-device preference never
+switches input. Resize and rotate without changing density. Only a narrow,
+tall touch window defaults to sheets. Route actions through `TRAdaptiveActions`,
+`TRSelectPresentation.adaptive`, `TRAdaptivePanel` or `showAdaptiveEditor`.
+Keep hover optional, especially for tablets. Prefer `TRFlowColumn` and
+`TRActionGroup`; custom compositions resolve `AppGap.of(context)` rather
+than choosing a raw spacing scale. Page rails and document coordinates are
+layout constraints, not a proxy for the user's input device.
 
 Use `TRVisualSize.sm` for compact badges, status glyphs and spinners. The
 sidebar's 12px activity spinner is centered in a 32px menu slot. Never use
@@ -389,7 +398,7 @@ editing the first queued message and cancelling, including with an IME open.
 For PRs affecting the Flutter app or capture infrastructure, `visual-gate`
 exports the PR base and merge commits into separate folders and compares
 15 stable settings and library scenes (`SCENES` in `visual_gate.py`) in both themes
-and both viewport classes. It uses the same driver, browser and UTC clock for
+and all three device presets. It uses the same driver, browser and UTC clock for
 both trees. Review failures in `visual-comparison`; it is not a mechanism to
 approve or auto-update a baseline. Historical nonzero fixed-time manifests
 without `clock_unit: ms` used the wrong Python Playwright unit and require

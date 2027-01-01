@@ -1,6 +1,5 @@
 import '../command_lane.dart';
 import '../action_roles.dart';
-import '../control_sizes.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
@@ -187,9 +186,7 @@ class SettingsShell extends StatelessWidget {
             ? SettingsCategory.destinations.first
             : selected?.parent ?? selected,
       ),
-      contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
-          ? child
-          : TRUiDensityScope(controlSize: UnumSize.desktopChrome, child: child),
+      contentPane: child,
     );
   }
 }
@@ -328,7 +325,16 @@ class SettingsCategoryList extends StatelessWidget {
     bool hit(String value) => normalize(value).contains(needle);
     final options = switch (c) {
       SettingsCategory.general => {
-        'language': (null, [l.settingsLanguage]),
+        'language': (
+          null,
+          [
+            l.settingsLanguage,
+            l.settingsDensity,
+            l.settingsDensityAuto,
+            l.settingsDensityStandard,
+            l.settingsDensityComfortable,
+          ],
+        ),
         if (session.mobileNotifications
             ? session.linkNotifications.value?.supported == true
             : session.activity.alerts.supported)

@@ -213,6 +213,7 @@ class _InspectorState extends State<_Inspector> {
             ? TRPaneTitle.text(selected.title)
             : TRPaneTitle.custom(
                 TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
                   appearance: TRFieldAppearance.ghost,
                   value: selected.id,
                   placeholder: l.subagentTitle,
@@ -253,7 +254,7 @@ class _InspectorState extends State<_Inspector> {
               items: history().toList(),
               leading: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRLayoutGap.inline,
+                spacing: AppGap.of(context).inline,
                 children: [
                   if (widget.session.openSidebarChat == widget.conversation)
                     if (widget.approval case final approval?)

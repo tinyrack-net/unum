@@ -81,7 +81,7 @@ def capture(driver, tree, destination, before=None, *, surface_python=None):
                     str(web), str(ROOT / 'out/surfaces/headers')], cwd=ROOT, check=True)
             if driver.web_digest(web) != digest:
                 raise SystemExit('Profile build changed during surface checks')
-        argv = [*SCENES, '--clock-ms', CLOCK, '--device', 'desktop,mobile', '--theme', 'light,dark']
+        argv = [*SCENES, '--clock-ms', CLOCK, '--device', 'desktop,tablet,mobile', '--theme', 'light,dark']
         if before is not None:
             argv.extend(['--before', str(before), '--check-pixels'])
         args = driver.parse_args(argv)

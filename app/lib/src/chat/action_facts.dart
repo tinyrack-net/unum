@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -31,7 +33,7 @@ class ActionFacts extends StatelessWidget {
         Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRLayoutGap.caption,
+          spacing: AppGap.of(context).caption,
           children: [AppText.support(key), AppText.selectableDetail(value)],
         ),
       );
@@ -483,16 +485,16 @@ class _ArgumentRows extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Table(
-      columnWidths: const {
+      columnWidths: {
         0: MinColumnWidth(IntrinsicColumnWidth(), FractionColumnWidth(0.33)),
-        1: FixedColumnWidth(TRLayoutGap.inline),
+        1: FixedColumnWidth(AppGap.of(context).inline),
       },
       children: [
         for (final (index, row) in rows.indexed) ...[
           if (index != 0)
-            const TableRow(
+            TableRow(
               children: [
-                SizedBox(height: TRLayoutGap.caption),
+                SizedBox(height: AppGap.of(context).caption),
                 SizedBox.shrink(),
                 SizedBox.shrink(),
               ],

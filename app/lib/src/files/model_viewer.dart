@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
@@ -100,7 +102,7 @@ class _ModelViewerState extends State<ModelViewer> {
     Widget fallback(bool error) => Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        spacing: TRLayoutGap.group,
+        spacing: AppGap.of(context).group,
         children: [
           if (poster != null) Flexible(child: Image.memory(poster!, fit: BoxFit.contain)),
           if (error) Text(l.viewerModelUnavailable, textAlign: TextAlign.center) else const TRSpinner(),

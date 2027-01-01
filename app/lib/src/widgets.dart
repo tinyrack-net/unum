@@ -1,3 +1,4 @@
+import 'ui_policy.dart';
 import 'collection_viewport.dart';
 
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
@@ -19,13 +20,13 @@ class AppDensity extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width);
-    final phone = width == TRAdaptiveWidthClass.compact;
+    final policy = AppUiPolicy.of(context);
+    final comfortable = policy.comfortable;
     return TRUiDensityScope(
-      density: phone ? TRUiDensity.comfortable : TRUiDensity.standard,
-      controlSize: phone ? null : UnumSize.desktopForm,
-      popupSize: phone ? UnumSize.touch : UnumSize.desktopChrome,
-      child: TRAdaptiveActions(child: child),
+      density: comfortable ? TRUiDensity.comfortable : TRUiDensity.standard,
+      controlSize: comfortable ? null : UnumSize.desktopForm,
+      popupSize: comfortable ? UnumSize.touch : UnumSize.desktopChrome,
+      child: TRAdaptiveActions(useSheet: policy.useSheet, child: child),
     );
   }
 }
@@ -128,7 +129,7 @@ class AuthScaffold extends StatelessWidget {
                     const SizedBox(height: ProductLayout.authInset),
                     if (step != null) ...[
                       Row(
-                        spacing: TRLayoutGap.group,
+                        spacing: AppGap.of(context).group,
                         children: [
                           ExcludeSemantics(
                             child: AppText.support(context.l10n.setupStep(step.$1 + 1, step.$2)),
@@ -138,18 +139,18 @@ class AuthScaffold extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: TRLayoutGap.section),
+                      SizedBox(height: AppGap.of(context).section),
                     ],
                     if (loading) const LoadingLine(.42) else AppText.pageTitle(title),
-                    if (loading || description != null) const SizedBox(height: TRLayoutGap.heading),
+                    if (loading || description != null) SizedBox(height: AppGap.of(context).heading),
                     if (loading)
                       const LoadingLine(.78)
                     else if (description case final text?)
                       AppText.secondary(text),
-                    const SizedBox(height: TRLayoutGap.feature),
+                    SizedBox(height: AppGap.of(context).feature),
                     TRFlowColumn.fields(children: fields),
                     if (actions.isNotEmpty) ...[
-                      const SizedBox(height: TRLayoutGap.feature),
+                      SizedBox(height: AppGap.of(context).feature),
                       TextFieldTapRegion(
                         child: step == null || constraints.maxWidth < TRBreakpoints.compact
                             ? TRFlowColumn.related(children: actions.reversed.toList())
@@ -175,7 +176,7 @@ class Brand extends StatelessWidget {
     final colors = context.tinyrackTheme;
     return Row(
       mainAxisSize: MainAxisSize.min,
-      spacing: TRLayoutGap.inline,
+      spacing: AppGap.of(context).inline,
       children: [
         Container(
           width: ProductLayout.brandSize,
@@ -398,55 +399,40 @@ class PageBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact =
-        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
-            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
-        TRAdaptiveWidthClass.compact;
-    final pane = pagePane(
+    return pagePane(
       header: header,
-      body: TRUiDensityScope(
-        density: TRUiDensityScope.of(context),
-        controlSize: TRUiDensityScope.controlSizeOf(context),
-        popupSize: TRUiDensityScope.popupSizeOf(context),
-        child: Builder(
-          builder: (context) {
-            Widget content(Widget child) => Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: contentMaxWidth),
-                child: child,
-              ),
+      body: Builder(
+        builder: (context) {
+          Widget content(Widget child) => Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: contentMaxWidth),
+              child: child,
+            ),
+          );
+          final insets = EdgeInsets.only(
+            top: header is SearchHeader
+                ? TRLayoutGap.pageBlock
+                : TRFloatingPane.topInsetOf(context) + TRLayoutGap.pageBlock,
+            left: TRLayoutGap.pageInset,
+            right: TRLayoutGap.pageInset,
+          );
+          if (collection case final sliver?) {
+            return CollectionViewport(
+              key: sliver.key,
+              sliver: sliver,
+              insets: insets.copyWith(bottom: TRLayoutGap.pageBlock),
+              maxWidth: contentMaxWidth,
+              next: next,
+              footer: children.isEmpty ? null : TRFlowColumn.pageGroups(children: children),
             );
-            final insets = EdgeInsets.only(
-              top: header is SearchHeader
-                  ? TRLayoutGap.pageBlock
-                  : TRFloatingPane.topInsetOf(context) + TRLayoutGap.pageBlock,
-              left: TRLayoutGap.pageInset,
-              right: TRLayoutGap.pageInset,
-            );
-            if (collection case final sliver?) {
-              return CollectionViewport(
-                key: sliver.key,
-                sliver: sliver,
-                insets: insets.copyWith(bottom: TRLayoutGap.pageBlock),
-                maxWidth: contentMaxWidth,
-                next: next,
-                footer: children.isEmpty ? null : TRFlowColumn.pageGroups(children: children),
-              );
-            }
-            return ListView(
-              padding: insets.copyWith(bottom: TRLayoutGap.pageBlock),
-              children: [
-                content(TRFlowColumn.pageGroups(mainAxisSize: MainAxisSize.max, children: children)),
-              ],
-            );
-          },
-        ),
+          }
+          return ListView(
+            padding: insets.copyWith(bottom: TRLayoutGap.pageBlock),
+            children: [content(TRFlowColumn.pageGroups(mainAxisSize: MainAxisSize.max, children: children))],
+          );
+        },
       ),
     );
-    // Match the split navigation header on the first frame, including skeletons.
-    return compact
-        ? pane
-        : TRUiDensityScope(controlSize: UnumSize.desktopForm, popupSize: UnumSize.desktopChrome, child: pane);
   }
 }
 

@@ -1782,7 +1782,7 @@ python scripts/verify.py test --with-docker --plan
 | --- | --- |
 | Windows, macOS and Linux | `queue`, `mcp-refresh`, `vault` (Cargo), `ui-mcp`, `ui-browser`, `ui-instructions`, `ui-turns`, `ui-history`, `ui-drop`, `ui-files`, `ui-models`, `ui-flows`, `ui-flows-phone`, `ui-motion`, `ui-tour-settings`, `ui-tour-settings-extra` |
 | Windows, macOS and Linux | In container mode `e2e`, `ui-context`, `ui-projects`, `ui-requests`, `ui-subagents`, `ui-tour` use a disposable Linux envd image. `e2e` additionally requires Cargo for its native computer checks. |
-| Windows, macOS and Linux | `external` runs PostgreSQL recovery and Moto S3 via uv. `browser` runs the Rust stdio fixture on the suite's private CDP network. `android` uses the host SDK and the dedicated AVD below. |
+| Windows, macOS and Linux | `external` runs PostgreSQL recovery and Moto S3 via uv. `browser` runs the Rust stdio fixture on the suite's private CDP network. `android` uses the host Android SDK. |
 | Windows | `desktop-windows` builds and tests a native Windows bundle. WSL is not a prerequisite. |
 | Linux | `desktop-linux` needs Flutter Linux x64/arm64, Xvfb and D-Bus. |
 
@@ -1801,23 +1801,8 @@ with an already running disposable distribution named `unum_test`. Do not
 use a personal distribution. Run other native suites on their own hosts;
 no source push, remote device or automatic host switching is required.
 
-For `android`, start exactly one dedicated `unum_test` AVD (arm64 or x86_64)
-on the build host with Android SDK platform-tools and emulator access.
-For requested emulator tests the agent may start the existing AVD if it is
-not running or booting, then wait for readiness before invoking the adapter.
-Reuse an existing instance; never reset the AVD or use another device.
-The adapter installs the debug APK in its primary test profile only. Prepare
-location, precise app permission and a docked keyboard with handwriting off
-manually. A missing prerequisite or system dialog stops the test; the runner
-never grants permissions, accepts dialogs, clears logcat, changes OS settings
-or falls back to a physical device. Evidence goes under the suite's `OUT`.
-
-Separate from the runner, the agent may use CUA during an explicitly
-requested notification test to allow or deny only the visible Android
-notification permission prompt for the `testOnly` `net.tinyrack.unum` app.
-Verify the pinned transport, `unum_test` AVD, user 0, requesting app and
-prompt before each choice. Stop on ambiguity. This does not authorize
-other permission dialogs, shell grants, settings changes or real devices.
+The `android` runner uses Android SDK platform-tools and the `unum_test`
+AVD (arm64 or x86_64). Evidence goes under the suite's `OUT`.
 
 `browser` builds `deploy/compose.module-test.yaml` only for that suite. The
 Python driver talks over stdin/stdout to an unprivileged, disposable Rust

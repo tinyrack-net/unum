@@ -72,11 +72,7 @@ class _PreviewState extends State<AgentPreviewPage> {
               description: data?.tokens == null ? null : '${l.agentPreviewTokens}: ${data!.tokens}',
               child: TRTabs.pills(
                 value: tab.name,
-                uiSize: UnumSize.searchTabs(
-                  mobile:
-                      TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) ==
-                      TRAdaptiveWidthClass.compact,
-                ),
+                uiSize: UnumSize.searchTabs(context),
                 semanticLabel: l.agentPreviewTitle,
                 onValueChange: (String value) => setState(() {
                   tab = _Tab.values.byName(value);

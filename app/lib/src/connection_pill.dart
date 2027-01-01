@@ -1,3 +1,5 @@
+import 'product_layout.dart' show AppGap;
+
 import 'dart:async';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -67,7 +69,7 @@ class _ConnectionPillState extends State<ConnectionPill> {
   Widget build(BuildContext context) {
     if (_phase == _Phase.hidden) return const SizedBox.shrink();
     final l = context.l10n;
-    const size = ShellLayout.statusSize;
+    final size = ShellLayout.statusSize(context);
     return TRSurface.overlay(
       child: Semantics(
         liveRegion: true,
@@ -91,8 +93,8 @@ class _ConnectionPillState extends State<ConnectionPill> {
               )
             : Wrap(
                 alignment: WrapAlignment.center,
-                spacing: TRLayoutGap.action,
-                runSpacing: TRLayoutGap.action,
+                spacing: AppGap.of(context).action,
+                runSpacing: AppGap.of(context).action,
                 children: [
                   Semantics(
                     hint: l.outageDetails,

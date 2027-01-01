@@ -24,6 +24,15 @@ Future<void> pageTurns(WidgetTester t) async {
   final viewport = find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController);
   TranscriptController scroll() => t.widget<Scrollable>(viewport).controller! as TranscriptController;
   double y(String text) => t.getTopLeft(find.text(text)).dy;
+  void expectAnchored(String text) {
+    // Screen coordinates include the system status bar. Keep the original
+    // content bound and verify the whole label clears the keyboard/composer.
+    final top = t.view.viewPadding.top / t.view.devicePixelRatio;
+    final label = t.getRect(find.text(text));
+    expect(label.top - top, allOf(greaterThanOrEqualTo(0), lessThan(155)));
+    expect(label.bottom, lessThanOrEqualTo(t.getTopLeft(field).dy));
+  }
+
   Future<void> shot(String name) async {
     if (!Platform.isAndroid) {
       await t.pump(const Duration(milliseconds: 300));
@@ -102,7 +111,7 @@ Future<void> pageTurns(WidgetTester t) async {
     }
     expect(c.atTail, isTrue);
     expect(c.mode, TranscriptScrollMode.anchored);
-    expect(y(text), lessThan(155));
+    expectAnchored(text);
   }
 
   socket.snapshot(history);
@@ -119,7 +128,7 @@ Future<void> pageTurns(WidgetTester t) async {
   socket.snapshot(history);
   await t.pumpAndSettle();
   await shot('returned');
-  expect(y('Second follow-up'), lessThan(155));
+  expectAnchored('Second follow-up');
   await t.drag(viewport, const Offset(0, 260));
   await t.pumpAndSettle();
   final reading = scroll().position.pixels;

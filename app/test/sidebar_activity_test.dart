@@ -102,7 +102,7 @@ void main() {
     expect(t.getCenter(dot), t.getCenter(menu));
     expect(t.getRect(title), bounds);
     await t.pumpWidget(const SizedBox());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('folded project activity aligns with the session menu and yields to actions', (t) async {
     final session = await showChat(t, 'chat.activity');
@@ -146,7 +146,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 200));
     expect(opacity(spinner), 1);
     await t.pumpWidget(const SizedBox());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('a folded project summarizes its chats, expanded rows show their own signals', (t) async {
     await showChat(t, 'chat.activity');
@@ -172,7 +172,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     expect(find.text('Review changes'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('phone menu stays plain as global activity changes', (t) async {
     final session = await showChat(t, 'chat.activity', mobile: true);

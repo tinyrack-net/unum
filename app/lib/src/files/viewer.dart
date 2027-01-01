@@ -1,3 +1,5 @@
+import '../ui_policy.dart';
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 
 import 'package:flutter/foundation.dart';
@@ -216,7 +218,9 @@ class _FileWorkspaceState extends State<FileWorkspace> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final content = KeyedSubtree(key: chat, child: widget.child);
-      final wide = TRAdaptiveWidthClass.fromWidth(box.maxWidth).index >= TRAdaptiveWidthClass.expanded.index;
+      final wide =
+          !AppUiPolicy.of(context).singleWorkspace &&
+          TRAdaptiveWidthClass.fromWidth(box.maxWidth).index >= TRAdaptiveWidthClass.expanded.index;
       if (!initialized && wide && current == null) {
         initialized = true;
         restore();
@@ -764,7 +768,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
         Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: TRLayoutGap.section,
+            spacing: AppGap.of(context).section,
             children: [
               Icon(LucideIcons.fileWarning, color: colors.textMuted),
               Text(switch (error) {
@@ -784,7 +788,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin, L
         Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: TRLayoutGap.group,
+            spacing: AppGap.of(context).group,
             children: [
               Icon(LucideIcons.fileQuestion, color: colors.textMuted, size: UnumSize.previewGlyph),
               Text(preview.unavailable == PreviewUnavailable.tooLarge ? l.viewerLarge : l.viewerUnsupported),

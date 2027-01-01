@@ -232,6 +232,7 @@ void main() {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
       'instructions_page': 'Select Danger',
+      'general_page': 'Select',
       'system_prompts_page': 'Danger Danger Danger',
       'permission_editor': 'Select Select',
       'chat_settings_page': 'Select',

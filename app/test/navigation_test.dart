@@ -488,6 +488,46 @@ void main() {
     });
   }
 
+  testWidgets('rotating a touch phone keeps the drawer open and the main view mounted', (t) async {
+    const portrait = Size(390, 844);
+    const landscape = Size(844, 390);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = portrait;
+    addTearDown(t.view.reset);
+    final session = _Session()
+      ..stage = AppStage.ready
+      ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+      ..projects = []
+      ..conversations = [];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light().copyWith(platform: TargetPlatform.android),
+        builder: (_, child) => AppDensity(child: child!),
+        home: HomeShell(session: session, location: Routes.chat, child: HomeShell.menuButton),
+      ),
+    );
+    await t.pumpAndSettle();
+    final trigger = find.byType(TRAppShellTrigger);
+    final main = t.element(trigger);
+    final sidebar = find.byType(TRAppShellSidebar);
+    await t.tap(trigger);
+    await t.pumpAndSettle();
+    for (final size in [portrait, landscape, portrait, landscape]) {
+      t.view.physicalSize = size;
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, size == portrait ? 390 : 384);
+      expect(find.byType(TRAppShellClose), findsOneWidget);
+      final presentation = TRSelectPresentation.adaptive(t.element(sidebar));
+      expect(presentation is TRSelectSheetPresentation, size == portrait);
+    }
+    await t.tap(find.byType(TRAppShellClose));
+    await t.pumpAndSettle();
+    expect(sidebar, findsNothing);
+    expect(t.element(trigger), same(main));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('phone navigation opens by header tap with IME or deliberate right swipe', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
@@ -513,6 +553,7 @@ void main() {
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
+        builder: (_, child) => AppDensity(child: child!),
         home: HomeShell(
           session: session,
           location: Routes.chat,
@@ -733,7 +774,9 @@ void main() {
             builder: (_, child) => AppDensity(child: child!),
             routerConfig: router,
             localizationsDelegates: appDelegates,
-            theme: TinyrackTheme.light(),
+            theme: TinyrackTheme.light().copyWith(
+              platform: width < 600 ? TargetPlatform.android : TargetPlatform.windows,
+            ),
           ),
         );
         await t.pumpAndSettle();

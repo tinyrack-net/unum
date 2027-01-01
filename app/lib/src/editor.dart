@@ -1,3 +1,5 @@
+import 'product_layout.dart' show AppGap;
+import 'ui_policy.dart';
 import 'command_lane.dart';
 import 'action_roles.dart';
 import 'core_client.dart';
@@ -54,7 +56,7 @@ mixin EditorSubmission<T extends StatefulWidget> on State<T>, CommandLane<T> {
 /// Short, single-step editors. Keep the presentation chosen when opening so
 /// rotation or an IME resize never replaces the form or its draft.
 Future<T?> showAdaptiveEditor<T>({required BuildContext context, required WidgetBuilder builder}) {
-  if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) != TRAdaptiveWidthClass.compact) {
+  if (!AppUiPolicy.of(context).useSheet) {
     return showTRDialog<T>(context: context, builder: builder);
   }
   return showTRDrawer<T>(
@@ -120,8 +122,8 @@ class AppEditor extends StatelessWidget {
             content: body,
             actions: Wrap(
               alignment: WrapAlignment.end,
-              spacing: TRLayoutGap.action,
-              runSpacing: TRLayoutGap.action,
+              spacing: AppGap.of(context).action,
+              runSpacing: AppGap.of(context).action,
               children: [
                 TRButton(
                   appearance: AppAction.cancel,

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride, TargetPlatform;
 import 'package:unum_app/src/chat/action_facts.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -90,6 +91,8 @@ void main() {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.reset);
+      debugDefaultTargetPlatformOverride = width == 1280 ? TargetPlatform.windows : TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await mount(t, 'chat.agents');
       await t.tap(find.byKey(const ValueKey('agents-pill')));
       await t.pump();
@@ -107,6 +110,8 @@ void main() {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.reset);
+      debugDefaultTargetPlatformOverride = width == 1280 ? TargetPlatform.windows : TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await mount(t, 'chat.approval');
       final request = find.byType(TRChatRequestCard);
       final box = t.getRect(find.descendant(of: request, matching: find.byType(DecoratedBox)).first);

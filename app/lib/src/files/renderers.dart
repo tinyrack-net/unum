@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../text_roles.dart';
 import '../action_roles.dart';
 
@@ -318,7 +319,7 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRLayoutGap.group,
+          spacing: AppGap.of(context).group,
           children: [
             Text(l.viewerJsConfirm),
             Text(l.viewerJsWarning),
@@ -465,7 +466,7 @@ class _DocumentState extends State<_Document> with CopyFeedback<_Document> {
                   builder: (context) => TRSurface(
                     child: ListView.separated(
                       padding: const EdgeInsets.all(TRLayoutGap.pageInset),
-                      separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
+                      separatorBuilder: (_, _) => SizedBox(height: AppGap.of(context).group),
                       itemCount: blocks.length,
                       itemBuilder: (context, i) {
                         final b = blocks[i];

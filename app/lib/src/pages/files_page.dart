@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../collection_viewport.dart';
 import '../command_lane.dart';
 import '../action_roles.dart';
@@ -122,7 +123,7 @@ class _FilterPanel extends StatelessWidget {
       final l = context.l10n;
       Widget group(String label, List<_Filter> options, {bool exclusive = false}) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: TRLayoutGap.heading,
+        spacing: AppGap.of(context).heading,
         children: [
           AppText.support(label),
           TRActionGroup(
@@ -302,7 +303,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
     // The surrounding surface owns alignment and spacing of the two commands.
     Widget actions(VoidCallback apply) => Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      spacing: TRLayoutGap.action,
+      spacing: AppGap.of(context).action,
       children: [
         TRButton(
           appearance: AppAction.auxiliary,
@@ -693,7 +694,7 @@ class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAc
       description: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRLayoutGap.caption,
+        spacing: AppGap.of(context).caption,
         children: [
           Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
           Text(origin, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -1026,7 +1027,7 @@ class _Tile extends StatelessWidget {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: TRLayoutGap.caption,
+                      spacing: AppGap.of(context).caption,
                       children: [
                         AspectRatio(
                           aspectRatio: 1,
@@ -1047,7 +1048,7 @@ class _Tile extends StatelessWidget {
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                                spacing: TRLayoutGap.caption,
+                                spacing: AppGap.of(context).caption,
                                 children: [
                                   if (name case final text?)
                                     AppText.label(text, truncate: true)
@@ -1055,7 +1056,7 @@ class _Tile extends StatelessWidget {
                                     const LoadingLine(.8),
                                   if (caption case final text?)
                                     Row(
-                                      spacing: TRLayoutGap.caption,
+                                      spacing: AppGap.of(context).caption,
                                       children: [
                                         if (status case final icon?)
                                           Icon(icon, size: TRVisualSize.sm.iconSize, color: colors.textMuted),

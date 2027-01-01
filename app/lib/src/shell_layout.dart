@@ -7,8 +7,9 @@ import 'control_sizes.dart';
 abstract final class ShellLayout {
   // Keep the first transcript row clear without moving it on reconnect.
   static const statusGap = TRLayoutGap.action;
-  static const statusSize = UnumSize.desktopChrome;
-  static double get statusLane => TRControlMetrics.heightOf(statusSize) + statusGap * 2;
+  static TRUiSize statusSize(BuildContext context) => UnumSize.secondary(context);
+  static double statusLane(BuildContext context) =>
+      TRControlMetrics.heightOf(statusSize(context)) + statusGap * 2;
 
   static const resizeHandle = TRSpacing.small;
   static const resizeOutline = TRSpacing.threeExtraSmall;

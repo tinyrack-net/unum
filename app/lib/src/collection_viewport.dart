@@ -1,3 +1,5 @@
+import 'product_layout.dart' show AppGap;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -53,7 +55,7 @@ class _CollectionViewportState extends State<CollectionViewport> {
             SliverPadding(padding: padding, sliver: widget.sliver),
             if (widget.footer case final child?)
               SliverPadding(
-                padding: padding.copyWith(top: TRLayoutGap.pageGroup, bottom: TRLayoutGap.pageBlock),
+                padding: padding.copyWith(top: AppGap.of(context).pageGroup, bottom: TRLayoutGap.pageBlock),
                 sliver: SliverToBoxAdapter(child: child),
               ),
           ],

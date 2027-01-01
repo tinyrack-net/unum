@@ -73,7 +73,7 @@ void main() {
     await settleTransition(t);
     expect(find.text('Rename'), findsNothing);
     await t.pumpWidget(const SizedBox());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
   testWidgets('pending rows reserve the loaded project, nested and global action rails', (t) async {
     final session = await showChat(t, 'chat.activity');
     await t.tap(row('Workspace'));
@@ -97,5 +97,5 @@ void main() {
     }
     expect(t.getRect(icons(heading)), add);
     await t.pumpWidget(const SizedBox());
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux, TargetPlatform.android}));
 }

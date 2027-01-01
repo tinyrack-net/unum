@@ -410,7 +410,10 @@ void main() {
     final title = find.descendant(of: find.byType(TRButton), matching: find.byType(Text)).first;
     expect(tester.getSize(title).width, greaterThan(40));
     final editor = tester.getRect(find.byType(CodeEditor));
-    expect(editor.top - tester.getRect(find.byType(TRDocumentToolbar)).bottom, TRSpacing.small);
+    expect(
+      editor.top - tester.getRect(find.byType(TRDocumentToolbar)).bottom,
+      TRSpacing.of(tester.element(rail)).sm,
+    );
     // The rail, with its top rule, meets the text without a gap.
     expect(tester.getRect(rail).top, editor.bottom);
     final code = tester.widget<CodeEditor>(find.byType(CodeEditor));
@@ -438,7 +441,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
+        theme: TinyrackTheme.light().copyWith(platform: TargetPlatform.windows),
         home: Scaffold(body: AssetContent(draft)),
       ),
     );

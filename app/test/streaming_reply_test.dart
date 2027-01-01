@@ -58,6 +58,32 @@ void main() {
   });
 
   for (final density in TRUiDensity.values) {
+    testWidgets('reading copy uses the same scale in streaming and finished replies at $density', (t) async {
+      final touch = density == TRUiDensity.comfortable;
+      for (final done in [false, true]) {
+        await t.pumpWidget(
+          TRUiDensityScope(
+            density: density,
+            child: reply('Reading copy', done: done),
+          ),
+        );
+        await t.pumpAndSettle();
+        final text = t.widget<RichText>(find.text('Reading copy', findRichText: true));
+        double? size;
+        void measure(InlineSpan span, double? inherited) {
+          final current = span.style?.fontSize ?? inherited;
+          if (span is TextSpan) {
+            if (span.text?.contains('Reading copy') ?? false) size = current;
+            for (final child in span.children ?? const <InlineSpan>[]) {
+              measure(child, current);
+            }
+          }
+        }
+
+        measure(text.text, null);
+        expect(size, touch ? 17 : 16);
+      }
+    });
     testWidgets('only visible actions take space at $density', (tester) async {
       Widget render(bool done) => TRUiDensityScope(
         density: density,

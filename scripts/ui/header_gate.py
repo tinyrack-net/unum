@@ -254,7 +254,7 @@ def main(web, output):
         for width, height, theme in [(390, 844, 'dark'), (1280, 800, 'light')]:
             folder = output / f'{width}-{theme}'
             folder.mkdir(parents=True, exist_ok=True)
-            page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme,
+            page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme, has_touch=width == 390,
                                     locale='ko-KR', service_workers='block')
             page.set_default_timeout(6000)
             page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(origin + '/') else r.abort())

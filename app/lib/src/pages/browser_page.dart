@@ -1,3 +1,5 @@
+import '../ui_policy.dart';
+
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -240,7 +242,7 @@ class _BrowserSettingsState extends State<BrowserSettings>
     return TRNavigationRow.staticContent(
       label: Text(login.name),
       description: sites.isEmpty ? null : Text(sites),
-      trailing: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
+      trailing: AppUiPolicy.of(context).drawer
           ? TRSettingsAction.icon(
               label: label,
               icon: const Icon(LucideIcons.unlink),

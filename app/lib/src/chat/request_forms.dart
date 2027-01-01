@@ -533,7 +533,7 @@ class _McpFormCardState extends State<_McpFormCard> {
         final selected = ((_values[f.name] as List?) ?? const []).cast<String>().toSet();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRLayoutGap.heading,
+          spacing: AppGap.of(context).heading,
           children: [
             AppText.label(label),
             if (f.description case final help?) AppText.support(help),

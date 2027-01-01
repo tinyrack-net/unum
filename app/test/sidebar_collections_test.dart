@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -9,6 +10,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/widgets.dart';
 
 const _config = CoreConfig(baseUrl: 'https://example.invalid', token: 'test');
 Map<String, dynamic> _project(int i) => {'id': 'p$i', 'name': 'Folder $i', 'env': 'box', 'path': '/$i'};
@@ -33,6 +35,56 @@ class _Session extends AppSession {
 }
 
 void main() {
+  for (final width in [600.0, 686.0, 700.0, 768.0, 1024.0]) {
+    testWidgets('touch sidebar has visible commands and positioned long press at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 1024);
+      addTearDown(t.view.reset);
+      final session = _Session()
+        ..projects = [Project.fromJson(_project(0))]
+        ..conversations = [_chat('one')];
+      addTearDown(session.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light().copyWith(platform: TargetPlatform.iOS),
+          builder: (_, child) => AppDensity(child: child!),
+          home: HomeShell(session: session, location: '/chat', child: HomeShell.menuButton),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (width < 768) {
+        expect(find.text('Folder 0'), findsNothing);
+        await t.tap(find.byType(TRAppShellTrigger));
+        await t.pumpAndSettle();
+      }
+      expect(
+        t.getSize(find.byType(TRAppShellSidebar)).width,
+        width < 768 ? TRMeasurements.measureXl : TRMeasurements.sidebarCompactWidth,
+      );
+      for (final (name, action) in [('Folder 0', 'Delete project'), ('Chat one', 'Delete')]) {
+        final title = find.text(name);
+        final row = find.ancestor(of: title, matching: find.byType(TRNavigationRow));
+        final menu = find.descendant(of: row, matching: find.byType(TRMenu));
+        expect(menu.hitTestable(), findsOneWidget);
+        expect(t.getSize(menu).height, greaterThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.xl)));
+        await t.tap(menu);
+        await t.pumpAndSettle();
+        expect(find.text(action), findsOneWidget);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        final point = t.getCenter(title);
+        await t.longPressAt(point);
+        await t.pumpAndSettle();
+        expect(find.byType(TRDrawer), findsNothing);
+        expect(t.getTopLeft(find.text(action)).dx, greaterThanOrEqualTo(point.dx));
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        expect(find.text(action), findsNothing);
+      }
+    });
+  }
+
   test('the complete directory follows encoded cursors and merges repeated IDs', () async {
     const cursor = 'a &+/=?';
     final requests = <Uri>[];

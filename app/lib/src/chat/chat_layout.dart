@@ -5,10 +5,11 @@ import '../shell_layout.dart';
 
 /// Shared geometry for transcript rows, their placeholders and scroll estimates.
 abstract final class ChatLayout {
-  static EdgeInsets transcriptInsets({double? top, required double bottom}) => EdgeInsets.only(
-    top: top == null ? ShellLayout.statusLane : top + ShellLayout.statusLane,
-    bottom: bottom + TRLayoutGap.pageBlock,
-  );
+  static EdgeInsets transcriptInsets(BuildContext context, {double? top, required double bottom}) =>
+      EdgeInsets.only(
+        top: top == null ? ShellLayout.statusLane(context) : top + ShellLayout.statusLane(context),
+        bottom: bottom + TRLayoutGap.pageBlock,
+      );
 
   static const withinTurnGap = TRSpacing.small;
   static const betweenTurnsGap = TRSpacing.twoExtraLarge;

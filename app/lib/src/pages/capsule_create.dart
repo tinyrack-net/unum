@@ -125,8 +125,8 @@ class _CapsuleRequestState extends State<_CapsuleRequest> with CommandLane {
               },
             ),
             Wrap(
-              spacing: TRLayoutGap.inline,
-              runSpacing: TRLayoutGap.inline,
+              spacing: AppGap.of(context).inline,
+              runSpacing: AppGap.of(context).inline,
               children: [
                 for (final (title, example) in [
                   (l.capsuleLibraryTimer, l.capsuleLibraryTimerExample),

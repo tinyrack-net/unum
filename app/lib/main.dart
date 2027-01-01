@@ -10,6 +10,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'src/density_preferences.dart';
 import 'src/demo/demo_panel.dart';
 import 'src/demo/demo_session.dart';
 import 'src/l10n/localization.dart';
@@ -43,22 +44,26 @@ Future<void> main(List<String> args) async {
   // answers every unknown path with index.html.
   usePathUrlStrategy();
   final session = AppSession();
+  SharedPreferences? prefs;
   late final LocaleController locale;
   try {
-    locale = LocaleController(await SharedPreferences.getInstance().timeout(const Duration(seconds: 3)));
+    prefs = await SharedPreferences.getInstance().timeout(const Duration(seconds: 3));
+    locale = LocaleController(prefs);
   } catch (_) {
     // Render the recovery UI even when platform storage is unavailable.
     locale = LocaleController.preview(null);
   }
-  runApp(DemoHost(session: session, locale: locale));
+  runApp(DemoHost(session: session, locale: locale, prefs: prefs));
   // Started at sign-in: stay in the tray until opened.
   if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
 }
 
 class DemoHost extends StatefulWidget {
-  const DemoHost({required this.session, required this.locale, super.key}) : initial = null;
+  const DemoHost({required this.session, required this.locale, this.prefs, super.key}) : initial = null;
   @visibleForTesting
-  const DemoHost.preview({required this.session, required this.locale, required this.initial, super.key});
+  const DemoHost.preview({required this.session, required this.locale, required this.initial, super.key})
+    : prefs = null;
+  final SharedPreferences? prefs;
   final AppSession session;
   final LocaleController locale;
   final Scenario? initial;
@@ -157,6 +162,7 @@ class _DemoHostState extends State<DemoHost> {
     child: UnumApp(
       key: ObjectKey(demo ?? widget.session),
       session: demo ?? widget.session,
+      prefs: demo == null ? widget.prefs : null,
       scenario: scenario,
       select: select,
       theme: demo == null ? ThemeMode.system : theme,
@@ -169,11 +175,13 @@ class UnumApp extends StatefulWidget {
   const UnumApp({
     required this.session,
     this.select,
+    this.prefs,
     this.scenario,
     this.theme = ThemeMode.system,
     this.onTheme,
     super.key,
   });
+  final SharedPreferences? prefs;
   final Scenario? scenario;
   final ValueChanged<Scenario?>? select;
   final ThemeMode theme;
@@ -187,6 +195,7 @@ class UnumApp extends StatefulWidget {
 
 class _UnumAppState extends State<UnumApp> {
   late final GoRouter _router = buildRouter(widget.session, pairFlow: mobileEntry(widget.session));
+  late final _density = DensityPreferences(widget.prefs);
   final _updates = UpdateMonitor();
   final _windowMenu = WindowMenuController();
 
@@ -209,6 +218,7 @@ class _UnumAppState extends State<UnumApp> {
   void dispose() {
     widget.session.device.menu?.openSettings = null;
     widget.session.activity.open = null;
+    _density.dispose();
     _updates.dispose();
     _router.dispose();
     super.dispose();
@@ -237,7 +247,7 @@ class _UnumAppState extends State<UnumApp> {
         // Routes paint their own surfaces through the system bars. Keep the
         // navigator full-screen so drawers and modal barriers cover them too.
         final dark = Theme.of(context).brightness == Brightness.dark;
-        final frame = AnnotatedRegion<SystemUiOverlayStyle>(
+        final content = AnnotatedRegion<SystemUiOverlayStyle>(
           value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
             statusBarColor: Colors.transparent,
             systemNavigationBarColor: Colors.transparent,
@@ -274,6 +284,7 @@ class _UnumAppState extends State<UnumApp> {
             ),
           ),
         );
+        final frame = DensityPreferencesScope(notifier: _density, child: content);
         if (!kIsWeb &&
             (defaultTargetPlatform == TargetPlatform.windows ||
                 defaultTargetPlatform == TargetPlatform.linux)) {

@@ -1,3 +1,5 @@
+import 'product_layout.dart' show AppGap;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -81,16 +83,16 @@ class LoadingIdentities extends StatelessWidget {
     children: [
       for (var i = 0; i < count; i++)
         Row(
-          spacing: TRLayoutGap.group,
+          spacing: AppGap.of(context).group,
           children: [
             icon,
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: TRLayoutGap.caption,
+                spacing: AppGap.of(context).caption,
                 children: [
                   Row(
-                    spacing: TRLayoutGap.inline,
+                    spacing: AppGap.of(context).inline,
                     children: [
                       Expanded(flex: 2, child: LoadingLine(i.isEven ? .65 : .85)),
                       const Expanded(child: LoadingLine(.8)),
@@ -150,7 +152,7 @@ class LoadingRows extends StatelessWidget {
           leading: leading,
           label: statusBadge
               ? Row(
-                  spacing: TRLayoutGap.inline,
+                  spacing: AppGap.of(context).inline,
                   children: [
                     Flexible(child: LoadingLine(width)),
                     const LoadingSlot(TRBadge(child: Text(''))),

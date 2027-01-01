@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../control_sizes.dart';
+import '../ui_policy.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../text_roles.dart';
@@ -66,7 +67,6 @@ class _QueuePanelState extends State<QueuePanel> {
   final _storage = PageStorageBucket();
   QueueChanged? _dragSnapshot;
   bool get _hasQueue => widget.queue.pending.isNotEmpty || widget.queue.paused;
-  bool get _mobile => TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
   bool get _locked => widget.requestingEdit;
 
   void _changed() {
@@ -373,7 +373,7 @@ class _QueuePanelState extends State<QueuePanel> {
           onPressed: enabled ? edit : null,
           label: Text(_label(item), maxLines: 2, overflow: TextOverflow.ellipsis),
           description: Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis),
-          revealActions: !_mobile,
+          revealActions: !AppUiPolicy.of(context).touch,
           trailing: Builder(
             builder: (context) => Visibility(
               visible: context.dependOnInheritedWidgetOfExactType<_QueueDragPreview>() == null,

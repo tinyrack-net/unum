@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../resource_actions.dart';
 import '../action_roles.dart';
 
@@ -238,8 +239,8 @@ class _McpSettingsState extends State<McpSettings>
       label: badge == null
           ? Text(e.title)
           : Wrap(
-              spacing: TRLayoutGap.inline,
-              runSpacing: TRLayoutGap.caption,
+              spacing: AppGap.of(context).inline,
+              runSpacing: AppGap.of(context).caption,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(e.title),

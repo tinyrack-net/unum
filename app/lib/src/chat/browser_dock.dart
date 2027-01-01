@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -10,6 +12,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../text_roles.dart';
 import '../control_sizes.dart';
+import '../ui_policy.dart';
 import '../action_roles.dart';
 import '../l10n/localization.dart';
 import 'browser_stream.dart';
@@ -326,7 +329,7 @@ class _BrowserDockState extends State<BrowserDock> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRLayoutGap.inline,
+      spacing: AppGap.of(context).inline,
       children: [
         strip,
         AppText.label(t.origin.isEmpty ? l.browserEmpty : t.origin, truncate: true),
@@ -358,7 +361,7 @@ class _BrowserDockState extends State<BrowserDock> {
                 icon: const Icon(LucideIcons.square),
                 onPressed: widget.stop,
               ),
-            if (TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width))
+            if (AppUiPolicy.of(context).drawer)
               TRIconButton(
                 uiSize: size,
                 appearance: AppAction.alternative,

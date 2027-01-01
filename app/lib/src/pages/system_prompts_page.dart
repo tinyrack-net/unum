@@ -1,3 +1,5 @@
+import '../product_layout.dart' show AppGap;
+
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -244,7 +246,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
     return Padding(
       key: ValueKey(b.id),
       padding: index + 1 < blocks!.length
-          ? const EdgeInsets.only(bottom: TRLayoutGap.heading)
+          ? EdgeInsets.only(bottom: AppGap.of(context).heading)
           : EdgeInsets.zero,
       child: Focus(
         focusNode: _rows.putIfAbsent(b.id, FocusNode.new),
@@ -278,7 +280,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
               slivers: [
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(bottom: TRLayoutGap.heading),
+                    padding: EdgeInsets.only(bottom: AppGap.of(context).heading),
                     child: TRFlowColumn.pageGroups(
                       children: [
                         if (error case final message?) SettingsErrorState(message, retry: retryRead),
@@ -302,7 +304,7 @@ class _SystemPromptsPageState extends State<SystemPromptsPage>
                 ),
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(top: TRLayoutGap.group),
+                    padding: EdgeInsets.only(top: AppGap.of(context).group),
                     child: TRSettingsGroup(
                       children: [
                         settingsDangerRow(

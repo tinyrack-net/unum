@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 
 import 'dart:async';
@@ -280,7 +281,7 @@ class _MediaBodyState extends State<MediaBody> {
               padding: const EdgeInsets.all(TRLayoutGap.pageInset),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                spacing: TRLayoutGap.section,
+                spacing: AppGap.of(context).section,
                 children: [
                   Icon(
                     LucideIcons.audioLines,

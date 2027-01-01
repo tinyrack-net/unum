@@ -1,3 +1,4 @@
+import '../ui_policy.dart';
 import '../action_roles.dart';
 
 import 'package:flutter/foundation.dart';
@@ -370,15 +371,15 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
           SizedBox(
             width: double.infinity,
             child: Wrap(
-              spacing: TRLayoutGap.toolbar,
-              runSpacing: TRLayoutGap.toolbar,
+              spacing: AppGap.of(context).toolbar,
+              runSpacing: AppGap.of(context).toolbar,
               alignment: WrapAlignment.spaceBetween,
               children: [
                 for (final e in groups.entries)
                   Semantics(
                     selected: e.key == group,
                     child: TRButton(
-                      uiSize: UnumSize.desktopChrome,
+                      uiSize: UnumSize.secondary(context),
                       intent: AppAction.choice(e.key == group, navigation: true).intent,
                       appearance: AppAction.choice(e.key == group, navigation: true).appearance,
                       onPressed: () => setState(() => group = e.key),
@@ -479,7 +480,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
   Widget panel(BuildContext context) {
     final l = context.l10n;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final small = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
+    final small = AppUiPolicy.of(context).useSheet;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final index = Scenario.all.indexWhere((s) => s.id == widget.scenario.id) + 1;
     final title = switch (view) {
@@ -504,7 +505,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Row(
-                  spacing: TRLayoutGap.toolbar,
+                  spacing: AppGap.of(context).toolbar,
                   children: [
                     if (view != _View.browse)
                       TRIconButton(
@@ -524,7 +525,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                 ),
                 if (!compact)
                   Row(
-                    spacing: TRLayoutGap.toolbar,
+                    spacing: AppGap.of(context).toolbar,
                     children: [
                       TRIconButton(
                         label: l.demoPrevious,
@@ -548,7 +549,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                   ),
                 if (!compact && view == _View.browse)
                   Row(
-                    spacing: TRLayoutGap.inline,
+                    spacing: AppGap.of(context).inline,
                     children: [
                       Expanded(child: LanguagePicker(compact: true)),
                       TRIconButton(
@@ -588,7 +589,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                     width: double.infinity,
                     child: Wrap(
                       alignment: WrapAlignment.spaceBetween,
-                      runSpacing: TRLayoutGap.action,
+                      runSpacing: AppGap.of(context).action,
                       children: [
                         TRButton(
                           appearance: AppAction.auxiliary,

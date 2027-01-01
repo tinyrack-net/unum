@@ -1,3 +1,4 @@
+import '../product_layout.dart' show AppGap;
 import '../action_roles.dart';
 import '../command_lane.dart';
 
@@ -544,8 +545,8 @@ class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorC
                   label: Text(name.isEmpty ? l.mcpUnnamed : name),
                   // The badge shares the description line so long commands fit a phone.
                   description: Wrap(
-                    spacing: TRLayoutGap.inline,
-                    runSpacing: TRLayoutGap.caption,
+                    spacing: AppGap.of(context).inline,
+                    runSpacing: AppGap.of(context).caption,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (_picked.contains(name))

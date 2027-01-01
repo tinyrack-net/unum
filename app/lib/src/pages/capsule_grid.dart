@@ -132,7 +132,7 @@ class _CapsuleGrid extends StatelessWidget {
       return SliverList.builder(
         itemCount: (entries.length + size - 1) ~/ size,
         itemBuilder: (context, index) => Padding(
-          padding: index == 0 ? EdgeInsets.zero : const EdgeInsets.only(top: TRLayoutGap.pageGroup),
+          padding: index == 0 ? EdgeInsets.zero : EdgeInsets.only(top: AppGap.of(context).pageGroup),
           child: TRSettingsGroup(
             children: [for (final item in entries.skip(index * size).take(size)) _row(context, item)],
           ),
@@ -144,11 +144,11 @@ class _CapsuleGrid extends StatelessWidget {
       itemBuilder: (context, index) {
         final item = items?[index];
         if (item == null) {
-          return const TRCard(
+          return TRCard(
             padding: TRCardPadding.md,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
-              spacing: TRLayoutGap.inline,
+              spacing: AppGap.of(context).inline,
               children: [LoadingLine(.3), LoadingLine(.65), LoadingLine(.9)],
             ),
           );
@@ -186,7 +186,7 @@ class _CapsuleGrid extends StatelessWidget {
                           final small = box.maxHeight < TRMeasurements.measureSm;
                           return Column(
                             mainAxisAlignment: MainAxisAlignment.center,
-                            spacing: TRLayoutGap.inline,
+                            spacing: AppGap.of(context).inline,
                             children: [
                               capsuleMark(context, item.icon, item.color, item.id, large: !small),
                               Flexible(

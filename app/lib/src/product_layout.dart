@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 /// Product-specific geometry, independent of ordinary content gaps.
@@ -15,4 +16,22 @@ abstract final class ProductLayout {
 
   static const demoTriggerWidth = TRSpacing.extraLarge;
   static const demoLauncherInset = TRSpacing.small;
+}
+
+/// Product gap roles resolve at the point of layout. Viewport thresholds,
+/// outer page rails and document coordinates stay independent of control size.
+final class AppGap {
+  const AppGap._(this._scale);
+  final TRResolvedSpacing _scale;
+  static AppGap of(BuildContext context) => AppGap._(TRSpacing.of(context));
+  double get toolbar => _scale.xs;
+  double get caption => _scale.xs;
+  double get inline => _scale.sm;
+  double get action => _scale.sm;
+  double get heading => _scale.sm;
+  double get group => _scale.md;
+  double get section => _scale.lg;
+  double get surface => _scale.lg;
+  double get feature => _scale.xl;
+  double get pageGroup => _scale.xl;
 }

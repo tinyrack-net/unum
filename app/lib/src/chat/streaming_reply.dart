@@ -1,3 +1,5 @@
+import '../text_roles.dart';
+
 import 'dart:async';
 
 import 'package:unum_app/src/l10n/localization.dart';
@@ -241,7 +243,7 @@ class _LiveDocumentState extends State<_LiveDocument> {
 
   Widget _preview(String text) => ReplyFade.paragraph(
     context,
-    Text(text, style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text)),
+    Text(text, style: AppText.transcriptBody(context).copyWith(color: context.tinyrackTheme.text)),
   );
 
   // Keep the live block mounted as it becomes part of the cached prefix.
@@ -273,7 +275,10 @@ class _LiveDocumentState extends State<_LiveDocument> {
         child: Builder(
           builder: (context) => ReplyFade.paragraph(
             context,
-            Text(text.trimRight(), style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text)),
+            Text(
+              text.trimRight(),
+              style: AppText.transcriptBody(context).copyWith(color: context.tinyrackTheme.text),
+            ),
           ),
         ),
       );
