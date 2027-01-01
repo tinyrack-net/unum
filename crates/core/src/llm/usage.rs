@@ -8,6 +8,7 @@ pub(super) struct ProviderUsage {
     output: Option<usize>,
     cache_read: Option<usize>,
     cache_creation: Option<usize>,
+    reasoning: Option<usize>,
 }
 
 fn count(value: &Value) -> Option<usize> {
@@ -19,6 +20,8 @@ impl ProviderUsage {
     pub(super) fn update(&mut self, protocol: Protocol, event: &Value) {
         let (input, output, read) = match protocol {
             Protocol::Chat => {
+                self.reasoning =
+                    count(&event["completion_tokens_details"]["reasoning_tokens"]).or(self.reasoning);
                 let details = &event["prompt_tokens_details"];
                 self.cache_creation = count(&details["cache_write_tokens"]).or(self.cache_creation);
                 // Bifrost can report the same read count under both names.
@@ -29,6 +32,9 @@ impl ProviderUsage {
             }
             Protocol::Responses => {
                 let u = event.pointer("/response/usage").unwrap_or(&event["usage"]);
+                self.reasoning = count(&u["output_tokens_details"]["reasoning_tokens"]).or(self.reasoning);
+                self.cache_creation =
+                    count(&u["input_tokens_details"]["cache_write_tokens"]).or(self.cache_creation);
                 (
                     count(&u["input_tokens"]),
                     count(&u["output_tokens"]),
@@ -42,8 +48,8 @@ impl ProviderUsage {
             }
             Protocol::Gemini => {
                 let u = &event["usageMetadata"];
-                let output = count(&u["candidatesTokenCount"])
-                    .map(|n| n.saturating_add(count(&u["thoughtsTokenCount"]).unwrap_or_default()));
+                self.reasoning = count(&u["thoughtsTokenCount"]).or(self.reasoning);
+                let output = count(&u["candidatesTokenCount"]);
                 (count(&u["promptTokenCount"]), output, count(&u["cachedContentTokenCount"]))
             }
         };
@@ -61,11 +67,23 @@ impl ProviderUsage {
             }),
             _ => self.input,
         };
-        Usage { input, output: self.output }
+        let output = match protocol {
+            Protocol::Gemini => self.output.map(|n| n.saturating_add(self.reasoning.unwrap_or_default())),
+            _ => self.output,
+        };
+        Usage { input, output }
     }
 
     pub(super) fn finish(self, client: &LlmClient) -> Usage {
         let totals = self.totals(client.protocol);
+        crate::turn_log::record_usage(unum_proto::client::UsageCall {
+            model: client.model.clone(),
+            input: totals.input,
+            output: totals.output,
+            cache_read: self.cache_read,
+            cache_creation: self.cache_creation,
+            reasoning: self.reasoning,
+        });
         let measured = totals.input.zip(self.cache_read).filter(|(total, hits)| hits <= total);
         let uncached = measured.map(|(total, hits)| total - hits);
         let ratio = measured.filter(|(n, _)| *n > 0).map(|(n, hits)| hits as f64 / n as f64);
@@ -96,6 +114,47 @@ impl ProviderUsage {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn records_one_call_per_completion_with_inclusive_reasoning() {
+        use uuid::Uuid;
+        crate::turn_log::scope(Uuid::new_v4(), Uuid::new_v4(), "user", async {
+            let mut client = LlmClient::new(String::new(), None, "test".into());
+            for (protocol, event, details) in [
+                (
+                    Protocol::Chat,
+                    json!({"completion_tokens":9}),
+                    json!({"completion_tokens_details":{"reasoning_tokens":3}}),
+                ),
+                (
+                    Protocol::Responses,
+                    json!({"usage":{"output_tokens":9}}),
+                    json!({"response":{"usage":{"output_tokens_details":{"reasoning_tokens":3}}}}),
+                ),
+                (
+                    Protocol::Gemini,
+                    json!({"usageMetadata":{"candidatesTokenCount":6}}),
+                    json!({"usageMetadata":{"thoughtsTokenCount":3}}),
+                ),
+            ] {
+                client.protocol = protocol;
+                let mut usage = ProviderUsage::default();
+                usage.update(protocol, &event);
+                usage.update(protocol, &details);
+                usage.update(protocol, &details);
+                usage.finish(&client);
+            }
+            ProviderUsage::default().finish(&client);
+            let calls = crate::turn_log::take_usage();
+            assert_eq!(calls.len(), 4);
+            for call in &calls[..3] {
+                assert_eq!(call.model, "test");
+                assert_eq!((call.output, call.reasoning), (Some(9), Some(3)));
+            }
+            assert_eq!((calls[3].output, calls[3].reasoning), (None, None));
+        })
+        .await;
+    }
 
     #[test]
     fn bifrost_chat_reads_are_aliases_and_writes_are_inclusive() {

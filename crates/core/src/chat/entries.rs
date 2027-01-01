@@ -7,6 +7,7 @@ use sqlx::{AnyConnection, any::AnyRow};
 
 #[derive(Default)]
 pub(super) struct Progress {
+    pub(super) total: UsageTotal,
     pub(super) branch_source: Option<Uuid>,
     pub(super) replacing: bool,
     pub(super) history_base: usize,
@@ -54,7 +55,7 @@ impl Entry {
             files: Vec::new(),
             search: Some(match item {
                 TranscriptItem::User { text, .. } => super::search::search_text("user", Some(text)),
-                TranscriptItem::Assistant { text } => super::search::search_text("assistant", Some(text)),
+                TranscriptItem::Assistant { text, .. } => super::search::search_text("assistant", Some(text)),
                 _ => String::new(),
             }),
         };
@@ -76,10 +77,16 @@ impl Entry {
 }
 
 impl Progress {
+    pub(super) fn for_items(items: &[TranscriptItem]) -> Self {
+        let mut progress = Self::default();
+        usage::restore(&mut progress.total, items);
+        progress
+    }
+
     // The retained prefix is already on disk. Rewrite just the prompt unless
     // there are unsaved edits.
     pub(super) fn replacement(&self, stored: &Stored) -> Self {
-        let mut progress = Self { replacing: true, ..Self::default() };
+        let mut progress = Self { replacing: true, ..Self::for_items(&stored.items) };
         if self.dirty.is_empty() && self.items >= stored.items.len() && self.history >= stored.history.len() {
             progress.items = stored.items.len() - 1;
             progress.history = stored.history.len() - 1;
@@ -341,6 +348,14 @@ pub(super) async fn decode(
     stored.history = range(conn, owner, id, "history", progress.history_base, progress.history).await?;
     stored.items = range(conn, owner, id, "items", start, progress.items).await?;
     progress.turns = turn + users(&stored.items);
+    // A long suffix of unanswered prompts can push the latest answer off-page.
+    let mut found = usage::restore(&mut progress.total, &stored.items);
+    let mut end = start;
+    while !found && end > 0 {
+        let first = end.saturating_sub(PAGE);
+        found = usage::restore(&mut progress.total, &range(conn, owner, id, "items", first, end).await?);
+        end = first;
+    }
     Ok((stored, progress))
 }
 
@@ -792,7 +807,7 @@ mod tests {
             rows.push(TranscriptItem::Summary { id: Uuid::new_v4(), text: "reasoning".into() });
             rows.push(call("test", Some(n != 7), "detail"));
         }
-        rows.push(TranscriptItem::Assistant { text: "reply".into() });
+        rows.push(TranscriptItem::Assistant { text: "reply".into(), usage_calls: vec![], usage_total: None });
         c.with(|st| {
             st.stored.history.push(Message::user("question"));
             st.stored.items = rows.clone();
@@ -845,7 +860,11 @@ mod tests {
                     route: None,
                 });
                 st.stored.items.extend((0..60).map(|_| call("test", Some(true), "detail")));
-                st.stored.items.push(TranscriptItem::Assistant { text: "reply".into() });
+                st.stored.items.push(TranscriptItem::Assistant {
+                    text: "reply".into(),
+                    usage_calls: vec![],
+                    usage_total: None,
+                });
             }
         });
         c.finish(None).await?;
@@ -1013,7 +1032,7 @@ mod tests {
         });
         let opened = c.open_socket(Window::Bounded).await?;
         assert_eq!((opened.item_start, opened.turn_start, opened.items.len()), (4, 0, PAGE));
-        assert!(matches!(opened.items.last(), Some(TranscriptItem::Assistant {text}) if text=="stream"));
+        assert!(matches!(opened.items.last(), Some(TranscriptItem::Assistant {text, ..}) if text=="stream"));
         assert_eq!(opened.pending_requests.len(), 1);
         assert_eq!(opened.active_runs[0].id, worker);
         assert_eq!(opened.pending_delegations, [tool]);
@@ -1031,6 +1050,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn usage_crosses_cold_prefix_checkpoint_and_fork_but_not_future_answers() -> Result<()> {
+        use crate::turn_log::{record_usage, scope};
+        use unum_proto::client::UsageCall;
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("usage", None).await?;
+        let id = c.id;
+        let call = UsageCall {
+            model: "a".into(),
+            input: Some(20),
+            output: Some(7),
+            cache_read: Some(8),
+            ..Default::default()
+        };
+        let question = |st: &mut State| {
+            st.stored.history.push(Message::user("question"));
+            st.stored.items.push(TranscriptItem::User {
+                text: "question".into(),
+                attachments: vec![],
+                route: None,
+            });
+        };
+        c.with(question);
+        scope(id, Uuid::new_v4(), "user", async {
+            record_usage(call.clone());
+            c.commit_reply(&Message::assistant("first")).await
+        })
+        .await?;
+        assert!(!c.with(|st| st.persisted.total.partial));
+        c.with(|st| {
+            st.stored.items.push(checkpoint(2));
+            for _ in 0..(2 * PAGE) {
+                question(st);
+            }
+        });
+        c.on_text("interrupted");
+        c.commit_partial().await;
+        c.finish(None).await?;
+        drop(c);
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.get(id).await?.unwrap();
+        assert!(c.with(|st| st.persisted.item_base > 2));
+        assert_eq!(c.active_history().1, "checkpoint");
+        scope(id, Uuid::new_v4(), "user", async {
+            record_usage(call.clone());
+            record_usage(UsageCall { input: Some(10), output: Some(1), ..Default::default() });
+            c.commit_reply(&Message::assistant("continued")).await
+        })
+        .await?;
+        let total = c.with(|st| st.persisted.total.clone());
+        assert_eq!((total.responses, total.input, total.output), (2, Some(50), Some(15)));
+        assert_eq!((total.paired_input, total.paired_read), (40, 16));
+        assert!(total.partial);
+        let files = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
+        let request = serde_json::from_value(serde_json::json!({"turn":0,"regenerate":false}))?;
+        let fork = chats.branch(&c, &request, &files).await?;
+        let inherited = fork.with(|st| st.persisted.total.clone());
+        assert_eq!((inherited.responses, inherited.input, inherited.partial), (1, Some(20), false));
+        scope(fork.id, Uuid::new_v4(), "user", async {
+            record_usage(call);
+            fork.commit_reply(&Message::assistant("different")).await
+        })
+        .await?;
+        assert_eq!(fork.with(|st| st.persisted.total.input), Some(40));
+        assert_eq!(c.with(|st| st.persisted.total.clone()), total);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn paged_reload_checkpoint_offsets_and_legacy_socket() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
@@ -1041,7 +1129,11 @@ mod tests {
                 let text = format!("question {i}");
                 st.stored.history.push(Message::user(text.clone()));
                 st.stored.items.push(TranscriptItem::User { text, attachments: vec![], route: None });
-                st.stored.items.push(TranscriptItem::Assistant { text: "answer".into() });
+                st.stored.items.push(TranscriptItem::Assistant {
+                    text: "answer".into(),
+                    usage_calls: vec![],
+                    usage_total: None,
+                });
                 if i == 60 {
                     st.stored.items.push(checkpoint(60));
                 }

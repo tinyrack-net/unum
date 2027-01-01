@@ -1,6 +1,7 @@
 //! Metadata only. Each foreground turn and inline worker has independent state.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use tracing::info;
+use unum_proto::client::UsageCall;
 use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Context {
@@ -9,7 +10,18 @@ pub(crate) struct Context {
     pub step: usize,
     pub trigger: &'static str,
 }
-tokio::task_local! { static TURN: Cell<Context>; }
+tokio::task_local! {
+    static TURN: Cell<Context>;
+    static CALLS: RefCell<Vec<UsageCall>>;
+}
+// Same isolation as turn metadata, including nested inline workers. Automatic
+// compaction and tool round trips run in this scope; manual compaction has no answer.
+pub(crate) fn record_usage(call: UsageCall) {
+    let _ = CALLS.try_with(|calls| calls.borrow_mut().push(call));
+}
+pub(crate) fn take_usage() -> Vec<UsageCall> {
+    CALLS.try_with(RefCell::take).unwrap_or_default()
+}
 pub(crate) fn current() -> Option<Context> {
     TURN.try_with(Cell::get).ok()
 }
@@ -19,7 +31,11 @@ pub(crate) async fn scope<T>(
     trigger: &'static str,
     future: impl Future<Output = T>,
 ) -> T {
-    TURN.scope(Cell::new(Context { conversation_id, turn_id, step: 0, trigger }), future).await
+    TURN.scope(
+        Cell::new(Context { conversation_id, turn_id, step: 0, trigger }),
+        CALLS.scope(RefCell::default(), future),
+    )
+    .await
 }
 pub(crate) fn step(step: u32, trigger: Option<&'static str>) {
     let _ = TURN.try_with(|cell| {

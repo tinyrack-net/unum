@@ -54,6 +54,10 @@ class _RecentTranscripts {
           return data.every((v) => fits(v, depth + 1));
         case Map():
           return data.entries.every((e) => fits(e.key, depth + 1) && fits(e.value, depth + 1));
+        case ResponseUsageTotal():
+          return true;
+        case ResponseUsageCall():
+          return fits(data.model);
         case ChatAttachment():
           return fits([data.id, data.name, data.mime, data.removal]);
         default:
@@ -65,7 +69,7 @@ class _RecentTranscripts {
     for (final row in items) {
       final allowed = switch (row) {
         _UserItem() => fits(row.text) && fits(row.files),
-        _AssistantItem() => fits(row.text),
+        _AssistantItem() => fits(row.text) && fits(row.usageCalls) && fits(row.usageTotal),
         _ToolItem() => fits([row.id, row.name, row.arguments, row.output]),
         _ThoughtItem() => true,
         _SummaryItem() => fits([row.id, row.text, row.checkpoint?.model, row.checkpoint?.trigger]),
@@ -80,7 +84,11 @@ class _RecentTranscripts {
         _ErrorItem() => false,
       };
       if (!allowed) return;
-      rows.add(row is _AssistantItem ? _AssistantItem(row.text) : row);
+      rows.add(
+        row is _AssistantItem
+            ? _AssistantItem(row.text, usageCalls: row.usageCalls, usageTotal: row.usageTotal)
+            : row,
+      );
     }
     if (_entries.length >= 8) _entries.remove(_entries.keys.first);
     _entries[id] = _RecentTranscript(rows, itemStart, turnStart, running, origin, offset);

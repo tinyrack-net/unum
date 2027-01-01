@@ -103,7 +103,8 @@ protecting outputs in the same tree.
 * Automated tests and CI must use scripts/mock_llm.py (@call,
   @say, @count, @slow, @fail). Keep suites independent and under a minute;
   prefer readiness signals over sleeps. Logs live in out/runs/<id>/.
-* For explicitly user-authorized, isolated manual live LLM checks, use only
+* When explicitly authorized by the user, you may run isolated manual
+  live LLM checks. Use only
   Bifrost at `https://llm.winetree94.com/v1` with model
   `opencode-go/deepseek-v4.1-flash`. Launch the manual check from the user's
   interactive login shell (`zsh -lic` in WSL, not just `zsh -lc`). The calling process
@@ -111,7 +112,6 @@ protecting outputs in the same tree.
   stop; never substitute another credential, provider or model. Use synthetic
   inputs only. Never send private conversations, project data or real tool
   results. Never print, log, persist or put credentials in command arguments.
-  Keep live calls out of automated suites and CI.
 * Assume concurrent worktrees. Use the isolated runners; never stop another
   run, reset shared services, reuse mutable image tags or remove unrelated
   artifacts. Run Windows desktop tests directly on Windows. Keep optional

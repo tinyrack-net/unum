@@ -67,6 +67,7 @@ import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, Ke
 import 'chat_layout.dart';
 import 'chat_markdown.dart';
 import 'reply_selection.dart';
+import 'response_info.dart';
 import 'streaming_reply.dart';
 import 'frame_buffer.dart';
 import 'transcript_scroll.dart';
@@ -1424,6 +1425,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           } else {
             _items.add(_AssistantItem(text, fresh: true));
           }
+        case AssistantUsage(:final usageCalls, :final usageTotal):
+          // The server may already have flushed text before a request or summary.
+          for (final item in _items.reversed) {
+            if (item is _UserItem) break;
+            if (item is _AssistantItem && item.visible) {
+              item.usageCalls = usageCalls;
+              item.usageTotal = usageTotal;
+              break;
+            }
+          }
         case SubagentEvent(:final run):
           if (e.insert && !_index.runs.containsKey(run.id)) {
             final row = _RunItem(run);
@@ -2325,12 +2336,19 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ]);
   }
 
-  Widget _actions(int turn, String text, {required bool latest}) {
+  Widget _actions(
+    int turn,
+    String text,
+    List<ResponseUsageCall> calls,
+    ResponseUsageTotal? total, {
+    required bool latest,
+  }) {
     final enabled = !_branching && _open != null && _synced && !(_running && latest);
     final actions = TRChatInset.actions(
       child: _messageActions([
         if (turn >= _turnStart && text.isNotEmpty)
           CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+        if (calls.isNotEmpty) ResponseInfoButton(calls: calls, total: total),
         if (_pendingBranch == (_open, turn))
           Semantics(
             liveRegion: true,

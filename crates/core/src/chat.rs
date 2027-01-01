@@ -21,6 +21,7 @@ mod resume;
 mod runtime;
 pub(crate) mod search;
 mod sidebar;
+mod usage;
 pub(crate) use repository::PageRequest;
 use repository::{ConversationRepository, Recovery, activity_from};
 use runtime::RuntimeManager;
@@ -41,7 +42,7 @@ use unum_proto::{
     client::{
         Activity, ArchiveList, ArchivedConversation, ContextUsage, ConversationActivity, ConversationPage,
         ConversationState, ConversationSummary, CoreToClient, Goal, GoalStatus, Phase, RequestKind,
-        RequestResponse, RequestState, SendMode, TranscriptItem, TurnModel, TurnOutcome,
+        RequestResponse, RequestState, SendMode, TranscriptItem, TurnModel, TurnOutcome, UsageTotal,
     },
     subagents::Run,
     vault::PutSecret,
@@ -984,8 +985,8 @@ impl Conversation {
                     project: stored.summary.project,
                     ..Default::default()
                 },
+                persisted: entries::Progress::for_items(&stored.items),
                 stored,
-                persisted: Default::default(),
                 inspectors: Default::default(),
                 activity: None,
                 waiting: HashMap::new(),
@@ -1167,7 +1168,11 @@ impl Conversation {
         };
         let prefix = &stored[..start];
         if let Some(p) = partial {
-            items.push(TranscriptItem::Assistant { text: p.to_owned() });
+            items.push(TranscriptItem::Assistant {
+                text: p.to_owned(),
+                usage_calls: vec![],
+                usage_total: None,
+            });
         }
         let mut pending_requests = Vec::new();
         let mut active_runs = Vec::new();
@@ -1662,7 +1667,11 @@ impl Conversation {
             if let Some(p) = &st.partial {
                 let tail = &p[st.displayed..];
                 if !tail.trim().is_empty() {
-                    st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
+                    st.stored.items.push(TranscriptItem::Assistant {
+                        text: tail.to_owned(),
+                        usage_calls: vec![],
+                        usage_total: None,
+                    });
                 }
                 st.displayed = p.len();
             }
@@ -1684,7 +1693,14 @@ impl Conversation {
                 self.emit_locked(st, CoreToClient::AssistantStart);
             }
             st.partial.as_mut().unwrap().push_str(text);
-            self.emit_locked(st, CoreToClient::AssistantDelta { text: text.to_string() });
+            self.emit_locked(
+                st,
+                CoreToClient::AssistantDelta {
+                    text: text.to_string(),
+                    usage_calls: vec![],
+                    usage_total: None,
+                },
+            );
             // A transient overlay: never persist uncommitted tokens. Use a
             // constant-time approximation during streaming; commit replaces it
             // with one exact local tokenization outside the lock.
@@ -1713,14 +1729,57 @@ impl Conversation {
                 let fallback = reply.content.clone().unwrap_or_default();
                 if !fallback.trim().is_empty() {
                     self.emit_locked(st, CoreToClient::AssistantStart);
-                    self.emit_locked(st, CoreToClient::AssistantDelta { text: fallback.clone() });
+                    self.emit_locked(
+                        st,
+                        CoreToClient::AssistantDelta {
+                            text: fallback.clone(),
+                            usage_calls: vec![],
+                            usage_total: None,
+                        },
+                    );
                 }
                 fallback
             } else {
                 streamed[offset..].to_owned()
             };
             if !text.trim().is_empty() {
-                st.stored.items.push(TranscriptItem::Assistant { text });
+                st.stored.items.push(TranscriptItem::Assistant {
+                    text,
+                    usage_calls: vec![],
+                    usage_total: None,
+                });
+            } else if offset == 0 || streamed.trim().is_empty() {
+                return;
+            }
+            // Tool steps contribute to the eventual answer, not its preamble.
+            // A summary or request can have flushed the last text before commit.
+            if reply.tool_calls.is_empty()
+                && let Some((index, TranscriptItem::Assistant { usage_calls, usage_total, .. })) = st
+                    .stored
+                    .items
+                    .iter_mut()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, item)| matches!(item, TranscriptItem::Assistant { .. }))
+            {
+                let calls = crate::turn_log::take_usage();
+                if !calls.is_empty() {
+                    usage::add(&mut st.persisted.total, &calls);
+                    let snapshot = Box::new(st.persisted.total.clone());
+                    *usage_total = Some(snapshot.clone());
+                    *usage_calls = calls.clone();
+                    st.persisted.mark(index);
+                    self.emit_locked(
+                        st,
+                        CoreToClient::AssistantDelta {
+                            text: String::new(),
+                            usage_calls: calls,
+                            usage_total: Some(snapshot),
+                        },
+                    );
+                } else {
+                    st.persisted.total.partial = true;
+                }
             }
         });
         // Do not dispatch a tool unless the pending invocation is durable.
@@ -1736,9 +1795,14 @@ impl Conversation {
             let text = st.partial.take().unwrap_or_default();
             let tail = &text[std::mem::take(&mut st.displayed)..];
             if !tail.trim().is_empty() {
-                st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
+                st.stored.items.push(TranscriptItem::Assistant {
+                    text: tail.to_owned(),
+                    usage_calls: vec![],
+                    usage_total: None,
+                });
             }
             if let Some(priced) = priced {
+                st.persisted.total.partial = true;
                 self.append(st, priced);
             } else if std::mem::take(&mut st.stream).tokens != 0 {
                 self.publish_usage(st);
@@ -1941,7 +2005,11 @@ impl Conversation {
             if let Some(p) = &st.partial {
                 let tail = &p[st.displayed..];
                 if !tail.trim().is_empty() {
-                    st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
+                    st.stored.items.push(TranscriptItem::Assistant {
+                        text: tail.to_owned(),
+                        usage_calls: vec![],
+                        usage_total: None,
+                    });
                 }
                 st.displayed = p.len();
             }
@@ -2598,6 +2666,69 @@ mod recovery_tests {
     use super::*;
     use serde_json::json;
     use unum_proto::client::ChatCommand;
+
+    #[tokio::test]
+    async fn answer_usage_survives_reload_and_matches_live_delta() -> Result<()> {
+        use crate::turn_log::{record_usage, scope};
+        use unum_proto::client::UsageCall;
+        let db = Db::connect("sqlite::memory:").await?;
+        let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let mut events = conv.open().events;
+        let first =
+            UsageCall { model: "a".into(), input: Some(12), cache_read: Some(0), ..Default::default() };
+        let second =
+            UsageCall { model: "b".into(), output: Some(5), reasoning: Some(2), ..Default::default() };
+        scope(conv.id, Uuid::new_v4(), "user", async {
+            record_usage(first.clone());
+            let step = serde_json::from_value(json!({"role":"assistant","content":"checking","tool_calls":[
+                {"id":"t","type":"function","function":{"name":"time_now","arguments":"{}"}}
+            ]}))?;
+            conv.commit_reply(&step).await?;
+            scope(conv.id, Uuid::new_v4(), "subagent", async {
+                record_usage(UsageCall { model: "worker".into(), ..Default::default() });
+            })
+            .await;
+            record_usage(second.clone());
+            conv.on_text("answer");
+            conv.summary_delta(Uuid::new_v4(), "summary");
+            conv.persist().await?;
+            conv.commit_reply(&Message::assistant("answer")).await?;
+            record_usage(second.clone());
+            conv.commit_reply(&Message::assistant("next")).await
+        })
+        .await?;
+        let mut live = Vec::new();
+        let mut totals = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let value = serde_json::to_value(event)?;
+            if value["type"] == "assistant_delta" {
+                if value["text"] == "" {
+                    live.push(value["usage_calls"].clone());
+                    totals.push(value["usage_total"].clone());
+                } else {
+                    assert!(value.get("usage_calls").is_none());
+                    assert!(value.get("usage_total").is_none());
+                }
+            }
+        }
+        assert_eq!(live, [json!([first, second]), json!([second])]);
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
+        let rows = serde_json::to_value(restored.open().items)?;
+        assert_eq!(rows[0], json!({"type":"assistant","text":"checking"}));
+        assert_eq!(
+            totals[0],
+            json!({"responses":1,"input":12,"output":5,"cache_read":0,"cache_creation":null,"reasoning":2,"paired_input":12,"paired_read":0,"partial":true})
+        );
+        assert_eq!(totals[1]["responses"], 2);
+        assert_eq!(totals[1]["output"], 10);
+        assert_eq!(rows[1]["usage_total"], totals[0]);
+        assert_eq!(rows[3]["usage_total"], totals[1]);
+        assert_eq!(rows[1]["usage_calls"], live[0]);
+        assert_eq!(rows[3]["usage_calls"], live[1]);
+        assert!(rows[1]["usage_calls"][0]["output"].is_null());
+        assert_eq!(rows[1]["usage_calls"][0]["cache_read"], 0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn sign_in_registers_the_live_target_not_the_suggestion() -> Result<()> {

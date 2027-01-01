@@ -147,7 +147,8 @@ class _ConversationTranscript extends StatefulWidget {
   final _UserItem? sending;
   final _UserItem? rejected;
   final Widget Function(int, _UserItem, bool)? userActions;
-  final Widget Function(int, String, {required bool latest})? actions;
+  final Widget Function(int, String, List<ResponseUsageCall>, ResponseUsageTotal?, {required bool latest})?
+  actions;
   final Widget? leading;
   @override
   State<_ConversationTranscript> createState() => _ConversationTranscriptState();
@@ -360,10 +361,23 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   }
 
   CoreApi get api => widget.session.api;
-  Widget _actions(int turn, String text, {required bool latest}) =>
-      widget.actions?.call(turn, text, latest: latest) ??
+  Widget _actions(
+    int turn,
+    String text,
+    List<ResponseUsageCall> calls,
+    ResponseUsageTotal? total, {
+    required bool latest,
+  }) =>
+      widget.actions?.call(turn, text, calls, total, latest: latest) ??
       TRChatInset.actions(
-        child: CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+        child: Row(
+          spacing: TRLayoutGap.toolbar,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+            if (calls.isNotEmpty) ResponseInfoButton(calls: calls, total: total),
+          ],
+        ),
       );
   @override
   void initState() {
@@ -627,8 +641,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       // turnStart - 1, but cannot be copied as if it were a full answer.
       final partial = number < widget.turnStart && widget.itemStart > 0;
       Widget actions(bool latest) {
-        if (partial && widget.actions == null) return const SizedBox.shrink();
-        return _actions(number, partial ? '' : parts.map((part) => part.text).join('\n\n'), latest: latest);
+        final calls = parts.lastOrNull?.usageCalls ?? const <ResponseUsageCall>[];
+        if (partial && widget.actions == null && calls.isEmpty) return const SizedBox.shrink();
+        return _actions(
+          number,
+          partial ? '' : parts.map((part) => part.text).join('\n\n'),
+          calls,
+          parts.lastOrNull?.usageTotal,
+          latest: latest,
+        );
       }
 
       late final Widget Function() build;

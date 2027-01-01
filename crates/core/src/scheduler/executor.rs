@@ -116,7 +116,7 @@ async fn execute(
         .items
         .into_iter()
         .rev()
-        .find_map(|i| if let TranscriptItem::Assistant { text } = i { Some(text) } else { None })
+        .find_map(|i| if let TranscriptItem::Assistant { text, .. } = i { Some(text) } else { None })
         .context("No result returned")?;
     Ok(("succeeded", output))
 }
