@@ -1,0 +1,120 @@
+name: Recover missing v0.1.47 Android asset
+'on': workflow_dispatch
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: release-assets-v0.1.47
+  queue: max
+env:
+  GH_REPO: tinyrack-net/unum
+  RELEASE_TAG: v0.1.47
+  RELEASE_COMMIT: 28b80d0051a5a1c13b394b5cdfa323bc3f87c78b
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ANDROID_FCM: '1'
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        persist-credentials: false
+        ref: refs/tags/v0.1.47
+    - id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        [[ $(git rev-parse HEAD) == "$RELEASE_COMMIT" ]]
+        [[ $(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha) == "$RELEASE_COMMIT" ]]
+        gh release view "$RELEASE_TAG" --json isDraft,assets | jq -e '(.isDraft == false) and all(.assets[]; .name | endswith(".apk") | not)'
+        GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_SHA="$RELEASE_COMMIT" python3 scripts/release/verify_published.py
+        GITHUB_REF="refs/tags/$RELEASE_TAG" python3 scripts/release/check_version.py | tee -a "$GITHUB_OUTPUT"
+    - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+      with:
+        distribution: temurin
+        java-version: '21'
+        cache: gradle
+    - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+      with:
+        flutter-version: ${{ steps.version.outputs.flutter }}
+        architecture: x64
+        channel: stable
+        cache: true
+        pub-cache: true
+    - working-directory: app
+      run: flutter pub get --enforce-lockfile
+    - name: Prepare Android client resources (no provider credentials)
+      env:
+        UNUM_FIREBASE_ANDROID_CLIENT_JSON: ${{ secrets.UNUM_FIREBASE_ANDROID_CLIENT_JSON }}
+      run: python3 scripts/release/android_fcm.py
+    - working-directory: app
+      run: |
+        flavor=github
+        options=()
+        if [[ $ANDROID_FCM == 1 ]]; then
+          options+=(--android-project-arg=unumFcm=true)
+          flavor=githubFcm
+        fi
+        flutter build apk --release --pub --flavor "$flavor" "${options[@]}" --dart-define=UNUM_DISTRIBUTION=github
+    - name: Verify FCM variant and normalize the unsigned signing input
+      run: |-
+        export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+        command -v apkanalyzer
+        python3 scripts/release/android_fcm.py normalize
+    - run: git diff --exit-code -- app/pubspec.lock
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: unsigned-android
+        path: app/build/app/outputs/flutter-apk/app-github-release.apk
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 2
+    if: github.repository == 'tinyrack-net/unum' && github.ref == 'refs/heads/main' && vars.UNUM_ANDROID_FCM == '1'
+  sign:
+    needs: package
+    uses: tinyrack-net/unum/.github/workflows/sign-android.yml@28b80d0051a5a1c13b394b5cdfa323bc3f87c78b
+    with:
+      version: 0.1.47
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+  attach:
+    if: github.repository == 'tinyrack-net/unum' && github.ref == 'refs/heads/main' && vars.UNUM_ANDROID_FCM == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLATFORM: android
+      GH_REPO: ${{ github.repository }}
+      UNUM_UPDATE_PUBLIC_KEY: ${{ vars.UNUM_UPDATE_PUBLIC_KEY }}
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        persist-credentials: false
+        ref: refs/tags/v0.1.47
+    - name: Download this platform from this run only
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        [[ $(git rev-parse HEAD) == "$RELEASE_COMMIT" ]]
+        [[ $(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha) == "$RELEASE_COMMIT" ]]
+        gh release view "$RELEASE_TAG" --json isDraft,assets | jq -e '(.isDraft == false) and all(.assets[]; .name | endswith(".apk") | not)'
+        gh run download "$GITHUB_RUN_ID" -n mobile-android -D incoming/mobile-android
+    - name: Validate release identity, existing signature and platform payload
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_SHA="$RELEASE_COMMIT" /usr/bin/python3 scripts/release/attach.py prepare
+    - name: Sign updated index in isolation
+      env:
+        UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+      run: /usr/bin/python3 -I scripts/release/sign_updates.py
+    - name: Append binaries without replacing any existing build and verify
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_SHA="$RELEASE_COMMIT" /usr/bin/python3 scripts/release/attach.py publish
+    needs: sign
+    permissions:
+      actions: read
+      contents: write

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from android_fcm import normalize, prepare
+from android_fcm import analyzer, normalize, prepare
 
 from next_version import advance
 from verify_published import verify
@@ -45,6 +45,14 @@ class AndroidFcmTests(unittest.TestCase):
                 prepare(invalid, self.xml)
             self.assertEqual(str(error.exception), 'Missing or invalid production Android client configuration')
             self.assertFalse(self.xml.exists())
+
+    @patch.dict('os.environ', {'ANDROID_HOME': '/sdk'})
+    @patch('android_fcm.shutil.which')
+    def test_resolves_sdk_tool_without_global_path(self, which):
+        expected = str(Path('/sdk/cmdline-tools/latest/bin'))
+        which.return_value = 'sdk-tool'
+        self.assertEqual(analyzer(), 'sdk-tool')
+        which.assert_called_once_with('apkanalyzer', path=expected)
 
     @patch('android_fcm.subprocess.check_output')
     def test_signing_input_requires_fcm(self, analyze):
