@@ -602,6 +602,11 @@ pub enum CoreToClient {
     AssistantStart,
     AssistantDelta {
         text: String,
+        /// A final empty delta attaches measurements to the latest assistant text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        usage_calls: Vec<UsageCall>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage_total: Option<Box<UsageTotal>>,
     },
     ToolCall {
         id: Uuid,
@@ -684,6 +689,33 @@ pub struct TurnModel {
     pub effort: Option<String>,
 }
 
+/// One completed generation, in request order. Input includes cache reads and
+/// writes; output includes reasoning. Missing measurements are not zeroes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCall {
+    pub model: String,
+    pub input: Option<usize>,
+    pub output: Option<usize>,
+    pub cache_read: Option<usize>,
+    pub cache_creation: Option<usize>,
+    pub reasoning: Option<usize>,
+}
+
+/// Inclusive snapshot through this answer, independent of transcript paging.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageTotal {
+    pub responses: usize,
+    pub input: Option<usize>,
+    pub output: Option<usize>,
+    pub cache_read: Option<usize>,
+    pub cache_creation: Option<usize>,
+    pub reasoning: Option<usize>,
+    /// Only calls reporting both a positive input and a valid read count.
+    pub paired_input: usize,
+    pub paired_read: usize,
+    pub partial: bool,
+}
+
 /// One entry of a stored transcript, as the client renders it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -719,6 +751,10 @@ pub enum TranscriptItem {
     },
     Assistant {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        usage_calls: Vec<UsageCall>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage_total: Option<Box<UsageTotal>>,
     },
     Tool {
         id: Uuid,

@@ -3427,7 +3427,7 @@ sealed class TranscriptItem {
     'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
     'thought' => ThoughtItem(j['seconds'] as int),
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
-    'assistant' => AssistantItem(j['text'] as String),
+    'assistant' => AssistantItem(j['text'] as String, usageCalls: _usageCalls(j), usageTotal: _usageTotal(j)),
     'subagent' => SubagentItem(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
     'tool_group' => ToolGroupItem(
       j['id'] as String,
@@ -3636,8 +3636,71 @@ class AssistantAttachmentItem extends TranscriptItem {
   final ChatAttachment file;
 }
 
+/// Provider-reported counters. Omitted values are not measured zeroes.
+class ResponseUsageCall {
+  const ResponseUsageCall({
+    required this.model,
+    this.input,
+    this.output,
+    this.cacheRead,
+    this.cacheCreation,
+    this.reasoning,
+  });
+
+  final String model;
+  final int? input, output, cacheRead, cacheCreation, reasoning;
+
+  ResponseUsageCall.fromJson(Map<String, dynamic> j)
+    : model = j['model'] as String,
+      input = j['input'] as int?,
+      output = j['output'] as int?,
+      cacheRead = j['cache_read'] as int?,
+      cacheCreation = j['cache_creation'] as int?,
+      reasoning = j['reasoning'] as int?;
+}
+
+List<ResponseUsageCall> _usageCalls(Map<String, dynamic> j) => [
+  for (final call in j['usage_calls'] as List? ?? const [])
+    ResponseUsageCall.fromJson(call as Map<String, dynamic>),
+];
+
+/// Immutable prefix through this reply, independent of the loaded transcript page.
+class ResponseUsageTotal {
+  const ResponseUsageTotal({
+    required this.responses,
+    this.input,
+    this.output,
+    this.cacheRead,
+    this.cacheCreation,
+    this.reasoning,
+    this.pairedInput = 0,
+    this.pairedRead = 0,
+    this.partial = false,
+  });
+
+  final int responses, pairedInput, pairedRead;
+  final int? input, output, cacheRead, cacheCreation, reasoning;
+  final bool partial;
+
+  ResponseUsageTotal.fromJson(Map<String, dynamic> j)
+    : responses = j['responses'] as int,
+      input = j['input'] as int?,
+      output = j['output'] as int?,
+      cacheRead = j['cache_read'] as int?,
+      cacheCreation = j['cache_creation'] as int?,
+      reasoning = j['reasoning'] as int?,
+      pairedInput = j['paired_input'] as int,
+      pairedRead = j['paired_read'] as int,
+      partial = j['partial'] as bool;
+}
+
+ResponseUsageTotal? _usageTotal(Map<String, dynamic> j) =>
+    j['usage_total'] == null ? null : ResponseUsageTotal.fromJson(j['usage_total'] as Map<String, dynamic>);
+
 class AssistantItem extends TranscriptItem {
-  const AssistantItem(this.text);
+  const AssistantItem(this.text, {this.usageCalls = const [], this.usageTotal});
+  final List<ResponseUsageCall> usageCalls;
+  final ResponseUsageTotal? usageTotal;
   final String text;
 }
 
@@ -4281,6 +4344,11 @@ sealed class CoreEvent {
     'summary_delta' => SummaryDelta(j['id'] as String, j['text'] as String),
     'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
     'assistant_start' => const AssistantStart(),
+    // A metadata-only delta leaves the text unchanged on older clients.
+    'assistant_delta' when j['text'] == '' && j['usage_calls'] != null => AssistantUsage(
+      _usageCalls(j),
+      usageTotal: _usageTotal(j),
+    ),
     'assistant_delta' => AssistantDelta(j['text'] as String),
     'subagent' => SubagentEvent(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
     'tool_call' => ToolCallEvent(
@@ -4382,6 +4450,12 @@ class Created extends CoreEvent {
 
 class AssistantStart extends CoreEvent {
   const AssistantStart();
+}
+
+class AssistantUsage extends CoreEvent {
+  const AssistantUsage(this.usageCalls, {this.usageTotal});
+  final List<ResponseUsageCall> usageCalls;
+  final ResponseUsageTotal? usageTotal;
 }
 
 class AssistantDelta extends CoreEvent {

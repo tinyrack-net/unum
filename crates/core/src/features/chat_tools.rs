@@ -167,7 +167,7 @@ fn render(position: i64, item: TranscriptItem) -> Option<Value> {
             };
             ("user", format!("{text}{files}"))
         }
-        TranscriptItem::Assistant { text } => ("assistant", text),
+        TranscriptItem::Assistant { text, .. } => ("assistant", text),
         TranscriptItem::Compacted { checkpoint } => ("compacted", checkpoint.summary),
         TranscriptItem::Subagent { run } => {
             ("subagent", format!("{}: {}", run.task.title, run.result.unwrap_or_default()))
@@ -311,7 +311,10 @@ mod tests {
         };
         let global = make(
             None,
-            vec![user("볼트 rotation in global"), TranscriptItem::Assistant { text: "done".into() }],
+            vec![
+                user("볼트 rotation in global"),
+                TranscriptItem::Assistant { text: "done".into(), usage_calls: vec![], usage_total: None },
+            ],
         )
         .await?;
         let local = make(Some(project), vec![user("볼트 key for project")]).await?;

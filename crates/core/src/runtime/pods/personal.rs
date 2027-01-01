@@ -88,7 +88,7 @@ fn messages(items: Vec<TranscriptItem>, start: usize) -> Value {
         .filter_map(|item| {
             let (role, text) = match item {
                 TranscriptItem::User { text, .. } => ("user", text),
-                TranscriptItem::Assistant { text } => ("assistant", text),
+                TranscriptItem::Assistant { text, .. } => ("assistant", text),
                 _ => return None,
             };
             Some(json!({"role":role,"text":text}))
@@ -238,7 +238,7 @@ mod tests {
             TranscriptItem::User { text: "u".into(), route: None, attachments: vec![] },
             TranscriptItem::Summary { id: Uuid::nil(), text: "hidden".into() },
             TranscriptItem::Thought { seconds: 1 },
-            TranscriptItem::Assistant { text: "a".into() },
+            TranscriptItem::Assistant { text: "a".into(), usage_calls: vec![], usage_total: None },
         ];
         assert_eq!(
             messages(items, 0),

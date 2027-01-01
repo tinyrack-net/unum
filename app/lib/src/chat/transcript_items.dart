@@ -49,9 +49,17 @@ class _UserItem extends _Item {
 }
 
 class _AssistantItem extends _Item {
-  _AssistantItem(String initial, {this.identity, this.report, this.fresh = false})
-    : live = ValueNotifier(initial);
+  _AssistantItem(
+    String initial, {
+    this.identity,
+    this.report,
+    this.fresh = false,
+    this.usageCalls = const [],
+    this.usageTotal,
+  }) : live = ValueNotifier(initial);
   bool fresh;
+  List<ResponseUsageCall> usageCalls;
+  ResponseUsageTotal? usageTotal;
   final Key? identity;
   // An inspector may lead with its finished report before historical steps.
   final bool? report;
@@ -189,7 +197,11 @@ _Item _fromTranscript(TranscriptItem i) => switch (i) {
   CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
   ThoughtItem(:final seconds) => _ThoughtItem(seconds),
   SummaryItem(:final id, :final text) => _SummaryItem(id, text),
-  AssistantItem(:final text) => _AssistantItem(text),
+  AssistantItem(:final text, :final usageCalls, :final usageTotal) => _AssistantItem(
+    text,
+    usageCalls: usageCalls,
+    usageTotal: usageTotal,
+  ),
   SubagentItem(:final run) => _RunItem(run),
   ToolGroupItem() => _ToolSpan(i),
   ToolItem(:final id, :final name, :final arguments, :final ok, :final output, :final startedAt) => _ToolItem(

@@ -269,6 +269,47 @@ void main() {
       'context_window': 4096,
     });
   });
+  test('response usage matches stored replies and metadata-only stream frames', () {
+    final data = {
+      'usage_total': {
+        'responses': 3,
+        'input': 492,
+        'output': 180,
+        'paired_input': 300,
+        'paired_read': 122,
+        'partial': true,
+        'cache_read': 122,
+        'reasoning': 20,
+      },
+      'usage_calls': [
+        {'model': 'm', 'input': 100, 'output': 21, 'cache_read': 0, 'reasoning': 7},
+      ],
+    };
+    final item = TranscriptItem.fromJson({'type': 'assistant', 'text': 'hi', ...data}) as AssistantItem;
+    final event = CoreEvent.fromJson({'type': 'assistant_delta', 'text': '', ...data}) as AssistantUsage;
+    for (final total in [item.usageTotal!, event.usageTotal!]) {
+      expect(total.responses, 3);
+      expect(total.input, 492);
+      expect(total.output, 180);
+      expect(total.partial, isTrue);
+      expect(total.pairedInput, 300);
+      expect(total.pairedRead, 122);
+      expect(total.cacheRead, 122);
+      expect(total.cacheCreation, isNull);
+      expect(total.reasoning, 20);
+    }
+    for (final call in [item.usageCalls.single, event.usageCalls.single]) {
+      expect(call.model, 'm');
+      expect(call.input, 100);
+      expect(call.output, 21);
+      expect(call.cacheRead, 0);
+      expect(call.cacheCreation, isNull);
+      expect(call.reasoning, 7);
+    }
+    final old = TranscriptItem.fromJson({'type': 'assistant', 'text': 'old'}) as AssistantItem;
+    expect(old.usageCalls, isEmpty);
+    expect(old.usageTotal, isNull);
+  });
   test('parses core events', () {
     expect(
       CoreEvent.fromJson({'type': 'assistant_delta', 'text': 'hi'}),
