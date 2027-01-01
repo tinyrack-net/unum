@@ -1,0 +1,2 @@
+# SQLx hashes migration bytes, including line endings, on every platform.
+*.sql text eol=lf

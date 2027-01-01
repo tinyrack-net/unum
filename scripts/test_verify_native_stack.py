@@ -35,7 +35,7 @@ class MigrationFixture(unittest.TestCase):
         db = MagicMock()
         migrate(db, 67)
         sql = [call.args[0] for call in db.execute.call_args_list]
-        self.assertIn((CORE / 'compat/postgres_34_portable.sql').read_text(encoding='utf-8'), sql)
+        self.assertIn((CORE / 'compat/postgres_34_portable.sql').read_bytes().decode('utf-8'), sql)
         self.assertNotIn('CREATE EXTENSION', '\n'.join(sql).upper())
         ledger = [(call.args[1][0], call.args[1][2]) for call in db.execute.call_args_list
                   if call.args[0].startswith('INSERT INTO public._sqlx_migrations')]

@@ -154,7 +154,10 @@ void main() {
       expect(permissionControl(t, 'capsule:$action').value, 'inherit');
     }
     expect(find.textContaining('Ask approves only this version'), findsOneWidget);
-    expect(find.textContaining('run JavaScript, access the internet and send data to external sites'), findsOneWidget);
+    expect(
+      find.textContaining('run JavaScript, access the internet and send data to external sites'),
+      findsOneWidget,
+    );
     for (final removed in ['internet', 'browser', 'personal', 'credential']) {
       expect(find.byKey(ValueKey('capsule:$removed')), findsNothing);
     }
